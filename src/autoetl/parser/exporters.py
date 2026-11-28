@@ -585,6 +585,10 @@ def export_parse_bundle(
     (`ExportManifest.xlsx_blocked_by_source`). 기존 `tables.xlsx`를 지우거나 번들 소속이
     아닌 같은 이름 파일을 덮어쓰면 `ExportManifest.xlsx_deleted_existing` /
     `xlsx_overwrote_foreign`로 알린다.
+
+    `parsed.json`은 다른 산출물이 다 성공한 뒤 맨 마지막에 쓴다. 같은 폴더에 이 파일이
+    있어야 `tables.xlsx`가 번들 소속으로 보이므로(`is_bundle_tables_workbook`), 실패한
+    실행이 `parsed.json`을 남기면 사용자의 `tables.xlsx`를 번들 파일로 잘못 알게 된다.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -592,11 +596,9 @@ def export_parse_bundle(
     # parsed.json을 쓰기 전에 확인해야 이전 실행의 번들 소속 여부를 정확히 알 수 있다.
     xlsx_foreign_present = xlsx_path.is_file() and not is_bundle_tables_workbook(xlsx_path)
 
+    # 직렬화 오류는 다른 파일을 쓰기 전에 드러나도록 텍스트는 미리 만들어 둔다.
     parsed_json = out_dir / "parsed.json"
-    parsed_json.write_text(
-        doc.model_dump_json(indent=2) + "\n",
-        encoding="utf-8",
-    )
+    parsed_json_text = doc.model_dump_json(indent=2) + "\n"
 
     routing_json = out_dir / "routing_report.json"
     routing_json.write_text(
@@ -657,6 +659,9 @@ def export_parse_bundle(
         xlsx_path.unlink(missing_ok=True)
 
     crop_paths = tuple(Path(v.crop_path) for v in doc.visual_regions if v.crop_path is not None)
+
+    # 번들 소속 표시인 parsed.json은 맨 마지막에 쓴다(함수 주석 참조).
+    parsed_json.write_text(parsed_json_text, encoding="utf-8")
 
     return ExportManifest(
         out_dir=out_dir,
