@@ -104,6 +104,7 @@ def decode_pdf_image_stream(
 ) -> EncodedImage | None:
     """PDF Image XObject 스트림에서 저장 가능한 이미지(JPG/JP2/PNG)를 추출한다.
 
+    마지막 필터가 DCT/JPX이면 앞선 Flate 계층만 해제해 원본 바이트를 반환한다.
     지원하지 않는 복합 필터나 1비트/인덱스 팔레트 등은 None을 반환해 상위에서
     페이지 렌더러 폴백을 쓰도록 넘긴다.
     """
@@ -111,10 +112,19 @@ def decode_pdf_image_stream(
         return None
 
     last_filter = filters[-1] if filters else ""
-    if last_filter in ("/DCTDecode", "/DCT"):
-        return EncodedImage(data=raw_data, extension=".jpg", width=width, height=height)
-    if last_filter == "/JPXDecode":
-        return EncodedImage(data=raw_data, extension=".jp2", width=width, height=height)
+    if last_filter in ("/DCTDecode", "/DCT", "/JPXDecode"):
+        # 앞선 필터가 전부 Flate(/FlateDecode·/Fl)이면 계층 수만큼 해제한다.
+        # 다른 필터가 섞이거나 해제가 실패하면 None을 돌려 렌더러 폴백을 유도한다.
+        data = raw_data
+        for preceding in filters[:-1]:
+            if preceding not in ("/FlateDecode", "/Fl"):
+                return None
+            try:
+                data = zlib.decompress(data)
+            except zlib.error:
+                return None
+        extension = ".jp2" if last_filter == "/JPXDecode" else ".jpg"
+        return EncodedImage(data=data, extension=extension, width=width, height=height)
 
     if bits_per_component != 8:
         return None
