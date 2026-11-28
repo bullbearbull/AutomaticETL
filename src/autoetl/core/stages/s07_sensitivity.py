@@ -71,14 +71,23 @@ _ENTITY_NAME_EXCLUSIONS = (
 
 _PERSON_NAME_HINTS = (
     "성명",
+    "성함",
     "고객명",
     "회원명",
     "사용자명",
     "직원명",
     "사원명",
     "대표자명",
+    "대표자",
+    "담당자",
+    "작성자",
+    "신청자",
+    "신청인",
     "예금주",
     "수취인",
+    "수령인",
+    "수령자",
+    "보호자",
     "이름",
     "full_name",
     "person_name",
@@ -89,6 +98,44 @@ _PERSON_NAME_HINTS = (
     "first_name",
     "last_name",
     "contact_name",
+    "applicant",
+    "applicant_name",
+    "guardian",
+    "guardian_name",
+    "recipient",
+    "recipient_name",
+    "manager_name",
+    "author_name",
+    "owner_name",
+    "representative_name",
+)
+
+# 사람 힌트와 함께 쓰이지만 성명 자체가 아닌 열: 소속·구분·수량·동의 여부 같은 부가 정보
+_PERSON_NAME_NON_NAME_SUFFIXES = (
+    "구분",
+    "유형",
+    "코드",
+    "부서",
+    "소속",
+    "직급",
+    "직위",
+    "여부",
+    "동의",
+    "관계",
+    "아이디",
+    "인원",
+    "수",
+)
+_PERSON_NAME_NON_NAME_TOKENS = (
+    "count",
+    "type",
+    "flag",
+    "code",
+    "dept",
+    "department",
+    "yn",
+    "id",
+    "consent",
 )
 
 _DOB_HINTS = (
@@ -277,13 +324,19 @@ def _contains_hint(col_name: str, hints: tuple[str, ...]) -> bool:
     return any(h in low or h in compact for h in hints)
 
 
-def _is_person_name_column(col_name: str) -> bool:
+def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
     low = col_name.strip().lower()
     if any(ex in low for ex in _ENTITY_NAME_EXCLUSIONS):
         return False
     if low in {"name", "성명", "이름"}:
         return True
-    return _contains_hint(low, _PERSON_NAME_HINTS)
+    if not _contains_hint(low, _PERSON_NAME_HINTS):
+        return False
+    # `신청자구분`·`담당자부서`·`보호자동의여부`처럼 사람 힌트가 들어간
+    # 부가 정보 열은 성명이 아니다.
+    if low.endswith(_PERSON_NAME_NON_NAME_SUFFIXES):
+        return False
+    return not name_matches(tokenized_name, _PERSON_NAME_NON_NAME_TOKENS)
 
 
 def _fetch_column_sample(ctx: AnalysisContext, column_id: str) -> list[str]:
@@ -428,26 +481,40 @@ def _classify_column(
     # 3. 결정론적 컬럼명 힌트 (패턴만으로 잡기 어려운 성명·생년월일·주소·계좌 등)
     tokenized_name = _CAMEL_WORD_BOUNDARY_RE.sub("_", col_name)
     email_hint = _contains_hint(col_name, _EMAIL_HINTS)
-    if _contains_hint(col_name, _RRN_HINTS) or name_matches(tokenized_name, _RRN_TOKENS):
+    rrn_hint = _contains_hint(col_name, _RRN_HINTS) or name_matches(tokenized_name, _RRN_TOKENS)
+    card_hint = _contains_hint(col_name, _CARD_HINTS)
+    bank_hint = _contains_hint(col_name, _BANK_ACCOUNT_HINTS)
+    phone_hint = _contains_hint(col_name, _PHONE_HINTS)
+    dob_hint = _contains_hint(col_name, _DOB_HINTS)
+    address_hint = _contains_hint(col_name, _ADDRESS_HINTS) and not email_hint
+    if rrn_hint:
         _add(SensitiveType.RESIDENT_REGISTRATION_NUMBER, "name_hint", 0.92, max(best_rate, 0.80))
-    if _contains_hint(col_name, _CARD_HINTS):
+    if card_hint:
         _add(SensitiveType.CARD_NUMBER, "name_hint", 0.88, max(best_rate, 0.80))
-    if _contains_hint(col_name, _BANK_ACCOUNT_HINTS):
+    if bank_hint:
         _add(SensitiveType.BANK_ACCOUNT, "name_hint", 0.86, max(best_rate, 0.80))
-    if _contains_hint(col_name, _PHONE_HINTS):
+    if phone_hint:
         _add(SensitiveType.PHONE_NUMBER, "name_hint", 0.88, max(best_rate, 0.80))
     if email_hint:
         _add(SensitiveType.EMAIL, "name_hint", 0.88, max(best_rate, 0.80))
-    if _contains_hint(col_name, _DOB_HINTS):
+    if dob_hint:
         _add(SensitiveType.DATE_OF_BIRTH, "name_hint", 0.90, max(best_rate, 0.85))
     if (
-        _contains_hint(col_name, _ADDRESS_HINTS)
-        and not email_hint
+        address_hint
         and not name_matches(col_name, _NETWORK_ADDRESS_HINTS)
         and not name_matches(tokenized_name, _NETWORK_ADDRESS_HINTS)
     ):
         _add(SensitiveType.ADDRESS, "name_hint", 0.85, max(best_rate, 0.80))
-    if _is_person_name_column(col_name) and phys in {None, PhysicalType.STRING}:
+    # `담당자연락처`·`신청자생년월일`처럼 다른 개인정보 유형 힌트가 있으면
+    # 그 유형의 열이지 성명이 아니다.
+    has_other_type_hint = any(
+        (rrn_hint, card_hint, bank_hint, phone_hint, email_hint, dob_hint, address_hint)
+    )
+    if (
+        not has_other_type_hint
+        and _is_person_name_column(col_name, tokenized_name)
+        and phys in {None, PhysicalType.STRING}
+    ):
         _add(SensitiveType.NAME, "name_hint", 0.86, max(best_rate, 0.80))
 
     if not detected:
