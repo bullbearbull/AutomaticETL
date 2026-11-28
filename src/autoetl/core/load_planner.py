@@ -62,6 +62,7 @@ from autoetl.contracts import (
     StringSegmentKind,
     TableLoadStrategy,
     TableProfileBundle,
+    TableSourceKind,
     TargetColumn,
     TargetTable,
     TypeAssignment,
@@ -545,8 +546,12 @@ def _build_candidate(
             ):
                 index_cols.append(sql_col)
 
-            # 3. 규칙 문자열의 가변 슬롯 구체화 (숨은 FK 슬롯 + 의미 있는 시간/코드/범주 슬롯)
-            if decompose_strings and cls.string_pattern is not None:
+            # 보호 정책을 요청한 원본에서 보호되지 않은 파생 슬롯을 따로 저장하지 않는다.
+            if (
+                decompose_strings
+                and cls.string_pattern is not None
+                and (ov is None or ov.masking is MaskingPolicy.NONE)
+            ):
                 slot_fk_names = {
                     s_name for (ct, cc, s_name) in slot_fk_by_key if ct == t_name and cc == col_name
                 }
@@ -1970,6 +1975,60 @@ def plan_multi_table_load(
     ).plan
 
 
+def resolve_column_overrides(
+    bundles: Sequence[TableProfileBundle],
+    relations: MultiTableRelationAnalysis,
+    overrides: SchemaOverrideSpec,
+) -> tuple[SchemaOverrideSpec, list[str]]:
+    """원본 표시명·정리된 이름을 원본 열과 표준 표 이름으로 연결한다."""
+    if not overrides.columns:
+        return overrides, []
+
+    by_name = {bundle.source.table_name: bundle for bundle in bundles}
+    aliases: dict[str, set[str]] = {}
+    column_names: dict[str, dict[str, str]] = {}
+    for table, bundle in by_name.items():
+        source = bundle.source
+        original_names = {source.display_name}
+        if source.source_kind in {TableSourceKind.CSV, TableSourceKind.TSV}:
+            original_names.add(Path(source.display_name).stem)
+        elif source.source_kind is TableSourceKind.XLSX_SHEET:
+            sheet = source.display_name.removeprefix(f"{source.source_path}::")
+            original_names.update({sheet, f"{Path(source.source_path).stem}_{sheet}"})
+        for name in original_names:
+            aliases.setdefault(name, set()).add(table)
+
+        used: set[str] = set()
+        pk = relations.primary_keys.get(table)
+        if pk is not None and pk.recommend_surrogate and pk.surrogate_column_name:
+            _to_sql_ident(pk.surrogate_column_name, used=used, fallback_prefix="id")
+        names = {
+            _to_sql_ident(col.name, used=used, fallback_prefix=f"c{col.index}"): col.name
+            for col in bundle.ingest.columns
+        }
+        # 원본 열 이름은 다른 열을 정리한 결과와 겹쳐도 기존과 같이 우선한다.
+        names.update({col.name: col.name for col in bundle.ingest.columns})
+        column_names[table] = names
+
+    resolved: list[ColumnOverride] = []
+    warnings: list[str] = []
+    for override in overrides.columns:
+        table = override.table
+        if table not in by_name:
+            matches = aliases.get(table, set())
+            table = next(iter(matches)) if len(matches) == 1 else ""
+        column = column_names.get(table, {}).get(override.source_column)
+        if column is None:
+            warnings.append(
+                f"오버라이드 적용 대상을 찾지 못했습니다. "
+                f"{override.table!r}.{override.source_column!r}"
+            )
+            continue
+        resolved.append(override.model_copy(update={"table": table, "source_column": column}))
+
+    return overrides.model_copy(update={"columns": resolved}), warnings
+
+
 @dataclass(frozen=True)
 class LoadPlanningResult:
     plan: MultiTableLoadPlan
@@ -1987,7 +2046,23 @@ def build_multi_table_load_plan(
     overrides: SchemaOverrideSpec | None,
 ) -> LoadPlanningResult:
     """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다."""
-    acyclic_fks, cycle_warnings = _select_acyclic_fks(relations)
+    override_warnings: list[str] = []
+    fk_relations = relations
+    if overrides is not None:
+        overrides, override_warnings = resolve_column_overrides(bundles, relations, overrides)
+        masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
+        fk_relations = relations.model_copy(
+            update={
+                "foreign_keys": [
+                    fk
+                    for fk in relations.foreign_keys
+                    if fk.child_slot_name is None
+                    or masking.get((fk.child_table, fk.child_columns[0]), MaskingPolicy.NONE)
+                    is MaskingPolicy.NONE
+                ]
+            }
+        )
+    acyclic_fks, cycle_warnings = _select_acyclic_fks(fk_relations)
     for fk in acyclic_fks:
         if fk.orphan_rows > 0:
             cycle_warnings.append(
@@ -2153,7 +2228,7 @@ def build_multi_table_load_plan(
         for table, columns in best_built.propagated_key_hashes.items()
         for column in columns
     )
-    return LoadPlanningResult(plan, skipped, masking_warnings)
+    return LoadPlanningResult(plan, skipped, [*override_warnings, *masking_warnings])
 
 
 def render_analysis_report(bundle: MultiTableAnalysisBundle) -> str:
@@ -2494,4 +2569,5 @@ __all__ = [
     "plan_multi_table_load",
     "render_analysis_report",
     "render_mermaid_erd",
+    "resolve_column_overrides",
 ]

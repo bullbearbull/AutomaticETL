@@ -67,6 +67,7 @@ from autoetl.core.load_planner import (
     parse_temporal_date,
     parse_temporal_time,
     parse_temporal_timestamp,
+    resolve_column_overrides,
 )
 from autoetl.core.multi_context import (
     MultiTableContext,
@@ -2292,9 +2293,11 @@ def load_tables(
             slot = mctx.activate(tb.source.table_id)
             sensitivity_by_table[tb.source.table_name] = detect_table_sensitivity(tb, slot)
 
+        override_warnings: list[str] = []
         if auto_mask_pii:
             from autoetl.contracts import ColumnOverride
 
+            spec, override_warnings = resolve_column_overrides(tables, relations, spec)
             existing_keys = {(ov.table, ov.source_column) for ov in spec.columns}
             merged_cols = list(spec.columns)
             for t_name, smap in sensitivity_by_table.items():
@@ -2336,6 +2339,7 @@ def load_tables(
         for tb in tables:
             analysis_warnings.extend(tb.warnings)
         analysis_warnings.extend(relations.notes)
+        analysis_warnings.extend(override_warnings)
         analysis_warnings.extend(planning.warnings)
 
         bundle = MultiTableAnalysisBundle(
@@ -2355,7 +2359,7 @@ def load_tables(
             t.name: sum(1 for c in t.columns if c.is_primary_key) for t in selected_cand.tables
         }
 
-        load_warnings = list(planning.warnings)
+        load_warnings = [*override_warnings, *planning.warnings]
         column_policies: dict[str, dict[str, MaskingPolicy]] = {}
         hash_columns: dict[str, list[str]] = {}
         key_hash_columns: dict[str, dict[str, tuple[str, int]]] = {}
