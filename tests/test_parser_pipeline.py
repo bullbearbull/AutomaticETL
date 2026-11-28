@@ -12,7 +12,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tests._parser_test_helpers import _bbox, _png_bytes
 
 from autoetl.parser import (
     DocumentBlock,
@@ -47,6 +46,7 @@ from autoetl.parser import pipeline as pipeline_mod
 from autoetl.parser.adapters import PageLayoutDetector, PageRenderer, VisionParserAdapter
 from autoetl.parser.chunker import ChunkOptions
 from autoetl.parser.pdf.adapter import PdfDocumentAdapter
+from tests._parser_test_helpers import _bbox, _png_bytes
 
 # ---------------------------------------------------------------------------
 # 합성 IR 빌더 (전부 지어낸 값)

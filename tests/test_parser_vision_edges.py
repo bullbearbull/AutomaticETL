@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests._parser_test_helpers import _bbox, _png_bytes
 
 from autoetl.parser import (
     ElementKind,
@@ -49,6 +48,7 @@ from autoetl.parser.vision import (
     _resolve_request_image,
 )
 from autoetl.security.levels import TrustZone
+from tests._parser_test_helpers import _bbox, _png_bytes
 
 _PNG = _png_bytes()
 

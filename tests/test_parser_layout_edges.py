@@ -13,7 +13,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tests._parser_test_helpers import _chunk
 
 from autoetl.parser import layout_detector as ld
 from autoetl.parser.adapters import (
@@ -38,6 +37,7 @@ from autoetl.parser.layout_detector import (
 )
 from autoetl.parser.vision import VisionSecurityError
 from autoetl.security.levels import TrustZone
+from tests._parser_test_helpers import _chunk
 
 
 def _box(

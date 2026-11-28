@@ -7,7 +7,6 @@ import zlib
 from pathlib import Path
 
 import pytest
-from tests._parser_test_helpers import _chunk
 
 from autoetl.parser.image_io import (
     DecodedImage,
@@ -22,6 +21,7 @@ from autoetl.parser.image_io import (
     save_encoded_image,
     to_grayscale,
 )
+from tests._parser_test_helpers import _chunk
 
 
 def _custom_png(
