@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests._parser_test_helpers import _chunk
 
 from autoetl.parser import layout_detector as ld
 from autoetl.parser.adapters import (
@@ -79,11 +80,6 @@ def _fill_gray(
         row = y * width
         for x in range(max(0, x0), min(width, x1)):
             buf[row + x] = value
-
-
-def _chunk(ctype: bytes, payload: bytes) -> bytes:
-    crc = zlib.crc32(payload, zlib.crc32(ctype)) & 0xFFFFFFFF
-    return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
 
 
 def _gray_alpha_png(width: int, height: int, gray: bytes) -> bytes:

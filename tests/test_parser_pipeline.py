@@ -12,9 +12,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from tests._parser_test_helpers import _bbox, _png_bytes
 
 from autoetl.parser import (
-    BBox,
     DocumentBlock,
     DocumentMetadata,
     ElementKind,
@@ -46,25 +46,11 @@ from autoetl.parser import (
 from autoetl.parser import pipeline as pipeline_mod
 from autoetl.parser.adapters import PageLayoutDetector, PageRenderer, VisionParserAdapter
 from autoetl.parser.chunker import ChunkOptions
-from autoetl.parser.image_io import encode_png
 from autoetl.parser.pdf.adapter import PdfDocumentAdapter
 
 # ---------------------------------------------------------------------------
 # 합성 IR 빌더 (전부 지어낸 값)
 # ---------------------------------------------------------------------------
-
-
-def _bbox() -> BBox:
-    return BBox(
-        x0=10.0,
-        top=20.0,
-        x1=110.0,
-        bottom=120.0,
-        norm_x0=0.05,
-        norm_top=0.05,
-        norm_x1=0.55,
-        norm_bottom=0.55,
-    )
 
 
 def _text_block(block_id: str, page: int, order: int, text: str) -> DocumentBlock:
@@ -159,10 +145,6 @@ def _doc(pages: list[ParsedPage]) -> ParsedDocument:
         pages=pages,
         visual_regions=[v for p in pages for v in p.visual_regions],
     )
-
-
-def _png_bytes() -> bytes:
-    return encode_png(bytes([200, 210, 220] * 4), 2, 2, channels=3)
 
 
 class _FakeVisionAdapter:

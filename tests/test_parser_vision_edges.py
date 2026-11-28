@@ -19,9 +19,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests._parser_test_helpers import _bbox, _png_bytes
 
 from autoetl.parser import (
-    BBox,
     ElementKind,
     NoopVisionAdapter,
     OllamaVisionAdapter,
@@ -40,7 +40,6 @@ from autoetl.parser import (
     validate_vision_endpoint,
 )
 from autoetl.parser import vision as vision_mod
-from autoetl.parser.image_io import encode_png
 from autoetl.parser.vision import (
     _clean_vlm_output,
     _detect_image_mime,
@@ -51,20 +50,7 @@ from autoetl.parser.vision import (
 )
 from autoetl.security.levels import TrustZone
 
-_PNG = encode_png(bytes([200, 210, 220] * 4), 2, 2, channels=3)
-
-
-def _bbox() -> BBox:
-    return BBox(
-        x0=10.0,
-        top=20.0,
-        x1=110.0,
-        bottom=120.0,
-        norm_x0=0.05,
-        norm_top=0.05,
-        norm_x1=0.55,
-        norm_bottom=0.55,
-    )
+_PNG = _png_bytes()
 
 
 def _request(
