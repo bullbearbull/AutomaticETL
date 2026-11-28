@@ -15,7 +15,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, getcontext
 from pathlib import Path
 
 from autoetl.parser.adapters import ParserInputError
@@ -228,64 +228,82 @@ def _serial_to_datetime(serial: float, *, date1904: bool) -> datetime.datetime |
         return None
 
 
+def _decimal_exp_in_range(dec: Decimal) -> bool:
+    """유한·비영 Decimal의 조정 지수가 현재 decimal 컨텍스트 범위(`Etiny`~`Emax`) 안인지 본다.
+
+    범위를 벗어나면 `normalize()`·곱셈 등이 `Overflow`를 일으키거나 값을 0으로
+    뭉개므로(`Underflow`는 기본 컨텍스트에서 trap되지 않는다), 호출부는 원본
+    문자열을 그대로 반환해야 한다.
+    """
+    ctx = getcontext()
+    adjusted = dec.adjusted()
+    return ctx.Etiny() <= adjusted <= ctx.Emax
+
+
 def _format_decimal_clean(raw_str: str, *, comma: bool) -> str:
     """원본 숫자 문자열의 정밀도를 보존하면서 IEEE-754 부동소수 잔차만 안전하게 정리한다."""
     try:
         dec = Decimal(raw_str)
-    except InvalidOperation:
+    except DecimalException:
         return raw_str
     if not dec.is_finite():
         return raw_str
     if dec == 0:
         return "0"
+    if not _decimal_exp_in_range(dec):
+        return raw_str
 
-    norm = dec.normalize()
-    norm_tuple = norm.as_tuple()
-    sig_len = len(norm_tuple.digits)
+    try:
+        norm = dec.normalize()
+        norm_tuple = norm.as_tuple()
+        sig_len = len(norm_tuple.digits)
 
-    # Excel이 IEEE-754 float64로 직렬화한 16~17자리 잔차(예: 0.30000000000000004 → 0.3)만 정리.
-    # 15자리 이하(1e-10, 1.0000000005)와 18자리 이상 고정밀 소수는 원 정밀도를 보존한다.
-    has_frac_or_exp = ("." in raw_str) or ("e" in raw_str.lower())
-    if 16 <= sig_len <= 17 and has_frac_or_exp:
-        num = float(raw_str)
-        if math.isfinite(num):
-            cand_str = f"{num:.15g}"
+        # Excel이 IEEE-754 float64로 직렬화한 16~17자리 잔차(예: 0.30000000000000004 → 0.3)만 정리.
+        # 15자리 이하(1e-10, 1.0000000005)와 18자리 이상 고정밀 소수는 원 정밀도를 보존한다.
+        has_frac_or_exp = ("." in raw_str) or ("e" in raw_str.lower())
+        if 16 <= sig_len <= 17 and has_frac_or_exp:
+            num = float(raw_str)
+            if math.isfinite(num):
+                cand_str = f"{num:.15g}"
+                try:
+                    cand_dec = Decimal(cand_str)
+                except DecimalException:
+                    cand_dec = norm
+                cand_sig = len(cand_dec.normalize().as_tuple().digits)
+                if (
+                    cand_sig <= 13
+                    and math.isclose(float(cand_str), num, rel_tol=1e-14, abs_tol=0.0)
+                    and (sig_len - cand_sig >= 3)
+                ):
+                    dec = cand_dec
+                    norm = dec.normalize()
+                    norm_tuple = norm.as_tuple()
+
+        exp = norm_tuple.exponent
+        assert isinstance(exp, int)
+        digits_len = len(norm_tuple.digits)
+        raw_has_exp = "e" in raw_str.lower()
+
+        if exp >= 0:
+            if (digits_len + exp <= 20) and not (raw_has_exp and exp >= 6):
+                iv = int(norm)
+                return f"{iv:,}" if comma else str(iv)
+            return str(norm).replace("E+", "e+").replace("E", "e")
+
+        if abs(norm) < Decimal("1e-6") and (raw_has_exp or abs(exp) > 10):
+            return str(norm).replace("E", "e")
+
+        formatted = f"{norm:f}"
+        if comma and "." in formatted:
+            int_part, dec_part = formatted.split(".", 1)
             try:
-                cand_dec = Decimal(cand_str)
-            except InvalidOperation:
-                cand_dec = norm
-            cand_sig = len(cand_dec.normalize().as_tuple().digits)
-            if (
-                cand_sig <= 13
-                and math.isclose(float(cand_str), num, rel_tol=1e-14, abs_tol=0.0)
-                and (sig_len - cand_sig >= 3)
-            ):
-                dec = cand_dec
-                norm = dec.normalize()
-                norm_tuple = norm.as_tuple()
-
-    exp = norm_tuple.exponent
-    assert isinstance(exp, int)
-    digits_len = len(norm_tuple.digits)
-    raw_has_exp = "e" in raw_str.lower()
-
-    if exp >= 0:
-        if (digits_len + exp <= 20) and not (raw_has_exp and exp >= 6):
-            iv = int(norm)
-            return f"{iv:,}" if comma else str(iv)
-        return str(norm).replace("E+", "e+").replace("E", "e")
-
-    if abs(norm) < Decimal("1e-6") and (raw_has_exp or abs(exp) > 10):
-        return str(norm).replace("E", "e")
-
-    formatted = f"{norm:f}"
-    if comma and "." in formatted:
-        int_part, dec_part = formatted.split(".", 1)
-        try:
-            return f"{int(int_part):,}.{dec_part}"
-        except ValueError:
-            return formatted
-    return formatted
+                return f"{int(int_part):,}.{dec_part}"
+            except ValueError:
+                return formatted
+        return formatted
+    except (DecimalException, ValueError, OverflowError):
+        # 정규화·문자열 변환 등 어떤 Decimal 연산 실패도 전체 파싱을 중단시키지 않는다.
+        return raw_str
 
 
 def format_excel_number(
@@ -318,8 +336,11 @@ def format_excel_number(
 
     if kind == "percent":
         try:
-            pct_dec = Decimal(s) * Decimal(100)
-        except InvalidOperation:
+            pct_src = Decimal(s)
+            if pct_src.is_finite() and pct_src != 0 and not _decimal_exp_in_range(pct_src):
+                return s
+            pct_dec = pct_src * Decimal(100)
+        except DecimalException:
             return s
         return _format_decimal_clean(str(pct_dec), comma=False) + "%"
 
