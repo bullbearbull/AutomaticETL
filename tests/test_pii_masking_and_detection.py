@@ -274,6 +274,33 @@ def test_person_name_header_hints_detect_managers_writers_applicants_and_guardia
     assert assignment.detector == "name_hint"
 
 
+_REQUIRED_MARK_NAME_HEADERS = (
+    "성명_필수",
+    "고객명 필수",
+    "고객명 (필수)",
+    "이름_필수",
+    "이름*",
+    "담당자명 필수",
+    "customer_name_required",
+)
+
+
+@pytest.mark.parametrize("header", _REQUIRED_MARK_NAME_HEADERS)
+def test_person_name_headers_with_required_marks_are_still_names(header: str) -> None:
+    """`필수`의 `수`를 수량 접미사(`신청자수`)로 읽어 성명 열을 놓치지 않는다."""
+    result = _detect({header: ["synthetic person"]})
+
+    (assignment,) = result.assignments
+    assert assignment.types == [SensitiveType.NAME]
+    assert assignment.detector == "name_hint"
+
+
+def test_count_headers_stay_excluded_next_to_required_marks() -> None:
+    result = _detect({"신청자수": ["3"], "담당자수": ["2"], "담당자수 필수": ["2"]})
+
+    assert result.assignments == []
+
+
 _ORGANIZATION_NAME_HEADERS = (
     "회사명",
     "지점명",

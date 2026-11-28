@@ -126,6 +126,11 @@ _PERSON_NAME_NON_NAME_SUFFIXES = (
     "인원",
     "수",
 )
+# `성명_필수`·`고객명 (필수)`·`이름*`처럼 머리글 끝에 붙는 입력 조건 표시. 접미사 판정 전에
+# 떼어 내야 `필수`의 `수`를 수량 접미사로 읽지 않는다.
+_REQUIRED_FIELD_MARK_RE = re.compile(
+    r"[\s_\-()\[\]*]*(?:필수|required|mandatory)?[\s_\-()\[\]*]*$", re.IGNORECASE
+)
 _PERSON_NAME_NON_NAME_TOKENS = (
     "count",
     "type",
@@ -333,8 +338,8 @@ def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
     if not _contains_hint(low, _PERSON_NAME_HINTS):
         return False
     # `신청자구분`·`담당자부서`·`보호자동의여부`처럼 사람 힌트가 들어간
-    # 부가 정보 열은 성명이 아니다.
-    if low.endswith(_PERSON_NAME_NON_NAME_SUFFIXES):
+    # 부가 정보 열은 성명이 아니다. `성명_필수` 같은 입력 조건 표시는 먼저 뗀다.
+    if _REQUIRED_FIELD_MARK_RE.sub("", low, count=1).endswith(_PERSON_NAME_NON_NAME_SUFFIXES):
         return False
     return not name_matches(tokenized_name, _PERSON_NAME_NON_NAME_TOKENS)
 

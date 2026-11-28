@@ -660,3 +660,41 @@ def test_redact_personal_values_strips_each_value_field_without_touching_the_ori
     assert bundle.model_dump_json() == original_text
     assert bundle.tables is not redacted.tables
     assert bundle.tables[0].stats[0] is not redacted.tables[0].stats[0]
+
+
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        (
+            "유형: categorical_ordinal · 패턴: 1 · 가상고정-{slot}",
+            "유형: categorical_ordinal",
+        ),
+        (
+            "유형: structured_string · 원본: 코드 · 패턴: {a} · 가상고정 · 개인정보보호: mask",
+            "유형: structured_string · 원본: 코드 · 개인정보보호: mask",
+        ),
+        (
+            "유형: identifier · 패턴: 가상고정 · {n} · 개인정보보호: mask · 개인정보보호: hash",
+            "유형: identifier · 개인정보보호: mask · 개인정보보호: hash",
+        ),
+        ("유형: categorical_ordinal · 원본: 코드", "유형: categorical_ordinal · 원본: 코드"),
+    ],
+)
+def test_redaction_drops_whole_pattern_note_even_when_template_contains_separator(
+    description: str, expected: str
+) -> None:
+    """패턴 템플릿 고정부에 구분자 ` · `가 있어도 그 뒷부분이 설명에 남지 않는다."""
+    from autoetl.core.load_planner import redact_personal_values
+
+    bundle = _handmade_bundle()
+    (candidate,) = bundle.load_plan.candidates
+    (target,) = candidate.tables
+    target.columns[0] = target.columns[0].model_copy(update={"description": description})
+
+    redacted = redact_personal_values(bundle)
+
+    (exported_candidate,) = redacted.load_plan.candidates
+    (exported_target,) = exported_candidate.tables
+    assert exported_target.columns[0].name == "code"
+    assert exported_target.columns[0].description == expected
+    assert "가상고정" not in redacted.model_dump_json()

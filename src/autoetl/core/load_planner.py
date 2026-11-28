@@ -2460,10 +2460,29 @@ def personal_columns_by_table(bundle: MultiTableAnalysisBundle) -> dict[str, fro
     return {table: frozenset(columns) for table, columns in personal.items()}
 
 
+_PATTERN_NOTE = " · 패턴: "
+_PROTECTION_NOTES = tuple(f" · 개인정보보호: {policy.value}" for policy in MaskingPolicy)
+
+
 def _without_pattern_note(description: str) -> str:
-    """컬럼 설명에서 문자열 패턴 조각(`패턴: …`)만 뺀다(고정부가 원본 값의 일부일 수 있다)."""
-    kept = [part for part in description.split(" · ") if not part.startswith("패턴: ")]
-    return " · ".join(kept)
+    """컬럼 설명에서 문자열 패턴 조각(`패턴: …`)을 통째로 뺀다(고정부가 원본 값의 일부일 수 있다).
+
+    설명은 `유형 · 원본 · 패턴 · 개인정보보호` 순서로 만든다. 패턴 템플릿에는 고정부가
+    그대로 들어가 ` · `를 담을 수도 있으므로 설명을 구분자로 다시 나누지 않는다. `패턴:`
+    표시부터 끝까지를 지우고, 그 뒤에 붙는 `개인정보보호:` 표시만 되살린다.
+    """
+    start = description.find(_PATTERN_NOTE)
+    if start < 0:
+        return description
+    head, tail = description[:start], description[start:]
+    kept: list[str] = []
+    while True:
+        note = next((n for n in _PROTECTION_NOTES if tail.endswith(n)), None)
+        if note is None:
+            break
+        kept.insert(0, note)
+        tail = tail[: -len(note)]
+    return head + "".join(kept)
 
 
 def _redacted_stat(st: ColumnStats) -> ColumnStats:

@@ -85,7 +85,7 @@ etl_plan/
 └── analysis_report.md   # full analysis report in Markdown
 ```
 
-None of these 6 files, nor the `--format json` / `report` output, contains individual values from personal-information columns (columns detected by S7 or confirmed for masking/hashing): top values, min/max, date ranges and string-pattern literals are omitted. Column names, classifications, counts and rates are kept.
+None of these 6 files, nor the `--format json` / `report` output, contains individual values from personal-information columns (columns detected by S7 or confirmed for masking/hashing): top values, min/max, date ranges and string-pattern literals are omitted. Column names, classifications, counts and rates are kept. Exception: `mask` is not applied to primary- or foreign-key columns (a warning tells you to use `hash` instead), so such a key column keeps its values in these files unless S7 also detected it. Use `hash` to hide a key.
 
 Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback.
 
