@@ -138,6 +138,7 @@ export function ResultPanel({
   const [ddlMessage, setDdlMessage] = useState<string | null>(null);
   const ddlTimer = useRef<number | undefined>(undefined);
   const columnInputRefs = useRef(new Map<string, HTMLInputElement>());
+  const lastHandledFocusSeq = useRef(0);
   const nameHintBaseId = useId();
 
   useEffect(() => () => window.clearTimeout(ddlTimer.current), []);
@@ -154,11 +155,13 @@ export function ResultPanel({
 
   useEffect(() => {
     if (!focusColumnRequest || !currentTable || effectiveTab !== 'schema') return;
+    if (focusColumnRequest.seq === lastHandledFocusSeq.current) return;
     if (currentTable.source.tableName !== focusColumnRequest.table) return;
     const targetInput = columnInputRefs.current.get(
       `${focusColumnRequest.table}\0${focusColumnRequest.sourceColumn}`,
     );
     if (!targetInput) return;
+    lastHandledFocusSeq.current = focusColumnRequest.seq;
     targetInput.scrollIntoView({ block: 'center', behavior: 'auto' });
     targetInput.focus();
   }, [focusColumnRequest, currentTable, effectiveTab]);

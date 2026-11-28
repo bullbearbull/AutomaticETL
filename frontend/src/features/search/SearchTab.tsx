@@ -425,8 +425,11 @@ export default function SearchTab() {
           }
           settled = true;
           const retryAppErr = toAppError(retryError);
-          if (retryAppErr.what === searchErrorCopy.rerankerError.what || retryAppErr.what === searchErrorCopy.missingRerankerModel.what) {
+          if (retryAppErr.what === searchErrorCopy.missingRerankerModel.what) {
             setModelPathError(settingsCopy.rerankerModel.missingError);
+            setSettingsOpen(true);
+          } else if (retryAppErr.what === searchErrorCopy.rerankerError.what) {
+            setModelPathError(null);
             setSettingsOpen(true);
           }
           dispatch({
@@ -440,8 +443,11 @@ export default function SearchTab() {
       }
       settled = true;
       const appErr = toAppError(error);
-      if (appErr.what === searchErrorCopy.rerankerError.what || appErr.what === searchErrorCopy.missingRerankerModel.what) {
+      if (appErr.what === searchErrorCopy.missingRerankerModel.what) {
         setModelPathError(settingsCopy.rerankerModel.missingError);
+        setSettingsOpen(true);
+      } else if (appErr.what === searchErrorCopy.rerankerError.what) {
+        setModelPathError(null);
         setSettingsOpen(true);
       }
       dispatch({

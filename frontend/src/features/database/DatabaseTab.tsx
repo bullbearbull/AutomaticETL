@@ -107,6 +107,7 @@ export default function DatabaseTab() {
   const debounceTimer = useRef<number | undefined>(undefined);
   const analyzeSeq = useRef(0);
   const saveSeq = useRef(0);
+  const downloadSeq = useRef(0);
   const pendingNameEditRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -240,15 +241,16 @@ export default function DatabaseTab() {
           }
           const appErr = toAppError(innerError);
           const emptyFile = extractEmptyDataFileName(appErr);
+          const normalizedEmpty = emptyFile?.normalize('NFC');
           const offending =
-            emptyFile && activeItems.length > 1
-              ? activeItems.find((f) => f.name === emptyFile)
+            normalizedEmpty && activeItems.length > 1
+              ? activeItems.find((f) => f.name.normalize('NFC') === normalizedEmpty)
               : undefined;
           if (!offending) {
             throw appErr;
           }
           skippedInRun.push({ name: offending.name, error: appErr });
-          activeItems = activeItems.filter((f) => f.name !== offending.name);
+          activeItems = activeItems.filter((f) => f.id !== offending.id);
           if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) {
             return false;
           }
@@ -381,6 +383,10 @@ export default function DatabaseTab() {
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const skippedNotice =
       rejected.length > 0 ? buildRejectedFilesError(rejected, validIncoming.length) : null;
+    downloadSeq.current += 1;
+    redownloadController.current?.abort();
+    redownloadController.current = null;
+    setRedownloadingDb(false);
     setDownloadState({ status: 'idle', filename: null });
     dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
     if (activeTab === 'saved') setActiveTab('schema');
@@ -400,6 +406,11 @@ export default function DatabaseTab() {
     const removed = stateRef.current.files.find((f) => f.id === id);
     const remaining = stateRef.current.files.filter((f) => f.id !== id);
     const nextFileRevision = stateRef.current.fileRevision + 1;
+    downloadSeq.current += 1;
+    redownloadController.current?.abort();
+    redownloadController.current = null;
+    setRedownloadingDb(false);
+    setDownloadState({ status: 'idle', filename: null });
     if (remaining.length === 0) {
       window.clearTimeout(debounceTimer.current);
       pendingNameEditRef.current = false;
@@ -516,6 +527,7 @@ export default function DatabaseTab() {
     if (!outcome.downloadToken) return;
     const startFileRev = stateRef.current.fileRevision;
     const startEditRev = stateRef.current.editRevision;
+    const myDlSeq = ++downloadSeq.current;
     redownloadController.current?.abort();
     const controller = new AbortController();
     redownloadController.current = controller;
@@ -526,9 +538,20 @@ export default function DatabaseTab() {
       outcome.downloadFilename,
       controller.signal,
     );
-    setRedownloadingDb(false);
+    if (redownloadController.current === controller) {
+      redownloadController.current = null;
+      setRedownloadingDb(false);
+    }
+    if (myDlSeq !== downloadSeq.current) return;
     const latest = stateRef.current;
-    if (latest.fileRevision !== startFileRev || latest.editRevision !== startEditRev) return;
+    if (
+      dl.type === 'aborted' ||
+      latest.fileRevision !== startFileRev ||
+      latest.editRevision !== startEditRev
+    ) {
+      setDownloadState({ status: 'idle', filename: null });
+      return;
+    }
     if (dl.type === 'ok') {
       saveBlobAsFile(dl.blob, dl.fileName);
       setDownloadState({ status: 'downloaded', filename: dl.fileName });
@@ -563,7 +586,7 @@ export default function DatabaseTab() {
       setMaskingKeyStatus({ exists: false, keyId: null, createdAt: null, hasPermissionWarning: false });
       setKeyBackupFeedback({ text: maskingKeyCopy.backupMissing, ok: false });
     } else if (dl.type === 'failed') {
-      setKeyBackupFeedback({ text: maskingKeyCopy.backupFailed, ok: false });
+      setKeyBackupFeedback({ text: dl.message || maskingKeyCopy.backupFailed, ok: false });
     }
   };
 
@@ -587,8 +610,10 @@ export default function DatabaseTab() {
     const mySaveSeq = ++saveSeq.current;
     let saveSettled = false;
     window.clearTimeout(debounceTimer.current);
+    downloadSeq.current += 1;
     saveController.current?.abort();
     redownloadController.current?.abort();
+    redownloadController.current = null;
     setRedownloadingDb(false);
     setDownloadState((prev) =>
       prev.status === 'downloading' ? { status: 'idle', filename: null } : prev,
@@ -645,17 +670,21 @@ export default function DatabaseTab() {
       setActiveTab('saved');
 
       if (outcome.loadResult.status !== 'failed' && outcome.downloadToken) {
+        const myDlSeq = ++downloadSeq.current;
         setDownloadState({ status: 'downloading', filename: outcome.downloadFilename });
         const dl = await fetchDownloadFile(
           outcome.downloadToken,
           outcome.downloadFilename,
           controller.signal,
         );
+        if (myDlSeq !== downloadSeq.current) return;
         const afterDl = stateRef.current;
         if (
+          dl.type === 'aborted' ||
           afterDl.fileRevision !== startFileRev ||
           afterDl.editRevision !== expectedEditRevision
         ) {
+          setDownloadState({ status: 'idle', filename: null });
           return;
         }
         if (dl.type === 'ok') {

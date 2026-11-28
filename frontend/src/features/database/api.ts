@@ -314,7 +314,18 @@ export async function exportMaskingKeyFile(
     return signal.aborted || isAbortError(error) ? { type: 'aborted' } : { type: 'failed', status: null };
   }
   if (response.status === 404) return { type: 'missing' };
-  if (response.status !== 200) return { type: 'failed', status: response.status };
+  if (response.status !== 200) {
+    let message: string | undefined;
+    try {
+      const payload = (await response.json()) as { error?: unknown };
+      if (typeof payload?.error === 'string' && payload.error.trim()) {
+        message = payload.error.trim();
+      }
+    } catch {
+      // Ignore non-JSON error payloads and fall back to status code.
+    }
+    return { type: 'failed', status: response.status, ...(message ? { message } : {}) };
+  }
   try {
     const blob = await response.blob();
     if (signal.aborted) return { type: 'aborted' };
@@ -361,7 +372,7 @@ export function downloadFileName(contentDisposition: string | null, fallbackName
 export type DownloadOutcome =
   | { type: 'ok'; blob: Blob; fileName: string }
   | { type: 'missing' }
-  | { type: 'failed'; status: number | null }
+  | { type: 'failed'; status: number | null; message?: string }
   | { type: 'aborted' };
 
 export interface DownloadDeps {
@@ -385,7 +396,18 @@ export async function fetchDownloadFile(
     return signal.aborted || isAbortError(error) ? { type: 'aborted' } : { type: 'failed', status: null };
   }
   if (response.status === 404) return { type: 'missing' };
-  if (response.status !== 200) return { type: 'failed', status: response.status };
+  if (response.status !== 200) {
+    let message: string | undefined;
+    try {
+      const payload = (await response.json()) as { error?: unknown };
+      if (typeof payload?.error === 'string' && payload.error.trim()) {
+        message = payload.error.trim();
+      }
+    } catch {
+      // Ignore non-JSON error payloads and fall back to status code.
+    }
+    return { type: 'failed', status: response.status, ...(message ? { message } : {}) };
+  }
   try {
     const blob = await response.blob();
     if (signal.aborted) return { type: 'aborted' };

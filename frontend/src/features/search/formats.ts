@@ -64,7 +64,12 @@ export function buildRejectedSearchFilesError(
     acceptedCount > 0
       ? `넣은 문서 중 ${rejected.length}개(${nameSummary})는 빼고 나머지 ${acceptedCount}개를 준비했어요`
       : first.error.what;
-  const why = rejected.map((r) => `${r.name}: ${r.error.why.replace(`${r.name}: `, '')}`).join(' / ');
+  const why = rejected
+    .map((r) => {
+      const trimmedWhy = r.error.why.replace(`${r.name}: `, '');
+      return trimmedWhy.includes(r.name) ? trimmedWhy : `${r.name}: ${trimmedWhy}`;
+    })
+    .join(' / ');
   const how = hasXls
     ? '구형 엑셀(.xls)은 엑셀에서 .xlsx로 다시 저장한 뒤 넣어 주세요. 다른 파일로 바꾸려면 [다른 파일 넣기]를 눌러 주세요.'
     : first.error.how;

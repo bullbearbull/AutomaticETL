@@ -193,6 +193,8 @@ def test_load_db_reports_masking_key_created_without_exposing_key_bytes(
     payload1 = json.loads(raw1.decode("utf-8"))
     assert payload1["masking_key_created"] is True
     assert payload1["masking_key_available"] is True
+    assert str(key_path) not in raw1.decode("utf-8")
+    assert any("비밀 키를 만들었습니다." in w for w in payload1["load_result"]["warnings"])
 
     key_doc = json.loads(key_path.read_text(encoding="utf-8"))
     assert key_doc["key"] not in raw1.decode("utf-8")
@@ -208,6 +210,7 @@ def test_load_db_reports_masking_key_created_without_exposing_key_bytes(
     payload2 = json.loads(raw2.decode("utf-8"))
     assert payload2["masking_key_created"] is False
     assert payload2["masking_key_available"] is True
+    assert str(key_path) not in raw2.decode("utf-8")
     assert key_doc["key"] not in raw2.decode("utf-8")
 
 
@@ -255,3 +258,18 @@ def test_masking_key_export_unreadable_error_is_422_not_404(
     )
     assert st == 422
     assert "읽을 수 없습니다" in json.loads(raw.decode("utf-8"))["error"]
+
+
+def test_sanitize_load_warning_removes_parenthesized_local_paths() -> None:
+    """괄호가 포함된 로컬 비밀 키 경로도 경고 문구에서 제거한다."""
+    from autoetl.ui.server import _sanitize_load_warning
+
+    raw = (
+        "새 가리기 비밀 키를 만들었습니다 (/tmp/dir (1)/masking_key.json). "
+        "`autoetl key export <파일>`로 백업해 두세요."
+    )
+    sanitized = _sanitize_load_warning(raw)
+    assert "/tmp/dir (1)/masking_key.json" not in sanitized
+    assert sanitized == (
+        "새 가리기 비밀 키를 만들었습니다. `autoetl key export <파일>`로 백업해 두세요."
+    )

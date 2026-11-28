@@ -169,7 +169,9 @@ export const resultCopy = {
     pkHeading: '각 표의 대표 키(행을 구분하는 열)',
     pkRow: (tableName: string, cols: string[], surrogate: string | null) =>
       surrogate
-        ? `${tableName}: 자동 일련번호(${surrogate})를 새로 만들어요 (후보: ${cols.join(', ')})`
+        ? surrogate === '일련번호'
+          ? `${tableName}: 자동 일련번호를 새로 만들어요 (후보: ${cols.join(', ')})`
+          : `${tableName}: 자동 일련번호(${surrogate})를 새로 만들어요 (후보: ${cols.join(', ')})`
         : `${tableName}: ${cols.join(', ')}`,
     fkHeading: '표끼리 연결된 관계',
     fkNone: '표 사이에 연결된 관계가 없어요. 각 표를 따로 저장해요.',

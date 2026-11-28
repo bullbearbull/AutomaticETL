@@ -237,6 +237,20 @@ test('downloadFileName and fetchDownloadFile parse Content-Disposition and handl
     fetch: async () => new Response('err', { status: 500 }),
   });
   assert.deepEqual(failed, { type: 'failed', status: 500 });
+
+  const { exportMaskingKeyFile } = await import('../../src/features/database/api.ts');
+  const blockedKey = await exportMaskingKeyFile(new AbortController().signal, {
+    fetch: async () =>
+      new Response(JSON.stringify({ error: '원격 접속 허용 모드 안내' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  });
+  assert.deepEqual(blockedKey, {
+    type: 'failed',
+    status: 403,
+    message: '원격 접속 허용 모드 안내',
+  });
 });
 
 test('analyzeTables maps header-only CSV 422 errors to noDataRows and extracts filename', async () => {

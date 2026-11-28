@@ -60,3 +60,10 @@ test('formatPageRange, pageUnitFor, and baseFileName format citations naturally'
   assert.equal(baseFileName('C:\\docs\\규정.hwpx'), '규정.hwpx');
   assert.equal(baseFileName('/tmp/docs/규정.pdf'), '규정.pdf');
 });
+
+test('buildRejectedSearchFilesError does not duplicate filenames in empty-file reason', () => {
+  const emptyErr = checkSearchFile(fakeFile('빈파일.pdf', 0));
+  assert.ok(emptyErr instanceof AppError);
+  const summary = buildRejectedSearchFilesError([{ name: '빈파일.pdf', error: emptyErr }], 1);
+  assert.equal(summary.why.match(/빈파일\.pdf/g)?.length, 1);
+});

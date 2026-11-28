@@ -478,9 +478,21 @@ test('keeps valid files in mixed/header-only upload, jumps to invalid column, wa
   await jumpBtn.click();
   await expect(nameColInput).toBeFocused();
 
-  // Fix column name -> Save without masking ([그대로 저장하기]) -> warning box + [가려서 다시 저장하기] + new key backup box.
+  // Fix column name -> typing/revalidation in another column must NOT jump focus back to 고객명.
   await nameColInput.fill('customer_name');
   await nameColInput.press('Enter');
+  const phoneColInput = result.getByRole('textbox', { name: '전화번호의 DB 열 이름' });
+  const phoneRevalRes = page.waitForResponse(
+    (res) =>
+      res.url().endsWith('/api/analyze-tables') &&
+      res.request().method() === 'POST' &&
+      (res.request().postData() ?? '').includes('"target_column":"phone_num"'),
+  );
+  await phoneColInput.click();
+  await phoneColInput.fill('phone_num');
+  expect((await phoneRevalRes).status()).toBe(200);
+  await expect(phoneColInput).toBeFocused();
+  await expect(nameColInput).not.toBeFocused();
   await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeEnabled({ timeout: 20_000 });
 
   await page.route('**/api/etl/load-db', (route) =>
