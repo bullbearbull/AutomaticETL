@@ -364,34 +364,60 @@ def _csv_input_error(path: Path, line_num: int | None, exc: csv.Error) -> InputE
     )
 
 
-_SAMPLE_END_MARKER = "autoetl-sample-end"
-"""줄 수 한도에서 끊긴 표본 뒤에 붙이는 표식. 구분자 후보와 따옴표가 없다."""
+def _sample_field_counts(
+    sample: list[str], delimiter: str, *, may_be_cut: bool
+) -> tuple[list[int], bool]:
+    """빈 레코드를 제외한 필드 수와 레코드 단위 읽기 성공 여부를 돌려준다.
 
-
-def _sample_field_counts(sample: list[str], delimiter: str, *, may_be_cut: bool) -> list[int]:
-    """표본을 한 구분자 후보로 읽어 레코드별 필드 수를 센다(빈 레코드 제외).
-
-    may_be_cut이면 표본이 줄 수 한도에서 끊긴 것이라, 마지막 레코드가 인용된
-    줄바꿈 안에서 잘렸을 수 있다. 표본 뒤에 표식 한 줄을 붙여 읽으면, 온전한
-    레코드 뒤에서는 표식이 제 레코드로 나오고 잘린 레코드는 표식을 삼킨다.
-    잘린 레코드는 세지 않는다(그것 하나뿐이면 남긴다).
+    may_be_cut이면 마지막에 빈 문자열을 한 항목으로 넘긴다. 온전한 레코드
+    뒤에서는 필드가 0개인 레코드로 나오고, 열린 인용 필드에는 문자를 더하지
+    않는다. 잘린 레코드는 세지 않는다(그것 하나뿐이면 남긴다).
 
     틀린 후보는 인용된 줄바꿈 뒤의 칸까지 한 칸으로 합쳐 csv 필드 한도를 넘길 수
     있다. 그런 후보는 줄 단위로 다시 센다. 줄 하나도 읽지 못하면 csv.Error를
     그대로 올린다.
     """
     try:
-        lines = [*sample, _SAMPLE_END_MARKER] if may_be_cut else sample
-        rows = [row for row in csv.reader(lines, delimiter=delimiter) if row]
+        lines = [*sample, ""] if may_be_cut else sample
+        counts = [len(row) for row in csv.reader(lines, delimiter=delimiter)]
         if may_be_cut:
-            last = rows.pop()
-            if last != [_SAMPLE_END_MARKER] and not rows:
-                rows.append(last)
-        return [len(row) for row in rows]
+            last = counts.pop()
+            if last and not any(counts):
+                counts.append(last)
+        return [count for count in counts if count], True
     except csv.Error:
-        return [
+        counts = [
             len(row) for line in sample for row in csv.reader([line], delimiter=delimiter) if row
         ]
+        return counts, False
+
+
+def _sample_quotes_are_aligned(sample: list[str], delimiter: str) -> bool:
+    """인용부호가 필드 경계에 있는지 확인한다. 표본 끝에서 열린 인용은 허용한다."""
+    quoted = False
+    for line in sample:
+        field_start = True
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if quoted:
+                if char == '"':
+                    following = line[index + 1 : index + 2]
+                    if following == '"':
+                        index += 2
+                        continue
+                    if following and following not in (delimiter, "\r", "\n"):
+                        return False
+                    quoted = False
+            elif char == '"':
+                if not field_start:
+                    return False
+                quoted = True
+                field_start = False
+            else:
+                field_start = char in (delimiter, "\r", "\n")
+            index += 1
+    return True
 
 
 def _choose_delimiter(load_path: Path, path: Path) -> str:
@@ -400,23 +426,36 @@ def _choose_delimiter(load_path: Path, path: Path) -> str:
     표본은 물리 줄 단위로 제한하되 CSV 레코드 단위로 읽어 인용된 줄바꿈을
     보존한다. 빈 레코드는 행 수를 셀 때와 마찬가지로 제외한다. 표본이 줄 수
     한도에서 끊겨 마지막 레코드가 잘렸으면 그 레코드는 세지 않는다.
+    줄 단위로 다시 센 후보가 있으면 인용부호가 필드 경계에 있는지도 본다.
+    실제 초과 필드가 있는 구분자와 인용부호를 어긋나게 읽는 구분자를 구별하기 위해서다.
     """
     with _open_text(load_path) as source:
         sample = list(itertools.islice(source, DELIMITER_SAMPLE_LINES))
     if not sample:
         return DELIMITER_CANDIDATES[0]
     sample_is_full = len(sample) == DELIMITER_SAMPLE_LINES
-    best: tuple[int, float, int, int] | None = None
+    candidates: list[tuple[str, list[int], bool]] = []
+    try:
+        for delimiter in DELIMITER_CANDIDATES:
+            counts, record_ok = _sample_field_counts(sample, delimiter, may_be_cut=sample_is_full)
+            candidates.append((delimiter, counts, record_ok))
+    except csv.Error as exc:
+        raise _csv_input_error(path, None, exc) from exc
+
+    check_quotes = any(not record_ok for _, _, record_ok in candidates)
+    best: tuple[int, int, float, int, int] | None = None
     chosen = DELIMITER_CANDIDATES[0]
-    for priority, delimiter in enumerate(DELIMITER_CANDIDATES):
-        try:
-            counts = _sample_field_counts(sample, delimiter, may_be_cut=sample_is_full)
-        except csv.Error as exc:
-            raise _csv_input_error(path, None, exc) from exc
+    for priority, (delimiter, counts, _) in enumerate(candidates):
         if not counts:
             continue
         modal_count, hits = Counter(counts).most_common(1)[0]
-        score = (1 if modal_count > 1 else 0, hits / len(counts), modal_count, -priority)
+        score = (
+            int(modal_count > 1),
+            int(not check_quotes or _sample_quotes_are_aligned(sample, delimiter)),
+            hits / len(counts),
+            modal_count,
+            -priority,
+        )
         if best is None or score > best:
             best = score
             chosen = delimiter
