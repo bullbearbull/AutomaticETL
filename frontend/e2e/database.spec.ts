@@ -275,6 +275,12 @@ test('keeps focus in column name input across debounced revalidation and disable
   await expect(engineSelect).toBeEnabled();
   await expect(notesInput).toBeEnabled();
   await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeEnabled();
+
+  const maskedDownloadPromise = page.waitForEvent('download');
+  await result.getByRole('button', { name: resultCopy.saved.maskAndResave }).click();
+  const maskedDownload = await maskedDownloadPromise;
+  expect(maskedDownload.suggestedFilename()).toBe('autoetl_data.sqlite');
+  await expect(result.getByText(resultCopy.saved.heading)).toBeVisible({ timeout: 20_000 });
 });
 
 test('blocks saving while replacement analysis fails or is in progress, and supports save-as-is', async ({

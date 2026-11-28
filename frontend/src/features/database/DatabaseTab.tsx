@@ -775,8 +775,15 @@ export default function DatabaseTab() {
 
   const handleConfirmMaskAndSave = () => {
     const cur = stateRef.current;
-    if (!cur.analysis || isAnalysisStale(cur)) return;
-    const maskedDrafts = applyMaskToUnmaskedColumns(cur.overrides, unmaskedForPrompt);
+    if (!cur.analysis) return;
+    if (hasInvalidTargetColumnNames(cur.overrides, cur.analysis)) {
+      pushFeedback(validationCopy.fixIdentifiersFirst, false);
+      setActiveTab('schema');
+      return;
+    }
+    if (!canSaveDatabase(cur)) return;
+    const targets = unmaskedPiiColumns(cur.analysis, cur.overrides);
+    const maskedDrafts = applyMaskToUnmaskedColumns(cur.overrides, targets);
     const nextEditRevision = cur.editRevision + 1;
     dispatch({ type: 'setOverrides', overrides: maskedDrafts });
     void executeSaveDb(maskedDrafts, true, nextEditRevision);
