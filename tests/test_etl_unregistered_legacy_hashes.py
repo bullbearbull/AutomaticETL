@@ -122,9 +122,7 @@ def test_register_rechecks_for_legacy_hashes_before_writing_key_record(
     adapter = _DbAdapter(database, engine)
     try:
         adapter.execute('CREATE TABLE "member""archive" ("phone""token" TEXT)')
-        assert (
-            _database_masking_key_id(adapter, reject_legacy=True, hash_columns=hash_columns) is None
-        )
+        assert _database_masking_key_id(adapter) is None
         adapter.execute('INSERT INTO "member""archive" VALUES (?)', (_LEGACY_HASH,))
 
         adapter.begin()

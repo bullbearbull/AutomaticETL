@@ -398,6 +398,7 @@ def _build_candidate(
     surrogate_tables: set[str] = set()
     omitted_derivations: dict[str, list[str]] = {}
     partition_notes: dict[str, list[str]] = {}
+    partition_choices: dict[str, list[str]] = {}
     column_masking: dict[str, dict[str, MaskingPolicy]] = {}
     skipped_key_masking: dict[str, dict[str, MaskingPolicy]] = {}
     confirmed_unique_cols: dict[str, list[str]] = {}
@@ -448,7 +449,6 @@ def _build_candidate(
 
         # 2. 원본 컬럼 매핑
         index_cols: list[str] = []
-        temporal_partition_col: str | None = None
 
         for src_col in bundle.ingest.columns:
             col_name = src_col.name
@@ -527,12 +527,12 @@ def _build_candidate(
             if fk_spec is not None and sql_col not in index_cols:
                 index_cols.append(sql_col)
             if (
-                cls.category is ColumnRoleCategory.TEMPORAL
+                analytics_mode
+                and cls.category is ColumnRoleCategory.TEMPORAL
                 and not nullable
-                and temporal_partition_col is None
                 and (ov is None or ov.masking is MaskingPolicy.NONE)
             ):
-                temporal_partition_col = sql_col
+                partition_choices.setdefault(t_name, []).append(sql_col)
             if (
                 analytics_mode
                 and cls.category
@@ -602,42 +602,7 @@ def _build_candidate(
                     if slot_fk_spec is not None and slot_sql_col not in index_cols:
                         index_cols.append(slot_sql_col)
 
-        # 4. PostgreSQL 선언적 파티셔닝(C3_ANALYTICS):
-        #    - 실제 DDL(`PARTITION BY RANGE(...)`)이 실행 가능할 때만 `table.partition`을 설정한다.
-        #    - PostgreSQL은 파티션 키가 PRIMARY KEY에 포함되어야 하며, 자식 테이블이 단일 컬럼 PK로
-        #      참조 중인 부모 테이블은 복합 PK로 바꾸면 자식 FK가 깨지므로 안전하게 보류한다.
-        partition_expr: str | None = None
-        has_outgoing_fk = any(c.foreign_key is not None for c in target_cols)
-        if analytics_mode and temporal_partition_col is not None and has_outgoing_fk:
-            pk_names = [c.name for c in target_cols if c.is_primary_key]
-            can_partition = (
-                t_name not in referenced_parents
-                or temporal_partition_col in pk_names
-                or not pk_names
-            )
-            if can_partition:
-                target_cols = [
-                    c.model_copy(update={"is_primary_key": True, "nullable": False})
-                    if c.name == temporal_partition_col
-                    else c
-                    for c in target_cols
-                ]
-                partition_expr = f"RANGE ({temporal_partition_col})"
-            else:
-                partition_notes.setdefault(t_name, []).append(
-                    f"하위 테이블이 단일 PK를 참조 중이라 `{temporal_partition_col}` 자동 "
-                    "PARTITION BY RANGE 생성을 보류했다(파티셔닝 적용 시 자식 테이블에도 "
-                    "파티션 키를 포함한 복합 FK 설계 필요)."
-                )
-
-        tables.append(
-            TargetTable(
-                name=t_name,
-                columns=target_cols,
-                partition=partition_expr,
-                index=index_cols,
-            )
-        )
+        tables.append(TargetTable(name=t_name, columns=target_cols, index=index_cols))
 
     if not tables:
         raise ValueError("스키마 후보를 생성할 테이블이 없습니다.")
@@ -645,6 +610,32 @@ def _build_candidate(
     propagated_key_hashes = _apply_key_hashes(
         tables, transforms, slot_extract_specs, override_by_col, column_masking
     )
+    # 해시로 바뀐 날짜 키는 범위 파티션에 사용할 수 없다.
+    for table in tables:
+        choices = partition_choices.get(table.name)
+        if not choices or not any(col.foreign_key is not None for col in table.columns):
+            continue
+        hash_columns = {col.name for col in table.columns if col.key_hash_source_type is not None}
+        partition_col = next((name for name in choices if name not in hash_columns), None)
+        if partition_col is None:
+            continue
+        pk_names = [col.name for col in table.columns if col.is_primary_key]
+        # 자식이 단일 PK를 참조 중인 부모의 PK를 복합 키로 바꾸면 FK가 깨진다.
+        if table.name in referenced_parents and pk_names and partition_col not in pk_names:
+            partition_notes[table.name] = [
+                f"하위 테이블이 단일 PK를 참조 중이라 `{partition_col}` 자동 "
+                "PARTITION BY RANGE 생성을 보류했다(파티셔닝 적용 시 자식 테이블에도 "
+                "파티션 키를 포함한 복합 FK 설계 필요)."
+            ]
+            continue
+        table.columns = [
+            col.model_copy(update={"is_primary_key": True, "nullable": False})
+            if col.name == partition_col
+            else col
+            for col in table.columns
+        ]
+        table.partition = f"RANGE ({partition_col})"
+
     candidate = SchemaCandidate(
         id=candidate_id,
         pattern=pattern,
