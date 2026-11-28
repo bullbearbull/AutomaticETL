@@ -78,8 +78,8 @@ def parse_page_selection(spec: str) -> tuple[int, ...]:
             pieces = token.split("-")
             if (
                 len(pieces) != 2
-                or not pieces[0].strip().isdigit()
-                or not pieces[1].strip().isdigit()
+                or not pieces[0].strip().isdecimal()
+                or not pieces[1].strip().isdecimal()
             ):
                 raise ParserInputError(f"잘못된 페이지 범위 형식이다: '{token}'")
             start = int(pieces[0].strip())
@@ -91,7 +91,7 @@ def parse_page_selection(spec: str) -> tuple[int, ...]:
                     seen.add(p)
                     pages.append(p)
         else:
-            if not token.isdigit():
+            if not token.isdecimal():
                 raise ParserInputError(f"잘못된 페이지 번호다: '{token}'")
             p = int(token)
             if p < 1:
