@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildRejectedFilesError,
   checkCombinedUploadSize,
   checkDatabaseFile,
   DATABASE_EXTENSIONS,
@@ -18,12 +19,20 @@ test('supported spreadsheet and delimited files pass', () => {
   assert.equal(checkDatabaseFile({ name: 'UPPER.CSV', size: MAX_TOTAL_UPLOAD_BYTES }), null);
 });
 
-test('legacy .xls files receive .xlsx conversion guidance', () => {
+test('legacy .xls files receive .xlsx conversion guidance with file name and detail', () => {
   const err = checkDatabaseFile({ name: 'old_sales.xls', size: 1024 });
   assert.ok(err instanceof AppError);
   assert.equal(err.kind, 'unsupportedFile');
+  assert.match(err.why, /old_sales\.xls/);
   assert.match(err.why, /\.xls/);
   assert.match(err.how, /\.xlsx/);
+  assert.match(err.detail ?? '', /old_sales\.xls/);
+
+  const summary = buildRejectedFilesError([{ name: 'old_sales.xls', error: err }], 2);
+  assert.equal(summary.kind, 'unsupportedFile');
+  assert.match(summary.what, /old_sales\.xls/);
+  assert.match(summary.what, /2개/);
+  assert.match(summary.how, /\.xlsx/);
 });
 
 test('unsupported formats and empty files fail cleanly', () => {

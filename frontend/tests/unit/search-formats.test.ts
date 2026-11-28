@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   baseFileName,
+  buildRejectedSearchFilesError,
   checkCombinedUploadSize,
   checkSearchFile,
   formatPageRange,
@@ -23,8 +24,13 @@ test('legacy .xls files receive actionable .xlsx conversion guidance', () => {
   const err = checkSearchFile(fakeFile('old.xls'));
   assert.ok(err instanceof AppError);
   assert.equal(err.kind, 'unsupportedFile');
+  assert.match(err.why, /old\.xls/);
   assert.match(err.why, /\.xls/);
   assert.match(err.how, /\.xlsx/);
+
+  const batchNotice = buildRejectedSearchFilesError([{ name: 'old.xls', error: err }], 2);
+  assert.match(batchNotice.what, /old\.xls/);
+  assert.match(batchNotice.what, /2개/);
 });
 
 test('empty or oversized files and combined >50MB batches are rejected cleanly', () => {
@@ -53,4 +59,11 @@ test('formatPageRange, pageUnitFor, and baseFileName format citations naturally'
   assert.equal(formatPageRange(2, 4, '슬라이드'), '2–4슬라이드');
   assert.equal(baseFileName('C:\\docs\\규정.hwpx'), '규정.hwpx');
   assert.equal(baseFileName('/tmp/docs/규정.pdf'), '규정.pdf');
+});
+
+test('buildRejectedSearchFilesError does not duplicate filenames in empty-file reason', () => {
+  const emptyErr = checkSearchFile(fakeFile('빈파일.pdf', 0));
+  assert.ok(emptyErr instanceof AppError);
+  const summary = buildRejectedSearchFilesError([{ name: '빈파일.pdf', error: emptyErr }], 1);
+  assert.equal(summary.why.match(/빈파일\.pdf/g)?.length, 1);
 });

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Icon } from '../../components/index.ts';
 import { fetchDownloadFile, saveBlobAsFile, type AnalyzeResult, type DbEngine } from './api.ts';
 import { exportCopy } from './copy.ts';
+import type { InvalidTargetColumnInfo } from './overrides.ts';
 import styles from './ExportBar.module.css';
 
 const MESSAGE_MS = 6000;
@@ -10,8 +11,10 @@ export interface ExportBarProps {
   analysis: AnalyzeResult;
   dbEngine: DbEngine;
   unmaskedCount: number;
+  invalidColumns: readonly InvalidTargetColumnInfo[];
   canSave: boolean;
   isStale: boolean;
+  revalidationFailed: boolean;
   isAnalyzing: boolean;
   savingDb: boolean;
   bundleExpired: boolean;
@@ -22,6 +25,7 @@ export interface ExportBarProps {
   onZipExported: (fileRevision: number, editRevision: number) => void;
   onBundleMissing: () => void;
   onReanalyze: () => void;
+  onJumpToInvalidColumn: (table: string, sourceColumn: string) => void;
 }
 
 /**
@@ -34,8 +38,10 @@ export function ExportBar({
   analysis,
   dbEngine,
   unmaskedCount,
+  invalidColumns,
   canSave,
   isStale,
+  revalidationFailed,
   isAnalyzing,
   savingDb,
   bundleExpired,
@@ -46,6 +52,7 @@ export function ExportBar({
   onZipExported,
   onBundleMissing,
   onReanalyze,
+  onJumpToInvalidColumn,
 }: ExportBarProps) {
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const [savingZip, setSavingZip] = useState(false);
@@ -127,17 +134,36 @@ export function ExportBar({
     }
   };
 
+  const invalidTables = new Set(invalidColumns.map((col) => col.table)).size;
+  const firstInvalid = invalidColumns[0];
+
+  const summaryText = isStale
+    ? exportCopy.staleNotice
+    : firstInvalid
+      ? exportCopy.invalidColumnsNotice(firstInvalid.displayName, invalidColumns.length, invalidTables)
+      : revalidationFailed && !isAnalyzing
+        ? exportCopy.revalidationFailedNotice
+        : exportCopy.summary(dbEngine, analysis.tables.length, unmaskedCount);
+
   return (
     <div className={styles.bar}>
-      <p className={styles.contents}>
-        {isStale
-          ? exportCopy.staleNotice
-          : exportCopy.summary(dbEngine, analysis.tables.length, unmaskedCount)}
+      <p className={firstInvalid || revalidationFailed ? styles.contentsWarn : styles.contents}>
+        {summaryText}
       </p>
       <div className={styles.actions}>
+        {firstInvalid && !isStale ? (
+          <Button
+            isDisabled={savingDb}
+            onPress={() => onJumpToInvalidColumn(firstInvalid.table, firstInvalid.sourceColumn)}
+          >
+            {exportCopy.jumpToInvalidColumn}
+          </Button>
+        ) : null}
         {analysis.bundleId ? (
-          bundleExpired || (isStale && !isAnalyzing) ? (
-            <Button onPress={onReanalyze}>{exportCopy.reanalyze}</Button>
+          bundleExpired || ((isStale || revalidationFailed) && !isAnalyzing) ? (
+            <Button isDisabled={savingDb} onPress={onReanalyze}>
+              {exportCopy.reanalyze}
+            </Button>
           ) : (
             <Button
               isPending={savingZip}

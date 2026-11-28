@@ -57,6 +57,12 @@ _MAX_INLINE_CROP_BYTES = 4 * 1024 * 1024
 # 상한을 넘는 본문은 거절된 요청을 끝까지 읽는 것이 DoS가 될 수 있어 읽지 않는다.
 _MAX_REJECTED_BODY_DRAIN_BYTES = 64 * 1024
 _UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
+_MASKING_KEY_PATH_WARNING_RE = re.compile(r"(비밀 키를 만들었습니다)\s*\(.+\)(?=\.\s|$)")
+
+
+def _sanitize_load_warning(warning: str) -> str:
+    """적재 경고에 포함된 로컬 비밀 키 파일 경로를 제거해 응답/UI 노출을 막는다."""
+    return _MASKING_KEY_PATH_WARNING_RE.sub(r"\1", warning)
 
 
 def _parse_host_header(raw: str | None) -> str | None:
@@ -528,6 +534,10 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, report.model_dump(mode="json"))
             return
 
+        if path_only == "/api/etl/masking-key/status":
+            self._handle_masking_key_status()
+            return
+
         if path_only.startswith("/api/download/"):
             token = path_only[len("/api/download/") :].strip("/")
             found = self.server.bundle_store.get(token)
@@ -598,6 +608,11 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             req = self._read_json_body()
             if req is not None:
                 self._handle_etl_load_db(req)
+            return
+        if path_only == "/api/etl/masking-key/export":
+            req = self._read_json_body()
+            if req is not None:
+                self._handle_masking_key_export()
             return
         if path_only == "/api/docindex/build":
             req = self._read_json_body()
@@ -1033,6 +1048,86 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 },
             )
 
+    def _has_local_masking_key(self) -> bool:
+        from autoetl.core.errors import InputError
+        from autoetl.security.masking_key import read_masking_key
+
+        try:
+            return read_masking_key() is not None
+        except InputError:
+            return False
+
+    def _handle_masking_key_status(self) -> None:
+        from autoetl.core.errors import InputError
+        from autoetl.security.masking_key import read_masking_key
+
+        try:
+            key = read_masking_key()
+            if key is None:
+                self._send_json(HTTPStatus.OK, {"exists": False})
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "exists": True,
+                    "key_id": key.key_id,
+                    "created_at": key.created_at,
+                    "has_permission_warning": bool(key.permission_warning),
+                },
+            )
+        except InputError as exc:
+            self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
+        except Exception:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "비밀 키 상태를 확인하는 중 내부 오류가 발생했다."},
+            )
+
+    def _handle_masking_key_export(self) -> None:
+        from autoetl.core.errors import InputError
+        from autoetl.security.masking_key import export_masking_key
+
+        if self.server.allow_non_loopback:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {
+                    "error": (
+                        "원격 접속 허용 모드에서는 웹 UI에서 비밀 키를 내보낼 수 없습니다. "
+                        "서버 PC에서 직접 `autoetl key export`로 백업해 주세요."
+                    )
+                },
+            )
+            return
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="autoetl_ui_keyexport_") as td:
+                dest = Path(td) / "masking_key.json"
+                exported = export_masking_key(dest)
+                data = dest.read_bytes()
+            dl_name = f"autoetl_masking_key_{exported.key_id}.json"
+            content_disp = _build_content_disposition(
+                dl_name, Path(dl_name), "application/json; charset=utf-8"
+            )
+            self._send_bytes(
+                HTTPStatus.OK,
+                data,
+                content_type="application/json; charset=utf-8",
+                extra_headers={"Content-Disposition": content_disp},
+            )
+        except InputError as exc:
+            msg = str(exc)
+            status = (
+                HTTPStatus.NOT_FOUND
+                if msg == "마스킹 키 파일이 없습니다."
+                else HTTPStatus.UNPROCESSABLE_ENTITY
+            )
+            self._send_json(status, {"error": msg})
+        except Exception:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "비밀 키 백업 파일을 만드는 중 내부 오류가 발생했다."},
+            )
+
     def _handle_etl_load_db(self, req: dict[str, Any]) -> None:
         from autoetl.contracts import Purpose
         from autoetl.core.db_loader import (
@@ -1105,14 +1200,21 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     if db_file.is_file()
                     else None
                 )
+            masking_key_created = any("비밀 키를 만들었습니다" in w for w in load_res.warnings)
+            load_payload = load_res.model_dump(mode="json")
+            raw_warnings = load_payload.get("warnings")
+            if isinstance(raw_warnings, list):
+                load_payload["warnings"] = [_sanitize_load_warning(str(w)) for w in raw_warnings]
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "download_token": download_token,
                     "download_filename": dl_name,
-                    "load_result": load_res.model_dump(mode="json"),
+                    "load_result": load_payload,
                     "catalog": catalog,
                     "management_ddl_sql": render_management_tables_ddl(db_engine),
+                    "masking_key_created": masking_key_created,
+                    "masking_key_available": self._has_local_masking_key(),
                 },
             )
         except (InputError, ValueError) as exc:

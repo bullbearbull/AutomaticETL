@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { Details } from '../../components/index.ts';
+import { Button, Details } from '../../components/index.ts';
 import type { RerankerKind } from './api.ts';
 import { settingsCopy } from './copy.ts';
 import type { SearchSettings } from './state.ts';
@@ -11,6 +11,8 @@ export interface SettingsPanelProps {
   isExpanded: boolean;
   onExpandedChange: (isExpanded: boolean) => void;
   disabled?: boolean;
+  modelPathError?: string | null;
+  onSwitchToFastSearch?: () => void;
 }
 
 /**
@@ -23,8 +25,11 @@ export function SettingsPanel({
   isExpanded,
   onExpandedChange,
   disabled = false,
+  modelPathError = null,
+  onSwitchToFastSearch,
 }: SettingsPanelProps) {
   const [topKDraft, setTopKDraft] = useState(String(settings.topK));
+  const [topKClampedNote, setTopKClampedNote] = useState<string | null>(null);
   const topKId = useId();
   const topKDescId = useId();
   const synonymsId = useId();
@@ -32,6 +37,7 @@ export function SettingsPanel({
   const rerankerId = useId();
   const modelId = useId();
   const modelDescId = useId();
+  const modelErrId = useId();
 
   useEffect(() => {
     setTopKDraft(String(settings.topK));
@@ -41,11 +47,15 @@ export function SettingsPanel({
     const trimmed = topKDraft.trim();
     if (!trimmed) {
       setTopKDraft(String(settings.topK));
+      setTopKClampedNote(null);
       return;
     }
     const raw = Number(trimmed);
     const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.trunc(raw))) : settings.topK;
     setTopKDraft(String(clamped));
+    setTopKClampedNote(
+      Number.isFinite(raw) && raw !== clamped ? settingsCopy.topK.clampedNote(clamped) : null,
+    );
     if (clamped !== settings.topK) {
       onChange({ topK: clamped });
     }
@@ -71,9 +81,10 @@ export function SettingsPanel({
             value={topKDraft}
             disabled={disabled}
             aria-describedby={topKDescId}
-            onChange={(e) => {
+              onChange={(e) => {
               const next = e.target.value;
               setTopKDraft(next);
+              setTopKClampedNote(null);
               const trimmed = next.trim();
               if (/^\d+$/.test(trimmed)) {
                 const parsed = Number(trimmed);
@@ -88,6 +99,11 @@ export function SettingsPanel({
           <span id={topKDescId} className={styles.description}>
             {settingsCopy.topK.description}
           </span>
+          {topKClampedNote ? (
+            <span role="status" className={styles.fieldNote}>
+              {topKClampedNote}
+            </span>
+          ) : null}
         </div>
 
         <div className={styles.field}>
@@ -138,11 +154,22 @@ export function SettingsPanel({
               type="text"
               value={settings.rerankerModel}
               disabled={disabled}
-              aria-describedby={modelDescId}
+              aria-invalid={modelPathError ? true : undefined}
+              aria-describedby={modelPathError ? `${modelErrId} ${modelDescId}` : modelDescId}
               placeholder={settingsCopy.rerankerModel.placeholder}
               onChange={(e) => onChange({ rerankerModel: e.target.value })}
-              className={styles.input}
+              className={`${styles.input} ${modelPathError ? styles.inputInvalid : ''}`}
             />
+            {modelPathError ? (
+              <div id={modelErrId} role="alert" className={styles.modelErrorBox}>
+                <p className={styles.fieldError}>{modelPathError}</p>
+                {onSwitchToFastSearch ? (
+                  <Button variant="quiet" isDisabled={disabled} onPress={onSwitchToFastSearch}>
+                    {settingsCopy.rerankerModel.switchToFast}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             <span id={modelDescId} className={styles.description}>
               {settingsCopy.rerankerModel.description}
             </span>

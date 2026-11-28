@@ -7,12 +7,18 @@
   min-width: 0;
 }
 
-.contents {
+.contents,
+.contentsWarn {
   flex: 1 1 16rem;
   min-width: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
+}
+
+.contentsWarn {
+  color: var(--color-status-warning);
+  font-weight: var(--font-weight-strong);
 }
 
 .actions {

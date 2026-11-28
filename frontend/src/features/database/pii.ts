@@ -4,6 +4,7 @@ import { getOverrideDraft } from './overrides.ts';
 
 export interface PiiColumnInfo {
   table: string;
+  displayName: string;
   targetTable: string;
   sourceColumn: string;
   targetColumn: string;
@@ -15,6 +16,25 @@ export interface PiiColumnInfo {
   effectiveMasking: MaskingPolicy;
   maskExample: string;
   hashExample: string;
+}
+
+/**
+ * Maps both internal `source.tableName` and `tablePlan.targetTable` (e.g. `table_1`)
+ * to user-facing `source.displayName` (e.g. `고객.csv`).
+ */
+export function buildTableDisplayNameMap(analysis: AnalyzeResult | null): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!analysis) return map;
+  for (const t of analysis.tables) {
+    map.set(t.source.tableName, t.source.displayName);
+  }
+  for (const tp of analysis.loadPlan.tablePlans) {
+    const display = map.get(tp.sourceTable);
+    if (display && tp.targetTable && !map.has(tp.targetTable)) {
+      map.set(tp.targetTable, display);
+    }
+  }
+  return map;
 }
 
 const PII_NOTE_RE = /^민감\(PII\)\s*컬럼\s*`([^`]+)`\s*\[(L[123])\s*\/\s*([^\]]+)\]:\s*(.*)$/;
@@ -110,6 +130,7 @@ export function extractPiiColumns(
   if (!analysis) return [];
   const results: PiiColumnInfo[] = [];
   const profileByTable = new Map(analysis.tables.map((t) => [t.source.tableName, t.profiles]));
+  const displayNameByTable = buildTableDisplayNameMap(analysis);
 
   for (const plan of analysis.loadPlan.tablePlans) {
     const parsedNotes = new Map<string, { level: 'L1' | 'L2' | 'L3'; types: string[]; recommendation: string }>();
@@ -145,6 +166,7 @@ export function extractPiiColumns(
 
       results.push({
         table: plan.sourceTable,
+        displayName: displayNameByTable.get(plan.sourceTable) ?? plan.sourceTable,
         targetTable: plan.targetTable,
         sourceColumn,
         targetColumn: mapping?.targetColumn || sourceColumn,
@@ -171,18 +193,45 @@ export function unmaskedPiiColumns(
   return extractPiiColumns(analysis, overrides).filter((item) => item.effectiveMasking === 'none');
 }
 
-/** Groups PII items by source table name for display in modals and banners. */
-export function groupPiiByTable(items: readonly PiiColumnInfo[]): Array<{ table: string; columns: string[] }> {
-  const map = new Map<string, string[]>();
+/** Groups PII items by source table for display in modals and banners. */
+export function groupPiiByTable(
+  items: readonly PiiColumnInfo[],
+): Array<{ table: string; displayName: string; columns: string[] }> {
+  const map = new Map<string, { displayName: string; columns: string[] }>();
   for (const item of items) {
     const existing = map.get(item.table);
     if (existing) {
-      existing.push(item.sourceColumn);
+      existing.columns.push(item.sourceColumn);
     } else {
-      map.set(item.table, [item.sourceColumn]);
+      map.set(item.table, { displayName: item.displayName, columns: [item.sourceColumn] });
     }
   }
-  return Array.from(map.entries()).map(([table, columns]) => ({ table, columns }));
+  return Array.from(map.entries()).map(([table, entry]) => ({
+    table,
+    displayName: entry.displayName,
+    columns: entry.columns,
+  }));
+}
+
+/** True when any editable column currently uses `'hash'` masking. */
+export function hasHashMaskingSelection(
+  analysis: AnalyzeResult | null,
+  overrides: Readonly<Record<string, ColumnOverrideDraft>> = {},
+): boolean {
+  if (!analysis) return false;
+  for (const plan of analysis.loadPlan.tablePlans) {
+    const cols = new Set([
+      ...plan.columnMappings.map((m) => m.sourceColumn),
+      ...Object.keys(plan.columnMasking),
+    ]);
+    for (const col of cols) {
+      if (col === '__surrogate__') continue;
+      const draft = getOverrideDraft(overrides, plan.sourceTable, col);
+      const effective = draft.masking ?? plan.columnMasking[col] ?? 'none';
+      if (effective === 'hash') return true;
+    }
+  }
+  return false;
 }
 
 /** Builds up to 3 distinct synthetic masked examples (e.g. `김*수, 010-****-5678`). */

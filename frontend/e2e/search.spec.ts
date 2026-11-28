@@ -352,7 +352,7 @@ test('real-engine scoring keeps full matches primary, hides 2-gram fragments, sh
   // Query 1b (N1): compound query without spaces ("보관기간") still keeps spaced matches primary.
   await searchInput.fill('보관기간');
   await result.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
-  await expect(panel.getByText('"보관기간" 검색 완료')).toBeVisible({ timeout: 20_000 });
+  await expect(panel.getByText('"보관기간" 검색을 마쳤어요')).toBeVisible({ timeout: 20_000 });
   await expect(result.getByText('제4조 교육 이수 기록의 보관 기간').first()).toBeVisible();
   await expect(result.getByText('제9조 접속 기록의 보관 기간').first()).toBeVisible();
   await expect(result.getByText('제3조 지출 증빙 관리').first()).toBeVisible();
@@ -506,4 +506,56 @@ test('cancels stale in-flight query on filter switch, clears old hits on failed 
   await result.getByRole('tab', { name: /찾은 내용/ }).click();
   await expect(result.getByText('제9조 접속 기록의 보관 기간').first()).toBeVisible({ timeout: 10_000 });
   expect(buildCalls).toBe(1);
+});
+
+test('keeps valid docs in mixed upload, folds fragment-only top hits and sentence queries, and handles empty ONNX path inline', async ({
+  page,
+}) => {
+  const telDoc = buildDocxPayload('접수_안내.docx', [
+    {
+      heading: '제2조 접수 번호 안내',
+      body: '민원 접수 번호는 사내 포털에서 확인한다.',
+    },
+  ]);
+
+  const panel = await openSearchTab(page);
+  const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
+  const searchInput = panel.getByRole('searchbox', { name: resultCopy.searchForm.label });
+
+  // Mixed batch: 2 valid docs + .xls -> valid docs prepare, .xls filename + [다른 파일 넣기] shown.
+  const chooser = page.waitForEvent('filechooser');
+  await panel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  await (await chooser).setFiles([
+    EDUCATION_DOC,
+    telDoc,
+    { name: 'old_list.xls', mimeType: 'application/vnd.ms-excel', buffer: Buffer.from('xls') },
+  ]);
+
+  await expect(searchInput).toBeEnabled({ timeout: 20_000 });
+  await expect(result).toContainText('old_list.xls');
+  await expect(result.getByRole('button', { name: resultCopy.pickOtherFiles })).toBeVisible();
+
+  // Fragment-only query ("주민등록번호" -> only 2-gram "번호" in "접수 번호") folds ALL hits and warns cleanly.
+  await searchInput.fill('주민등록번호');
+  await result.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
+  await expect(result.getByText(resultCopy.results.emptyTitle)).toBeVisible({ timeout: 20_000 });
+  await expect(result.getByRole('button', { name: /비슷한 글자만 겹친 곳 1개 보기/ })).toBeVisible();
+  await expect(panel.getByText(/주민등록번호와 일치하는 내용을 찾지 못했어요/)).toBeVisible();
+
+  // Sentence query with particle/question ("보관 기간은 얼마인가요") finds exact hit without numeric raw scores in details.
+  await searchInput.fill('보관 기간은 얼마인가요');
+  await result.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
+  await expect(result.getByText('제4조 교육 이수 기록의 보관 기간').first()).toBeVisible({ timeout: 20_000 });
+
+  // ONNX empty model path shows inline field error, clears old search hits, and recovers when switched back to fast search.
+  await panel.getByRole('button', { name: settingsCopy.heading }).click();
+  await panel.getByLabel(settingsCopy.reranker.label).selectOption('onnx');
+  await result.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
+
+  await expect(panel.getByText(settingsCopy.rerankerModel.missingError)).toBeVisible();
+  await expect(result.getByText('제4조 교육 이수 기록의 보관 기간')).toHaveCount(0);
+  await panel.getByRole('button', { name: settingsCopy.rerankerModel.switchToFast }).click();
+  await result.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
+  await expect(result.getByText('제4조 교육 이수 기록의 보관 기간').first()).toBeVisible({ timeout: 20_000 });
+  await expectNoAxeViolations(page);
 });

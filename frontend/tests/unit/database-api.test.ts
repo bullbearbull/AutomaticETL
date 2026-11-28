@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  analyzeTables,
   downloadFileName,
+  extractEmptyDataFileName,
   fetchDownloadFile,
   normalizeAnalyzeResponse,
   normalizeLoadDbResponse,
 } from '../../src/features/database/api.ts';
-import { cardinalityLabel } from '../../src/features/database/copy.ts';
+import { cardinalityLabel, databaseErrorCopy } from '../../src/features/database/copy.ts';
 import { AppError } from '../../src/lib/errors.ts';
 
 test('normalizeAnalyzeResponse parses valid analyze payload defensively', () => {
@@ -235,4 +237,61 @@ test('downloadFileName and fetchDownloadFile parse Content-Disposition and handl
     fetch: async () => new Response('err', { status: 500 }),
   });
   assert.deepEqual(failed, { type: 'failed', status: 500 });
+
+  const { exportMaskingKeyFile } = await import('../../src/features/database/api.ts');
+  const blockedKey = await exportMaskingKeyFile(new AbortController().signal, {
+    fetch: async () =>
+      new Response(JSON.stringify({ error: '원격 접속 허용 모드 안내' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  });
+  assert.deepEqual(blockedKey, {
+    type: 'failed',
+    status: 403,
+    message: '원격 접속 허용 모드 안내',
+  });
+});
+
+test('analyzeTables maps header-only CSV 422 errors to noDataRows and extracts filename', async () => {
+  const emptyErr = new AppError({
+    kind: 'unreadable',
+    what: 'w',
+    why: 'y',
+    how: 'h',
+    detail: 'HTTP 422 · 데이터 행이 0건인 빈 테이블 파일이다(header_only.csv). 헤더 외에 최소 1행이 필요하다.',
+  });
+  assert.equal(extractEmptyDataFileName(emptyErr), 'header_only.csv');
+
+  const parenErr = new AppError({
+    kind: 'unreadable',
+    what: 'w',
+    why: 'y',
+    how: 'h',
+    detail: 'HTTP 422 · 데이터 행이 0건인 빈 테이블 파일이다(report (1). final.csv). 헤더 외에 최소 1행 이상의 데이터가 필요하다.',
+  });
+  assert.equal(extractEmptyDataFileName(parenErr), 'report (1). final.csv');
+
+  const fetchMock: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        error: '데이터 행이 0건인 빈 테이블 파일이다(header_only.csv). 헤더 외에 최소 1행 이상의 데이터가 필요하다.',
+      }),
+      { status: 422, headers: { 'Content-Type': 'application/json' } },
+    );
+
+  await assert.rejects(
+    () =>
+      analyzeTables(
+        {
+          files: [{ filename: 'header_only.csv', content_base64: 'QQ==' }],
+          options: { purpose: 'oltp', decompose_strings: true },
+        },
+        { fetchImpl: fetchMock },
+      ),
+    (err: unknown) =>
+      err instanceof AppError &&
+      err.kind === 'unreadable' &&
+      err.what === databaseErrorCopy.noDataRows('header_only.csv').what,
+  );
 });

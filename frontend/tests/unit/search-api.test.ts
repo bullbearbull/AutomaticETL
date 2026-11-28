@@ -192,4 +192,50 @@ test('queryDocTableSql maps SQL 400 errors to sqlFailed copy while keeping 404 e
       ),
     (err: unknown) => err instanceof AppError && err.kind === 'expired',
   );
+
+  const missingTableFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ error: "추출 표를 찾을 수 없다: 't99'" }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  await assert.rejects(
+    () =>
+      queryDocTableSql(
+        { index_id: 'idx-1', table_uid: 't99', sql: 'SELECT * FROM tbl' },
+        { fetchImpl: missingTableFetch },
+      ),
+    (err: unknown) => err instanceof AppError && err.what === searchErrorCopy.tableNotFound.what,
+  );
+});
+
+test('queryDocIndex maps ONNX 422 errors to missingRerankerModel or rerankerError', async () => {
+  const missingOnnxFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ error: 'ONNX 리랭커 모델 파일 경로(`reranker_model`)가 필요하다.' }), {
+      status: 422,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  await assert.rejects(
+    () =>
+      queryDocIndex(
+        { index_id: 'idx-1', query: '보관', top_k: 5, reranker: 'onnx', reranker_model: null },
+        { fetchImpl: missingOnnxFetch },
+      ),
+    (err: unknown) =>
+      err instanceof AppError && err.what === searchErrorCopy.missingRerankerModel.what,
+  );
+
+  const missingDepsFetch: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({ error: 'ONNX 리랭커에는 선택 의존성 `onnxruntime`, `numpy`, `tokenizers`가 필요하다.' }),
+      { status: 422, headers: { 'Content-Type': 'application/json' } },
+    );
+  await assert.rejects(
+    () =>
+      queryDocIndex(
+        { index_id: 'idx-1', query: '보관', top_k: 5, reranker: 'onnx', reranker_model: '/tmp/model.onnx' },
+        { fetchImpl: missingDepsFetch },
+      ),
+    (err: unknown) =>
+      err instanceof AppError && err.what === searchErrorCopy.rerankerError.what,
+  );
 });

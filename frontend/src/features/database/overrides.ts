@@ -82,6 +82,67 @@ function editableColumnSet(analysis: AnalyzeResult): Map<string, Set<string>> {
   return map;
 }
 
+export interface InvalidTargetColumnInfo {
+  table: string;
+  displayName: string;
+  sourceColumn: string;
+  value: string;
+}
+
+/**
+ * Lists every active edited DB column name that violates `IDENTIFIER_PATTERN`,
+ * enriched with the user-facing file `displayName`.
+ */
+export function findInvalidTargetColumns(
+  drafts: Readonly<Record<string, ColumnOverrideDraft>>,
+  analysis: AnalyzeResult | null = null,
+): InvalidTargetColumnInfo[] {
+  const editableMap = analysis ? editableColumnSet(analysis) : null;
+  const displayNameMap = new Map(
+    (analysis?.tables ?? []).map((t) => [t.source.tableName, t.source.displayName]),
+  );
+  const invalid: InvalidTargetColumnInfo[] = [];
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft.targetColumn === undefined || isValidTargetColumnName(draft.targetColumn)) continue;
+    const sep = key.indexOf('\0');
+    if (sep <= 0) continue;
+    const table = key.slice(0, sep);
+    const sourceColumn = key.slice(sep + 1);
+    if (editableMap && !editableMap.get(table)?.has(sourceColumn)) continue;
+    invalid.push({
+      table,
+      displayName: displayNameMap.get(table) ?? table,
+      sourceColumn,
+      value: draft.targetColumn,
+    });
+  }
+  return invalid;
+}
+
+/**
+ * Returns duplicate effective target column names within a single table
+ * (excluding invalid or empty names).
+ */
+export function findDuplicateTargetColumns(
+  drafts: Readonly<Record<string, ColumnOverrideDraft>>,
+  analysis: AnalyzeResult | null,
+  tableName: string,
+): string[] {
+  if (!analysis) return [];
+  const plan = analysis.loadPlan.tablePlans.find((tp) => tp.sourceTable === tableName);
+  if (!plan) return [];
+  const counts = new Map<string, number>();
+  for (const item of classifyTableMappings(plan.columnMappings)) {
+    if (item.kind !== 'editable') continue;
+    const draft = getOverrideDraft(drafts, tableName, item.mapping.sourceColumn);
+    const trimmedDraft = draft.targetColumn?.trim() ?? '';
+    const effective = trimmedDraft !== '' ? trimmedDraft : item.mapping.targetColumn.trim();
+    if (!effective || !isValidTargetColumnName(effective)) continue;
+    counts.set(effective, (counts.get(effective) ?? 0) + 1);
+  }
+  return [...counts.entries()].filter(([, n]) => n > 1).map(([name]) => name);
+}
+
 /**
  * True when any edited DB column name violates the server identifier rule.
  * When `analysis` is passed, drafts belonging to removed tables/columns are ignored.
@@ -90,19 +151,7 @@ export function hasInvalidTargetColumnNames(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
   analysis: AnalyzeResult | null = null,
 ): boolean {
-  const editableMap = analysis ? editableColumnSet(analysis) : null;
-  for (const [key, draft] of Object.entries(drafts)) {
-    if (draft.targetColumn === undefined || isValidTargetColumnName(draft.targetColumn)) continue;
-    if (editableMap) {
-      const sep = key.indexOf('\0');
-      if (sep <= 0) continue;
-      const table = key.slice(0, sep);
-      const col = key.slice(sep + 1);
-      if (!editableMap.get(table)?.has(col)) continue;
-    }
-    return true;
-  }
-  return false;
+  return findInvalidTargetColumns(drafts, analysis).length > 0;
 }
 
 /** Returns a new draft map with the specified field updated; removes empty drafts. */

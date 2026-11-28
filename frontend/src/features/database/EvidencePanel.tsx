@@ -1,9 +1,9 @@
 import { Icon } from '../../components/index.ts';
 import type { AppError } from '../../lib/errors.ts';
 import type { AnalyzeResult } from './api.ts';
-import { evidenceCopy, maskingCopy } from './copy.ts';
+import { evidenceCopy, formatDatabaseWarning, maskingCopy } from './copy.ts';
 import type { ColumnOverrideDraft } from './overrides.ts';
-import { extractPiiColumns, unmaskedPiiColumns } from './pii.ts';
+import { buildTableDisplayNameMap, extractPiiColumns, unmaskedPiiColumns } from './pii.ts';
 import styles from './EvidencePanel.module.css';
 
 export interface EvidencePanelProps {
@@ -36,6 +36,7 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Evi
     analysis.tables.find((t) => t.source.tableName === selectedTable) ?? analysis.tables[0] ?? null;
   if (!currentTable) return null;
 
+  const displayNameMap = buildTableDisplayNameMap(analysis);
   const tablePii = extractPiiColumns(analysis, overrides).filter(
     (item) => item.table === currentTable.source.tableName,
   );
@@ -43,7 +44,7 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Evi
     new Set(
       unmaskedPiiColumns(analysis, overrides)
         .filter((item) => item.table !== currentTable.source.tableName)
-        .map((item) => item.table),
+        .map((item) => item.displayName),
     ),
   );
 
@@ -53,7 +54,9 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Evi
       (sc) => sc.candidateId === analysis.loadPlan.selectedCandidateId,
     ) ?? analysis.loadPlan.scorecards[0];
 
-  const allWarnings = [...analysis.warnings, ...currentTable.warnings];
+  const allWarnings = [...analysis.warnings, ...currentTable.warnings].map((w) =>
+    formatDatabaseWarning(w, displayNameMap),
+  );
 
   return (
     <div className={styles.root}>

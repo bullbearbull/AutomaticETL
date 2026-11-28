@@ -2,6 +2,7 @@ import type { AppError } from '../../lib/errors.ts';
 import type { AnalyzeResult, DbEngine, LoadDbResult, OrphanPolicy, Purpose } from './api.ts';
 import { statusText } from './copy.ts';
 import {
+  findInvalidTargetColumns,
   hasInvalidTargetColumnNames,
   pruneOverridesForTables,
   tablesOwnedByFile,
@@ -59,8 +60,14 @@ export interface DatabaseState {
   error: AppError | null;
   /** Non-blocking alert banner shown while keeping an existing analysis on screen. */
   noticeError: AppError | null;
+  /** Non-blocking alert for skipped files out of a mixed upload; persists across analyze. */
+  skippedFilesNotice: AppError | null;
+  /** True when live revalidation on the current file set failed. */
+  revalidationFailed: boolean;
   savingDb: boolean;
   loadOutcome: LoadDbResult | null;
+  /** Number of PII columns left unmasked when `loadOutcome` was saved. */
+  savedUnmaskedCount: number;
   /** True only after a DB download or ZIP download succeeded for the current revision. */
   exported: boolean;
   bundleExpired: boolean;
@@ -80,8 +87,11 @@ export const initialDatabaseState: DatabaseState = {
   editRevision: 0,
   error: null,
   noticeError: null,
+  skippedFilesNotice: null,
+  revalidationFailed: false,
   savingDb: false,
   loadOutcome: null,
+  savedUnmaskedCount: 0,
   exported: false,
   bundleExpired: false,
   startedAt: null,
@@ -89,11 +99,13 @@ export const initialDatabaseState: DatabaseState = {
 };
 
 export type DatabaseAction =
-  | { type: 'mergeFiles'; items: DatabaseFileItem[] }
+  | { type: 'mergeFiles'; items: DatabaseFileItem[]; skippedNotice?: AppError | null }
+  | { type: 'dropFailedFiles'; fileNames: readonly string[]; notice: AppError }
   | { type: 'removeFile'; id: string }
   | { type: 'clearAll' }
   | { type: 'setValidationError'; error: AppError }
   | { type: 'dismissNoticeError' }
+  | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<DatabaseSettings> }
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
   | { type: 'resetOverrides' }
@@ -105,6 +117,7 @@ export type DatabaseAction =
   | {
       type: 'saveDbSucceeded';
       outcome: LoadDbResult;
+      unmaskedCount?: number;
       fileRevision: number;
       editRevision: number;
       now: number;
@@ -170,10 +183,23 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         editRevision: state.editRevision + 1,
         error: null,
         noticeError: null,
+        skippedFilesNotice: action.skippedNotice ?? null,
+        revalidationFailed: false,
         loadOutcome: null,
+        savedUnmaskedCount: 0,
         exported: false,
         bundleExpired: false,
       };
+    case 'dropFailedFiles': {
+      const dropSet = new Set(action.fileNames);
+      const remaining = state.files.filter((f) => !dropSet.has(f.name));
+      return {
+        ...state,
+        files: remaining,
+        skippedFilesNotice: action.notice,
+        noticeError: null,
+      };
+    }
     case 'removeFile': {
       const removed = state.files.find((f) => f.id === action.id);
       const remaining = state.files.filter((f) => f.id !== action.id);
@@ -196,7 +222,10 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         editRevision: state.editRevision + 1,
         error: null,
         noticeError: null,
+        skippedFilesNotice: null,
+        revalidationFailed: false,
         loadOutcome: null,
+        savedUnmaskedCount: 0,
         exported: false,
         bundleExpired: false,
       };
@@ -214,6 +243,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         : { ...state, phase: 'error', error: action.error, startedAt: null, endedAt: null };
     case 'dismissNoticeError':
       return { ...state, noticeError: null };
+    case 'dismissSkippedNotice':
+      return { ...state, skippedFilesNotice: null };
     case 'setSettings': {
       const affectsAnalysis =
         action.patch.purpose !== undefined ||
@@ -228,6 +259,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
           ? {
               editRevision: state.editRevision + 1,
               loadOutcome: null,
+              savedUnmaskedCount: 0,
               exported: false,
             }
           : {}),
@@ -239,7 +271,9 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         overrides: action.overrides,
         editRevision: state.editRevision + 1,
         noticeError: null,
+        revalidationFailed: false,
         loadOutcome: null,
+        savedUnmaskedCount: 0,
         exported: false,
       };
     case 'resetOverrides':
@@ -248,7 +282,9 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         overrides: {},
         editRevision: state.editRevision + 1,
         noticeError: null,
+        revalidationFailed: false,
         loadOutcome: null,
+        savedUnmaskedCount: 0,
         exported: false,
       };
     case 'selectTable':
@@ -259,6 +295,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         phase: action.mode === 'revalidate' && state.analysis ? 'revalidating' : 'analyzing',
         error: null,
         noticeError: null,
+        revalidationFailed: false,
         bundleExpired: false,
         startedAt: action.now,
         endedAt: null,
@@ -276,15 +313,17 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         phase: 'ready',
         error: null,
         noticeError: null,
+        revalidationFailed: false,
         bundleExpired: false,
         endedAt: action.now,
       };
     case 'analyzeFailed':
       if (state.analysis) {
-        // Keep the previous analysis for reference while `analyzedFileRevision !== fileRevision` blocks saving if stale.
+        // Keep the previous analysis for reference, but block saving if either file set is stale or live revalidation failed.
         return {
           ...state,
-          phase: isAnalysisStale(state) ? 'error' : 'ready',
+          phase: 'error',
+          revalidationFailed: !isAnalysisStale(state),
           noticeError: action.error,
           endedAt: action.now,
         };
@@ -311,6 +350,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         savingDb: false,
         loadOutcome: action.outcome,
+        savedUnmaskedCount: action.unmaskedCount ?? 0,
         endedAt: action.now,
       };
     case 'saveDbFailed':
@@ -399,6 +439,14 @@ export function statusFor(state: DatabaseState): DatabaseStatusSummary {
       endedAt: state.endedAt,
     };
   }
+  if (state.analysis && state.revalidationFailed) {
+    return {
+      message: statusText.revalidationFailed,
+      tone: 'error',
+      startedAt: state.startedAt,
+      endedAt: state.endedAt,
+    };
+  }
   if (state.noticeError) {
     return {
       message: statusText.error,
@@ -416,21 +464,40 @@ export function statusFor(state: DatabaseState): DatabaseStatusSummary {
     };
   }
   if (state.loadOutcome) {
+    const hasUnmasked = state.savedUnmaskedCount > 0;
     return {
-      message: statusText.saved(
-        state.loadOutcome.downloadFilename,
-        state.loadOutcome.loadResult.totalRowsLoaded,
-      ),
-      tone: state.loadOutcome.loadResult.status === 'partial' ? 'warning' : 'done',
+      message: hasUnmasked
+        ? statusText.savedWithUnmasked(
+            state.loadOutcome.downloadFilename,
+            state.loadOutcome.loadResult.totalRowsLoaded,
+            state.savedUnmaskedCount,
+          )
+        : statusText.saved(
+            state.loadOutcome.downloadFilename,
+            state.loadOutcome.loadResult.totalRowsLoaded,
+          ),
+      tone: state.loadOutcome.loadResult.status === 'partial' || hasUnmasked ? 'warning' : 'done',
       startedAt: state.startedAt,
       endedAt: state.endedAt,
     };
   }
   if (state.analysis) {
-    const unmasked = unmaskedPiiColumns(state.analysis, state.overrides);
-    if (unmasked.length > 0 && state.settings.purpose !== 'archive') {
+    const invalidCols = findInvalidTargetColumns(state.overrides, state.analysis);
+    if (invalidCols.length > 0) {
       return {
-        message: statusText.readyUnmaskedWarning(state.analysis.tables.length, unmasked.length),
+        message: statusText.invalidColumnNames(invalidCols[0]!.displayName, invalidCols.length),
+        tone: 'warning',
+        startedAt: state.startedAt,
+        endedAt: state.endedAt,
+      };
+    }
+    const unmasked = unmaskedPiiColumns(state.analysis, state.overrides);
+    if (unmasked.length > 0) {
+      return {
+        message:
+          state.settings.purpose === 'archive'
+            ? statusText.readyArchiveUnmaskedWarning(state.analysis.tables.length, unmasked.length)
+            : statusText.readyUnmaskedWarning(state.analysis.tables.length, unmasked.length),
         tone: 'warning',
         startedAt: state.startedAt,
         endedAt: state.endedAt,

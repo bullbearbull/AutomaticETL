@@ -5,6 +5,7 @@ import type {
   SearchEvidencePack,
 } from './api.ts';
 import { statusText } from './copy.ts';
+import { partitionHitsByRelevance } from './highlight.ts';
 
 export type StatusTone = 'idle' | 'busy' | 'done' | 'warning' | 'error';
 export type StepNumber = 1 | 2 | 3;
@@ -45,6 +46,8 @@ export interface SearchState {
   error: AppError | null;
   /** Non-blocking banner shown while keeping the previous index visible. */
   noticeError: AppError | null;
+  /** Non-blocking banner for files skipped out of a mixed upload; persists across build. */
+  skippedFilesNotice: AppError | null;
   /** Empty string searches all indexed documents; otherwise restricts to one `docId`. */
   docFilterId: string;
   query: string;
@@ -66,6 +69,7 @@ export const initialSearchState: SearchState = {
   indexedFileRevision: null,
   error: null,
   noticeError: null,
+  skippedFilesNotice: null,
   docFilterId: '',
   query: '',
   searching: false,
@@ -77,11 +81,12 @@ export const initialSearchState: SearchState = {
 };
 
 export type SearchAction =
-  | { type: 'mergeFiles'; items: SearchFileItem[] }
+  | { type: 'mergeFiles'; items: SearchFileItem[]; skippedNotice?: AppError | null }
   | { type: 'removeFile'; id: string }
   | { type: 'clearAll' }
   | { type: 'setValidationError'; error: AppError }
   | { type: 'dismissNoticeError' }
+  | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<SearchSettings> }
   | { type: 'setDocFilter'; docId: string }
   | { type: 'setQuery'; query: string }
@@ -128,6 +133,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         fileRevision: state.fileRevision + 1,
         error: null,
         noticeError: null,
+        skippedFilesNotice: action.skippedNotice ?? null,
         searching: false,
         docFilterId: '',
         searchResult: null,
@@ -150,6 +156,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         fileRevision: state.fileRevision + 1,
         error: null,
         noticeError: null,
+        skippedFilesNotice: null,
         searching: false,
         docFilterId: '',
         searchResult: null,
@@ -169,6 +176,8 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         : { ...state, buildPhase: 'error', error: action.error, startedAt: null, endedAt: null };
     case 'dismissNoticeError':
       return { ...state, noticeError: null };
+    case 'dismissSkippedNotice':
+      return { ...state, skippedFilesNotice: null };
     case 'setSettings':
       return {
         ...state,
@@ -244,16 +253,18 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         startedAt: action.now,
         endedAt: null,
       };
-    case 'searchSucceeded':
+    case 'searchSucceeded': {
       if (action.fileRevision !== state.fileRevision) return state;
+      const { primary } = partitionHitsByRelevance(action.result.hits, action.result.query);
       return {
         ...state,
         searching: false,
         searchResult: action.result,
-        selectedHitId: action.result.hits[0]?.sectionId ?? null,
+        selectedHitId: primary[0]?.sectionId ?? null,
         noticeError: null,
         endedAt: action.now,
       };
+    }
     case 'searchFailed':
       if (action.fileRevision !== state.fileRevision) {
         return state.searching ? { ...state, searching: false, endedAt: action.now } : state;
@@ -261,6 +272,8 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
       return {
         ...state,
         searching: false,
+        searchResult: null,
+        selectedHitId: null,
         noticeError: action.error,
         endedAt: action.now,
       };
@@ -343,9 +356,24 @@ export function statusFor(state: SearchState): SearchStatusSummary {
     };
   }
   if (state.searchResult) {
+    const { primary, lowRelevance } = partitionHitsByRelevance(
+      state.searchResult.hits,
+      state.searchResult.query,
+    );
+    if (primary.length > 0) {
+      return {
+        message: statusText.searched(primary.length, state.searchResult.query),
+        tone: 'done',
+        startedAt: state.startedAt,
+        endedAt: state.endedAt,
+      };
+    }
     return {
-      message: statusText.searched(state.searchResult.hits.length, state.searchResult.query),
-      tone: state.searchResult.hits.length > 0 ? 'done' : 'warning',
+      message:
+        lowRelevance.length > 0
+          ? statusText.searchedFragmentOnly(state.searchResult.query, lowRelevance.length)
+          : statusText.searched(0, state.searchResult.query),
+      tone: 'warning',
       startedAt: state.startedAt,
       endedAt: state.endedAt,
     };
