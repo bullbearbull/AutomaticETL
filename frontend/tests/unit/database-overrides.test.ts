@@ -6,6 +6,8 @@ import {
   buildSchemaOverrideSpec,
   classifyTableMappings,
   countActiveOverrides,
+  findDuplicateTargetColumns,
+  findInvalidTargetColumns,
   hasInvalidTargetColumnNames,
   isValidTargetColumnName,
   setOverrideDraft,
@@ -142,4 +144,13 @@ test('hasInvalidTargetColumnNames scopes validation to editable columns in curre
   const drafts = setOverrideDraft({}, 'removed_table', 'col_a', { targetColumn: '2bad' });
   assert.equal(hasInvalidTargetColumnNames(drafts), true);
   assert.equal(hasInvalidTargetColumnNames(drafts, analysis), false);
+
+  let dupDrafts = setOverrideDraft({}, 'orders', 'amount', { targetColumn: 'same_name' });
+  assert.deepEqual(findInvalidTargetColumns(dupDrafts, analysis), []);
+  assert.deepEqual(findDuplicateTargetColumns(dupDrafts, analysis, 'orders'), []);
+
+  const invalidDrafts = setOverrideDraft(dupDrafts, 'orders', 'amount', { targetColumn: '이름' });
+  assert.deepEqual(findInvalidTargetColumns(invalidDrafts, analysis), [
+    { table: 'orders', displayName: 'orders.csv', sourceColumn: 'amount', value: '이름' },
+  ]);
 });

@@ -12,6 +12,7 @@ import { evidenceCopy, listCopy } from './copy.ts';
 import { baseFileName, formatPageRange, pageUnitFor, SUPPORTED_DOCUMENTS_LABEL } from './formats.ts';
 import {
   analyzeHitMatch,
+  cleanPreviewText,
   collectHighlightTerms,
   extractSurroundingPassage,
   formatCitationCopyText,
@@ -109,7 +110,8 @@ export function EvidencePanel({
       contextSentences: 2,
     });
     const canExpand = surrounding.truncatedBefore || surrounding.truncatedAfter;
-    const displayedText = showFull || !canExpand ? selectedHit.fullText : surrounding.passage;
+    const rawDisplayedText = showFull || !canExpand ? selectedHit.fullText : surrounding.passage;
+    const displayedText = cleanPreviewText(rawDisplayedText);
     const citationText = formatCitationCopyText({
       fileName,
       pageLabel,
@@ -186,15 +188,21 @@ export function EvidencePanel({
               <dd>{selectedHit.sectionId}</dd>
             </div>
             <div>
-              <dt>{evidenceCopy.techLabels.scores}</dt>
-              <dd>{`${selectedHit.finalScore.toFixed(3)} / ${selectedHit.bm25Score.toFixed(4)}`}</dd>
+              <dt>{evidenceCopy.techLabels.matchedWords}</dt>
+              <dd>
+                {matchInfo.displayTerms.length > 0
+                  ? matchInfo.displayTerms.join(', ')
+                  : evidenceCopy.techLabels.noneMatched}
+              </dd>
             </div>
-            {selectedHit.rerankScore !== null ? (
-              <div>
-                <dt>{evidenceCopy.techLabels.rerankScore}</dt>
-                <dd>{selectedHit.rerankScore.toFixed(3)}</dd>
-              </div>
-            ) : null}
+            <div>
+              <dt>{evidenceCopy.techLabels.titleMatch}</dt>
+              <dd>
+                {selectedHit.outlineBoost > 0
+                  ? evidenceCopy.techLabels.applied
+                  : evidenceCopy.techLabels.notApplied}
+              </dd>
+            </div>
             <div>
               <dt>{evidenceCopy.techLabels.mode}</dt>
               <dd>{evidenceCopy.techLabels.modeValue(searchResult.mode)}</dd>
@@ -217,11 +225,12 @@ export function EvidencePanel({
       sectionContent.section.sectionPath.length > 0
         ? sectionContent.section.sectionPath.join(' › ')
         : sectionContent.section.title;
+    const cleanedFullText = cleanPreviewText(sectionContent.fullText);
     const citationText = formatCitationCopyText({
       fileName,
       pageLabel,
       sectionTitle,
-      passage: sectionContent.fullText,
+      passage: cleanedFullText,
     });
 
     return (
@@ -282,8 +291,10 @@ export function EvidencePanel({
               <dd className="tabular-nums">{`${selectedTable.page}${unit}`}</dd>
             </div>
             <div>
-              <dt>크기</dt>
-              <dd className="tabular-nums">{`${selectedTable.rowCount.toLocaleString('ko-KR')}행 × ${selectedTable.colCount}열`}</dd>
+              <dt>{evidenceCopy.labels.tableSize}</dt>
+              <dd className="tabular-nums">
+                {evidenceCopy.tableSizeValue(selectedTable.rowCount, selectedTable.colCount)}
+              </dd>
             </div>
           </dl>
           <p className={styles.bodyText}>{evidenceCopy.tableTip}</p>

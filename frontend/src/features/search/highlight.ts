@@ -5,12 +5,84 @@ export const RELATIVE_SCORE_RATIO = 0.55;
 
 const QUERY_WORD_RE = /[0-9A-Za-z가-힣]+(?:[-_./][0-9A-Za-z가-힣]+)*/g;
 
+/** Common interrogative / helper tokens stripped when at least one content word remains. */
+const QUERY_FILLER_TOKENS = new Set([
+  '얼마인가요',
+  '얼마예요',
+  '얼마나',
+  '얼마',
+  '무엇인가요',
+  '무엇이에요',
+  '무엇',
+  '뭐예요',
+  '뭔가요',
+  '어떻게',
+  '어떤',
+  '어디에서',
+  '어디에',
+  '어디서',
+  '어디',
+  '언제',
+  '누구',
+  '알려주세요',
+  '알려줘',
+  '궁금해요',
+  '있나요',
+  '있는지',
+  '인가요',
+  '인지',
+  '되나요',
+  '하나요',
+  '합니까',
+  '습니까',
+]);
+
+/** Trailing Korean particles / endings sorted longest-first for safe stemming when stem >= 2 chars. */
+const KOREAN_PARTICLES = [
+  '에서는',
+  '으로도',
+  '으로는',
+  '까지는',
+  '부터는',
+  '이라도',
+  '인가요',
+  '에서',
+  '에게',
+  '으로',
+  '까지',
+  '부터',
+  '처럼',
+  '만큼',
+  '보다',
+  '마다',
+  '은',
+  '는',
+  '이',
+  '가',
+  '을',
+  '를',
+  '의',
+  '에',
+  '로',
+  '과',
+  '와',
+  '도',
+  '만',
+] as const;
+
+export interface QueryWordSpec {
+  raw: string;
+  stem: string;
+}
+
 export type HitMatchKind = 'all_words' | 'partial_words' | 'synonym' | 'fragment' | 'semantic';
 
 export interface HitMatchInfo {
   kind: HitMatchKind;
   matchedWordCount: number;
   queryWordCount: number;
+  titleMatchedWordCount: number;
+  bodyMatchedWordCount: number;
   displayTerms: string[];
 }
 
@@ -46,8 +118,31 @@ export function collectHighlightTerms(query: string, matchedTerms: readonly stri
   for (const t of longTokens.length > 0 ? longTokens : tokens) {
     add(t);
   }
+  for (const word of extractQueryWords(trimmedQuery)) {
+    if (word.length >= 2) add(word);
+  }
 
   return [...seen.values()].sort((a, b) => b.length - a.length);
+}
+
+/** Formats plain preview text by removing markdown table borders (`| --- |`). */
+export function cleanPreviewText(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(line))
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+        return trimmed
+          .slice(1, -1)
+          .split('|')
+          .map((cell) => cell.trim())
+          .filter(Boolean)
+          .join(' · ');
+      }
+      return line;
+    })
+    .join('\n');
 }
 
 /**
@@ -205,19 +300,56 @@ export function extractSurroundingPassage(
   };
 }
 
-/** Extracts unique lowercase query words matching the backend FTS5 tokenizer boundaries. */
-export function extractQueryWords(query: string): string[] {
-  const matches = query.toLowerCase().match(QUERY_WORD_RE);
-  if (!matches) return [];
-  const seen = new Set<string>();
-  const words: string[] = [];
-  for (const w of matches) {
-    if (!seen.has(w)) {
-      seen.add(w);
-      words.push(w);
+function stripTrailingParticle(token: string): string {
+  if (!/[가-힣]/.test(token)) return token;
+  for (const suffix of KOREAN_PARTICLES) {
+    if (token.endsWith(suffix)) {
+      const stem = token.slice(0, token.length - suffix.length);
+      if (stem.length >= 2) return stem;
     }
   }
-  return words;
+  return token;
+}
+
+/** Extracts normalized query words paired with raw tokens, stripping Korean particles & filler questions. */
+export function extractQueryWordSpecs(query: string): QueryWordSpec[] {
+  const matches = query.toLowerCase().match(QUERY_WORD_RE);
+  if (!matches) return [];
+  const rawList: string[] = [];
+  const seenRaw = new Set<string>();
+  for (const m of matches) {
+    if (!seenRaw.has(m)) {
+      seenRaw.add(m);
+      rawList.push(m);
+    }
+  }
+  const contentRaw = rawList.filter((w) => !QUERY_FILLER_TOKENS.has(w));
+  const selected = contentRaw.length > 0 ? contentRaw : rawList;
+
+  const seenStem = new Set<string>();
+  const specs: QueryWordSpec[] = [];
+  for (const raw of selected) {
+    const stem = stripTrailingParticle(raw);
+    if (!seenStem.has(stem)) {
+      seenStem.add(stem);
+      specs.push({ raw, stem });
+    }
+  }
+  return specs;
+}
+
+/** Extracts unique normalized lowercase query words matching backend FTS5 token boundaries. */
+export function extractQueryWords(query: string): string[] {
+  return extractQueryWordSpecs(query).map((spec) => spec.stem);
+}
+
+function matchesSpec(spec: QueryWordSpec, haystack: string, compactHaystack: string): boolean {
+  return (
+    haystack.includes(spec.raw) ||
+    compactHaystack.includes(spec.raw) ||
+    haystack.includes(spec.stem) ||
+    compactHaystack.includes(spec.stem)
+  );
 }
 
 /**
@@ -253,21 +385,31 @@ export function analyzeHitMatch(
   hit: Pick<EvidenceHitInfo, 'title' | 'sectionPath' | 'fullText' | 'matchedTerms' | 'rerankScore'>,
   query: string,
 ): HitMatchInfo {
-  const queryWords = extractQueryWords(query);
-  const haystack = `${hit.title} ${hit.sectionPath.join(' ')} ${hit.fullText}`.toLowerCase();
-  const compactHaystack = [hit.title, ...hit.sectionPath, hit.fullText]
+  const specs = extractQueryWordSpecs(query);
+  const queryWords = specs.map((s) => s.stem);
+  const titleText = `${hit.title} ${hit.sectionPath.join(' ')}`.toLowerCase();
+  const titleCompact = [hit.title, ...hit.sectionPath]
     .map((part) => part.toLowerCase().replace(/\s+/g, ''))
     .join('\0');
-  const matchedWordCount = queryWords.filter(
-    (w) => haystack.includes(w) || compactHaystack.includes(w),
-  ).length;
+  const bodyText = hit.fullText.toLowerCase();
+  const bodyCompact = hit.fullText.toLowerCase().replace(/\s+/g, '');
+
+  const haystack = `${titleText} ${bodyText}`;
+  const compactHaystack = `${titleCompact}\0${bodyCompact}`;
+  const matchedWordCount = specs.filter((s) => matchesSpec(s, haystack, compactHaystack)).length;
+  const titleMatchedWordCount = specs.filter((s) => matchesSpec(s, titleText, titleCompact)).length;
+  const bodyMatchedWordCount = specs.filter((s) => matchesSpec(s, bodyText, bodyCompact)).length;
   const displayTerms = filterDisplayMatchedTerms(query, hit.matchedTerms);
 
   const isSubFragment = (term: string): boolean => {
     const low = term.toLowerCase();
-    return queryWords.some((w) => w.length > low.length && w.includes(low));
+    return specs.some(
+      (s) =>
+        (s.raw.length > low.length && s.raw.includes(low)) ||
+        (s.stem.length > low.length && s.stem.includes(low)),
+    );
   };
-  const queryWordSet = new Set(queryWords);
+  const queryWordSet = new Set(specs.flatMap((s) => [s.raw, s.stem]));
   const synonymCount = displayTerms.filter(
     (term) => !queryWordSet.has(term.toLowerCase()) && !isSubFragment(term),
   ).length;
@@ -291,34 +433,34 @@ export function analyzeHitMatch(
     kind,
     matchedWordCount,
     queryWordCount: queryWords.length,
+    titleMatchedWordCount,
+    bodyMatchedWordCount,
     displayTerms,
   };
 }
 
 /**
  * Splits hits into high-relevance results shown right away and low-relevance
- * results folded behind `<Details>`. Uses full query-word coverage and score
- * ratio against the top hit rather than an absolute BM25 percentage cutoff.
+ * results folded behind `<Details>`. Fragment-only hits (including the top hit)
+ * are always folded when no exact/partial/synonym word match exists.
  */
 export function partitionHitsByRelevance<
   T extends Pick<EvidenceHitInfo, 'finalScore'> &
     Partial<Pick<EvidenceHitInfo, 'title' | 'sectionPath' | 'fullText' | 'matchedTerms' | 'rerankScore'>>,
 >(hits: readonly T[], query = ''): { primary: T[]; lowRelevance: T[] } {
-  if (hits.length <= 1) {
-    return { primary: [...hits], lowRelevance: [] };
+  if (hits.length === 0) {
+    return { primary: [], lowRelevance: [] };
   }
-  const topScore = hits[0]!.finalScore;
   const queryWords = extractQueryWords(query);
-
   const primary: T[] = [];
   const lowRelevance: T[] = [];
-  hits.forEach((hit, index) => {
-    if (index === 0) {
-      primary.push(hit);
-      return;
-    }
+  let anchorScore: number | null = null;
+  let anchorKind: HitMatchKind | null = null;
+
+  hits.forEach((hit) => {
+    let info: HitMatchInfo | null = null;
     if (queryWords.length > 0 && typeof hit.fullText === 'string') {
-      const info = analyzeHitMatch(
+      info = analyzeHitMatch(
         {
           title: hit.title ?? '',
           sectionPath: hit.sectionPath ?? [],
@@ -332,12 +474,32 @@ export function partitionHitsByRelevance<
         lowRelevance.push(hit);
         return;
       }
-      if (info.kind === 'all_words') {
-        primary.push(hit);
-        return;
-      }
     }
-    if (topScore <= 0 || hit.finalScore >= topScore * RELATIVE_SCORE_RATIO) {
+
+    if (anchorScore === null) {
+      anchorScore = hit.finalScore;
+      anchorKind = info?.kind ?? null;
+      primary.push(hit);
+      return;
+    }
+
+    if (info?.kind === 'all_words') {
+      primary.push(hit);
+      return;
+    }
+
+    if (
+      anchorKind === 'all_words' &&
+      info?.kind === 'partial_words' &&
+      (hit.rerankScore ?? null) === null &&
+      anchorScore > 0 &&
+      hit.finalScore < anchorScore * RELATIVE_SCORE_RATIO
+    ) {
+      lowRelevance.push(hit);
+      return;
+    }
+
+    if (anchorScore <= 0 || hit.finalScore >= anchorScore * RELATIVE_SCORE_RATIO) {
       primary.push(hit);
     } else {
       lowRelevance.push(hit);

@@ -283,3 +283,66 @@ test('formatCitationCopyText includes document name, page location, section titl
     '[인사규정.pdf · 4쪽 · 제2장 › 보관 기간]\n보관 기간은 5년이다.',
   );
 });
+
+test('normalizes Korean particles/sentence queries and folds fragment-only top hits', () => {
+  // Top hit matching only a 2-gram fragment (no full/partial/synonym word) is folded.
+  const rrnHits = [
+    {
+      id: 'tel',
+      title: '제2조 내선 번호 안내',
+      sectionPath: ['제2조 내선 번호 안내'],
+      fullText: '대표 접수 번호는 사내 포털에서 확인한다.',
+      matchedTerms: ['번호'],
+      rerankScore: null,
+      finalScore: 0.45,
+    },
+  ];
+  const rrnPartitioned = partitionHitsByRelevance(rrnHits, '주민등록번호');
+  assert.deepEqual(rrnPartitioned.primary, []);
+  assert.deepEqual(
+    rrnPartitioned.lowRelevance.map((h) => h.id),
+    ['tel'],
+  );
+
+  // Sentence query with particles & question words ("보관 기간은 얼마인가요")
+  // keeps exact hit as all_words and folds partial-only hit below ratio.
+  const sentenceHits = [
+    {
+      id: 'edu',
+      title: '제4조 교육 이수 기록의 보관 기간',
+      sectionPath: ['제4조 교육 이수 기록의 보관 기간'],
+      fullText: '보관 기간은 5년으로 정한다.',
+      matchedTerms: ['보관', '기간'],
+      rerankScore: null,
+      finalScore: 0.72,
+    },
+    {
+      id: 'club',
+      title: '제5조 사내 동호회 지원',
+      sectionPath: ['제5조 사내 동호회 지원'],
+      fullText: '영수증 증빙은 참고용으로 잠깐 보관한다.',
+      matchedTerms: ['보관'],
+      rerankScore: null,
+      finalScore: 0.25,
+    },
+  ];
+  assert.equal(analyzeHitMatch(sentenceHits[0]!, '보관 기간은 얼마인가요').kind, 'all_words');
+  const sentPart = partitionHitsByRelevance(sentenceHits, '보관 기간은 얼마인가요');
+  assert.deepEqual(sentPart.primary.map((h) => h.id), ['edu']);
+  assert.deepEqual(sentPart.lowRelevance.map((h) => h.id), ['club']);
+
+  // Title-and-body match triggers only when all query words appear in title AND body has content words.
+  const titlePartial = analyzeHitMatch(
+    {
+      title: '제4조 보관 규정',
+      sectionPath: ['제4조 보관 규정'],
+      fullText: '문서의 보관 기간은 5년이다.',
+      matchedTerms: ['보관', '기간'],
+      rerankScore: null,
+    },
+    '보관 기간',
+  );
+  assert.equal(titlePartial.kind, 'all_words');
+  assert.equal(titlePartial.titleMatchedWordCount, 1);
+  assert.equal(titlePartial.queryWordCount, 2);
+});

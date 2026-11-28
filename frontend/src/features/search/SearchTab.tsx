@@ -11,10 +11,15 @@ import {
   type DocSectionContent,
   type DocTableQueryResult,
 } from './api.ts';
-import { searchErrorCopy } from './copy.ts';
+import { searchErrorCopy, settingsCopy } from './copy.ts';
 import { DocumentList } from './DocumentList.tsx';
 import { EvidencePanel } from './EvidencePanel.tsx';
-import { checkCombinedUploadSize, checkSearchFile } from './formats.ts';
+import {
+  buildRejectedSearchFilesError,
+  checkCombinedUploadSize,
+  checkSearchFile,
+} from './formats.ts';
+import { partitionHitsByRelevance } from './highlight.ts';
 import { ResultPanel, type SearchSubTabId } from './ResultPanel.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
@@ -56,6 +61,7 @@ export default function SearchTab() {
   const [tableSql, setTableSql] = useState(DEFAULT_TABLE_SQL);
   const [tableResult, setTableResult] = useState<DocTableQueryResult | null>(null);
   const [loadingTable, setLoadingTable] = useState(false);
+  const [modelPathError, setModelPathError] = useState<string | null>(null);
 
   const nextId = useRef(0);
   const buildSeq = useRef(0);
@@ -170,6 +176,17 @@ export default function SearchTab() {
         return null;
       }
       dispatch({ type: 'buildSucceeded', result: built, fileRevision, now: Date.now() });
+      if (options.abortInFlightSubRequests !== false && stateRef.current.query.trim() !== '') {
+        const activeQuery = stateRef.current.query.trim();
+        const nextFilter = built.documents.some((d) => d.docId === stateRef.current.docFilterId)
+          ? stateRef.current.docFilterId
+          : '';
+        void executeSearch(activeQuery, nextFilter, {
+          preserveTab: true,
+          forceReadyIndex: built,
+          forceFileRevision: fileRevision,
+        });
+      }
       return built;
     } catch (error) {
       if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return null;
@@ -221,16 +238,27 @@ export default function SearchTab() {
 
   const addFiles = (incoming: File[], focus?: FocusTarget) => {
     if (incoming.length === 0) return;
+
+    const validIncoming: File[] = [];
+    const rejected: Array<{ name: string; error: AppError }> = [];
     for (const file of incoming) {
       const fileError = checkSearchFile(file);
       if (fileError) {
-        if (!stateRef.current.index) pendingFocus.current = 'result';
-        dispatch({ type: 'setValidationError', error: fileError });
-        return;
+        rejected.push({ name: file.name, error: fileError });
+      } else {
+        validIncoming.push(file);
       }
     }
 
-    const newItems: SearchFileItem[] = incoming.map((file) => {
+    if (validIncoming.length === 0) {
+      const err =
+        rejected.length > 1 ? buildRejectedSearchFilesError(rejected, 0) : rejected[0]!.error;
+      if (!stateRef.current.index) pendingFocus.current = 'result';
+      dispatch({ type: 'setValidationError', error: err });
+      return;
+    }
+
+    const newItems: SearchFileItem[] = validIncoming.map((file) => {
       nextId.current += 1;
       return { id: `searchfile-${nextId.current}`, file, name: file.name, size: file.size };
     });
@@ -251,10 +279,12 @@ export default function SearchTab() {
 
     if (focus && !stateRef.current.index) pendingFocus.current = focus;
     const nextFileRevision = stateRef.current.fileRevision + 1;
+    const skippedNotice =
+      rejected.length > 0 ? buildRejectedSearchFilesError(rejected, validIncoming.length) : null;
     expiredRebuildRef.current = null;
     resetSubViews();
     setActiveTab('results');
-    dispatch({ type: 'mergeFiles', items: newItems });
+    dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
     void buildIndexForFiles(combined, nextFileRevision);
   };
 
@@ -280,14 +310,39 @@ export default function SearchTab() {
   const executeSearch = async (
     queryText: string,
     docIdOverride?: string,
-    options: { preserveTab?: boolean } = {},
+    options: {
+      preserveTab?: boolean;
+      forceReadyIndex?: DocIndexBuildResult;
+      forceFileRevision?: number;
+    } = {},
   ) => {
     const cur = stateRef.current;
     const trimmed = queryText.trim();
-    if (!trimmed || !canSearch(cur) || !cur.index) return;
+    const activeIndex = options.forceReadyIndex ?? cur.index;
+    const activeFileRev = options.forceFileRevision ?? cur.fileRevision;
+    const ready = options.forceReadyIndex ? activeFileRev === cur.fileRevision : canSearch(cur);
+    if (!trimmed || !ready || !activeIndex) return;
 
-    const startFileRev = cur.fileRevision;
-    const attemptedIndexId = cur.index.indexId;
+    if (cur.settings.reranker === 'onnx' && cur.settings.rerankerModel.trim() === '') {
+      searchSeq.current += 1;
+      searchController.current?.abort();
+      setModelPathError(settingsCopy.rerankerModel.missingError);
+      setSettingsOpen(true);
+      dispatch({
+        type: 'searchFailed',
+        error: new AppError({
+          kind: 'request',
+          ...searchErrorCopy.missingRerankerModel,
+        }),
+        fileRevision: activeFileRev,
+        now: Date.now(),
+      });
+      return;
+    }
+    setModelPathError(null);
+
+    const startFileRev = activeFileRev;
+    const attemptedIndexId = activeIndex.indexId;
     const mySeq = ++searchSeq.current;
     let settled = false;
     searchController.current?.abort();
@@ -356,9 +411,14 @@ export default function SearchTab() {
             return;
           }
           settled = true;
+          const retryAppErr = toAppError(retryError);
+          if (retryAppErr.what === searchErrorCopy.rerankerError.what || retryAppErr.what === searchErrorCopy.missingRerankerModel.what) {
+            setModelPathError(settingsCopy.rerankerModel.missingError);
+            setSettingsOpen(true);
+          }
           dispatch({
             type: 'searchFailed',
-            error: toAppError(retryError),
+            error: retryAppErr,
             fileRevision: startFileRev,
             now: Date.now(),
           });
@@ -366,9 +426,14 @@ export default function SearchTab() {
         }
       }
       settled = true;
+      const appErr = toAppError(error);
+      if (appErr.what === searchErrorCopy.rerankerError.what || appErr.what === searchErrorCopy.missingRerankerModel.what) {
+        setModelPathError(settingsCopy.rerankerModel.missingError);
+        setSettingsOpen(true);
+      }
       dispatch({
         type: 'searchFailed',
-        error: toAppError(error),
+        error: appErr,
         fileRevision: startFileRev,
         now: Date.now(),
       });
@@ -550,10 +615,21 @@ export default function SearchTab() {
   const settingsPanel = (
     <SettingsPanel
       settings={state.settings}
-      onChange={(patch) => dispatch({ type: 'setSettings', patch })}
+      onChange={(patch) => {
+        if (patch.reranker === 'none' || (patch.rerankerModel !== undefined && patch.rerankerModel.trim() !== '')) {
+          setModelPathError(null);
+        }
+        dispatch({ type: 'setSettings', patch });
+      }}
       isExpanded={settingsOpen}
       onExpandedChange={setSettingsOpen}
       disabled={state.buildPhase === 'building'}
+      modelPathError={modelPathError}
+      onSwitchToFastSearch={() => {
+        setModelPathError(null);
+        dispatch({ type: 'setSettings', patch: { reranker: 'none' } });
+        dispatch({ type: 'dismissNoticeError' });
+      }}
     />
   );
 
@@ -562,9 +638,13 @@ export default function SearchTab() {
   const renderFileRevision = state.fileRevision;
   const showWorkspace = state.files.length > 0 || state.index !== null || state.error !== null;
 
+  const { primary: primaryHits } = state.searchResult
+    ? partitionHitsByRelevance(state.searchResult.hits, state.searchResult.query)
+    : { primary: [] };
   const selectedHit =
+    primaryHits.find((h) => h.sectionId === state.selectedHitId) ??
     state.searchResult?.hits.find((h) => h.sectionId === state.selectedHitId) ??
-    state.searchResult?.hits[0] ??
+    primaryHits[0] ??
     null;
 
   const visibleTables = state.index
@@ -623,6 +703,8 @@ export default function SearchTab() {
               error={state.error}
               noticeError={state.noticeError}
               onDismissNotice={() => dispatch({ type: 'dismissNoticeError' })}
+              skippedFilesNotice={state.skippedFilesNotice}
+              onDismissSkippedNotice={() => dispatch({ type: 'dismissSkippedNotice' })}
               onPickOther={(files) => addFiles(files, 'result')}
               onRetryBuild={() => void buildIndexForFiles(state.files, state.fileRevision)}
               queryInput={queryInput}
@@ -648,16 +730,25 @@ export default function SearchTab() {
                 void runTableSql(tableUid, DEFAULT_TABLE_SQL);
               }}
               onOpenTable={(tableUid) => {
-                const target = stateRef.current.index?.tables.find((t) => t.tableUid === tableUid);
-                if (
-                  stateRef.current.docFilterId &&
-                  target &&
-                  target.docId !== stateRef.current.docFilterId
-                ) {
+                const cur = stateRef.current;
+                const target = cur.index?.tables.find((t) => t.tableUid === tableUid);
+                if (cur.docFilterId && target && target.docId !== cur.docFilterId) {
+                  const shouldRerun =
+                    (cur.searchResult !== null || cur.searching) &&
+                    cur.query.trim() !== '' &&
+                    canSearch(cur);
+                  const rerunQuery = cur.query;
                   searchSeq.current += 1;
                   searchController.current?.abort();
                   dispatch({ type: 'setDocFilter', docId: target.docId });
                   resetSubViews();
+                  setActiveTab('tables');
+                  setTableSql(DEFAULT_TABLE_SQL);
+                  void runTableSql(tableUid, DEFAULT_TABLE_SQL);
+                  if (shouldRerun) {
+                    void executeSearch(rerunQuery, target.docId, { preserveTab: true });
+                  }
+                  return;
                 }
                 setActiveTab('tables');
                 setTableSql(DEFAULT_TABLE_SQL);

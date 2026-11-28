@@ -27,7 +27,17 @@ export function checkSearchFile(file: { name: string; size: number }): AppError 
   });
   if (!checked.ok) {
     if (checked.reason === 'extension') {
-      return unsupportedFileError(checked.extension, { supported: SUPPORTED_DOCUMENTS_LABEL });
+      const base = unsupportedFileError(checked.extension, {
+        supported: SUPPORTED_DOCUMENTS_LABEL,
+        detail: `${file.name} (${checked.extension || '확장자 없음'})`,
+      });
+      return new AppError({
+        kind: base.kind,
+        what: base.what,
+        why: `${file.name}: ${base.why}`,
+        how: base.how,
+        detail: base.detail,
+      });
     }
     return fileTooLargeError(formatBytes(checked.size), formatBytes(checked.maxBytes));
   }
@@ -38,6 +48,36 @@ export function checkSearchFile(file: { name: string; size: number }): AppError 
     });
   }
   return null;
+}
+
+/** Summarizes skipped files in a mixed document upload while loading readable ones. */
+export function buildRejectedSearchFilesError(
+  rejected: ReadonlyArray<{ name: string; error: AppError }>,
+  acceptedCount: number,
+): AppError {
+  const first = rejected[0]!;
+  const names = rejected.map((r) => r.name);
+  const hasXls = rejected.some((r) => fileExtension(r.name).toLowerCase() === '.xls');
+  const nameSummary =
+    names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} 외 ${names.length - 2}개`;
+  const what =
+    acceptedCount > 0
+      ? `넣은 문서 중 ${rejected.length}개(${nameSummary})는 빼고 나머지 ${acceptedCount}개를 준비했어요`
+      : first.error.what;
+  const why = rejected.map((r) => `${r.name}: ${r.error.why.replace(`${r.name}: `, '')}`).join(' / ');
+  const how = hasXls
+    ? '구형 엑셀(.xls)은 엑셀에서 .xlsx로 다시 저장한 뒤 넣어 주세요. 다른 파일로 바꾸려면 [다른 파일 넣기]를 눌러 주세요.'
+    : first.error.how;
+  const detail = rejected
+    .map((r) => `[${r.name}] ${r.error.what} — ${r.error.why}${r.error.detail ? ` (${r.error.detail})` : ''}`)
+    .join('\n');
+  return new AppError({
+    kind: hasXls || rejected.some((r) => r.error.kind === 'unsupportedFile') ? 'unsupportedFile' : first.error.kind,
+    what,
+    why,
+    how,
+    detail,
+  });
 }
 
 /** Validates combined upload size against the server's 50MB total limit. */

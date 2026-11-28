@@ -335,8 +335,29 @@ export async function queryDocIndex(
   payload: DocIndexQueryRequest,
   options: RequestOptions = {},
 ): Promise<SearchEvidencePack> {
-  const raw = await postJson<unknown>('/api/docindex/query', payload, options);
-  return normalizeQueryResponse(raw);
+  try {
+    const raw = await postJson<unknown>('/api/docindex/query', payload, options);
+    return normalizeQueryResponse(raw);
+  } catch (error) {
+    if (isAppError(error) && error.status === 422) {
+      const msg = error.detail ?? '';
+      if (
+        msg.includes('ONNX') ||
+        msg.includes('리랭커') ||
+        msg.toLowerCase().includes('reranker') ||
+        msg.toLowerCase().includes('.onnx')
+      ) {
+        const isMissing = msg.includes('필요하다');
+        throw new AppError({
+          kind: 'request',
+          ...(isMissing ? searchErrorCopy.missingRerankerModel : searchErrorCopy.rerankerError),
+          detail: error.detail,
+          status: error.status,
+        });
+      }
+    }
+    throw error;
+  }
 }
 
 export async function readDocSection(
@@ -356,9 +377,26 @@ export async function queryDocTableSql(
     return normalizeTableSqlResponse(raw);
   } catch (error) {
     if (isAppError(error) && error.kind === 'request' && error.status === 400) {
+      const detail = error.detail ?? '';
+      if (detail.includes('추출 표를 찾을 수 없다') || detail.includes('`table_uid`')) {
+        throw new AppError({
+          kind: 'request',
+          ...searchErrorCopy.tableNotFound,
+          detail: error.detail,
+          status: error.status,
+        });
+      }
+      if (/(sql|select|duckdb|구문|문법|파싱|binder|parser|읽기\s*전용)/i.test(detail)) {
+        throw new AppError({
+          kind: 'request',
+          ...searchErrorCopy.sqlFailed,
+          detail: error.detail,
+          status: error.status,
+        });
+      }
       throw new AppError({
         kind: 'request',
-        ...searchErrorCopy.sqlFailed,
+        ...searchErrorCopy.tableLoadFailed,
         detail: error.detail,
         status: error.status,
       });

@@ -5,28 +5,33 @@ import {
   StepIndicator,
   Workspace,
 } from '../../components/index.ts';
-import { isAppError, toAppError } from '../../lib/errors.ts';
+import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import {
   analyzeTables,
+  exportMaskingKeyFile,
+  extractEmptyDataFileName,
   fetchDownloadFile,
+  fetchMaskingKeyStatus,
   loadDatabase,
   saveBlobAsFile,
   type AnalyzeResult,
   type LoadDbResult,
+  type MaskingKeyStatus,
   type MaskingPolicy,
 } from './api.ts';
-import { exportCopy, piiDialogCopy, validationCopy } from './copy.ts';
+import { exportCopy, maskingKeyCopy, piiDialogCopy, validationCopy } from './copy.ts';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
-import { checkCombinedUploadSize, checkDatabaseFile } from './formats.ts';
+import { buildRejectedFilesError, checkCombinedUploadSize, checkDatabaseFile } from './formats.ts';
 import {
   applyMaskToUnmaskedColumns,
   buildSchemaOverrideSpec,
+  findInvalidTargetColumns,
   hasInvalidTargetColumnNames,
   pruneOverridesForTables,
-  setOverrideDraft,
   tablesOwnedByFile,
+  setOverrideDraft,
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import {
@@ -34,7 +39,12 @@ import {
   groupPiiByTable,
   unmaskedPiiColumns,
 } from './pii.ts';
-import { ResultPanel, type ResultTabId } from './ResultPanel.tsx';
+import {
+  ResultPanel,
+  type DbDownloadState,
+  type FocusColumnRequest,
+  type ResultTabId,
+} from './ResultPanel.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
 import {
@@ -73,15 +83,27 @@ export default function DatabaseTab() {
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
   const [piiDialogOpen, setPiiDialogOpen] = useState(false);
   const [redownloadingDb, setRedownloadingDb] = useState(false);
+  const [downloadState, setDownloadState] = useState<{
+    status: DbDownloadState;
+    filename: string | null;
+  }>({ status: 'idle', filename: null });
+  const [maskingKeyStatus, setMaskingKeyStatus] = useState<MaskingKeyStatus | null>(null);
+  const [backingUpKey, setBackingUpKey] = useState(false);
+  const [keyBackupFeedback, setKeyBackupFeedback] = useState<{ text: string; ok: boolean } | null>(
+    null,
+  );
+  const [focusColumnRequest, setFocusColumnRequest] = useState<FocusColumnRequest | null>(null);
   const [dbFeedback, setDbFeedback] = useState<{ text: string; ok: boolean; seq: number } | null>(
     null,
   );
 
   const nextId = useRef(0);
+  const focusColSeq = useRef(0);
   const feedbackSeq = useRef(0);
   const analyzeController = useRef<AbortController | null>(null);
   const saveController = useRef<AbortController | null>(null);
   const redownloadController = useRef<AbortController | null>(null);
+  const keyBackupController = useRef<AbortController | null>(null);
   const debounceTimer = useRef<number | undefined>(undefined);
   const analyzeSeq = useRef(0);
   const saveSeq = useRef(0);
@@ -107,16 +129,27 @@ export default function DatabaseTab() {
   );
   const unmaskedForPrompt =
     state.settings.purpose === 'archive' ? [] : unmaskedPii;
+  const invalidColumns = useMemo(
+    () => findInvalidTargetColumns(state.overrides, state.analysis),
+    [state.overrides, state.analysis],
+  );
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchMaskingKeyStatus({ signal: controller.signal })
+      .then((keyStatus) => setMaskingKeyStatus(keyStatus))
+      .catch(() => {
+        // Non-blocking: older/unavailable server responses leave key backup status unset.
+      });
+    return () => {
+      controller.abort();
       window.clearTimeout(debounceTimer.current);
       analyzeController.current?.abort();
       saveController.current?.abort();
       redownloadController.current?.abort();
-    },
-    [],
-  );
+      keyBackupController.current?.abort();
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -156,6 +189,7 @@ export default function DatabaseTab() {
     mode: 'initial' | 'revalidate',
     fileRevision: number,
     previousAnalysis: AnalyzeResult | null = stateRef.current.analysis,
+    initialSkipped: ReadonlyArray<{ name: string; error: AppError }> = [],
   ) => {
     if (items.length === 0) return;
     window.clearTimeout(debounceTimer.current);
@@ -167,31 +201,60 @@ export default function DatabaseTab() {
 
     dispatch({ type: 'startAnalyze', mode, now: Date.now() });
     try {
-      const encodedFiles = await Promise.all(
-        items.map(async (item) => ({
-          filename: item.name,
-          content_base64: await readFileAsBase64(item.file, { signal: controller.signal }),
-        })),
-      );
+      let activeItems = [...items];
       const spec = buildSchemaOverrideSpec(overrides, settings, previousAnalysis);
-      const result = await analyzeTables(
-        {
-          files: encodedFiles,
-          options: {
-            purpose: settings.purpose,
-            decompose_strings: settings.decomposeStrings,
-          },
-          ...(spec.columns.length > 0 ||
-          spec.orphan_policy !== 'quarantine' ||
-          !spec.include_audit_columns ||
-          !spec.include_management_tables
-            ? { overrides: spec }
-            : {}),
-        },
-        { signal: controller.signal },
-      );
-      if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return;
-      dispatch({ type: 'analyzeSucceeded', result, fileRevision, now: Date.now() });
+      const skippedInRun: Array<{ name: string; error: AppError }> = [...initialSkipped];
+
+      while (activeItems.length > 0) {
+        const encodedFiles = await Promise.all(
+          activeItems.map(async (item) => ({
+            filename: item.name,
+            content_base64: await readFileAsBase64(item.file, { signal: controller.signal }),
+          })),
+        );
+        try {
+          const result = await analyzeTables(
+            {
+              files: encodedFiles,
+              options: {
+                purpose: settings.purpose,
+                decompose_strings: settings.decomposeStrings,
+              },
+              ...(spec.columns.length > 0 ||
+              spec.orphan_policy !== 'quarantine' ||
+              !spec.include_audit_columns ||
+              !spec.include_management_tables
+                ? { overrides: spec }
+                : {}),
+            },
+            { signal: controller.signal },
+          );
+          if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return;
+          dispatch({ type: 'analyzeSucceeded', result, fileRevision, now: Date.now() });
+          return;
+        } catch (innerError) {
+          if (controller.signal.aborted || (isAppError(innerError) && innerError.kind === 'aborted')) {
+            return;
+          }
+          const appErr = toAppError(innerError);
+          const emptyFile = extractEmptyDataFileName(appErr);
+          const offending =
+            emptyFile && activeItems.length > 1
+              ? activeItems.find((f) => f.name === emptyFile)
+              : undefined;
+          if (!offending) {
+            throw appErr;
+          }
+          skippedInRun.push({ name: offending.name, error: appErr });
+          activeItems = activeItems.filter((f) => f.name !== offending.name);
+          if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return;
+          dispatch({
+            type: 'dropFailedFiles',
+            fileNames: [offending.name],
+            notice: buildRejectedFilesError(skippedInRun, activeItems.length),
+          });
+        }
+      }
     } catch (error) {
       if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return;
       if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return;
@@ -269,16 +332,26 @@ export default function DatabaseTab() {
   const addFiles = (incoming: File[], focus?: FocusTarget) => {
     if (incoming.length === 0 || stateRef.current.savingDb) return;
 
+    const validIncoming: File[] = [];
+    const rejected: Array<{ name: string; error: AppError }> = [];
     for (const file of incoming) {
       const fileError = checkDatabaseFile(file);
       if (fileError) {
-        if (!stateRef.current.analysis) pendingFocus.current = 'result';
-        dispatch({ type: 'setValidationError', error: fileError });
-        return;
+        rejected.push({ name: file.name, error: fileError });
+      } else {
+        validIncoming.push(file);
       }
     }
 
-    const newItems: DatabaseFileItem[] = incoming.map((file) => {
+    if (validIncoming.length === 0) {
+      const err =
+        rejected.length > 1 ? buildRejectedFilesError(rejected, 0) : rejected[0]!.error;
+      if (!stateRef.current.analysis) pendingFocus.current = 'result';
+      dispatch({ type: 'setValidationError', error: err });
+      return;
+    }
+
+    const newItems: DatabaseFileItem[] = validIncoming.map((file) => {
       nextId.current += 1;
       return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
     });
@@ -299,7 +372,10 @@ export default function DatabaseTab() {
 
     if (focus && !stateRef.current.analysis) pendingFocus.current = focus;
     const nextFileRevision = stateRef.current.fileRevision + 1;
-    dispatch({ type: 'mergeFiles', items: newItems });
+    const skippedNotice =
+      rejected.length > 0 ? buildRejectedFilesError(rejected, validIncoming.length) : null;
+    setDownloadState({ status: 'idle', filename: null });
+    dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
     if (activeTab === 'saved') setActiveTab('schema');
     void runUploadAnalyze(
       combined,
@@ -307,6 +383,8 @@ export default function DatabaseTab() {
       stateRef.current.overrides,
       'initial',
       nextFileRevision,
+      stateRef.current.analysis,
+      rejected,
     );
   };
 
@@ -385,6 +463,8 @@ export default function DatabaseTab() {
     dispatch({ type: 'setOverrides', overrides: nextOverrides });
     if (!hasInvalidTargetColumnNames(nextOverrides, cur.analysis)) {
       scheduleRevalidate(nextOverrides, cur.settings);
+    } else {
+      window.clearTimeout(debounceTimer.current);
     }
   };
 
@@ -433,6 +513,7 @@ export default function DatabaseTab() {
     const controller = new AbortController();
     redownloadController.current = controller;
     setRedownloadingDb(true);
+    setDownloadState({ status: 'downloading', filename: outcome.downloadFilename });
     const dl = await fetchDownloadFile(
       outcome.downloadToken,
       outcome.downloadFilename,
@@ -443,13 +524,47 @@ export default function DatabaseTab() {
     if (latest.fileRevision !== startFileRev || latest.editRevision !== startEditRev) return;
     if (dl.type === 'ok') {
       saveBlobAsFile(dl.blob, dl.fileName);
+      setDownloadState({ status: 'downloaded', filename: dl.fileName });
       dispatch({ type: 'markExported', fileRevision: startFileRev, editRevision: startEditRev });
       pushFeedback(exportCopy.savedDb(dl.fileName), true);
     } else if (dl.type === 'missing') {
+      setDownloadState({ status: 'missing', filename: outcome.downloadFilename });
       pushFeedback(exportCopy.dbDownloadMissing, false);
     } else if (dl.type === 'failed') {
+      setDownloadState({ status: 'failed', filename: outcome.downloadFilename });
       pushFeedback(exportCopy.dbDownloadFailed, false);
     }
+  };
+
+  const handleExportMaskingKey = async () => {
+    if (stateRef.current.savingDb || backingUpKey) return;
+    keyBackupController.current?.abort();
+    const controller = new AbortController();
+    keyBackupController.current = controller;
+    setBackingUpKey(true);
+    setKeyBackupFeedback(null);
+    const dl = await exportMaskingKeyFile(controller.signal);
+    if (keyBackupController.current === controller) {
+      keyBackupController.current = null;
+    }
+    setBackingUpKey(false);
+    if (dl.type === 'ok') {
+      saveBlobAsFile(dl.blob, dl.fileName);
+      setKeyBackupFeedback({ text: maskingKeyCopy.backupSaved(dl.fileName), ok: true });
+      void fetchMaskingKeyStatus().then((st) => setMaskingKeyStatus(st)).catch(() => {});
+    } else if (dl.type === 'missing') {
+      setMaskingKeyStatus({ exists: false, keyId: null, createdAt: null, hasPermissionWarning: false });
+      setKeyBackupFeedback({ text: maskingKeyCopy.backupMissing, ok: false });
+    } else if (dl.type === 'failed') {
+      setKeyBackupFeedback({ text: maskingKeyCopy.backupFailed, ok: false });
+    }
+  };
+
+  const handleJumpToInvalidColumn = (table: string, sourceColumn: string) => {
+    dispatch({ type: 'selectTable', tableName: table });
+    setActiveTab('schema');
+    focusColSeq.current += 1;
+    setFocusColumnRequest({ table, sourceColumn, seq: focusColSeq.current });
   };
 
   const executeSaveDb = async (
@@ -497,9 +612,20 @@ export default function DatabaseTab() {
       }
 
       saveSettled = true;
+      const savedUnmasked = unmaskedPiiColumns(analysisSnapshot, overridesToUse).length;
+      if (outcome.maskingKeyAvailable || outcome.maskingKeyCreated) {
+        setMaskingKeyStatus((prev) => ({
+          exists: true,
+          keyId: prev?.keyId ?? null,
+          createdAt: prev?.createdAt ?? null,
+          hasPermissionWarning: prev?.hasPermissionWarning ?? false,
+        }));
+        void fetchMaskingKeyStatus().then((st) => setMaskingKeyStatus(st)).catch(() => {});
+      }
       dispatch({
         type: 'saveDbSucceeded',
         outcome,
+        unmaskedCount: savedUnmasked,
         fileRevision: startFileRev,
         editRevision: expectedEditRevision,
         now: Date.now(),
@@ -507,6 +633,7 @@ export default function DatabaseTab() {
       setActiveTab('saved');
 
       if (outcome.loadResult.status !== 'failed' && outcome.downloadToken) {
+        setDownloadState({ status: 'downloading', filename: outcome.downloadFilename });
         const dl = await fetchDownloadFile(
           outcome.downloadToken,
           outcome.downloadFilename,
@@ -521,6 +648,7 @@ export default function DatabaseTab() {
         }
         if (dl.type === 'ok') {
           saveBlobAsFile(dl.blob, dl.fileName);
+          setDownloadState({ status: 'downloaded', filename: dl.fileName });
           dispatch({
             type: 'markExported',
             fileRevision: startFileRev,
@@ -528,10 +656,14 @@ export default function DatabaseTab() {
           });
           pushFeedback(exportCopy.savedDb(dl.fileName), true);
         } else if (dl.type === 'missing') {
+          setDownloadState({ status: 'missing', filename: outcome.downloadFilename });
           pushFeedback(exportCopy.dbDownloadMissing, false);
         } else if (dl.type === 'failed') {
+          setDownloadState({ status: 'failed', filename: outcome.downloadFilename });
           pushFeedback(exportCopy.dbDownloadFailed, false);
         }
+      } else {
+        setDownloadState({ status: 'idle', filename: null });
       }
 
       if (shouldReanalyzeAfter) {
@@ -656,6 +788,10 @@ export default function DatabaseTab() {
     void executeSaveDb(cur.overrides, false, cur.editRevision);
   };
 
+  const maskingKeyAvailable = Boolean(
+    state.loadOutcome?.maskingKeyAvailable || maskingKeyStatus?.exists,
+  );
+
   const settingsPanel = (
     <SettingsPanel
       settings={state.settings}
@@ -663,6 +799,11 @@ export default function DatabaseTab() {
       isExpanded={settingsOpen}
       onExpandedChange={setSettingsOpen}
       disabled={state.savingDb}
+      maskingKeyStatus={maskingKeyStatus}
+      maskingKeyAvailable={maskingKeyAvailable}
+      backingUpKey={backingUpKey}
+      keyBackupFeedback={keyBackupFeedback}
+      onBackupKey={() => void handleExportMaskingKey()}
     />
   );
 
@@ -703,9 +844,12 @@ export default function DatabaseTab() {
               phase={state.phase}
               analysis={state.analysis}
               selectedTable={state.selectedTable}
+              purpose={state.settings.purpose}
               error={state.error}
               noticeError={state.noticeError}
               onDismissNotice={() => dispatch({ type: 'dismissNoticeError' })}
+              skippedFilesNotice={state.skippedFilesNotice}
+              onDismissSkippedNotice={() => dispatch({ type: 'dismissSkippedNotice' })}
               hasFiles={state.files.length > 0}
               onPickOther={(files) => addFiles(files, 'result')}
               onRetryAnalyze={() =>
@@ -723,13 +867,22 @@ export default function DatabaseTab() {
               onToggleUnique={handleToggleUnique}
               onChangeMasking={handleChangeMasking}
               onResetOverrides={handleResetOverrides}
+              focusColumnRequest={focusColumnRequest}
               activeTab={activeTab}
               onTabChange={setActiveTab}
               loadOutcome={state.loadOutcome}
+              savedUnmaskedCount={state.savedUnmaskedCount}
+              onMaskAndResave={handleConfirmMaskAndSave}
               dbEngine={state.settings.dbEngine}
               savingDb={state.savingDb}
+              downloadState={downloadState.status}
+              downloadedFilename={downloadState.filename}
               onRedownloadDb={(outcome) => void downloadOutcomeFile(outcome)}
               redownloadingDb={redownloadingDb}
+              maskingKeyAvailable={maskingKeyAvailable}
+              backingUpKey={backingUpKey}
+              keyBackupFeedback={keyBackupFeedback}
+              onBackupKey={() => void handleExportMaskingKey()}
             />
           }
           evidence={
@@ -748,8 +901,10 @@ export default function DatabaseTab() {
                 analysis={state.analysis}
                 dbEngine={state.settings.dbEngine}
                 unmaskedCount={unmaskedPii.length}
+                invalidColumns={invalidColumns}
                 canSave={canSave}
                 isStale={stale}
+                revalidationFailed={state.revalidationFailed}
                 isAnalyzing={state.phase === 'analyzing'}
                 savingDb={state.savingDb}
                 bundleExpired={state.bundleExpired}
@@ -770,6 +925,7 @@ export default function DatabaseTab() {
                     state.fileRevision,
                   )
                 }
+                onJumpToInvalidColumn={handleJumpToInvalidColumn}
               />
             ) : undefined
           }
@@ -805,7 +961,7 @@ export default function DatabaseTab() {
           <p>{piiDialogCopy.lead(unmaskedForPrompt.length)}</p>
           <ul className={styles.dialogList}>
             {piiGroups.map((group) => (
-              <li key={group.table}>{piiDialogCopy.tableLine(group.table, group.columns)}</li>
+              <li key={group.table}>{piiDialogCopy.tableLine(group.displayName, group.columns)}</li>
             ))}
           </ul>
           {piiExamples ? <p>{piiDialogCopy.previewLine(piiExamples)}</p> : null}

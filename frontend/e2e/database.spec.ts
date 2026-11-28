@@ -4,6 +4,7 @@ import type { Locator, Page } from '@playwright/test';
 import { appCopy, buttonCopy, errorCopy, tabLabels, workspaceCopy } from '../src/copy/common.ts';
 import {
   exportCopy,
+  maskingKeyCopy,
   piiDialogCopy,
   purposeCopy,
   resultCopy,
@@ -268,7 +269,9 @@ test('keeps focus in column name input across debounced revalidation and disable
   releaseLoad();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe('autoetl_data.sqlite');
-  await expect(result.getByText(resultCopy.saved.heading)).toBeVisible({ timeout: 20_000 });
+  await expect(result.getByText(resultCopy.saved.unmaskedHeading(3))).toBeVisible({
+    timeout: 20_000,
+  });
   await expect(engineSelect).toBeEnabled();
   await expect(notesInput).toBeEnabled();
   await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeEnabled();
@@ -413,4 +416,141 @@ test.describe('database tab at 320px wide', () => {
     await expectNoSidewaysScroll(page);
     await expectNoAxeViolations(page);
   });
+});
+
+test('keeps valid files in mixed/header-only upload, jumps to invalid column, warns on unmasked save, uses display names, and supports masking key backup', async ({
+  page,
+}, testInfo) => {
+  await page.route('**/api/etl/masking-key/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ exists: false }),
+    }),
+  );
+
+  const panel = await openDatabaseTab(page);
+  const koreanCsv = csvPayload(
+    '고객.csv',
+    '고객번호,고객명,전화번호,지점코드\nC01,김민수,010-1234-5678,B01\nC02,이서연,010-9876-5432,B02\n',
+  );
+  const headerOnlyCsv = csvPayload('빈표.csv', 'col_a,col_b\n');
+  const legacyXls = {
+    name: '예전목록.xls',
+    mimeType: 'application/vnd.ms-excel',
+    buffer: Buffer.from('xls'),
+  };
+
+  // Mixed upload: valid CSV + header-only CSV + .xls -> valid CSV loads, rejected files named in notice.
+  await pickDatabaseFiles(panel, page, [koreanCsv, BRANCHES_CSV, headerOnlyCsv, legacyXls]);
+
+  const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
+  await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeVisible({ timeout: 20_000 });
+  await expect(result).toContainText('예전목록.xls');
+  await expect(result).toContainText('빈표.csv');
+  await expect(panel.getByRole('region', { name: workspaceCopy.list, exact: true })).toContainText('고객.csv');
+
+  // Display name (고객.csv, branches.csv) appears instead of internal table_1 in relations & plan.
+  await result.getByRole('tab', { name: /표 연결/ }).click();
+  await expect(result).toContainText('고객.csv');
+  await expect(result).not.toContainText(/\btable_1\b/);
+  await result.getByRole('tab', { name: resultCopy.tabs.schema }).click();
+
+  // Select 고객.csv and choose hash masking -> secret key notice appears.
+  const listRegion = panel.getByRole('region', { name: workspaceCopy.list, exact: true });
+  await listRegion.getByRole('option', { name: /고객\.csv/i }).click();
+  const phoneMaskSelect = result.getByRole('combobox', { name: '전화번호 열 저장할 때 가리기 방식' });
+  await phoneMaskSelect.selectOption('hash');
+  await expect(result.getByText(maskingKeyCopy.hashSelectedTitle)).toBeVisible({ timeout: 20_000 });
+
+  // Invalid column name on 고객.csv + switch to branches.csv -> ExportBar explains reason and [그 열로 가기] focuses it.
+  const nameColInput = result.getByRole('textbox', { name: '고객명의 DB 열 이름' });
+  await nameColInput.fill('이름');
+  await listRegion.getByRole('option', { name: /branches\.csv/i }).click();
+  await expect(panel.getByText(/고객\.csv의 DB 열 이름 1곳을 고쳐 주세요/).first()).toBeVisible();
+  const jumpBtn = panel.getByRole('button', { name: exportCopy.jumpToInvalidColumn });
+  await jumpBtn.click();
+  await expect(nameColInput).toBeFocused();
+
+  // Fix column name -> Save without masking ([그대로 저장하기]) -> warning box + [가려서 다시 저장하기] + new key backup box.
+  await nameColInput.fill('customer_name');
+  await nameColInput.press('Enter');
+  await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeEnabled({ timeout: 20_000 });
+
+  await page.route('**/api/etl/load-db', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        download_token: 'tok-e2e-stub',
+        download_filename: 'autoetl_data.sqlite',
+        masking_key_created: true,
+        masking_key_available: true,
+        load_result: {
+          batch_id: 'b-stub',
+          loaded_at: '2026-11-29T00:00:00Z',
+          db_engine: 'sqlite',
+          status: 'succeeded',
+          tables: [
+            {
+              target_table: 'table_1',
+              dataset_kind: 'entity',
+              source_name: '고객.csv',
+              rows_read: 2,
+              rows_loaded: 2,
+              rows_quarantined: 0,
+              masked_columns: ['전화번호'],
+              skipped_duplicate_file: false,
+            },
+          ],
+          total_rows_read: 2,
+          total_rows_loaded: 2,
+          total_rows_quarantined: 0,
+          warnings: ['새 가리기 비밀 키를 만들었습니다 (/tmp/stub.json). `autoetl key export <파일>`로 백업해 두세요.'],
+        },
+        catalog: { quarantine: [] },
+        management_ddl_sql: '',
+      }),
+    }),
+  );
+  await page.route('**/api/download/tok-e2e-stub', (route) =>
+    route.fulfill({
+      status: 200,
+      headers: {
+        'Content-Type': 'application/vnd.sqlite3',
+        'Content-Disposition': 'attachment; filename="autoetl_data.sqlite"',
+      },
+      body: Buffer.from('SQLite format 3\0stub', 'utf-8'),
+    }),
+  );
+  await page.route('**/api/etl/masking-key/export', (route) =>
+    route.fulfill({
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Disposition': 'attachment; filename="autoetl_masking_key_k_stub1234.json"',
+      },
+      body: JSON.stringify({ version: 1, key_id: 'k_stub1234', key: '0'.repeat(64), created_at: '2026-11-29T00:00:00Z' }),
+    }),
+  );
+
+  await panel.getByRole('button', { name: exportCopy.saveDb }).click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('고객.csv');
+  await expect(dialog).not.toContainText(/\btable_1\b/);
+  const dbDlPromise = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: piiDialogCopy.secondaryAction }).click();
+  await dbDlPromise;
+
+  await expect(result.getByText(resultCopy.saved.unmaskedHeading(1))).toBeVisible({ timeout: 10_000 });
+  await expect(result.getByRole('button', { name: resultCopy.saved.maskAndResave })).toBeVisible();
+  await expect(result.getByText(maskingKeyCopy.newKeyCreatedTitle)).toBeVisible();
+
+  const keyDlPromise = page.waitForEvent('download');
+  await result.getByRole('button', { name: maskingKeyCopy.backupButton }).click();
+  const keyDl = await keyDlPromise;
+  expect(keyDl.suggestedFilename()).toBe('autoetl_masking_key_k_stub1234.json');
+  const exportedKeyText = await readFile((await keyDl.path()) ?? testInfo.outputPath('missing'), 'utf-8');
+  expect(exportedKeyText).toContain('k_stub1234');
+  await expectNoAxeViolations(page);
 });

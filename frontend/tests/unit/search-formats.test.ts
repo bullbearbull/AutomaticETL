@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   baseFileName,
+  buildRejectedSearchFilesError,
   checkCombinedUploadSize,
   checkSearchFile,
   formatPageRange,
@@ -23,8 +24,13 @@ test('legacy .xls files receive actionable .xlsx conversion guidance', () => {
   const err = checkSearchFile(fakeFile('old.xls'));
   assert.ok(err instanceof AppError);
   assert.equal(err.kind, 'unsupportedFile');
+  assert.match(err.why, /old\.xls/);
   assert.match(err.why, /\.xls/);
   assert.match(err.how, /\.xlsx/);
+
+  const batchNotice = buildRejectedSearchFilesError([{ name: 'old.xls', error: err }], 2);
+  assert.match(batchNotice.what, /old\.xls/);
+  assert.match(batchNotice.what, /2개/);
 });
 
 test('empty or oversized files and combined >50MB batches are rejected cleanly', () => {

@@ -2,34 +2,59 @@ import { useEffect, useId, useRef, useState, type Key, type Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { Button, DataTable, Details, ErrorNotice, Icon, MarkdownView } from '../../components/index.ts';
 import type { AppError } from '../../lib/errors.ts';
-import { physicalTypeLabel, resultCopy, validationCopy, maskingCopy } from './copy.ts';
+import {
+  formatDatabaseWarning,
+  maskingCopy,
+  maskingKeyCopy,
+  physicalTypeLabel,
+  purposeCopy,
+  resultCopy,
+  validationCopy,
+} from './copy.ts';
 import {
   classifyTableMappings,
   countActiveOverrides,
+  findDuplicateTargetColumns,
   getOverrideDraft,
   isValidTargetColumnName,
   type ColumnOverrideDraft,
 } from './overrides.ts';
-import { extractPiiColumns } from './pii.ts';
+import {
+  buildTableDisplayNameMap,
+  extractPiiColumns,
+  hasHashMaskingSelection,
+} from './pii.ts';
 import type {
   AnalyzeResult,
   DbEngine,
   LoadDbResult,
   MaskingPolicy,
+  Purpose,
 } from './api.ts';
 import { formatKindLabel } from './formats.ts';
 import styles from './ResultPanel.module.css';
 
 export type ResultTabId = 'schema' | 'relations' | 'plan' | 'saved';
 
+export type DbDownloadState = 'idle' | 'downloading' | 'downloaded' | 'missing' | 'failed';
+
+export interface FocusColumnRequest {
+  table: string;
+  sourceColumn: string;
+  seq: number;
+}
+
 export interface ResultPanelProps {
   headingRef: Ref<HTMLHeadingElement>;
   phase: 'idle' | 'analyzing' | 'revalidating' | 'ready' | 'error';
   analysis: AnalyzeResult | null;
   selectedTable: string | null;
+  purpose: Purpose;
   error: AppError | null;
   noticeError: AppError | null;
   onDismissNotice: () => void;
+  skippedFilesNotice: AppError | null;
+  onDismissSkippedNotice: () => void;
   hasFiles: boolean;
   onPickOther: (files: File[]) => void;
   onRetryAnalyze: () => void;
@@ -39,13 +64,22 @@ export interface ResultPanelProps {
   onToggleUnique: (table: string, sourceColumn: string, unique: boolean) => void;
   onChangeMasking: (table: string, sourceColumn: string, masking: MaskingPolicy) => void;
   onResetOverrides: () => void;
+  focusColumnRequest?: FocusColumnRequest | null;
   activeTab: ResultTabId;
   onTabChange: (tab: ResultTabId) => void;
   loadOutcome: LoadDbResult | null;
+  savedUnmaskedCount: number;
+  onMaskAndResave: () => void;
   dbEngine: DbEngine;
   savingDb?: boolean;
+  downloadState: DbDownloadState;
+  downloadedFilename: string | null;
   onRedownloadDb: (outcome: LoadDbResult) => void;
   redownloadingDb: boolean;
+  maskingKeyAvailable: boolean;
+  backingUpKey: boolean;
+  keyBackupFeedback: { text: string; ok: boolean } | null;
+  onBackupKey: () => void;
 }
 
 const MASKING_OPTIONS: readonly MaskingPolicy[] = ['none', 'mask', 'hash'];
@@ -69,9 +103,12 @@ export function ResultPanel({
   phase,
   analysis,
   selectedTable,
+  purpose,
   error,
   noticeError,
   onDismissNotice,
+  skippedFilesNotice,
+  onDismissSkippedNotice,
   hasFiles,
   onPickOther,
   onRetryAnalyze,
@@ -81,16 +118,26 @@ export function ResultPanel({
   onToggleUnique,
   onChangeMasking,
   onResetOverrides,
+  focusColumnRequest = null,
   activeTab,
   onTabChange,
   loadOutcome,
+  savedUnmaskedCount,
+  onMaskAndResave,
   dbEngine,
   savingDb = false,
+  downloadState,
+  downloadedFilename,
   onRedownloadDb,
   redownloadingDb,
+  maskingKeyAvailable,
+  backingUpKey,
+  keyBackupFeedback,
+  onBackupKey,
 }: ResultPanelProps) {
   const [ddlMessage, setDdlMessage] = useState<string | null>(null);
   const ddlTimer = useRef<number | undefined>(undefined);
+  const columnInputRefs = useRef(new Map<string, HTMLInputElement>());
   const nameHintBaseId = useId();
 
   useEffect(() => () => window.clearTimeout(ddlTimer.current), []);
@@ -104,6 +151,17 @@ export function ResultPanel({
 
   const effectiveTab: ResultTabId =
     activeTab === 'saved' && !loadOutcome ? 'schema' : activeTab;
+
+  useEffect(() => {
+    if (!focusColumnRequest || !currentTable || effectiveTab !== 'schema') return;
+    if (currentTable.source.tableName !== focusColumnRequest.table) return;
+    const targetInput = columnInputRefs.current.get(
+      `${focusColumnRequest.table}\0${focusColumnRequest.sourceColumn}`,
+    );
+    if (!targetInput) return;
+    targetInput.scrollIntoView({ block: 'center', behavior: 'auto' });
+    targetInput.focus();
+  }, [focusColumnRequest, currentTable, effectiveTab]);
 
   if (error && !analysis) {
     return (
@@ -155,12 +213,29 @@ export function ResultPanel({
   const confirmedUnique = new Set(currentPlan?.confirmedUniqueColumns ?? []);
   const profileMap = new Map(currentTable.profiles.map((p) => [p.column, p]));
   const classMap = new Map(currentTable.classifications.map((c) => [c.column, c]));
+  const displayNameMap = buildTableDisplayNameMap(analysis);
+  const labelOf = (raw: string) => displayNameMap.get(raw) ?? raw;
+  const allPii = extractPiiColumns(analysis, overrides);
+  const unmaskedTotalCount = allPii.filter((item) => item.effectiveMasking === 'none').length;
   const piiMap = new Map(
-    extractPiiColumns(analysis, overrides)
+    allPii
       .filter((item) => item.table === currentTable.source.tableName)
       .map((item) => [item.sourceColumn, item]),
   );
   const classifiedRows = classifyTableMappings(currentPlan?.columnMappings ?? []);
+  const duplicateCols = findDuplicateTargetColumns(overrides, analysis, currentTable.source.tableName);
+  const hasHashSelected = hasHashMaskingSelection(analysis, overrides);
+  const editedTableCount = new Set(
+    Object.entries(overrides)
+      .filter(
+        ([, draft]) =>
+          (draft.targetColumn !== undefined && draft.targetColumn.trim() !== '') ||
+          draft.unique !== undefined ||
+          draft.masking !== undefined,
+      )
+      .map(([k]) => k.slice(0, Math.max(0, k.indexOf('\0'))))
+      .filter(Boolean),
+  ).size;
 
   const combinedDdl = [
     analysis.loadPlan.ddlSql,
@@ -201,7 +276,7 @@ export function ResultPanel({
               onPress={onResetOverrides}
               className={styles.resetBtn}
             >
-              {resultCopy.resetOverrides}
+              {editedTableCount > 1 ? resultCopy.resetOverridesAll : resultCopy.resetOverrides}
             </Button>
           ) : null}
         </div>
@@ -214,6 +289,28 @@ export function ResultPanel({
           )}
         </p>
       </header>
+
+      {skippedFilesNotice ? (
+        <ErrorNotice
+          error={skippedFilesNotice}
+          actions={
+            <>
+              {skippedFilesNotice.kind === 'unsupportedFile' ? (
+                <FileTrigger
+                  allowsMultiple
+                  onSelect={(list) => {
+                    const files = list ? Array.from(list) : [];
+                    if (files.length > 0) onPickOther(files);
+                  }}
+                >
+                  <Button variant="primary">{resultCopy.pickOtherFiles}</Button>
+                </FileTrigger>
+              ) : null}
+              <Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>
+            </>
+          }
+        />
+      ) : null}
 
       {noticeError ? (
         <ErrorNotice
@@ -254,6 +351,41 @@ export function ResultPanel({
         </TabList>
 
         <TabPanel id="schema" className={styles.panel}>
+          {purpose === 'archive' && unmaskedTotalCount > 0 ? (
+            <p className={styles.archiveActiveBanner}>
+              <Icon name="warning" className={styles.warningIcon} />
+              <span>{purposeCopy.archiveActiveBanner(unmaskedTotalCount)}</span>
+            </p>
+          ) : null}
+
+          {duplicateCols.length > 0 ? (
+            <p role="alert" className={styles.archiveActiveBanner}>
+              <Icon name="warning" className={styles.warningIcon} />
+              <span>{resultCopy.duplicateNamesWarning(duplicateCols)}</span>
+            </p>
+          ) : null}
+
+          {hasHashSelected ? (
+            <div className={styles.hashKeyNotice}>
+              <Icon name="lock" className={styles.hashKeyIcon} />
+              <div className={styles.saveText}>
+                <p className={styles.saveTitle}>{maskingKeyCopy.hashSelectedTitle}</p>
+                <p>{maskingKeyCopy.hashSelectedBody}</p>
+                <p className={styles.listCardMeta}>{maskingKeyCopy.hashSelectedSaveTip}</p>
+                {keyBackupFeedback ? (
+                  <p role="status" className={styles.listCardMeta}>
+                    {keyBackupFeedback.text}
+                  </p>
+                ) : null}
+              </div>
+              {maskingKeyAvailable ? (
+                <Button isPending={backingUpKey} isDisabled={savingDb || backingUpKey} onPress={onBackupKey}>
+                  {backingUpKey ? maskingKeyCopy.backingUpButton : maskingKeyCopy.backupButton}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
           <div
             className={styles.tableScroll}
             role="region"
@@ -369,6 +501,11 @@ export function ResultPanel({
                       <td>
                         <div className={styles.nameField}>
                           <input
+                            ref={(el) => {
+                              const inputKey = `${currentTable.source.tableName}\0${col}`;
+                              if (el) columnInputRefs.current.set(inputKey, el);
+                              else columnInputRefs.current.delete(inputKey);
+                            }}
                             type="text"
                             value={inputValue}
                             disabled={savingDb}
@@ -456,14 +593,17 @@ export function ResultPanel({
               <ul className={styles.simpleList}>
                 {pkEntries.map((pk) => {
                   const plan = analysis.loadPlan.tablePlans.find((tp) => tp.sourceTable === pk.tableName);
-                  const surrogate =
+                  const displayName = labelOf(pk.tableName);
+                  const rawSurrogate =
                     plan?.usesSurrogateKey || pk.recommendSurrogate
-                      ? pk.surrogateColumnName ?? `${pk.tableName}_id`
+                      ? pk.surrogateColumnName ?? 'id'
                       : null;
+                  const surrogateLabel =
+                    rawSurrogate && /^table_\d+_id$/.test(rawSurrogate) ? '일련번호' : rawSurrogate;
                   return (
                     <li key={pk.tableName} className={styles.listCard}>
                       <span className={styles.listCardTitle}>
-                        {resultCopy.relations.pkRow(pk.tableName, pk.columns, surrogate)}
+                        {resultCopy.relations.pkRow(displayName, pk.columns, surrogateLabel)}
                       </span>
                       {pk.reasons.length > 0 ? (
                         <span className={styles.listCardMeta}>{pk.reasons.join(' · ')}</span>
@@ -487,9 +627,9 @@ export function ResultPanel({
                     >
                       <span className={styles.listCardTitle}>
                         {resultCopy.relations.fkCard(
-                          fk.childTable,
+                          labelOf(fk.childTable),
                           fk.childColumns,
-                          fk.parentTable,
+                          labelOf(fk.parentTable),
                           fk.parentColumns,
                           fk.cardinality,
                         )}
@@ -514,7 +654,7 @@ export function ResultPanel({
                   <p>{resultCopy.plan.cycleWarning}</p>
                   <ul className={styles.rawList}>
                     {analysis.loadPlan.cycleWarnings.map((w, i) => (
-                      <li key={i}>{w}</li>
+                      <li key={i}>{formatDatabaseWarning(w, displayNameMap)}</li>
                     ))}
                   </ul>
                 </div>
@@ -539,9 +679,9 @@ export function ResultPanel({
                       <span className={styles.listCardTitle}>
                         {resultCopy.plan.orderItem(
                           index,
-                          item.table,
+                          labelOf(item.table),
                           tp?.expectedRowCount ?? 0,
-                          item.dependsOn,
+                          item.dependsOn.map(labelOf),
                         )}
                       </span>
                     </li>
@@ -610,75 +750,156 @@ export function ResultPanel({
         {loadOutcome ? (
           <TabPanel id="saved" className={styles.panel}>
             <div className={styles.sectionStack}>
-              <div
-                className={
-                  loadOutcome.loadResult.status === 'failed' ? styles.warningBox : styles.doneBox
-                }
-              >
-                <Icon
-                  name={
-                    loadOutcome.loadResult.status === 'succeeded' ||
-                    loadOutcome.loadResult.status === 'skipped_duplicate'
-                      ? 'check'
-                      : loadOutcome.loadResult.status === 'partial'
-                        ? 'warning'
-                        : 'error'
-                  }
-                  className={
-                    loadOutcome.loadResult.status === 'failed'
-                      ? styles.errorIcon
-                      : loadOutcome.loadResult.status === 'partial'
-                        ? styles.warningIcon
-                        : styles.doneIcon
-                  }
-                />
-                <div className={styles.saveText}>
-                  <p className={styles.saveTitle}>
-                    {loadOutcome.loadResult.status === 'failed'
-                      ? resultCopy.saved.failedTitle
-                      : resultCopy.saved.heading}
-                  </p>
-                  <p>
-                    {loadOutcome.loadResult.status === 'failed'
-                      ? resultCopy.saved.failedBody
-                      : resultCopy.saved.summary(
-                          loadOutcome.loadResult.totalRowsLoaded,
-                          loadOutcome.loadResult.totalRowsRead,
-                          loadOutcome.loadResult.totalRowsQuarantined,
+              {(() => {
+                const isFailed = loadOutcome.loadResult.status === 'failed';
+                const isUnmaskedWarn = !isFailed && savedUnmaskedCount > 0;
+                const isWarnTone = isFailed || isUnmaskedWarn || loadOutcome.loadResult.status === 'partial';
+                const boxClass = isFailed || isUnmaskedWarn ? styles.warningBox : styles.doneBox;
+                const iconName = isFailed
+                  ? 'error'
+                  : isUnmaskedWarn || loadOutcome.loadResult.status === 'partial'
+                    ? 'warning'
+                    : 'check';
+                const iconClass = isFailed
+                  ? styles.errorIcon
+                  : isWarnTone
+                    ? styles.warningIcon
+                    : styles.doneIcon;
+
+                return (
+                  <div className={boxClass}>
+                    <Icon name={iconName} className={iconClass} />
+                    <div className={styles.saveText}>
+                      <p className={styles.saveTitle}>
+                        {isFailed
+                          ? resultCopy.saved.failedTitle
+                          : isUnmaskedWarn
+                            ? resultCopy.saved.unmaskedHeading(savedUnmaskedCount)
+                            : resultCopy.saved.heading}
+                      </p>
+                      <p>
+                        {isFailed
+                          ? resultCopy.saved.failedBody
+                          : isUnmaskedWarn
+                            ? resultCopy.saved.unmaskedBody
+                            : resultCopy.saved.summary(
+                                loadOutcome.loadResult.totalRowsLoaded,
+                                loadOutcome.loadResult.totalRowsRead,
+                                loadOutcome.loadResult.totalRowsQuarantined,
+                              )}
+                      </p>
+                      {!isFailed && isUnmaskedWarn ? (
+                        <p className={styles.listCardMeta}>
+                          {resultCopy.saved.summary(
+                            loadOutcome.loadResult.totalRowsLoaded,
+                            loadOutcome.loadResult.totalRowsRead,
+                            loadOutcome.loadResult.totalRowsQuarantined,
+                          )}
+                        </p>
+                      ) : null}
+                      {loadOutcome.loadResult.status === 'skipped_duplicate' ? (
+                        <p className={styles.listCardMeta}>{resultCopy.saved.skippedDuplicate}</p>
+                      ) : null}
+                      {loadOutcome.loadResult.status === 'partial' ? (
+                        <p className={styles.listCardMeta}>{resultCopy.saved.partialNote}</p>
+                      ) : null}
+                      {downloadState === 'downloading' ? (
+                        <p role="status" className={styles.downloadStatus}>
+                          <Icon name="spinner" />
+                          <span>{resultCopy.saved.downloadingNotice}</span>
+                        </p>
+                      ) : downloadState === 'downloaded' ? (
+                        <p role="status" className={styles.downloadStatus}>
+                          <Icon name="check" className={styles.doneIcon} />
+                          <span>
+                            {resultCopy.saved.downloadedNotice(
+                              downloadedFilename ?? loadOutcome.downloadFilename,
+                            )}
+                          </span>
+                        </p>
+                      ) : downloadState === 'missing' || downloadState === 'failed' ? (
+                        <p role="status" className={styles.downloadStatus}>
+                          <Icon name="warning" className={styles.warningIcon} />
+                          <span>{resultCopy.saved.downloadRetryNotice}</span>
+                        </p>
+                      ) : null}
+                      <p className={`${styles.listCardMeta} tabular-nums`}>
+                        {resultCopy.saved.meta(
+                          (loadOutcome.loadResult.dbEngine || dbEngine) === 'duckdb'
+                            ? 'DuckDB (.duckdb)'
+                            : 'SQLite (.sqlite)',
+                          formatLocalTime(loadOutcome.loadResult.loadedAt),
+                          loadOutcome.downloadFilename,
                         )}
-                  </p>
-                  {loadOutcome.loadResult.status === 'skipped_duplicate' ? (
-                    <p className={styles.listCardMeta}>{resultCopy.saved.skippedDuplicate}</p>
-                  ) : null}
-                  {loadOutcome.loadResult.status === 'partial' ? (
-                    <p className={styles.listCardMeta}>{resultCopy.saved.partialNote}</p>
-                  ) : null}
-                  <p className={`${styles.listCardMeta} tabular-nums`}>
-                    {resultCopy.saved.meta(
-                      (loadOutcome.loadResult.dbEngine || dbEngine) === 'duckdb'
-                        ? 'DuckDB (.duckdb)'
-                        : 'SQLite (.sqlite)',
-                      formatLocalTime(loadOutcome.loadResult.loadedAt),
-                      loadOutcome.downloadFilename,
-                    )}
-                  </p>
-                </div>
-                {loadOutcome.downloadToken ? (
+                      </p>
+                    </div>
+                    <div className={styles.savedActions}>
+                      {isUnmaskedWarn ? (
+                        <Button
+                          variant="primary"
+                          isDisabled={savingDb || redownloadingDb}
+                          onPress={onMaskAndResave}
+                        >
+                          {resultCopy.saved.maskAndResave}
+                        </Button>
+                      ) : null}
+                      {loadOutcome.downloadToken ? (
+                        <Button
+                          isPending={redownloadingDb || downloadState === 'downloading'}
+                          isDisabled={savingDb || redownloadingDb || downloadState === 'downloading'}
+                          onPress={() => onRedownloadDb(loadOutcome)}
+                        >
+                          {resultCopy.saved.redownload}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {loadOutcome.maskingKeyCreated ? (
+                <div className={styles.warningBox}>
+                  <Icon name="warning" className={styles.warningIcon} />
+                  <div className={styles.saveText}>
+                    <p className={styles.saveTitle}>{maskingKeyCopy.newKeyCreatedTitle}</p>
+                    <p>{maskingKeyCopy.newKeyCreatedBody}</p>
+                    {keyBackupFeedback ? (
+                      <p role="status" className={styles.listCardMeta}>
+                        {keyBackupFeedback.text}
+                      </p>
+                    ) : null}
+                  </div>
                   <Button
-                    isPending={redownloadingDb}
-                    onPress={() => onRedownloadDb(loadOutcome)}
+                    isPending={backingUpKey}
+                    isDisabled={savingDb || backingUpKey}
+                    onPress={onBackupKey}
                   >
-                    {resultCopy.saved.redownload}
+                    {backingUpKey ? maskingKeyCopy.backingUpButton : maskingKeyCopy.backupButton}
                   </Button>
-                ) : null}
-              </div>
+                </div>
+              ) : maskingKeyAvailable ? (
+                <div className={styles.keyBackupRow}>
+                  <Button
+                    isPending={backingUpKey}
+                    isDisabled={savingDb || backingUpKey}
+                    onPress={onBackupKey}
+                  >
+                    {backingUpKey ? maskingKeyCopy.backingUpButton : maskingKeyCopy.backupButton}
+                  </Button>
+                  {keyBackupFeedback ? (
+                    <p role="status" className={styles.listCardMeta}>
+                      {keyBackupFeedback.text}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
 
               {loadOutcome.loadResult.warnings.length > 0 ? (
                 <section className={styles.block}>
                   <h3 className={styles.subHeading}>{resultCopy.saved.warningsHeading}</h3>
                   <ul className={styles.rawList}>
                     {loadOutcome.loadResult.warnings.map((w, i) => (
-                      <li key={i}>{w}</li>
+                      <li key={i}>{formatDatabaseWarning(w, displayNameMap)}</li>
                     ))}
                   </ul>
                 </section>
@@ -689,7 +910,7 @@ export function ResultPanel({
                   name={resultCopy.saved.tableHeading}
                   columns={[...resultCopy.saved.tableColumns]}
                   rows={loadOutcome.loadResult.tables.map((t) => [
-                    t.targetTable,
+                    labelOf(t.targetTable),
                     t.sourceName,
                     t.rowsRead,
                     t.rowsLoaded,
@@ -706,7 +927,7 @@ export function ResultPanel({
                   name={resultCopy.saved.quarantineHeading(loadOutcome.quarantine.length)}
                   columns={[...resultCopy.saved.quarantineColumns]}
                   rows={loadOutcome.quarantine.map((q) => [
-                    q.targetTable,
+                    labelOf(q.targetTable),
                     q.sourceRowNumber,
                     q.errorColumn,
                     q.errorCategory,

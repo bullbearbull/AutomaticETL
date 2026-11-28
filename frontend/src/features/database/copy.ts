@@ -37,6 +37,8 @@ export const purposeCopy = {
   ],
   archiveNotice:
     '원본 보관용은 저장 직전에 개인정보를 다시 묻지 않아요. 가릴 열은 표 구조의 "저장할 때"에서 미리 골라 주세요.',
+  archiveActiveBanner: (unmaskedCount: number) =>
+    `원본 보관용으로 설정되어 있어 저장 직전에 다시 묻지 않고, 가려지지 않은 개인정보 열 ${unmaskedCount}개가 원래 값 그대로 저장돼요.`,
 } as const;
 
 export const maskingCopy: Record<MaskingPolicy, { label: string; hint: string }> = {
@@ -44,6 +46,27 @@ export const maskingCopy: Record<MaskingPolicy, { label: string; hint: string }>
   mask: { label: '가리기', hint: '일부를 *로 가려 저장해요' },
   hash: { label: '알아볼 수 없게 바꾸기', hint: '같은 값만 구분할 수 있는 코드로 바꿔 저장해요' },
 };
+
+export const maskingKeyCopy = {
+  hashSelectedTitle: '"알아볼 수 없게 바꾸기"는 이 PC의 비밀 키를 써요',
+  hashSelectedBody:
+    '비밀 키는 이 컴퓨터에만 저장돼요. 비밀 키를 잃어버리면 나중에 같은 DB 파일에 바꾼 열을 이어 넣을 수 없어요.',
+  hashSelectedSaveTip: 'DB를 만든 뒤 결과 화면이나 세부 설정에서 비밀 키 백업 파일을 꼭 저장해 두세요.',
+  newKeyCreatedTitle: '새 비밀 키를 만들었어요. 백업 파일을 안전한 곳에 저장해 주세요',
+  newKeyCreatedBody:
+    '이 비밀 키는 지금 이 컴퓨터에만 있어요. 키를 잃어버리면 나중에 같은 DB 파일에 "알아볼 수 없게 바꾸기" 열을 이어 넣을 수 없어요.',
+  backupButton: '비밀 키 백업 파일 저장하기',
+  backingUpButton: '비밀 키 백업 파일을 만드는 중이에요…',
+  backupSaved: (filename: string) =>
+    `비밀 키 백업 파일(${filename})을 다운로드 폴더에 저장했어요. 안전한 곳에 따로 보관해 주세요.`,
+  backupMissing: '아직 만들어진 비밀 키가 없어요. "알아볼 수 없게 바꾸기"로 DB를 한 번 저장하면 비밀 키가 생겨요.',
+  backupFailed: '비밀 키 백업 파일을 내려받지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+  settingsHeading: '비밀 키 백업',
+  settingsDescriptionAvailable:
+    '이 PC에 저장된 비밀 키가 있어요. 컴퓨터를 옮기거나 초기화할 때를 대비해 백업 파일을 저장해 둘 수 있어요.',
+  settingsDescriptionEmpty:
+    '아직 이 PC에 비밀 키가 없어요. "알아볼 수 없게 바꾸기"를 골라 DB를 저장하면 자동으로 만들어져요.',
+} as const;
 
 export const settingsCopy = {
   heading: '세부 설정',
@@ -77,6 +100,7 @@ export const settingsCopy = {
     label: '저장 메모',
     placeholder: '예: 2026년 1분기 고객·주문 정리본',
     description: 'DB 파일 안의 저장 기록에 함께 남기는 짧은 메모예요.',
+    disabledDescription: '"DB 안에 관리 표 함께 만들기"를 켜야 저장 메모를 남길 수 있어요.',
   },
 } as const;
 
@@ -118,6 +142,9 @@ export const resultCopy = {
     return parts.join(' · ');
   },
   resetOverrides: '원래대로 되돌리기',
+  resetOverridesAll: '모든 표 설정 되돌리기',
+  duplicateNamesWarning: (cols: readonly string[]) =>
+    `DB 열 이름이 ${cols.join(', ')}에서 서로 겹쳐요. 그대로 두면 뒤에 오는 열 이름에 _2가 자동으로 붙어 저장돼요.`,
   schemaScrollRegion: (tableName: string) => `${tableName} 표 구조, 옆으로 밀어 볼 수 있어요`,
   schemaColumns: {
     sourceColumn: '원래 열',
@@ -166,7 +193,7 @@ export const resultCopy = {
     copyDdl: 'DB 생성 코드 복사하기',
     copiedDdl: 'DB 생성 코드를 복사했어요.',
     copyDdlFailed: 'DB 생성 코드를 복사하지 못했어요. 직접 골라 복사해 주세요.',
-    ddlHeading: 'DB 생성 코드',
+    ddlHeading: 'DB 생성 코드 (PostgreSQL 기준)',
     managementDdlHeading: '관리 표 생성 코드',
     erdHeading: '표 관계 그림 코드',
     scorecardHeading: '구성 방식 비교',
@@ -177,6 +204,10 @@ export const resultCopy = {
   },
   saved: {
     heading: 'DB 저장을 마쳤어요',
+    unmaskedHeading: (count: number) => `개인정보로 보이는 열 ${count}개를 가리지 않고 저장했어요`,
+    unmaskedBody:
+      '지금 만든 DB 파일에는 원래 이름·전화·이메일 같은 개인정보 값이 그대로 들어 있어요. 외부와 공유하려면 가려서 다시 저장해 주세요.',
+    maskAndResave: '가려서 다시 저장하기',
     summary: (loaded: number, read: number, quarantined: number) =>
       quarantined > 0
         ? `전체 ${read.toLocaleString('ko-KR')}행 중 ${loaded.toLocaleString('ko-KR')}행을 저장하고, ${quarantined.toLocaleString('ko-KR')}행을 따로 모아 뒀어요.`
@@ -185,6 +216,9 @@ export const resultCopy = {
     partialNote: '일부 오류 행은 따로 모아 두고 나머지를 모두 저장했어요.',
     failedTitle: 'DB 파일을 만들지 못했어요',
     failedBody: '저장 설정이나 오류 행을 확인한 뒤 다시 시도해 주세요.',
+    downloadingNotice: 'DB 파일을 내 PC로 내려받는 중이에요…',
+    downloadedNotice: (filename: string) => `${withParticle(filename, '을/를')} 다운로드 폴더에 저장했어요.`,
+    downloadRetryNotice: 'DB 파일 내려받기가 끝나지 않았어요. 아래 [DB 파일 다시 저장하기]를 눌러 다시 내려받아 주세요.',
     warningsHeading: '저장 중 확인된 내용',
     redownload: 'DB 파일 다시 저장하기',
     meta: (engineLabel: string, localTime: string, filename: string) =>
@@ -261,10 +295,16 @@ export const exportCopy = {
   saveZip: '설계안 ZIP으로 저장하기',
   saveDb: 'DB 파일로 저장하기',
   reanalyze: '표 다시 살펴보기',
+  jumpToInvalidColumn: '그 열로 가기',
   staleNotice: '파일 목록이 바뀌어 다시 분석이 필요해요. 분석이 끝난 뒤 저장할 수 있어요.',
+  revalidationFailedNotice: '고친 설정을 다시 확인하다 멈췄어요. [표 다시 살펴보기]를 눌러 다시 확인해 주세요.',
+  invalidColumnsNotice: (firstDisplayName: string, count: number, tableCount: number) =>
+    tableCount > 1
+      ? `${firstDisplayName} 등 ${tableCount}개 표의 DB 열 이름 ${count}곳을 고쳐 주세요.`
+      : `${firstDisplayName}의 DB 열 이름 ${count}곳을 고쳐 주세요.`,
   savingDb: 'DB 파일을 만들고 있어요…',
-  savedDb: (filename: string) => `${withParticle(filename, '을/를')} 저장하기 시작했어요.`,
-  savedZip: (filename: string) => `${withParticle(filename, '을/를')} 저장하기 시작했어요.`,
+  savedDb: (filename: string) => `${withParticle(filename, '을/를')} 다운로드 폴더에 저장하기 시작했어요.`,
+  savedZip: (filename: string) => `설계안 ZIP(${filename})을 다운로드 폴더에 저장하기 시작했어요.`,
   zipMissing: '설계안 ZIP이 서버에 남아 있지 않아요. 표를 고치거나 다시 열어 주세요.',
   zipFailed: '설계안 ZIP을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
   dbDownloadMissing: 'DB 파일이 서버에 남아 있지 않아요. [DB 파일로 저장하기]를 다시 눌러 주세요.',
@@ -286,9 +326,16 @@ export const statusText = {
   },
   readyUnmaskedWarning: (tableCount: number, unmaskedCount: number) =>
     `표 ${tableCount}개를 확인했어요 · 가려지지 않은 개인정보 열이 ${unmaskedCount}개 있어요`,
+  readyArchiveUnmaskedWarning: (tableCount: number, unmaskedCount: number) =>
+    `표 ${tableCount}개를 확인했어요 (원본 보관용) · 가려지지 않은 개인정보 열 ${unmaskedCount}개가 그대로 저장돼요`,
+  invalidColumnNames: (firstDisplayName: string, count: number) =>
+    `${firstDisplayName}의 DB 열 이름 ${count}곳을 규칙에 맞게 고쳐 주세요`,
+  revalidationFailed: '고친 설정을 다시 확인하지 못했어요. [표 다시 살펴보기]를 눌러 주세요',
   stale: '파일 목록이 바뀌었어요. 다시 살펴본 뒤 저장해 주세요',
   saved: (filename: string, loadedRows: number) =>
     `${withParticle(filename, '을/를')} 만들었어요 (총 ${loadedRows.toLocaleString('ko-KR')}행 저장됨)`,
+  savedWithUnmasked: (filename: string, loadedRows: number, unmaskedCount: number) =>
+    `${withParticle(filename, '을/를')} 만들었어요 (총 ${loadedRows.toLocaleString('ko-KR')}행 저장, 개인정보 ${unmaskedCount}열 미보호)`,
   error: '작업을 마치지 못했어요. 화면의 안내를 확인해 주세요',
 } as const;
 
@@ -297,6 +344,11 @@ export const databaseErrorCopy = {
     what: `${withParticle(name, '이/가')} 비어 있어요`,
     why: '크기가 0바이트인 빈 파일에서는 표를 읽을 수 없어요.',
     how: '내용이 들어 있는 파일로 다시 넣어 주세요.',
+  }),
+  noDataRows: (name: string) => ({
+    what: `${name} 파일에 데이터 행이 없어요`,
+    why: '첫 줄의 열 이름만 들어 있고 실제 데이터 줄이 비어 있어 DB로 만들 수 없어요.',
+    how: '데이터 행을 채운 뒤 다시 넣거나, 다른 파일만 남겨 진행해 주세요.',
   }),
   noTablesFound: {
     what: '읽을 수 있는 표를 찾지 못했어요',
@@ -309,6 +361,30 @@ export const databaseErrorCopy = {
     how: '오류 행 처리 방식을 확인하거나, 표 구조를 다시 살펴본 뒤 저장해 주세요.',
   },
 } as const;
+
+/**
+ * Formats backend warnings for end users: replaces internal `table_N` tokens
+ * with file `displayName` and unifies masking-key wording to `비밀 키`.
+ */
+export function formatDatabaseWarning(
+  raw: string,
+  displayNameMap?: ReadonlyMap<string, string>,
+): string {
+  let text = raw
+    .replace(/가리기\s*비밀\s*키/g, '비밀 키')
+    .replace(/(?:마스킹|가리기)\s*키/g, '비밀 키')
+    .replace(/`autoetl key export <파일>`로 백업해 두세요\.?/g, '아래 버튼으로 비밀 키 백업 파일을 저장해 두세요.');
+
+  if (displayNameMap && displayNameMap.size > 0) {
+    text = text.replace(/'([^']+)'(?=\.)|\b(table_\d+)\b/g, (match, quoted?: string, bare?: string) => {
+      const key = quoted ?? bare ?? '';
+      const mapped = displayNameMap.get(key);
+      if (!mapped) return match;
+      return quoted !== undefined ? `'${mapped}'` : mapped;
+    });
+  }
+  return text;
+}
 
 export function cardinalityLabel(raw: string): string {
   switch (raw) {
