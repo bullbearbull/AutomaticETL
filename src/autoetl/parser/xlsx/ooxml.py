@@ -229,11 +229,13 @@ def _serial_to_datetime(serial: float, *, date1904: bool) -> datetime.datetime |
 
 
 def _decimal_exp_in_range(dec: Decimal) -> bool:
-    """유한·비영 Decimal의 조정 지수가 현재 decimal 컨텍스트 범위(`Etiny`~`Emax`) 안인지 본다.
+    """Decimal의 조정 지수가 현재 decimal 컨텍스트 범위(`Etiny`~`Emax`) 안인지 본다.
 
+    범위 밖 값만 걸러내는 검사이지, 범위 안 값의 무손실 변환을 보장하지는 않는다.
     범위를 벗어나면 `normalize()`·곱셈 등이 `Overflow`를 일으키거나 값을 0으로
     뭉개므로(`Underflow`는 기본 컨텍스트에서 trap되지 않는다), 호출부는 원본
-    문자열을 그대로 반환해야 한다.
+    문자열을 그대로 반환해야 한다. `Etiny` 부근의 비정규(subnormal) 값은 범위
+    안이어도 `normalize()`가 컨텍스트 정밀도 한계로 반올림할 수 있다.
     """
     ctx = getcontext()
     adjusted = dec.adjusted()
@@ -337,7 +339,10 @@ def format_excel_number(
     if kind == "percent":
         try:
             pct_src = Decimal(s)
-            if pct_src.is_finite() and pct_src != 0 and not _decimal_exp_in_range(pct_src):
+            # 무한대·NaN은 일반 서식과 마찬가지로 원본 문자열(공백 제거)을 반환한다.
+            if not pct_src.is_finite():
+                return s
+            if pct_src != 0 and not _decimal_exp_in_range(pct_src):
                 return s
             pct_dec = pct_src * Decimal(100)
         except DecimalException:
@@ -347,17 +352,43 @@ def format_excel_number(
     return _format_decimal_clean(s, comma=(kind == "comma"))
 
 
+# 엑셀 `_xHHHH_` 문자 이스케이프(ECMA-376 ST_Xstring): 정확히 4자리 16진수, 대소문자 무관.
+_X_TEXT_ESCAPE_RE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+
+
+def _decode_x_text_escapes(text: str) -> str:
+    """`_xHHHH_` 이스케이프를 해당 문자로 되돌린다(짝 없는 서로게이트는 그대로 둔다).
+
+    왼쪽에서 오른쪽으로 한 번만 훑으므로 `_x005F_x0041_`는 `_x0041_`로 풀리고,
+    풀려 나온 `_x0041_`을 다시 `A`로 풀지는 않는다.
+    """
+
+    def _unescape(m: re.Match[str]) -> str:
+        code = int(m.group(1), 16)
+        if 0xD800 <= code <= 0xDFFF:
+            return m.group(0)
+        return chr(code)
+
+    return _X_TEXT_ESCAPE_RE.sub(_unescape, text)
+
+
 def _extract_si_text(si_elem: ET.Element) -> str:
-    """`<si>` 또는 `<is>` 내부 `<t>` 텍스트를 합친다(`<rPh>` 발음 기호 루비는 제외)."""
+    """`<si>` 또는 `<is>` 내부 `<t>` 텍스트를 합친다(`<rPh>` 발음 기호 루비는 제외).
+
+    각 `<t>` 텍스트의 `_xHHHH_` 이스케이프는 라이터(`xlsx_writer._xml_text`)가 쓴
+    엑셀 표기대로 문자로 되돌린 뒤 순서대로 합친다. 엑셀은 이스케이프를 한 `<t>`
+    안에서만 쓰므로, 런 경계에 걸쳐 우연히 `_xHHHH_` 꼴로 이어진 텍스트
+    (예: `_x00` + `41_`)는 디코딩하지 않는다.
+    """
     parts: list[str] = []
     for child in si_elem:
         tag = local_name(child.tag)
         if tag == "t" and child.text:
-            parts.append(child.text)
+            parts.append(_decode_x_text_escapes(child.text))
         elif tag == "r":
             for sub in child:
                 if local_name(sub.tag) == "t" and sub.text:
-                    parts.append(sub.text)
+                    parts.append(_decode_x_text_escapes(sub.text))
     return "".join(parts)
 
 
