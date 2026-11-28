@@ -21,11 +21,7 @@ from autoetl.parser.image_io import (
     save_encoded_image,
     to_grayscale,
 )
-
-
-def _chunk(ctype: bytes, payload: bytes) -> bytes:
-    crc = zlib.crc32(payload, zlib.crc32(ctype)) & 0xFFFFFFFF
-    return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+from tests._parser_test_helpers import _chunk
 
 
 def _custom_png(

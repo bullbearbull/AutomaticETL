@@ -740,11 +740,12 @@ def test_drawing_chart_chartex_smartart_and_external_skip(tmp_path: Path) -> Non
     items = _items(pkg)
     charts = [it for it in items if isinstance(it, RawPptxChart)]
     smartart = [it for it in items if isinstance(it, RawPptxSmartArt)]
-    # 네이티브 + chartEx 파트가 정확히 하나씩 연결되어야 한다(외부 차트는 제외)
-    assert {c.chart_part for c in charts} == {
+    # 네이티브 + chartEx 파트가 정확히 하나씩 연결되어야 한다(외부 차트는 제외).
+    # 정렬 목록 비교로 중복 차트 파트도 잡아낸다.
+    assert sorted(c.chart_part for c in charts) == [
         "word/charts/chart1.xml",
         "word/charts/chartEx1.xml",
-    }
+    ]
     assert len(smartart) == 1
     assert any("수집" in text for _depth, text in smartart[0].items)
 

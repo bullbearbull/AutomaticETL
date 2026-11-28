@@ -91,7 +91,6 @@ def _write_cfb_v3(path: Path, streams: dict[str, bytes]) -> Path:
 
     root_child_ids = _assign_ids(root_children)
 
-    left_map: dict[int, int] = {}
     right_map: dict[int, int] = {}
     child_map: dict[int, int] = {}
 
@@ -191,7 +190,6 @@ def _write_cfb_v3(path: Path, streams: dict[str, bytes]) -> Path:
             _pack_dir_entry(
                 str(nd["name"]),
                 obj_t,
-                left_id=left_map.get(nid, _NOSTREAM),
                 right_id=right_map.get(nid, _NOSTREAM),
                 child_id=child_map.get(nid, _NOSTREAM),
                 start_sector=start_sec_map.get(nid, _ENDOFCHAIN),
@@ -548,7 +546,7 @@ def _fake_jpeg(width: int = 48, height: int = 32) -> bytes:
     return b"\xff\xd8" + sof + b"\xff\xd9"
 
 
-def test_blips_empty_short_and_png(tmp_path: Path) -> None:
+def test_blips_empty_short_and_png() -> None:
     assert extract_officeart_blips(b"") == []
     assert extract_officeart_blips(b"x" * 20) == []
     png = _png()
