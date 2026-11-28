@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import zlib
 
+import pytest
+
+from autoetl.parser import image_io
 from autoetl.parser.image_io import decode_pdf_image_stream
 
 # 합성 이미지 바이트(실제 이미지 아님).
@@ -133,3 +136,83 @@ def test_mixed_prefix_chain_before_dct_returns_none() -> None:
         )
         is None
     )
+
+
+def test_flate_stream_exceeding_size_cap_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 해제 크기 상한을 작게 줄인 뒤, 상한보다 크게 풀리는 스트림은 None(폭탄 차단)이다.
+    monkeypatch.setattr(image_io, "_MAX_PDF_IMAGE_STREAM_BYTES", 16)
+    bomb_payload = b"\xff\xd8" + b"synthetic-bomb" * 64 + b"\xff\xd9"
+    assert (
+        decode_pdf_image_stream(
+            zlib.compress(bomb_payload),
+            filters=["/FlateDecode", "/DCTDecode"],
+            color_space=None,
+            width=8,
+            height=8,
+        )
+        is None
+    )
+
+
+def test_truncated_flate_before_dct_returns_none() -> None:
+    # 마지막 체크섬 몇 바이트를 잘라낸 미완성 Flate 스트림은 eof가 False라 None이다.
+    truncated = zlib.compress(_JPEG)[:-4]
+    assert (
+        decode_pdf_image_stream(
+            truncated,
+            filters=["/FlateDecode", "/DCTDecode"],
+            color_space=None,
+            width=8,
+            height=8,
+        )
+        is None
+    )
+
+
+def test_too_many_flate_layers_returns_none() -> None:
+    # 계층 상한(_MAX_PDF_FLATE_LAYERS)을 넘는 Flate 겹은 해제 없이 None으로 폴백한다.
+    layers = image_io._MAX_PDF_FLATE_LAYERS + 1
+    data = _JPEG
+    for _ in range(layers):
+        data = zlib.compress(data)
+    assert (
+        decode_pdf_image_stream(
+            data,
+            filters=["/FlateDecode"] * layers + ["/DCTDecode"],
+            color_space=None,
+            width=8,
+            height=8,
+        )
+        is None
+    )
+
+
+def test_flate_layers_at_cap_still_decompressed() -> None:
+    # 계층 상한과 같은 겹 수는 정상 해제되어 원본 바이트를 돌려줘야 한다.
+    layers = image_io._MAX_PDF_FLATE_LAYERS
+    data = _JPEG
+    for _ in range(layers):
+        data = zlib.compress(data)
+    img = decode_pdf_image_stream(
+        data,
+        filters=["/FlateDecode"] * layers + ["/DCT"],
+        color_space=None,
+        width=8,
+        height=8,
+    )
+    assert img is not None
+    assert (img.extension, img.data) == (".jpg", _JPEG)
+
+
+def test_flate_stream_within_limits_returns_original_jpeg() -> None:
+    # 상한 이내의 정상 Flate 스트림은 이전과 동일하게 원본 JPEG 바이트를 돌려준다.
+    img = decode_pdf_image_stream(
+        zlib.compress(_JPEG),
+        filters=["/FlateDecode", "/DCTDecode"],
+        color_space=None,
+        width=8,
+        height=8,
+    )
+    assert img is not None
+    assert (img.extension, img.data) == (".jpg", _JPEG)
+    assert (img.width, img.height) == (8, 8)

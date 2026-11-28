@@ -11,6 +11,10 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+# Flate 해제 시 압축 폭탄(수 KB → 수 GB)을 막기 위한 상한.
+_MAX_PDF_IMAGE_STREAM_BYTES = 64 * 1024 * 1024  # 해제 후 스트림 크기 상한(64 MiB)
+_MAX_PDF_FLATE_LAYERS = 4  # 허용하는 최대 Flate 계층 수
+
 
 @dataclass(frozen=True)
 class EncodedImage:
@@ -115,13 +119,19 @@ def decode_pdf_image_stream(
     if last_filter in ("/DCTDecode", "/DCT", "/JPXDecode"):
         # 앞선 필터가 전부 Flate(/FlateDecode·/Fl)이면 계층 수만큼 해제한다.
         # 다른 필터가 섞이거나 해제가 실패하면 None을 돌려 렌더러 폴백을 유도한다.
+        # 계층 수·해제 크기 상한을 넘겨도 None을 돌려 압축 폭탄을 차단한다.
+        if len(filters) - 1 > _MAX_PDF_FLATE_LAYERS:
+            return None
         data = raw_data
         for preceding in filters[:-1]:
             if preceding not in ("/FlateDecode", "/Fl"):
                 return None
+            decompressor = zlib.decompressobj()
             try:
-                data = zlib.decompress(data)
+                data = decompressor.decompress(data, max_length=_MAX_PDF_IMAGE_STREAM_BYTES)
             except zlib.error:
+                return None
+            if decompressor.unconsumed_tail or not decompressor.eof:
                 return None
         extension = ".jp2" if last_filter == "/JPXDecode" else ".jpg"
         return EncodedImage(data=data, extension=extension, width=width, height=height)
