@@ -99,6 +99,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
     if args.format == "json":
         print(export_bundle.model_dump_json(indent=2))
     elif args.format == "ddl":
+        # DDL 문자열은 가린 사본에서도 원본과 같다(이름·타입만 담음, redact_personal_values 참고).
         lp = export_bundle.load_plan
         ddl_out = lp.ddl_sql.rstrip()
         if lp.index_ddl_sql.strip():

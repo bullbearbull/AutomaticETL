@@ -2602,6 +2602,11 @@ def redact_personal_values(bundle: MultiTableAnalysisBundle) -> MultiTableAnalys
     쓴다. 개인정보 컬럼에서는 상위 범주 값·수치 최솟값/최댓값·분위수·시점 범위·서열 값·
     문자열 패턴(고정부와 그 템플릿을 인용한 사유·컬럼 설명·슬롯 추출식 포함)·층화 값을
     뺀다. 컬럼 이름·분류 라벨·결측·고유값 수·엔트로피·비율 같은 요약은 남긴다.
+
+    적재 계획의 DDL·인덱스·컬럼 코멘트·ERD 문자열(`ddl_sql`·`index_ddl_sql`·`comment_ddl_sql`·
+    `erd_mermaid`)은 다시 만들지 않고 그대로 옮긴다. 지금은 테이블·컬럼 이름과 타입만으로
+    만들어 값이 들어가지 않기 때문이다. 이 문자열에 설명이나 표본 값이 들어가게 바뀌면
+    여기서도 가려야 한다.
     """
     personal_by_table = personal_columns_by_table(bundle)
     tables = [
