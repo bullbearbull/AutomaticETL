@@ -53,7 +53,11 @@ from autoetl.parser.hwp.adapter import (
 from autoetl.parser.image_io import EncodedImage, encode_png
 from autoetl.parser.pptx.ooxml import make_bbox
 
-_NODES = load_rhwp_nodes()
+
+def _nodes() -> Any:
+    """rhwp IR 노드 모듈을 지연 로드한다(모듈 임포트 시점이 아니라 첫 사용 시점에 로드)."""
+    return load_rhwp_nodes()
+
 
 # ---------------------------------------------------------------------------
 # 공통 합성 헬퍼
@@ -75,11 +79,11 @@ def _make_fake_jpeg(width: int = 320, height: int = 240) -> bytes:
 def _prov(
     section_idx: int = 0, para_idx: int = 0, page_range: tuple[int, int] | None = None
 ) -> Any:
-    return _NODES.Provenance(section_idx=section_idx, para_idx=para_idx, page_range=page_range)
+    return _nodes().Provenance(section_idx=section_idx, para_idx=para_idx, page_range=page_range)
 
 
 def _para(text: str, para_idx: int = 0, section_idx: int = 0) -> Any:
-    return _NODES.ParagraphBlock(text=text, prov=_prov(section_idx, para_idx))
+    return _nodes().ParagraphBlock(text=text, prov=_prov(section_idx, para_idx))
 
 
 def _hwp_rec(tag_id: int, level: int, payload: bytes) -> bytes:
@@ -309,6 +313,8 @@ def _write_cfb_v3(path: Path, streams: dict[str, bytes]) -> Path:
     for nid, nd in enumerate(nodes):
         obj_t = nd["type"]
         assert isinstance(obj_t, int)
+        # 스토리지(type 1) 항목의 시작 섹터는 0이어야 한다. 빈 스트림은 ENDOFCHAIN 유지.
+        start_sec = 0 if obj_t == 1 else start_sec_map.get(nid, _ENDOFCHAIN)
         dir_entries_bytes.extend(
             _pack_dir_entry(
                 str(nd["name"]),
@@ -316,12 +322,15 @@ def _write_cfb_v3(path: Path, streams: dict[str, bytes]) -> Path:
                 left_id=left_map.get(nid, _NOSTREAM),
                 right_id=right_map.get(nid, _NOSTREAM),
                 child_id=child_map.get(nid, _NOSTREAM),
-                start_sector=start_sec_map.get(nid, _ENDOFCHAIN),
+                start_sector=start_sec,
                 stream_size=size_map.get(nid, 0),
             )
         )
+    # 미사용 디렉터리 항목: 형제 링크는 모두 NOSTREAM, 나머지 필드는 0.
+    free_dir_entry = bytearray(128)
+    struct.pack_into("<III", free_dir_entry, 68, _NOSTREAM, _NOSTREAM, _NOSTREAM)
     while len(dir_entries_bytes) % _SECTOR_SIZE != 0:
-        dir_entries_bytes.extend(b"\x00" * 128)
+        dir_entries_bytes.extend(free_dir_entry)
     first_dir_sec = _alloc_chain(bytes(dir_entries_bytes))
 
     entries_per_fat_sec = _SECTOR_SIZE // 4
@@ -453,11 +462,15 @@ class _FakeVision:
 class _FakeDetector:
     name = "fake-det"
 
+    def __init__(self) -> None:
+        self.inputs: list[LayoutDetectionInput] = []
+
     @property
     def available(self) -> bool:
         return True
 
     def detect(self, inp: LayoutDetectionInput) -> list[DetectedLayoutBox]:
+        self.inputs.append(inp)
         return [
             DetectedLayoutBox(
                 raw_label="table",
@@ -498,7 +511,7 @@ def _install_fake_rhwp(monkeypatch: pytest.MonkeyPatch, mod: _FakeRhwpModule) ->
 
 
 def _empty_ir() -> Any:
-    return _NODES.HwpDocument(sections=[_NODES.Section(section_idx=0)])
+    return _nodes().HwpDocument(sections=[_nodes().Section(section_idx=0)])
 
 
 # ---------------------------------------------------------------------------
@@ -534,105 +547,105 @@ def test_section_sort_key_numeric_order() -> None:
 
 def test_join_inlines_ruby_href_and_fallback() -> None:
     assert _join_inlines([], "  대체  ") == "대체"
-    run_plain = _NODES.InlineRun(text="본문")
-    run_ruby = _NODES.InlineRun(text="漢字", ruby="한자")
-    run_href = _NODES.InlineRun(text="링크", href="https://a.kr")
-    run_href_only = _NODES.InlineRun(text="", href="https://b.kr")
+    run_plain = _nodes().InlineRun(text="본문")
+    run_ruby = _nodes().InlineRun(text="漢字", ruby="한자")
+    run_href = _nodes().InlineRun(text="링크", href="https://a.kr")
+    run_href_only = _nodes().InlineRun(text="", href="https://b.kr")
     assert _join_inlines([run_plain], "무시") == "본문"
     assert _join_inlines([run_ruby], "무시") == "漢字(한자)"
     assert _join_inlines([run_href], "무시") == "링크 (https://a.kr)"
     assert _join_inlines([run_href_only], "무시") == "https://b.kr"
     # 이미 텍스트에 포함된 ruby/href는 중복 부가하지 않는다
-    run_dup = _NODES.InlineRun(text="한자 included", ruby="한자", href="https://a.kr")
+    run_dup = _nodes().InlineRun(text="한자 included", ruby="한자", href="https://a.kr")
     assert _join_inlines([run_dup], "무시") == "한자 included (https://a.kr)"
     # 모든 런이 비면 폴백 텍스트
-    assert _join_inlines([_NODES.InlineRun(text="  ")], " 폴백 ") == "폴백"
+    assert _join_inlines([_nodes().InlineRun(text="  ")], " 폴백 ") == "폴백"
 
 
 def test_flatten_block_text_all_kinds() -> None:
     assert _flatten_block_text(_para("문단")) == "문단"
-    li = _NODES.ListItemBlock(text="항목", marker="•", prov=_prov())
+    li = _nodes().ListItemBlock(text="항목", marker="•", prov=_prov())
     assert _flatten_block_text(li) == "• 항목"
-    li_prefixed = _NODES.ListItemBlock(text="1. 이미번호", marker="•", prov=_prov())
+    li_prefixed = _nodes().ListItemBlock(text="1. 이미번호", marker="•", prov=_prov())
     assert _flatten_block_text(li_prefixed) == "1. 이미번호"
-    li_empty = _NODES.ListItemBlock(text="  ", marker="•", prov=_prov())
+    li_empty = _nodes().ListItemBlock(text="  ", marker="•", prov=_prov())
     assert _flatten_block_text(li_empty) == ""
-    formula = _NODES.FormulaBlock(script="a+b", text_alt="에이 더하기 비", prov=_prov())
+    formula = _nodes().FormulaBlock(script="a+b", text_alt="에이 더하기 비", prov=_prov())
     assert _flatten_block_text(formula) == "에이 더하기 비"
-    formula_no_alt = _NODES.FormulaBlock(script=" a+b ", prov=_prov())
+    formula_no_alt = _nodes().FormulaBlock(script=" a+b ", prov=_prov())
     assert _flatten_block_text(formula_no_alt) == "a+b"
-    tbl = _NODES.TableBlock(rows=1, cols=1, text=" 표텍스트 ", prov=_prov())
+    tbl = _nodes().TableBlock(rows=1, cols=1, text=" 표텍스트 ", prov=_prov())
     assert _flatten_block_text(tbl) == "표텍스트"
-    pic_desc = _NODES.PictureBlock(description=" 설명 ", prov=_prov())
+    pic_desc = _nodes().PictureBlock(description=" 설명 ", prov=_prov())
     assert _flatten_block_text(pic_desc) == "설명"
-    pic_cap = _NODES.PictureBlock(
-        caption=_NODES.CaptionBlock(blocks=[_para("캡션")], prov=_prov()), prov=_prov()
+    pic_cap = _nodes().PictureBlock(
+        caption=_nodes().CaptionBlock(blocks=[_para("캡션")], prov=_prov()), prov=_prov()
     )
     assert _flatten_block_text(pic_cap) == "캡션"
-    assert _flatten_block_text(_NODES.PictureBlock(prov=_prov())) == ""
-    cap = _NODES.CaptionBlock(blocks=[_para("캡션본문")], prov=_prov())
+    assert _flatten_block_text(_nodes().PictureBlock(prov=_prov())) == ""
+    cap = _nodes().CaptionBlock(blocks=[_para("캡션본문")], prov=_prov())
     assert _flatten_block_text(cap) == "캡션본문"
-    fn = _NODES.FootnoteBlock(number=1, blocks=[_para("각주")], marker_prov=_prov(), prov=_prov())
+    fn = _nodes().FootnoteBlock(number=1, blocks=[_para("각주")], marker_prov=_prov(), prov=_prov())
     assert _flatten_block_text(fn) == "각주"
-    en = _NODES.EndnoteBlock(number=1, blocks=[_para("미주")], marker_prov=_prov(), prov=_prov())
+    en = _nodes().EndnoteBlock(number=1, blocks=[_para("미주")], marker_prov=_prov(), prov=_prov())
     assert _flatten_block_text(en) == "미주"
-    toc = _NODES.TocBlock(
+    toc = _nodes().TocBlock(
         entries=[
-            _NODES.TocEntryBlock(text=" 항목1 ", prov=_prov()),
-            _NODES.TocEntryBlock(text="   ", prov=_prov()),
+            _nodes().TocEntryBlock(text=" 항목1 ", prov=_prov()),
+            _nodes().TocEntryBlock(text="   ", prov=_prov()),
         ],
         prov=_prov(),
     )
     assert _flatten_block_text(toc) == "항목1"
-    unknown = _NODES.UnknownBlock(kind="unknown", prov=_prov())
+    unknown = _nodes().UnknownBlock(kind="unknown", prov=_prov())
     assert _flatten_block_text(unknown) == ""
 
 
 def test_flatten_block_text_field_variants() -> None:
-    memo = _NODES.FieldBlock(field_kind="memo", cached_value=" 메모 ", prov=_prov())
+    memo = _nodes().FieldBlock(field_kind="memo", cached_value=" 메모 ", prov=_prov())
     assert _flatten_block_text(memo, include_comments=True) == "[문서 주석] 메모"
     assert _flatten_block_text(memo, include_comments=False) == ""
-    assert _flatten_block_text(_NODES.FieldBlock(field_kind="memo", prov=_prov())) == ""
-    hlk = _NODES.FieldBlock(
+    assert _flatten_block_text(_nodes().FieldBlock(field_kind="memo", prov=_prov())) == ""
+    hlk = _nodes().FieldBlock(
         field_kind="hyperlink", cached_value="사이트", raw_instruction="https://a.kr", prov=_prov()
     )
     assert _flatten_block_text(hlk) == "사이트 (https://a.kr)"
-    hlk_dup = _NODES.FieldBlock(
+    hlk_dup = _nodes().FieldBlock(
         field_kind="hyperlink",
         cached_value="https://a.kr",
         raw_instruction="https://a.kr",
         prov=_prov(),
     )
     assert _flatten_block_text(hlk_dup) == "https://a.kr"
-    date_f = _NODES.FieldBlock(field_kind="date", cached_value=" 2026 ", prov=_prov())
+    date_f = _nodes().FieldBlock(field_kind="date", cached_value=" 2026 ", prov=_prov())
     assert _flatten_block_text(date_f) == "2026"
-    raw_only = _NODES.FieldBlock(field_kind="calc", raw_instruction=" =1+1 ", prov=_prov())
+    raw_only = _nodes().FieldBlock(field_kind="calc", raw_instruction=" =1+1 ", prov=_prov())
     assert _flatten_block_text(raw_only) == "=1+1"
-    assert _flatten_block_text(_NODES.FieldBlock(field_kind="unknown", prov=_prov())) == ""
+    assert _flatten_block_text(_nodes().FieldBlock(field_kind="unknown", prov=_prov())) == ""
 
 
 def test_flatten_blocks_text_joins_and_strips() -> None:
-    blocks = [_para("가"), _NODES.PictureBlock(prov=_prov()), _para("나")]
+    blocks = [_para("가"), _nodes().PictureBlock(prov=_prov()), _para("나")]
     assert _flatten_blocks_text(blocks) == "가 나"
     assert _flatten_blocks_text([]) == ""
 
 
 def test_collect_nested_pictures_recurses_containers() -> None:
-    pic = _NODES.PictureBlock(prov=_prov())
-    cell = _NODES.TableCell(row=0, col=0, grid_index=0, blocks=[pic])
-    cap_pic = _NODES.PictureBlock(prov=_prov())
-    tbl = _NODES.TableBlock(
+    pic = _nodes().PictureBlock(prov=_prov())
+    cell = _nodes().TableCell(row=0, col=0, grid_index=0, blocks=[pic])
+    cap_pic = _nodes().PictureBlock(prov=_prov())
+    tbl = _nodes().TableBlock(
         rows=1,
         cols=1,
         cells=[cell],
-        caption_block=_NODES.CaptionBlock(blocks=[cap_pic], prov=_prov()),
+        caption_block=_nodes().CaptionBlock(blocks=[cap_pic], prov=_prov()),
         prov=_prov(),
     )
-    fn_pic = _NODES.PictureBlock(prov=_prov())
-    fn = _NODES.FootnoteBlock(number=1, blocks=[fn_pic], marker_prov=_prov(), prov=_prov())
-    en_pic = _NODES.PictureBlock(prov=_prov())
-    en = _NODES.EndnoteBlock(number=1, blocks=[en_pic], marker_prov=_prov(), prov=_prov())
-    cap = _NODES.CaptionBlock(blocks=[_NODES.PictureBlock(prov=_prov())], prov=_prov())
+    fn_pic = _nodes().PictureBlock(prov=_prov())
+    fn = _nodes().FootnoteBlock(number=1, blocks=[fn_pic], marker_prov=_prov(), prov=_prov())
+    en_pic = _nodes().PictureBlock(prov=_prov())
+    en = _nodes().EndnoteBlock(number=1, blocks=[en_pic], marker_prov=_prov(), prov=_prov())
+    cap = _nodes().CaptionBlock(blocks=[_nodes().PictureBlock(prov=_prov())], prov=_prov())
     out = _collect_nested_pictures([tbl, fn, en, cap, _para("무시")])
     assert out == [pic, cap_pic, fn_pic, en_pic, cap.blocks[0]]
 
@@ -723,13 +736,21 @@ def test_scan_hwp_section_records_pages_sizes_columns() -> None:
 
 
 def test_scan_hwp_section_records_extended_size_and_truncation() -> None:
-    p2p: dict[tuple[int, int], int] = {}
-    p2s: dict[int, int] = {}
-    sizes: dict[int, tuple[float, float]] = {}
-    cols: dict[int, int] = {}
-
-    def scan(data: bytes) -> int:
-        return _scan_hwp_section_records(
+    # 각 케이스는 독립된 맵으로 시작해야 집계 결과가 서로 오염되지 않는다.
+    def scan(
+        data: bytes,
+    ) -> tuple[
+        int,
+        dict[tuple[int, int], int],
+        dict[int, int],
+        dict[int, tuple[float, float]],
+        dict[int, int],
+    ]:
+        p2p: dict[tuple[int, int], int] = {}
+        p2s: dict[int, int] = {}
+        sizes: dict[int, tuple[float, float]] = {}
+        cols: dict[int, int] = {}
+        cur = _scan_hwp_section_records(
             data,
             0,
             start_page=1,
@@ -738,16 +759,27 @@ def test_scan_hwp_section_records_extended_size_and_truncation() -> None:
             page_size_pt=sizes,
             page_columns=cols,
         )
+        return cur, p2p, p2s, sizes, cols
 
     # 확장 크기(0xFFF) 레코드는 다음 4바이트에서 실제 크기를 읽는다
     big = _hwp_rec(0x43, 1, b"\x00" * 0xFFF) + _hwp_rec(0x42, 0, _para_header())
-    assert scan(big) == 1
-    assert p2p[(0, 0)] == 1
+    cur, p2p, _p2s, _sizes, _cols = scan(big)
+    assert cur == 1
+    assert p2p == {(0, 0): 1}
     # 확장 크기 헤더만 있고 크기 필드가 없으면 중단
-    assert scan(struct.pack("<I", 0x43 | (0xFFF << 20))) == 1
-    # 페이로드가 잘리면 중단
-    trunc = struct.pack("<II", 0x43 | (0xFFF << 20), 100) + b"\x00" * 10
-    assert scan(trunc) == 1
+    cur, p2p, _p2s, _sizes, _cols = scan(struct.pack("<I", 0x43 | (0xFFF << 20)))
+    assert cur == 1
+    assert p2p == {}
+    # 페이로드가 잘리면 중단: 정상 문단 뒤의 잘린 0x42(페이지 나눔 비트)는 집계되지 않는다.
+    # 선언 크기(22)보다 실제 페이로드(12)가 짧으며, 길이 검사가 없으면 페이지 나눔이 잘못 일어난다.
+    trunc = (
+        _hwp_rec(0x42, 0, _para_header())
+        + struct.pack("<I", 0x42 | (22 << 20))
+        + _para_header(col_div=0x04)[:12]
+    )
+    cur, p2p, _p2s, _sizes, _cols = scan(trunc)
+    assert cur == 1
+    assert p2p == {(0, 0): 1}
     # 짧은 페이로드의 페이지/다단 레코드는 무시되지만 문단은 집계된다
     short = b"".join(
         [
@@ -758,7 +790,9 @@ def test_scan_hwp_section_records_extended_size_and_truncation() -> None:
             _hwp_rec(0x47, 0, b"dloc" + struct.pack("<H", 0) + b"\x00" * 2),
         ]
     )
-    assert scan(short) == 1
+    cur, p2p, _p2s, _sizes, cols = scan(short)
+    assert cur == 1
+    assert p2p == {(0, 0): 1}
     assert cols[1] == 1
 
 
@@ -787,21 +821,24 @@ def test_validate_hwp_container_unreadable_and_empty_sections(tmp_path: Path) ->
 
 def test_validate_hwp_container_multi_section_order_and_summary(tmp_path: Path) -> None:
     sec0 = _hwp_rec(0x42, 0, _para_header())
-    sec1 = _hwp_rec(0x42, 0, _para_header()) + _hwp_rec(0x42, 0, _para_header(col_div=0x04))
+    sec2 = _hwp_rec(0x42, 0, _para_header()) + _hwp_rec(0x42, 0, _para_header(col_div=0x04))
+    sec10 = _hwp_rec(0x42, 0, _para_header())
     streams = {
         "FileHeader": _file_header(0x00),
-        "BodyText/Section10": b"",
+        "BodyText/Section10": sec10,
         "BodyText/Section0": sec0,
-        "BodyText/Section1": sec1,
+        "BodyText/Section2": sec2,
         "\x05HwpSummaryInformation": _summary_stream(title="합성 HWP", author="작성자"),
     }
     p = _write_cfb_v3(tmp_path / "multi.hwp", streams)
     meta = _validate_hwp_container(p)
     assert meta.title == "합성 HWP"
     assert meta.author == "작성자"
-    # 섹션은 번호 순(0,1,10)으로 정렬된다
+    # 섹션은 이름순(0,10,2)이 아니라 번호순(0,2,10)으로 정렬된다.
+    # 이름순이었다면 Section10이 sec_idx1, Section2가 sec_idx2가 되어 아래 매핑이 달라진다.
     assert meta.section_start_page == {0: 1, 1: 2, 2: 4}
     assert meta.para_to_page[(1, 1)] == 3
+    assert meta.para_to_page[(2, 0)] == 4
     assert meta.total_pages == 4
 
 
@@ -913,7 +950,6 @@ def test_scan_hwpx_sections_page_break_sizes_columns(tmp_path: Path) -> None:
         '<p><pagePr width="59528" height="84188" landscape="NARROWLY"/>'
         '<colPr colCount="2"/></p>'
         '<p pageBreak="true"><pagePr width="abc" height="84188"/><colPr colCount="abc"/></p>'
-        '<p><colPr colCount="1"/></p>'
         "</sec>"
     )
     p = _write_hwpx(tmp_path / "scan2.hwpx", {"Contents/section0.xml": sec})
@@ -921,14 +957,28 @@ def test_scan_hwpx_sections_page_break_sizes_columns(tmp_path: Path) -> None:
         infos = list(zf.infolist())
         p2p, _sec_start, p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos)
     assert total == 2
-    assert p2p == {(0, 0): 1, (0, 1): 2, (0, 2): 2}
+    assert p2p == {(0, 0): 1, (0, 1): 2}
     assert p2s == {1: 0, 2: 0}
     # NARROWLY 가로 방향은 폭/높이 교환
     assert sizes[1] == (841.88, 595.28)
     # 페이지 나눔 시점의 섹션 기본 크기가 새 페이지에 상속된다
     assert sizes[2] == (841.88, 595.28)
-    # 잘못된 숫자 속성은 기본값으로 처리되고 colCount=1은 다단 정보를 제거한다
+    # 잘못된 colCount("abc")는 1로 처리되어 페이지 나눔으로 상속된 2쪽 다단 정보를 제거한다
     assert cols == {1: 2}
+    assert 2 not in cols
+
+
+def test_scan_hwpx_sections_colcount_one_clears_inherited_columns(tmp_path: Path) -> None:
+    # 2단 레이아웃에서 시작해 페이지 나눔으로 2쪽이 2단을 상속한 뒤 colCount=1로 제거되는지 검증.
+    sec = '<sec><p><colPr colCount="2"/></p><p pageBreak="true"><colPr colCount="1"/></p></sec>'
+    p = _write_hwpx(tmp_path / "scan_cols.hwpx", {"Contents/section0.xml": sec})
+    with zipfile.ZipFile(p) as zf:
+        p2p, _sec_start, _p2s, _sizes, cols, total = _scan_hwpx_sections(zf, list(zf.infolist()))
+    assert total == 2
+    assert p2p == {(0, 0): 1, (0, 1): 2}
+    # colCount=1은 상속된 2쪽 다단 정보를 제거한다
+    assert cols == {1: 2}
+    assert 2 not in cols
 
 
 def test_scan_hwpx_sections_landscape_keyword(tmp_path: Path) -> None:
@@ -950,12 +1000,14 @@ def _bbox() -> BBox:
 
 def test_convert_table_block_ghost_column_trim_and_roles() -> None:
     cells = [
-        _NODES.TableCell(row=0, col=0, grid_index=0, role="column_header", blocks=[_para("이름")]),
-        _NODES.TableCell(row=0, col=1, grid_index=1, blocks=[_para("값")]),
-        _NODES.TableCell(row=1, col=0, grid_index=2, blocks=[_para("항목")]),
-        _NODES.TableCell(row=1, col=1, grid_index=3, blocks=[_para("10")]),
+        _nodes().TableCell(
+            row=0, col=0, grid_index=0, role="column_header", blocks=[_para("이름")]
+        ),
+        _nodes().TableCell(row=0, col=1, grid_index=1, blocks=[_para("값")]),
+        _nodes().TableCell(row=1, col=0, grid_index=2, blocks=[_para("항목")]),
+        _nodes().TableCell(row=1, col=1, grid_index=3, blocks=[_para("10")]),
     ]
-    tbl = _NODES.TableBlock(rows=2, cols=4, cells=cells, prov=_prov())
+    tbl = _nodes().TableBlock(rows=2, cols=4, cells=cells, prov=_prov())
     ext, pics = _convert_table_block(tbl, table_id="t1", page=1, bbox=_bbox())
     assert pics == []
     # 완전 빈 고스트 열(2,3)은 압축된다
@@ -969,15 +1021,15 @@ def test_convert_table_block_ghost_column_trim_and_roles() -> None:
 
 def test_convert_table_block_merged_span_and_caption_block() -> None:
     cells = [
-        _NODES.TableCell(row=0, col=0, grid_index=0, col_span=2, blocks=[_para("병합헤더")]),
-        _NODES.TableCell(row=1, col=0, grid_index=1, blocks=[_para("A")]),
-        _NODES.TableCell(row=1, col=1, grid_index=2, blocks=[_para("B")]),
+        _nodes().TableCell(row=0, col=0, grid_index=0, col_span=2, blocks=[_para("병합헤더")]),
+        _nodes().TableCell(row=1, col=0, grid_index=1, blocks=[_para("A")]),
+        _nodes().TableCell(row=1, col=1, grid_index=2, blocks=[_para("B")]),
     ]
-    tbl = _NODES.TableBlock(
+    tbl = _nodes().TableBlock(
         rows=1,
         cols=1,
         cells=cells,
-        caption_block=_NODES.CaptionBlock(blocks=[_para("표 캡션")], prov=_prov()),
+        caption_block=_nodes().CaptionBlock(blocks=[_para("표 캡션")], prov=_prov()),
         prov=_prov(),
     )
     ext, _pics = _convert_table_block(tbl, table_id="t2", page=1, bbox=_bbox())
@@ -991,20 +1043,24 @@ def test_convert_table_block_merged_span_and_caption_block() -> None:
 
 def test_convert_table_block_out_of_range_cell_and_single_row() -> None:
     cells = [
-        _NODES.TableCell(row=-1, col=-1, grid_index=0, blocks=[_para("음수")]),
-        _NODES.TableCell(row=5, col=5, grid_index=1, blocks=[_para("범위밖")]),
+        _nodes().TableCell(row=-1, col=-2, grid_index=0, blocks=[_para("음수")]),
+        _nodes().TableCell(row=5, col=5, grid_index=1, blocks=[_para("범위밖")]),
     ]
-    tbl = _NODES.TableBlock(rows=1, cols=1, cells=cells, caption="  ", prov=_prov())
+    tbl = _nodes().TableBlock(rows=1, cols=1, cells=cells, caption="  ", prov=_prov())
     ext, _pics = _convert_table_block(tbl, table_id="t3", page=1, bbox=_bbox())
     assert ext.row_count == 6
     assert ext.col_count == 6
     assert ext.caption is None
+    # 음수 좌표는 0으로 클램프된다
     assert ext.cells[0].row == 0
     assert ext.cells[0].col == 0
-    single = _NODES.TableBlock(
+    # 음수 좌표 셀은 그리드에 기록되지 않아야 한다. (-1,-2)는 파이썬 음수 인덱싱 시
+    # 마지막 본문 행의 뒤에서 두 번째 칸에 해당하므로, 그 칸이 비어있음으로 유출을 검증한다.
+    assert ext.rows[-1][-2] == ""
+    single = _nodes().TableBlock(
         rows=1,
         cols=1,
-        cells=[_NODES.TableCell(row=0, col=0, grid_index=0, blocks=[_para("혼자")])],
+        cells=[_nodes().TableCell(row=0, col=0, grid_index=0, blocks=[_para("혼자")])],
         prov=_prov(),
     )
     ext_single, _ = _convert_table_block(single, table_id="t4", page=1, bbox=_bbox())
@@ -1013,9 +1069,9 @@ def test_convert_table_block_out_of_range_cell_and_single_row() -> None:
 
 
 def test_convert_table_block_nested_picture_collection() -> None:
-    pic = _NODES.PictureBlock(prov=_prov())
-    cells = [_NODES.TableCell(row=0, col=0, grid_index=0, blocks=[pic])]
-    tbl = _NODES.TableBlock(rows=1, cols=1, cells=cells, prov=_prov())
+    pic = _nodes().PictureBlock(prov=_prov())
+    cells = [_nodes().TableCell(row=0, col=0, grid_index=0, blocks=[pic])]
+    tbl = _nodes().TableBlock(rows=1, cols=1, cells=cells, prov=_prov())
     _ext, pics = _convert_table_block(tbl, table_id="t5", page=1, bbox=_bbox())
     assert pics == [pic]
 
@@ -1167,9 +1223,9 @@ def test_page_render_cache_non_png_fallback_and_none(tmp_path: Path) -> None:
 
 
 def test_build_picture_artifacts_caption_fallback_and_vector() -> None:
-    pic = _NODES.PictureBlock(
-        image=_NODES.ImageRef(uri="BinData/x.svg", mime_type="image/svg+xml"),
-        caption=_NODES.CaptionBlock(blocks=[_para("벡터 캡션")], prov=_prov()),
+    pic = _nodes().PictureBlock(
+        image=_nodes().ImageRef(uri="BinData/x.svg", mime_type="image/svg+xml"),
+        caption=_nodes().CaptionBlock(blocks=[_para("벡터 캡션")], prov=_prov()),
         prov=_prov(),
     )
     doc: Any = _FakeDoc(_empty_ir(), image_bytes=b"<svg/>")
@@ -1195,8 +1251,8 @@ def test_build_picture_artifacts_caption_fallback_and_vector() -> None:
 
 
 def test_build_picture_artifacts_bytes_error_and_description() -> None:
-    pic = _NODES.PictureBlock(
-        image=_NODES.ImageRef(uri="BinData/x.png", mime_type="image/png"),
+    pic = _nodes().PictureBlock(
+        image=_nodes().ImageRef(uri="BinData/x.png", mime_type="image/png"),
         description="  설명 텍스트  ",
         prov=_prov(),
     )
@@ -1222,8 +1278,8 @@ def test_build_picture_artifacts_bytes_error_and_description() -> None:
 
 def test_build_picture_artifacts_raster_dimensions() -> None:
     png = _make_solid_png(60, 40)
-    pic = _NODES.PictureBlock(
-        image=_NODES.ImageRef(uri="BinData/x.png", mime_type="image/png"), prov=_prov()
+    pic = _nodes().PictureBlock(
+        image=_nodes().ImageRef(uri="BinData/x.png", mime_type="image/png"), prov=_prov()
     )
     doc: Any = _FakeDoc(_empty_ir(), image_bytes=png)
     vis, _blk, _route, raw = _build_picture_artifacts(
@@ -1265,10 +1321,10 @@ def test_parse_ir_page_ranges_and_creator_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = _minimal_hwpx(tmp_path / "ranges.hwpx")
-    ir = _NODES.HwpDocument(
-        metadata=_NODES.DocumentMetadata(title="IR 제목", author="IR 작성자"),
-        sections=[_NODES.Section(section_idx=0)],
-        body=[_NODES.ParagraphBlock(text="본문", prov=_prov(0, 0, page_range=(0, 0)))],
+    ir = _nodes().HwpDocument(
+        metadata=_nodes().DocumentMetadata(title="IR 제목", author="IR 작성자"),
+        sections=[_nodes().Section(section_idx=0)],
+        body=[_nodes().ParagraphBlock(text="본문", prov=_prov(0, 0, page_range=(0, 0)))],
     )
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(ir, page_count=1)))
     parsed = HwpxDocumentAdapter().parse(p, options=ParseOptions(extract_crops=False))
@@ -1285,21 +1341,21 @@ def test_parse_field_memo_hyperlink_toc_and_empty_blocks(
 ) -> None:
     p = _minimal_hwpx(tmp_path / "fields.hwpx")
     body = [
-        _NODES.FieldBlock(field_kind="memo", cached_value="숨은메모", prov=_prov(0, 0)),
-        _NODES.FieldBlock(
+        _nodes().FieldBlock(field_kind="memo", cached_value="숨은메모", prov=_prov(0, 0)),
+        _nodes().FieldBlock(
             field_kind="hyperlink",
             cached_value="사이트",
             raw_instruction="https://a.kr",
             prov=_prov(0, 1),
         ),
-        _NODES.FieldBlock(field_kind="date", cached_value="2026-01-01", prov=_prov(0, 2)),
-        _NODES.TocBlock(
-            entries=[_NODES.TocEntryBlock(text="목차1", prov=_prov())], prov=_prov(0, 3)
+        _nodes().FieldBlock(field_kind="date", cached_value="2026-01-01", prov=_prov(0, 2)),
+        _nodes().TocBlock(
+            entries=[_nodes().TocEntryBlock(text="목차1", prov=_prov())], prov=_prov(0, 3)
         ),
-        _NODES.ListItemBlock(text="  ", marker="-", prov=_prov(0, 4)),
-        _NODES.FormulaBlock(script="   ", prov=_prov(0, 5)),
+        _nodes().ListItemBlock(text="  ", marker="-", prov=_prov(0, 4)),
+        _nodes().FormulaBlock(script="   ", prov=_prov(0, 5)),
     ]
-    ir = _NODES.HwpDocument(sections=[_NODES.Section(section_idx=0)], body=body)
+    ir = _nodes().HwpDocument(sections=[_nodes().Section(section_idx=0)], body=body)
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(ir)))
 
     adapter = HwpxDocumentAdapter()
@@ -1321,9 +1377,9 @@ def test_parse_field_memo_hyperlink_toc_and_empty_blocks(
 
 def test_parse_blank_page_category(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     p = _minimal_hwpx(tmp_path / "blank.hwpx", page_break=True)
-    ir = _NODES.HwpDocument(
-        sections=[_NODES.Section(section_idx=0)],
-        body=[_NODES.ParagraphBlock(text="1쪽 본문", prov=_prov(0, 0, page_range=(0, 0)))],
+    ir = _nodes().HwpDocument(
+        sections=[_nodes().Section(section_idx=0)],
+        body=[_nodes().ParagraphBlock(text="1쪽 본문", prov=_prov(0, 0, page_range=(0, 0)))],
     )
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(ir, page_count=2)))
     parsed = HwpxDocumentAdapter().parse(p, options=ParseOptions(extract_crops=False))
@@ -1340,10 +1396,10 @@ def test_parse_vision_adapter_outcomes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, expected_status: VisionStatus
 ) -> None:
     p = _minimal_hwpx(tmp_path / "vision.hwpx")
-    pic = _NODES.PictureBlock(
-        image=_NODES.ImageRef(uri="BinData/i.png", mime_type="image/png"), prov=_prov(0, 0)
+    pic = _nodes().PictureBlock(
+        image=_nodes().ImageRef(uri="BinData/i.png", mime_type="image/png"), prov=_prov(0, 0)
     )
-    ir = _NODES.HwpDocument(sections=[_NODES.Section(section_idx=0)], body=[pic])
+    ir = _nodes().HwpDocument(sections=[_nodes().Section(section_idx=0)], body=[pic])
     doc: Any = _FakeDoc(ir, image_bytes=_make_solid_png(60, 40))
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(doc))
     parsed = HwpxDocumentAdapter().parse(
@@ -1364,8 +1420,8 @@ def test_parse_skipped_picture_renders_full_page_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = _minimal_hwpx(tmp_path / "skip.hwpx")
-    pic = _NODES.PictureBlock(prov=_prov(0, 0))  # image 없음 → SKIPPED
-    ir = _NODES.HwpDocument(sections=[_NODES.Section(section_idx=0)], body=[pic])
+    pic = _nodes().PictureBlock(prov=_prov(0, 0))  # image 없음 → SKIPPED
+    ir = _nodes().HwpDocument(sections=[_nodes().Section(section_idx=0)], body=[pic])
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(ir)))
     parsed = HwpxDocumentAdapter().parse(
         p, options=ParseOptions(extract_crops=True, crop_dir=tmp_path / "crops")
@@ -1381,19 +1437,21 @@ def test_parse_scan_page_detector_uses_full_page_raster(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = _minimal_hwpx(tmp_path / "scan.hwpx")
-    pic = _NODES.PictureBlock(
-        image=_NODES.ImageRef(uri="BinData/i.jpg", mime_type="image/jpeg"), prov=_prov(0, 0)
+    pic = _nodes().PictureBlock(
+        image=_nodes().ImageRef(uri="BinData/i.jpg", mime_type="image/jpeg"), prov=_prov(0, 0)
     )
-    ir = _NODES.HwpDocument(
-        sections=[_NODES.Section(section_idx=0)],
-        body=[_NODES.ParagraphBlock(text="짧은글", prov=_prov(0, 1)), pic],
+    ir = _nodes().HwpDocument(
+        sections=[_nodes().Section(section_idx=0)],
+        body=[_nodes().ParagraphBlock(text="짧은글", prov=_prov(0, 1)), pic],
     )
-    doc: Any = _FakeDoc(ir, image_bytes=_make_fake_jpeg(320, 240), png=_make_solid_png(360, 480))
+    full_page_png = _make_solid_png(360, 480)
+    doc: Any = _FakeDoc(ir, image_bytes=_make_fake_jpeg(320, 240), png=full_page_png)
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(doc))
+    detector = _FakeDetector()
     parsed = HwpxDocumentAdapter().parse(
         p,
         options=ParseOptions(extract_crops=False),
-        layout_detector=_FakeDetector(),
+        layout_detector=detector,
     )
     page = parsed.pages[0]
     assert page.route.category.value == "scanned_image"
@@ -1401,17 +1459,29 @@ def test_parse_scan_page_detector_uses_full_page_raster(
     # 대형 JPEG 스캔 영역은 전체 페이지 래스터에서 세분화된 영역으로 교체된다
     assert len(page.visual_regions) == 1
     assert page.visual_regions[0].crop_status == CropStatus.SAVED
+    # 탐지기는 임베디드 JPEG(320x240)이 아니라 전체 페이지 PNG(360x480)를 받아야 한다
+    assert len(detector.inputs) == 1
+    det_input = detector.inputs[0]
+    assert det_input.image_bytes == full_page_png
+    assert det_input.image_extension == ".png"
+    assert det_input.image_width_px == 360
+    assert det_input.image_height_px == 480
 
 
 def test_parse_layout_mismatch_skips_render_with_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = _minimal_hwpx(tmp_path / "mismatch.hwpx", page_break=True)
-    pic = _NODES.PictureBlock(prov=_prov(0, 1))  # 2쪽, image 없음
-    ir = _NODES.HwpDocument(sections=[_NODES.Section(section_idx=0)], body=[pic])
+    pic = _nodes().PictureBlock(prov=_prov(0, 1))  # 2쪽, image 없음
+    ir = _nodes().HwpDocument(sections=[_nodes().Section(section_idx=0)], body=[pic])
     # 조판 페이지 수(1) < 논리 페이지 수(2) → 2쪽 렌더링 건너뜀
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(ir, page_count=1)))
-    parsed = HwpxDocumentAdapter().parse(p, options=ParseOptions(extract_crops=True))
+    renderer = _FakeRenderer(available=True)
+    parsed = HwpxDocumentAdapter().parse(
+        p, options=ParseOptions(extract_crops=True), page_renderer=renderer
+    )
+    # 페이지 수 불일치 시 2쪽에 대한 렌더 요청 자체가 발생하지 않아야 한다
+    assert all(page != 2 for page, _bbox in renderer.calls)
     assert any("페이지 2" in w and "건너뛰었다" in w for w in parsed.warnings)
     vis = parsed.pages[1].visual_regions[0]
     assert vis.crop_status == CropStatus.SKIPPED
@@ -1454,7 +1524,7 @@ def test_inspect_returns_plan_without_crops(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = _minimal_hwpx(tmp_path / "inspect.hwpx")
-    ir = _NODES.HwpDocument(sections=[_NODES.Section(section_idx=0)], body=[_para("진단 본문")])
+    ir = _nodes().HwpDocument(sections=[_nodes().Section(section_idx=0)], body=[_para("진단 본문")])
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(ir)))
     plan = HwpxDocumentAdapter().inspect(
         p, options=ParseOptions(extract_crops=True, crop_dir=tmp_path / "crops")
