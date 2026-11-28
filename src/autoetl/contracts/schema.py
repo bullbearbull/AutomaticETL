@@ -41,6 +41,11 @@ class TargetColumn(ContractModel):
         description="PostgreSQL GENERATED ALWAYS AS IDENTITY 서로게이트 키 여부",
     )
     foreign_key: str | None = Field(default=None, description="'다른테이블(컬럼)' 형식의 참조")
+    key_hash_source_type: PhysicalType | None = Field(
+        default=None,
+        description="해시로 저장하기 전 연결 키의 정규화 기준 타입",
+    )
+    key_hash_currency: bool = Field(default=False, description="통화 형식 정수 키의 정규화 여부")
     description: str = Field(default="")
 
 
