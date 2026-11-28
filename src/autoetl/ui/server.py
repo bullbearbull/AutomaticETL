@@ -100,6 +100,20 @@ def _is_allowed_host(hostname: str, *, allow_non_loopback: bool, bind_host: str)
     return True
 
 
+def _parse_content_length(raw: str) -> int | None:
+    """`Content-Length` 헤더 값을 정수로 반환한다(십진 숫자가 아니거나 변환할 수 없으면 `None`).
+
+    `²`는 `isdigit()`를 통과하지만 `int()`가 거부한다. 자릿수가 정수 변환 상한(기본 4300자리)을 넘는
+    ASCII 숫자도 `int()`가 `ValueError`를 일으키는데, 둘 다 길이를 알 수 없는 것으로 본다.
+    """
+    if not raw.isdigit():
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
 def _normalize_upload_filename(raw_name: Any) -> str:
     """업로드 파일명에서 경로 성분을 제거하고 macOS NFD 한글을 표준 NFC로 정규화한다."""
     name = Path(str(raw_name or "").strip()).name
@@ -415,15 +429,26 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             return None
         cl_str = self.headers.get("Content-Length", "0")
         # `²`는 `isdigit()`를 통과하지만 `int()`가 거부하므로 ASCII 숫자만 길이로 인정한다.
-        return int(cl_str) if cl_str.isascii() and cl_str.isdigit() else None
+        return _parse_content_length(cl_str) if cl_str.isascii() and cl_str.isdigit() else None
+
+    def _expects_continue(self) -> bool:
+        """클라이언트가 `Expect: 100-continue`를 보냈는지 돌려준다.
+
+        헤더 이름의 대소문자는 헤더 파서가 무시하고, 값의 대소문자는 이 함수가 무시한다.
+        """
+        return any("100-continue" in value.lower() for value in self.headers.get_all("Expect", []))
 
     def _reject_request(self, status: int, payload: dict[str, Any]) -> None:
         """본문을 읽지 않고 거절한 POST에 4xx JSON을 보내고 연결을 닫는다.
 
         응답하기 전에 남은 본문을 `_MAX_REJECTED_BODY_DRAIN_BYTES`까지만 읽어 버린다.
-        상한을 넘거나 길이를 알 수 없는 본문은 읽지 않고 응답만 보낸 뒤 연결을 닫는다.
+        상한을 넘거나 길이를 알 수 없는 본문, `Expect: 100-continue`를 보낸 요청의 본문은 읽지 않고
+        응답만 보낸 뒤 연결을 닫는다.
         """
-        length = self._unread_body_length()
+        # `Expect: 100-continue`를 보낸 클라이언트는 응답을 받기 전까지 본문을 보내지 않는다.
+        # 이 서버는 `protocol_version`이 HTTP/1.0 기본값이라 `100 Continue`를 보내지 않으므로,
+        # 본문을 읽으면 서버는 본문을, 클라이언트는 응답을 서로 기다리게 된다.
+        length = None if self._expects_continue() else self._unread_body_length()
         if length is not None and 0 < length <= _MAX_REJECTED_BODY_DRAIN_BYTES:
             # 클라이언트가 본문 도중에 연결을 끊는 등 읽기에 실패하면 거절 응답만 보낸다
             with contextlib.suppress(OSError):
@@ -529,13 +554,14 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 {"error": "요청 본문은 application/json 형식이어야 한다."},
             )
             return None
-        cl_str = self.headers.get("Content-Length", "0")
-        if not cl_str.isdigit():
+        # `isdigit()`를 통과하지만 `int()`가 거부하는 값(`²`, 4300자리를 넘는 숫자)은
+        # 길이를 알 수 없다.
+        content_len = _parse_content_length(self.headers.get("Content-Length", "0"))
+        if content_len is None:
             self._reject_request(
                 HTTPStatus.BAD_REQUEST, {"error": "유효하지 않은 Content-Length다."}
             )
             return None
-        content_len = int(cl_str)
         if content_len <= 0 or content_len > _MAX_REQUEST_BYTES:
             max_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
             self._reject_request(

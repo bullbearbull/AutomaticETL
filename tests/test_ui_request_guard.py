@@ -35,6 +35,11 @@ _DEFAULT_HOST = object()
 _JSON_PATH = "/api/docindex/query"
 # 상한보다 4KiB 작은 본문: 상한 바로 아래까지는 읽어 버려야 한다.
 _NEAR_LIMIT_BODY = b"x" * (_MAX_REJECTED_BODY_DRAIN_BYTES - 4096)
+# ASCII 숫자만으로 이루어져 `isdigit()`는 통과하지만, 자릿수 상한(기본 4300자리)을 넘어
+# `int()`가 거부하는 `Content-Length`.
+_DIGIT_LIMIT_LENGTH = "1" * 4301
+# `Expect: 100-continue` 요청의 응답을 기다리는 시간(초).
+_EXPECT_CONTINUE_TIMEOUT = 2.0
 
 # 본문을 읽지 않고 거절하는 POST 경로: (경로, 기본 헤더를 덮어쓰는 헤더, 상태, 오류 메시지).
 _DRAINED_REJECTIONS = [
@@ -65,6 +70,13 @@ _UNREAD_REJECTIONS = [
         403,
         _HOST_ERROR,
         id="non-decimal-digit-length",
+    ),
+    # JSON 본문을 읽는 경로도 같은 값을 길이를 알 수 없는 것으로 보고 400으로 거절한다.
+    pytest.param(
+        {"Content-Length": "²"},
+        400,
+        _CONTENT_LENGTH_ERROR,
+        id="non-decimal-digit-length-json-body",
     ),
 ]
 
@@ -143,12 +155,12 @@ def _post_head(
 
 
 @contextmanager
-def _raw_connection(port: int) -> Iterator[socket.socket]:
+def _raw_connection(port: int, *, timeout: float = 10) -> Iterator[socket.socket]:
     """요청을 조각 내어 보내고 응답을 연결이 닫힐 때까지 읽을 수 있는 소켓을 돌려준다.
 
     Nagle을 꺼서 헤더와 본문이 서로 다른 세그먼트로 도착하게 한다.
     """
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         yield sock
 
@@ -433,4 +445,57 @@ def test_post_rejection_skips_body_of_unknown_or_oversized_length(
     with _raw_connection(port) as sock:
         sock.sendall(_post_head(port, _JSON_PATH, headers, content_length=10))
         got_status, got_headers, raw = _read_response(sock)
+    _assert_rejection(got_status, got_headers, raw, (status, error))
+
+
+@pytest.mark.parametrize(
+    ("path", "headers", "status", "error"),
+    [
+        *_DRAINED_REJECTIONS,
+        # JSON 본문을 읽는 경로: 길이를 알 수 없어서 `_read_json_body`가 400으로 거절한다.
+        pytest.param(_JSON_PATH, {}, 400, _CONTENT_LENGTH_ERROR, id="json-body-length"),
+    ],
+)
+def test_post_rejection_skips_body_of_digit_limit_content_length(
+    ui_server: LocalParserUiServer, path: str, headers: dict[str, str], status: int, error: str
+) -> None:
+    """`Content-Length`가 4300자리를 넘는 숫자면 본문을 읽지 않고 거절 응답을 보낸다.
+
+    ASCII 숫자만으로 이루어진 이 값은 `isdigit()`를 통과하지만 `int()`가 자릿수 상한 때문에
+    `ValueError`를 일으킨다. 길이를 알 수 없는 것으로 보고 미리 정해진 거절 응답을 그대로
+    보내야 한다. 서버가 본문을 읽지 않으므로, 남은 본문 때문에 연결이 끊기지 않도록 헤더와
+    작은 본문을 한 번에 보낸다.
+    """
+    port = ui_server.port
+    head = _post_head(port, path, headers, content_length=_DIGIT_LIMIT_LENGTH)
+    with _raw_connection(port) as sock:
+        sock.sendall(head + _QUERY_BODY)
+        got_status, got_headers, raw = _read_response(sock)
+    _assert_rejection(got_status, got_headers, raw, (status, error))
+
+
+@pytest.mark.parametrize("expect", ["100-continue", "100-Continue", " 100-CONTINUE "])
+@pytest.mark.parametrize(("path", "headers", "status", "error"), _DRAINED_REJECTIONS)
+def test_post_rejection_skips_body_of_expect_continue(
+    ui_server: LocalParserUiServer,
+    path: str,
+    headers: dict[str, str],
+    status: int,
+    error: str,
+    expect: str,
+) -> None:
+    """`Expect: 100-continue`를 보낸 요청은 본문을 읽지 않고 바로 거절 응답을 보낸다(대소문자 무시).
+
+    이 헤더를 보낸 클라이언트는 응답을 받기 전까지 본문을 보내지 않고, 서버는 HTTP/1.0으로 응답해서
+    `100 Continue`를 보내지 않는다. 서버가 본문을 읽으려 하면 둘 다 상대를 기다리게 되므로 본문 없이
+    헤더만 보내고, 짧은 시간 안에 응답이 오는지 확인한다.
+    """
+    port = ui_server.port
+    head = _post_head(port, path, {**headers, "Expect": expect}, len(_QUERY_BODY))
+    with _raw_connection(port, timeout=_EXPECT_CONTINUE_TIMEOUT) as sock:
+        sock.sendall(head)
+        try:
+            got_status, got_headers, raw = _read_response(sock)
+        except TimeoutError:
+            pytest.fail("서버가 보내지 않을 본문을 기다리며 거절 응답을 보내지 않았다")
     _assert_rejection(got_status, got_headers, raw, (status, error))
