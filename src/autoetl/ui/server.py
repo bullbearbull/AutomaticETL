@@ -1081,6 +1081,18 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         from autoetl.core.errors import InputError
         from autoetl.security.masking_key import export_masking_key
 
+        if self.server.allow_non_loopback:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {
+                    "error": (
+                        "원격 접속 허용 모드에서는 웹 UI에서 비밀 키를 내보낼 수 없습니다. "
+                        "서버 PC에서 직접 `autoetl key export`로 백업해 주세요."
+                    )
+                },
+            )
+            return
+
         try:
             with tempfile.TemporaryDirectory(prefix="autoetl_ui_keyexport_") as td:
                 dest = Path(td) / "masking_key.json"

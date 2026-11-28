@@ -139,7 +139,7 @@ export default function SearchTab() {
   const buildIndexForFiles = async (
     items: readonly SearchFileItem[],
     fileRevision: number,
-    options: { abortInFlightSubRequests?: boolean } = {},
+    options: { abortInFlightSubRequests?: boolean; preferredDocFilterId?: string } = {},
   ): Promise<DocIndexBuildResult | null> => {
     if (items.length === 0) return null;
     buildController.current?.abort();
@@ -176,11 +176,16 @@ export default function SearchTab() {
         return null;
       }
       dispatch({ type: 'buildSucceeded', result: built, fileRevision, now: Date.now() });
+      const candidateFilter = options.preferredDocFilterId ?? stateRef.current.docFilterId;
+      const nextFilter =
+        candidateFilter && built.documents.some((d) => d.docId === candidateFilter)
+          ? candidateFilter
+          : '';
+      if (nextFilter && nextFilter !== stateRef.current.docFilterId) {
+        dispatch({ type: 'setDocFilter', docId: nextFilter });
+      }
       if (options.abortInFlightSubRequests !== false && stateRef.current.query.trim() !== '') {
         const activeQuery = stateRef.current.query.trim();
-        const nextFilter = built.documents.some((d) => d.docId === stateRef.current.docFilterId)
-          ? stateRef.current.docFilterId
-          : '';
         void executeSearch(activeQuery, nextFilter, {
           preserveTab: true,
           forceReadyIndex: built,
@@ -281,16 +286,18 @@ export default function SearchTab() {
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const skippedNotice =
       rejected.length > 0 ? buildRejectedSearchFilesError(rejected, validIncoming.length) : null;
+    const prevDocFilterId = stateRef.current.docFilterId;
     expiredRebuildRef.current = null;
     resetSubViews();
     setActiveTab('results');
     dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
-    void buildIndexForFiles(combined, nextFileRevision);
+    void buildIndexForFiles(combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId });
   };
 
   const removeFile = (id: string) => {
     const remaining = stateRef.current.files.filter((f) => f.id !== id);
     const nextFileRevision = stateRef.current.fileRevision + 1;
+    const prevDocFilterId = stateRef.current.docFilterId;
     expiredRebuildRef.current = null;
     resetSubViews();
     setActiveTab('results');
@@ -304,7 +311,7 @@ export default function SearchTab() {
     }
 
     dispatch({ type: 'removeFile', id });
-    void buildIndexForFiles(remaining, nextFileRevision);
+    void buildIndexForFiles(remaining, nextFileRevision, { preferredDocFilterId: prevDocFilterId });
   };
 
   const executeSearch = async (
@@ -326,6 +333,7 @@ export default function SearchTab() {
     if (cur.settings.reranker === 'onnx' && cur.settings.rerankerModel.trim() === '') {
       searchSeq.current += 1;
       searchController.current?.abort();
+      dispatch({ type: 'setQuery', query: trimmed });
       setModelPathError(settingsCopy.rerankerModel.missingError);
       setSettingsOpen(true);
       dispatch({

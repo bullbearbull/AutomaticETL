@@ -817,7 +817,12 @@ export function ResultPanel({
                             )}
                           </span>
                         </p>
-                      ) : downloadState === 'missing' || downloadState === 'failed' ? (
+                      ) : downloadState === 'missing' ? (
+                        <p role="status" className={styles.downloadStatus}>
+                          <Icon name="warning" className={styles.warningIcon} />
+                          <span>{resultCopy.saved.downloadMissingNotice}</span>
+                        </p>
+                      ) : downloadState === 'failed' ? (
                         <p role="status" className={styles.downloadStatus}>
                           <Icon name="warning" className={styles.warningIcon} />
                           <span>{resultCopy.saved.downloadRetryNotice}</span>
@@ -843,7 +848,7 @@ export function ResultPanel({
                           {resultCopy.saved.maskAndResave}
                         </Button>
                       ) : null}
-                      {loadOutcome.downloadToken ? (
+                      {loadOutcome.downloadToken && downloadState !== 'missing' ? (
                         <Button
                           isPending={redownloadingDb || downloadState === 'downloading'}
                           isDisabled={savingDb || redownloadingDb || downloadState === 'downloading'}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   analyzeHitMatch,
+  cleanPreviewText,
   collectHighlightTerms,
   extractSurroundingPassage,
   filterDisplayMatchedTerms,
@@ -345,4 +346,26 @@ test('normalizes Korean particles/sentence queries and folds fragment-only top h
   assert.equal(titlePartial.kind, 'all_words');
   assert.equal(titlePartial.titleMatchedWordCount, 1);
   assert.equal(titlePartial.queryWordCount, 2);
+
+  // Filler token fragments (e.g. '얼마' from '얼마인가요') must never promote an unrelated hit to primary anchor.
+  const fillerOnlyHit = {
+    id: 'filler-only',
+    title: '가격 안내',
+    sectionPath: ['가격 안내'],
+    fullText: '가격은 얼마인가요? 별도 문의 바랍니다.',
+    matchedTerms: ['얼마', '얼마인가요'],
+    rerankScore: null,
+    finalScore: 0.45,
+  };
+  assert.equal(analyzeHitMatch(fillerOnlyHit, '보관 기간은 얼마인가요').kind, 'fragment');
+  const fillerPart = partitionHitsByRelevance([fillerOnlyHit], '보관 기간은 얼마인가요');
+  assert.deepEqual(fillerPart.primary, []);
+  assert.deepEqual(
+    fillerPart.lowRelevance.map((h) => h.id),
+    ['filler-only'],
+  );
+
+  // cleanPreviewText keeps single-pipe math lines intact while formatting actual markdown tables.
+  assert.equal(cleanPreviewText('|-5|'), '|-5|');
+  assert.equal(cleanPreviewText('| 항목 | 기간 |\n| --- | --- |\n| 교육 | 5년 |'), '항목 · 기간\n교육 · 5년');
 });

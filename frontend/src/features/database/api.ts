@@ -243,7 +243,9 @@ export interface MaskingKeyStatus {
 
 export function extractEmptyDataFileName(error: AppError): string | null {
   if (error.kind !== 'unreadable' || !error.detail) return null;
-  const zeroRowMatch = /데이터 행이 0건인 빈 테이블 파일이다\(([^)]+)\)/.exec(error.detail);
+  const zeroRowMatch = /데이터 행이 0건인 빈 테이블 파일이다\((.+?)\)(?:\.(?:\s|$)|$)/.exec(
+    error.detail,
+  );
   if (zeroRowMatch?.[1]) {
     return zeroRowMatch[1].split(/[\\/]/).pop()?.trim() || null;
   }

@@ -125,24 +125,33 @@ export function collectHighlightTerms(query: string, matchedTerms: readonly stri
   return [...seen.values()].sort((a, b) => b.length - a.length);
 }
 
+const TABLE_SEPARATOR_RE = /^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$|^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
+
 /** Formats plain preview text by removing markdown table borders (`| --- |`). */
 export function cleanPreviewText(text: string): string {
-  return text
-    .split('\n')
-    .filter((line) => !/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(line))
-    .map((line) => {
-      const trimmed = line.trim();
-      if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-        return trimmed
+  const lines = text.split('\n');
+  const isSeparator = lines.map((line) => TABLE_SEPARATOR_RE.test(line));
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (isSeparator[i]) continue;
+    const line = lines[i]!;
+    const trimmed = line.trim();
+    const hasInnerPipe = trimmed.slice(1, -1).includes('|');
+    const nearTableSep = Boolean(isSeparator[i - 1] || isSeparator[i + 1]);
+    if (trimmed.startsWith('|') && trimmed.endsWith('|') && (hasInnerPipe || nearTableSep)) {
+      out.push(
+        trimmed
           .slice(1, -1)
           .split('|')
           .map((cell) => cell.trim())
           .filter(Boolean)
-          .join(' · ');
-      }
-      return line;
-    })
-    .join('\n');
+          .join(' · '),
+      );
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join('\n');
 }
 
 /**
@@ -311,10 +320,9 @@ function stripTrailingParticle(token: string): string {
   return token;
 }
 
-/** Extracts normalized query words paired with raw tokens, stripping Korean particles & filler questions. */
-export function extractQueryWordSpecs(query: string): QueryWordSpec[] {
+function analyzeQueryTokens(query: string): { specs: QueryWordSpec[]; fillerTokens: string[] } {
   const matches = query.toLowerCase().match(QUERY_WORD_RE);
-  if (!matches) return [];
+  if (!matches) return { specs: [], fillerTokens: [] };
   const rawList: string[] = [];
   const seenRaw = new Set<string>();
   for (const m of matches) {
@@ -325,6 +333,7 @@ export function extractQueryWordSpecs(query: string): QueryWordSpec[] {
   }
   const contentRaw = rawList.filter((w) => !QUERY_FILLER_TOKENS.has(w));
   const selected = contentRaw.length > 0 ? contentRaw : rawList;
+  const fillerTokens = contentRaw.length > 0 ? rawList.filter((w) => QUERY_FILLER_TOKENS.has(w)) : [];
 
   const seenStem = new Set<string>();
   const specs: QueryWordSpec[] = [];
@@ -335,7 +344,12 @@ export function extractQueryWordSpecs(query: string): QueryWordSpec[] {
       specs.push({ raw, stem });
     }
   }
-  return specs;
+  return { specs, fillerTokens };
+}
+
+/** Extracts normalized query words paired with raw tokens, stripping Korean particles & filler questions. */
+export function extractQueryWordSpecs(query: string): QueryWordSpec[] {
+  return analyzeQueryTokens(query).specs;
 }
 
 /** Extracts unique normalized lowercase query words matching backend FTS5 token boundaries. */
@@ -385,7 +399,7 @@ export function analyzeHitMatch(
   hit: Pick<EvidenceHitInfo, 'title' | 'sectionPath' | 'fullText' | 'matchedTerms' | 'rerankScore'>,
   query: string,
 ): HitMatchInfo {
-  const specs = extractQueryWordSpecs(query);
+  const { specs, fillerTokens } = analyzeQueryTokens(query);
   const queryWords = specs.map((s) => s.stem);
   const titleText = `${hit.title} ${hit.sectionPath.join(' ')}`.toLowerCase();
   const titleCompact = [hit.title, ...hit.sectionPath]
@@ -401,17 +415,19 @@ export function analyzeHitMatch(
   const bodyMatchedWordCount = specs.filter((s) => matchesSpec(s, bodyText, bodyCompact)).length;
   const displayTerms = filterDisplayMatchedTerms(query, hit.matchedTerms);
 
-  const isSubFragment = (term: string): boolean => {
+  const isSubOrFiller = (term: string): boolean => {
     const low = term.toLowerCase();
-    return specs.some(
-      (s) =>
-        (s.raw.length > low.length && s.raw.includes(low)) ||
-        (s.stem.length > low.length && s.stem.includes(low)),
+    return (
+      specs.some(
+        (s) =>
+          (s.raw.length > low.length && s.raw.includes(low)) ||
+          (s.stem.length > low.length && s.stem.includes(low)),
+      ) || fillerTokens.some((f) => f === low || (f.length > low.length && f.includes(low)))
     );
   };
   const queryWordSet = new Set(specs.flatMap((s) => [s.raw, s.stem]));
   const synonymCount = displayTerms.filter(
-    (term) => !queryWordSet.has(term.toLowerCase()) && !isSubFragment(term),
+    (term) => !queryWordSet.has(term.toLowerCase()) && !isSubOrFiller(term),
   ).length;
 
   let kind: HitMatchKind;

@@ -209,3 +209,25 @@ def test_load_db_reports_masking_key_created_without_exposing_key_bytes(
     assert payload2["masking_key_created"] is False
     assert payload2["masking_key_available"] is True
     assert key_doc["key"] not in raw2.decode("utf-8")
+
+
+def test_masking_key_export_blocked_when_allow_non_loopback_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`allow_non_loopback=True` 서버에서는 비밀 키 내보내기 요청을 403으로 차단한다."""
+    key_path = tmp_path / "isolated_masking_key.json"
+    monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
+    created_key, _ = get_or_create_masking_key(key_path)
+
+    with create_ui_server(host="127.0.0.1", port=0, allow_non_loopback=True) as srv:
+        st, _, raw = _request(
+            srv.port,
+            "POST",
+            "/api/etl/masking-key/export",
+            headers={"Content-Type": "application/json"},
+            body=b"{}",
+        )
+    assert st == 403
+    text = raw.decode("utf-8")
+    assert "원격 접속" in json.loads(text)["error"]
+    assert created_key.key.hex() not in text

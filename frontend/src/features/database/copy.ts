@@ -218,6 +218,8 @@ export const resultCopy = {
     failedBody: '저장 설정이나 오류 행을 확인한 뒤 다시 시도해 주세요.',
     downloadingNotice: 'DB 파일을 내 PC로 내려받는 중이에요…',
     downloadedNotice: (filename: string) => `${withParticle(filename, '을/를')} 다운로드 폴더에 저장했어요.`,
+    downloadMissingNotice:
+      '서버에 남아 있던 임시 DB 파일이 사라졌어요. [DB 파일로 저장하기]를 다시 눌러 만들어 주세요.',
     downloadRetryNotice: 'DB 파일 내려받기가 끝나지 않았어요. 아래 [DB 파일 다시 저장하기]를 눌러 다시 내려받아 주세요.',
     warningsHeading: '저장 중 확인된 내용',
     redownload: 'DB 파일 다시 저장하기',
