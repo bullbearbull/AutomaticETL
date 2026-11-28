@@ -843,10 +843,21 @@ def _verify_existing_key_hash_columns(
                     f"`{table}.{col}`의 기존 키 타입에 해시 문자열을 저장할 수 없습니다. "
                     "새 DB에 다시 적재해 주세요."
                 )
-            if col in limits and limits[col] < digest_length:
+            limit = limits.get(col)
+            if limit is not None and limit < digest_length:
                 raise InputError(
                     f"`{table}.{col}`의 기존 문자 열 길이가 {digest_length}자보다 짧아 "
                     "해시를 저장할 수 없습니다. 새 DB에 다시 적재해 주세요."
+                )
+            if (
+                adapter.engine == "postgres"
+                and data_type == "character"
+                and limit is not None
+                and limit > digest_length
+            ):
+                raise InputError(
+                    f"`{table}.{col}`의 기존 고정 길이 문자 열이 {digest_length}자보다 길어 "
+                    "해시 뒤에 공백이 붙습니다. 새 DB에 다시 적재해 주세요."
                 )
             names = (table, col) if adapter.engine == "postgres" else (table.lower(), col.lower())
             predicate = f"{_qi(col)} IS NOT NULL"
@@ -857,9 +868,14 @@ def _verify_existing_key_hash_columns(
                 params = (pattern,)
             if adapter.fetchone(f"SELECT 1 FROM {_qi(table)} WHERE {predicate} LIMIT 1", params):
                 reason = "원래 키 값" if trusted else "정규화 기록 없이 기존 키 값"
+                history_hint = (
+                    "이전 버전에서 만든 키 해시일 수 있습니다. "
+                    if database_id is not None and not trusted
+                    else ""
+                )
                 raise InputError(
                     f"`{table}.{col}`에 {reason}이 있어 해시 키를 적재할 수 없습니다. "
-                    "새 DB에 다시 적재해 주세요."
+                    f"{history_hint}새 DB에 다시 적재해 주세요."
                 )
 
 
@@ -917,21 +933,74 @@ def _require_matching_masking_key(database_id: str, local_id: str | None) -> Non
         )
 
 
-def _existing_masking_key_id(
+def _has_loaded_source(adapter: _DbAdapter, table: str, source_sha: str) -> bool:
+    p = adapter.placeholder
+    return (
+        adapter.fetchone(
+            f'SELECT d."dataset_id" FROM "_etl_datasets" d '
+            f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
+            f'WHERE d."target_table" = {p} AND d."source_sha256" = {p} '
+            "AND b.\"status\" IN ('succeeded', 'partial') LIMIT 1",
+            (table, source_sha),
+        )
+        is not None
+    )
+
+
+def _verify_unhashed_columns(
+    adapter: _DbAdapter,
+    unhashed_columns: Mapping[str, Sequence[str]],
+    duplicate_sources: Mapping[str, str],
+) -> None:
+    """대장에서 해시로 기록된 열에는 같은 보호 정책을 유지해야 한다."""
+    if not unhashed_columns or not adapter.table_exists("_etl_column_registry"):
+        return
+    p = adapter.placeholder
+    for table, columns in unhashed_columns.items():
+        if not columns:
+            continue
+        planned = set(columns)
+        rows = adapter.fetchall(
+            f'SELECT DISTINCT "target_column" FROM "_etl_column_registry" '
+            f'WHERE "target_table" = {p} AND "masking_policy" = {p} ORDER BY "target_column"',
+            (table, "hash"),
+        )
+        blocked = next((col for (col,) in rows if col in planned), None)
+        if blocked is None:
+            continue
+        source_sha = duplicate_sources.get(table)
+        if (
+            source_sha is not None
+            and adapter.table_exists("_etl_datasets")
+            and _has_loaded_source(adapter, table, source_sha)
+        ):
+            continue
+        raise InputError(
+            f"`{table}.{blocked}`에 이미 해시 정책이 적용되어 있습니다. "
+            "이 열에 hash를 다시 지정한 뒤 적재해 주세요."
+        )
+
+
+def _read_existing_hash_state(
     db_path: str | Path,
     engine: str,
     *,
     read_only: bool,
-    hash_columns: Mapping[str, Sequence[str]] | None = None,
-    key_hash_columns: _KeyHashColumns | None = None,
+    hash_columns: Mapping[str, Sequence[str]],
+    key_hash_columns: _KeyHashColumns,
+    unhashed_columns: Mapping[str, Sequence[str]],
+    duplicate_sources: Mapping[str, str],
 ) -> str | None:
     adapter = _DbAdapter(db_path, engine, read_only=read_only)
     try:
-        database_id = _database_masking_key_id(adapter)
-        _reject_legacy_hashes(adapter, database_id, hash_columns or {})
-        _verify_existing_key_hash_columns(
-            adapter, key_hash_columns or {}, database_id, hash_columns=hash_columns or {}
-        )
+        database_id = None
+        if hash_columns:
+            database_id = _database_masking_key_id(adapter)
+            _reject_legacy_hashes(adapter, database_id, hash_columns)
+            _verify_existing_key_hash_columns(
+                adapter, key_hash_columns, database_id, hash_columns=hash_columns
+            )
+        _verify_unhashed_columns(adapter, unhashed_columns, duplicate_sources)
         return database_id
     finally:
         adapter.close()
@@ -941,30 +1010,38 @@ def _prepare_masking_key(
     db_path: str | Path,
     engine: str,
     *,
-    hash_columns: Mapping[str, Sequence[str]] | None = None,
-    key_hash_columns: _KeyHashColumns | None = None,
-) -> tuple[MaskingKey, bool]:
+    hash_columns: Mapping[str, Sequence[str]],
+    key_hash_columns: _KeyHashColumns,
+    unhashed_columns: Mapping[str, Sequence[str]],
+    duplicate_sources: Mapping[str, str],
+) -> tuple[MaskingKey | None, bool]:
     database_id = None
     if engine == "postgres" or (str(db_path) != ":memory:" and Path(db_path).exists()):
         try:
-            database_id = _existing_masking_key_id(
+            database_id = _read_existing_hash_state(
                 db_path,
                 engine,
                 read_only=True,
                 hash_columns=hash_columns,
                 key_hash_columns=key_hash_columns,
+                unhashed_columns=unhashed_columns,
+                duplicate_sources=duplicate_sources,
             )
         except (sqlite3.Error, duckdb.Error):
             # 읽기 전용으로 열 수 없는 파일(복구할 롤백 저널이 남은 SQLite, 같은 프로세스가
             # 이미 열어 둔 DuckDB, URI로 쓸 수 없는 경로)은 적재와 같은 일반 연결로 조회만 한다.
-            database_id = _existing_masking_key_id(
+            database_id = _read_existing_hash_state(
                 db_path,
                 engine,
                 read_only=False,
                 hash_columns=hash_columns,
                 key_hash_columns=key_hash_columns,
+                unhashed_columns=unhashed_columns,
+                duplicate_sources=duplicate_sources,
             )
 
+    if not hash_columns:
+        return None, False
     if database_id is None:
         return get_or_create_masking_key()
     key = read_masking_key()
@@ -2362,9 +2439,13 @@ def load_tables(
         load_warnings = [*override_warnings, *planning.warnings]
         column_policies: dict[str, dict[str, MaskingPolicy]] = {}
         hash_columns: dict[str, list[str]] = {}
+        unhashed_columns: dict[str, list[str]] = {}
+        source_hashes: dict[str, str | None] = {}
         key_hash_columns: dict[str, dict[str, tuple[str, int]]] = {}
         for tp in load_plan.table_plans:
             target = cand_table_by_name[tp.target_table]
+            slot = mctx.get_by_name(tp.source_table)
+            source_hashes[target.name] = slot.source_sha256 or _sha256_path(slot.spec.load_path)
             source_by_target = {cm.target_column: cm.source_column for cm in tp.column_mappings}
             column_policies[target.name] = {
                 col.name: _column_masking_policy(tp, col, source_by_target[col.name])
@@ -2373,20 +2454,28 @@ def load_tables(
             for col in target.columns:
                 if column_policies[target.name][col.name] is MaskingPolicy.HASH:
                     hash_columns.setdefault(target.name, []).append(col.name)
+                elif not col.is_identity:
+                    unhashed_columns.setdefault(target.name, []).append(col.name)
                 if col.key_hash_source_type is not None:
                     key_hash_columns.setdefault(target.name, {})[col.name] = (
                         col.key_hash_source_type.value,
                         int(col.key_hash_currency),
                     )
-        masking_key = None
+        duplicate_sources = (
+            {table: sha for table, sha in source_hashes.items() if sha}
+            if spec.include_management_tables and skip_duplicate_files and not force_reload
+            else {}
+        )
+        masking_key, created = _prepare_masking_key(
+            db_path,
+            norm_engine,
+            hash_columns=hash_columns,
+            key_hash_columns=key_hash_columns,
+            unhashed_columns=unhashed_columns,
+            duplicate_sources=duplicate_sources,
+        )
         note_overrides: dict[str, str] = {}
-        if hash_columns:
-            masking_key, created = _prepare_masking_key(
-                db_path,
-                norm_engine,
-                hash_columns=hash_columns,
-                key_hash_columns=key_hash_columns,
-            )
+        if masking_key is not None:
             if created:
                 backup_hint = "`autoetl key export <파일>`로 백업해 두세요."
                 created_warning = (
@@ -2404,12 +2493,15 @@ def load_tables(
 
         try:
             adapter.begin()
+            locked_targets: set[str] = set()
             if norm_engine == "postgres":
                 # 동시 적재·롤백 AB-BA 교착 방지를 위해 롤백과 동일한 테이블명 정렬 순서로 선잠금
                 for lock_tbl in sorted({tp.target_table for tp in load_plan.table_plans}):
                     if adapter.table_exists(lock_tbl):
                         adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
+                        locked_targets.add(lock_tbl)
 
+            _verify_unhashed_columns(adapter, unhashed_columns, duplicate_sources)
             if masking_key is not None:
                 _register_masking_key(
                     adapter,
@@ -2419,7 +2511,6 @@ def load_tables(
                     hash_columns=hash_columns,
                     key_hash_columns=key_hash_columns,
                 )
-                _record_key_hash_columns(adapter, key_hash_columns)
 
             # 1. 디폴트 관리 테이블 생성 (+ 구버전 DB 스냅샷 컬럼 진화)
             if spec.include_management_tables:
@@ -2466,8 +2557,7 @@ def load_tables(
                     }
                 )
                 tb = bundle_by_name[tp.source_table]
-                slot = mctx.get_by_name(tp.source_table)
-                src_sha = slot.source_sha256 or _sha256_path(slot.spec.load_path)
+                src_sha = source_hashes[t_name]
                 schema_fp = compute_schema_fingerprint(tp)
                 dataset_kind = classify_dataset_kind(t_name, selected_cand, relations, tp)
                 dataset_id = (
@@ -2479,16 +2569,9 @@ def load_tables(
                 schema_drift = False
                 if spec.include_management_tables and adapter.table_exists("_etl_datasets"):
                     p = adapter.placeholder
-                    if skip_duplicate_files and not force_reload and src_sha:
-                        dup_row = adapter.fetchone(
-                            f'SELECT d."dataset_id" FROM "_etl_datasets" d '
-                            f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
-                            f'WHERE d."target_table" = {p} AND d."source_sha256" = {p} '
-                            f"AND b.\"status\" IN ('succeeded', 'partial') LIMIT 1",
-                            (t_name, src_sha),
-                        )
-                        if dup_row is not None:
-                            duplicate_hit = True
+                    if src_sha and t_name in duplicate_sources:
+                        duplicate_hit = _has_loaded_source(adapter, t_name, src_sha)
+                        if duplicate_hit:
                             load_warnings.append(
                                 f"`{t_name}` ({tb.source.display_name}): 동일 파일(SHA-256 일치)이 "
                                 f"이미 적재되어 건너뛰었습니다(강제 재적재 시 force_reload=True)."
@@ -2556,6 +2639,22 @@ def load_tables(
                                 adapter.execute(
                                     f"ALTER TABLE {_qi(t_name)} ADD COLUMN {_qi(ac)} {audit_type}"
                                 )
+
+                if norm_engine == "postgres" and t_name not in locked_targets:
+                    # 선잠금 당시 없던 표가 CREATE IF NOT EXISTS 전에 생겼을 수 있다.
+                    adapter.execute(f"LOCK TABLE {_qi(t_name)} IN SHARE ROW EXCLUSIVE MODE")
+                    if t_name in unhashed_columns:
+                        _verify_unhashed_columns(adapter, {t_name: unhashed_columns[t_name]}, {})
+                    if masking_key is not None and t_name in hash_columns:
+                        table_hash_columns = {t_name: hash_columns[t_name]}
+                        table_key_hash = key_hash_columns.get(t_name)
+                        _reject_legacy_hashes(adapter, masking_key.key_id, table_hash_columns)
+                        _verify_existing_key_hash_columns(
+                            adapter,
+                            {t_name: table_key_hash} if table_key_hash else {},
+                            masking_key.key_id,
+                            hash_columns=table_hash_columns,
+                        )
 
                 # 3c. 권고·확정 인덱스 생성
                 for idx_i, idx_rec in enumerate(tp.recommended_indexes):
@@ -2775,6 +2874,9 @@ def load_tables(
                     elapsed_seconds=elapsed,
                     warnings=load_warnings,
                 )
+
+            # 기존 값 확인을 마친 뒤에만 해당 열의 정규화 기록을 남긴다.
+            _record_key_hash_columns(adapter, key_hash_columns)
 
             # 5. 격리 행 기록 및 최종 배치 상태 갱신
             if spec.include_management_tables and all_quarantine_rows:

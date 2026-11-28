@@ -1,0 +1,147 @@
+"""Regressions for write-time protection of columns already stored as hashes."""
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from autoetl.contracts import ColumnOverride, MaskingPolicy, SchemaOverrideSpec
+from autoetl.core import db_loader
+from autoetl.core.db_loader import _DbAdapter, load_tables
+from autoetl.core.errors import InputError
+from autoetl.core.multi_context import NamedTableInput
+
+_MEMBERS = NamedTableInput(
+    "members",
+    ("member_no", "mail"),
+    (
+        ("101", "quartz@example.test"),
+        ("102", "basalt@example.test"),
+        ("103", "quartz@example.test"),
+    ),
+)
+_ITEMS = NamedTableInput("items", ("item_no",), (("12001",), ("12002",), ("12003",)))
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+@pytest.mark.parametrize("column", ["member_no", "mail"], ids=["key", "ordinary-column"])
+def test_reload_cannot_drop_registered_hash_policy(
+    tmp_path: Path, engine: str, column: str
+) -> None:
+    database = tmp_path / f"members.{engine}"
+    hashed = SchemaOverrideSpec(
+        columns=[ColumnOverride(table="members", source_column=column, masking=MaskingPolicy.HASH)]
+    )
+    _, original = load_tables(
+        extra_tables=[_MEMBERS], db_path=database, engine=engine, overrides=hashed
+    )
+    assert original.status == "succeeded"
+    before = database.read_bytes()
+
+    with pytest.raises(InputError, match=rf"members\.{column}.*hash"):
+        load_tables(
+            extra_tables=[_MEMBERS],
+            db_path=database,
+            engine=engine,
+            force_reload=True,
+            overrides=SchemaOverrideSpec(include_management_tables=False),
+        )
+
+    assert database.read_bytes() == before
+    _, skipped = load_tables(extra_tables=[_MEMBERS], db_path=database, engine=engine)
+    assert skipped.tables[0].skipped_duplicate_file
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_legacy_database_can_load_an_unrelated_table_without_hash(
+    tmp_path: Path, engine: str
+) -> None:
+    database = tmp_path / f"legacy.{engine}"
+    load_tables(extra_tables=[_MEMBERS], db_path=database, engine=engine)
+    legacy_token = "h_0123456789abcdef"
+    adapter = _DbAdapter(database, engine)
+    try:
+        adapter.execute("UPDATE members SET mail = " + adapter.placeholder, (legacy_token,))
+        adapter.execute(
+            "UPDATE _etl_column_registry SET masking_policy = 'hash' "
+            "WHERE target_table = 'members' AND target_column = 'mail'"
+        )
+    finally:
+        adapter.close()
+
+    _, result = load_tables(extra_tables=[_ITEMS], db_path=database, engine=engine)
+    assert result.status == "succeeded"
+    assert result.total_rows_loaded == 3
+    assert not (tmp_path / "masking_key.json").exists()
+    adapter = _DbAdapter(database, engine, read_only=True)
+    try:
+        assert adapter.fetchall("SELECT DISTINCT mail FROM members") == [(legacy_token,)]
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("existing_hashes", [False, True], ids=["raw-key", "recorded-hash"])
+def test_postgres_checks_a_target_that_appears_during_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_hashes: bool
+) -> None:
+    database = tmp_path / "late-target.sqlite"
+    overrides = SchemaOverrideSpec(
+        columns=[
+            ColumnOverride(table="items", source_column="item_no", masking=MaskingPolicy.HASH)
+        ],
+        include_management_tables=False,
+        include_audit_columns=False,
+    )
+    if existing_hashes:
+        _, first = load_tables(extra_tables=[_ITEMS], db_path=database, overrides=overrides)
+        assert first.status == "succeeded"
+    else:
+        adapter = _DbAdapter(database, "sqlite")
+        try:
+            adapter.execute("CREATE TABLE unrelated (name TEXT)")
+        finally:
+            adapter.close()
+    before = database.read_bytes()
+    events: list[str] = []
+
+    class RacingAdapter(_DbAdapter):
+        def __init__(self, target: str | Path, engine: str, *, read_only: bool = False) -> None:
+            super().__init__(target, "sqlite", read_only=read_only)
+            self._items_visible = False
+
+        def table_exists(self, table_name: str) -> bool:
+            if table_name == "items" and not self._items_visible:
+                return False
+            return super().table_exists(table_name)
+
+        def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
+            if sql.startswith('LOCK TABLE "items"'):
+                events.append("locked")
+                return None
+            if sql.startswith('CREATE TABLE IF NOT EXISTS "items"'):
+                events.append("appeared")
+                self._items_visible = True
+                if not existing_hashes:
+                    super().execute("CREATE TABLE items (item_no TEXT PRIMARY KEY)")
+                    super().execute("INSERT INTO items VALUES (?)", ("plain-key",))
+            return super().execute(sql, params)
+
+    monkeypatch.setattr(db_loader, "_DbAdapter", RacingAdapter)
+    if existing_hashes:
+        _, result = load_tables(
+            extra_tables=[_ITEMS], db_path=database, engine="postgres", overrides=overrides
+        )
+        assert result.status == "succeeded"
+        adapter = _DbAdapter(database, "sqlite", read_only=True)
+        try:
+            assert adapter.fetchone("SELECT COUNT(*) FROM items") == (3,)
+        finally:
+            adapter.close()
+    else:
+        with pytest.raises(InputError, match=r"items\.item_no"):
+            load_tables(
+                extra_tables=[_ITEMS], db_path=database, engine="postgres", overrides=overrides
+            )
+        assert database.read_bytes() == before
+    assert "appeared" in events

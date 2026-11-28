@@ -875,6 +875,7 @@ def canonical_key_value(raw: str | None, physical_type: str, currency: bool) -> 
     """시험 적재와 실제 해시에 공통으로 사용할 연결 키의 정규화 값."""
     if raw is None:
         return None
+    # 문자열 키는 앞뒤 공백을 제거한 값으로 같은 해시를 생성한다.
     value = raw.strip()
     if not value:
         return None

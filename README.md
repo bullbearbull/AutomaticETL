@@ -97,7 +97,7 @@ autoetl key export ./masking_key.backup.json
 autoetl key import ./masking_key.backup.json
 ```
 
-백업은 별도의 안전한 장소에 보관하세요. 내보내기는 새 파일에만 쓰고 POSIX에서 파일 권한을 `0600`으로 설정합니다. 같은 키를 가져오면 기존 파일을 유지합니다. 다른 키로 교체할 때는 `autoetl key import ./masking_key.backup.json --replace`를 사용하면 이전 키를 옆의 백업 파일에 보관합니다. 이전 방식의 해시가 들어 있는 DB에서 새 해시를 사용하려면 새 DB에 다시 적재하세요.
+백업은 별도의 안전한 장소에 보관하세요. 내보내기는 새 파일에만 쓰고 POSIX에서 파일 권한을 `0600`으로 설정합니다. 같은 키를 가져오면 기존 파일을 유지합니다. 다른 키로 교체할 때는 `autoetl key import ./masking_key.backup.json --replace`를 사용하면 이전 키를 옆의 백업 파일에 보관합니다. 이전 방식의 해시가 남아 있거나 기존 키 해시에 정규화 기록이 없다면 새 DB에 다시 적재하세요.
 
 ### 2. 문서 파일 하나 파싱하기 (기본 오프라인 모드)
 

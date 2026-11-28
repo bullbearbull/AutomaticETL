@@ -64,7 +64,7 @@ def test_changed_key_normalization_refuses_a_second_load(
     assert initial.status == "succeeded"
     before = database.read_bytes()
 
-    with pytest.raises(InputError, match=r"items\.item_no.*정규화"):
+    with pytest.raises(InputError, match=r"items\.item_no.*정규화 타입"):
         load_tables(
             extra_tables=[_items(changed)], db_path=database, engine=engine, overrides=overrides
         )
@@ -103,7 +103,7 @@ def test_previously_hashed_key_cannot_be_reloaded_as_a_non_key(tmp_path: Path) -
     assert initial.status == "succeeded"
     before = database.read_bytes()
 
-    with pytest.raises(InputError, match=r"items\.item_no.*정규화"):
+    with pytest.raises(InputError, match=r"items\.item_no.*정규화 타입"):
         load_tables(
             extra_tables=[_items(("12001", "12001", "12002"))],
             db_path=database,
