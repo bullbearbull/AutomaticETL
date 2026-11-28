@@ -1110,7 +1110,11 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
         except InputError as exc:
             msg = str(exc)
-            status = HTTPStatus.NOT_FOUND if "없습니다" in msg else HTTPStatus.UNPROCESSABLE_ENTITY
+            status = (
+                HTTPStatus.NOT_FOUND
+                if msg == "마스킹 키 파일이 없습니다."
+                else HTTPStatus.UNPROCESSABLE_ENTITY
+            )
             self._send_json(status, {"error": msg})
         except Exception:
             self._send_json(

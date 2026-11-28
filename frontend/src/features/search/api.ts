@@ -347,7 +347,8 @@ export async function queryDocIndex(
         msg.toLowerCase().includes('reranker') ||
         msg.toLowerCase().includes('.onnx')
       ) {
-        const isMissing = msg.includes('필요하다');
+        const isMissing =
+          msg.includes('경로') && (msg.includes('필요하다') || msg.includes('비어'));
         throw new AppError({
           kind: 'request',
           ...(isMissing ? searchErrorCopy.missingRerankerModel : searchErrorCopy.rerankerError),

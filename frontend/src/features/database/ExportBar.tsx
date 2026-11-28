@@ -139,10 +139,10 @@ export function ExportBar({
 
   const summaryText = isStale
     ? exportCopy.staleNotice
-    : revalidationFailed && !isAnalyzing
-      ? exportCopy.revalidationFailedNotice
-      : firstInvalid
-        ? exportCopy.invalidColumnsNotice(firstInvalid.displayName, invalidColumns.length, invalidTables)
+    : firstInvalid
+      ? exportCopy.invalidColumnsNotice(firstInvalid.displayName, invalidColumns.length, invalidTables)
+      : revalidationFailed && !isAnalyzing
+        ? exportCopy.revalidationFailedNotice
         : exportCopy.summary(dbEngine, analysis.tables.length, unmaskedCount);
 
   return (

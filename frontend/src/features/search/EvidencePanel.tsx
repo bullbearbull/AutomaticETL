@@ -105,13 +105,13 @@ export function EvidencePanel({
       selectedHit.sectionPath.length > 0 ? selectedHit.sectionPath.join(' › ') : selectedHit.title;
     const matchInfo = analyzeHitMatch(selectedHit, searchResult.query);
     const terms = collectHighlightTerms(searchResult.query, selectedHit.matchedTerms);
-    const surrounding = extractSurroundingPassage(selectedHit.fullText, terms, {
+    const cleanedFullText = cleanPreviewText(selectedHit.fullText);
+    const surrounding = extractSurroundingPassage(cleanedFullText, terms, {
       maxChars: 900,
       contextSentences: 2,
     });
     const canExpand = surrounding.truncatedBefore || surrounding.truncatedAfter;
-    const rawDisplayedText = showFull || !canExpand ? selectedHit.fullText : surrounding.passage;
-    const displayedText = cleanPreviewText(rawDisplayedText);
+    const displayedText = showFull || !canExpand ? cleanedFullText : surrounding.passage;
     const citationText = formatCitationCopyText({
       fileName,
       pageLabel,

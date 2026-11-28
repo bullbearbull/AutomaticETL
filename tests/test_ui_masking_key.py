@@ -231,3 +231,27 @@ def test_masking_key_export_blocked_when_allow_non_loopback_enabled(
     text = raw.decode("utf-8")
     assert "원격 접속" in json.loads(text)["error"]
     assert created_key.key.hex() not in text
+
+
+def test_masking_key_export_unreadable_error_is_422_not_404(
+    isolated_ui_server: tuple[LocalParserUiServer, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """읽기·쓰기 불가 `InputError`는 키 없음(404)이 아니라 422로 반환한다."""
+    import autoetl.security.masking_key as mk
+    from autoetl.core.errors import InputError
+
+    def _boom(_dest: Path) -> mk.MaskingKey:
+        raise InputError("마스킹 키 파일을 읽을 수 없습니다.")
+
+    monkeypatch.setattr(mk, "export_masking_key", _boom)
+    srv, _ = isolated_ui_server
+    st, _, raw = _request(
+        srv.port,
+        "POST",
+        "/api/etl/masking-key/export",
+        headers={"Content-Type": "application/json"},
+        body=b"{}",
+    )
+    assert st == 422
+    assert "읽을 수 없습니다" in json.loads(raw.decode("utf-8"))["error"]

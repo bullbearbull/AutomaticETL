@@ -153,4 +153,25 @@ test('hasInvalidTargetColumnNames scopes validation to editable columns in curre
   assert.deepEqual(findInvalidTargetColumns(invalidDrafts, analysis), [
     { table: 'orders', displayName: 'orders.csv', sourceColumn: 'amount', value: '이름' },
   ]);
+
+  const twoColAnalysis = normalizeAnalyzeResponse({
+    session_id: 's2',
+    tables: [{ source: { table_name: 'orders', display_name: 'orders.csv', row_count: 1, column_count: 2 } }],
+    load_plan: {
+      table_plans: [
+        {
+          source_table: 'orders',
+          target_table: 'orders',
+          load_order_index: 0,
+          column_mappings: [
+            { source_column: 'a', target_table: 'orders', target_column: 'col_a', transform: 'identity', type_cast: 'int', null_handling: 'null' },
+            { source_column: 'b', target_table: 'orders', target_column: 'col_b', transform: 'identity', type_cast: 'int', null_handling: 'null' },
+          ],
+        },
+      ],
+    },
+  });
+  let blankDrafts = setOverrideDraft({}, 'orders', 'a', { targetColumn: '' });
+  blankDrafts = setOverrideDraft(blankDrafts, 'orders', 'b', { targetColumn: 'col_a' });
+  assert.deepEqual(findDuplicateTargetColumns(blankDrafts, twoColAnalysis, 'orders'), ['col_a']);
 });

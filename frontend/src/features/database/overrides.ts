@@ -135,7 +135,8 @@ export function findDuplicateTargetColumns(
   for (const item of classifyTableMappings(plan.columnMappings)) {
     if (item.kind !== 'editable') continue;
     const draft = getOverrideDraft(drafts, tableName, item.mapping.sourceColumn);
-    const effective = (draft.targetColumn !== undefined ? draft.targetColumn : item.mapping.targetColumn).trim();
+    const trimmedDraft = draft.targetColumn?.trim() ?? '';
+    const effective = trimmedDraft !== '' ? trimmedDraft : item.mapping.targetColumn.trim();
     if (!effective || !isValidTargetColumnName(effective)) continue;
     counts.set(effective, (counts.get(effective) ?? 0) + 1);
   }

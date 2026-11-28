@@ -223,4 +223,19 @@ test('queryDocIndex maps ONNX 422 errors to missingRerankerModel or rerankerErro
     (err: unknown) =>
       err instanceof AppError && err.what === searchErrorCopy.missingRerankerModel.what,
   );
+
+  const missingDepsFetch: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({ error: 'ONNX 리랭커에는 선택 의존성 `onnxruntime`, `numpy`, `tokenizers`가 필요하다.' }),
+      { status: 422, headers: { 'Content-Type': 'application/json' } },
+    );
+  await assert.rejects(
+    () =>
+      queryDocIndex(
+        { index_id: 'idx-1', query: '보관', top_k: 5, reranker: 'onnx', reranker_model: '/tmp/model.onnx' },
+        { fetchImpl: missingDepsFetch },
+      ),
+    (err: unknown) =>
+      err instanceof AppError && err.what === searchErrorCopy.rerankerError.what,
+  );
 });
