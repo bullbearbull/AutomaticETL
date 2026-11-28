@@ -73,7 +73,7 @@ from autoetl.parser.pdf.visuals import (
     analyze_text_quality,
     detect_page_visuals,
     find_repeating_logo_signatures,
-    non_decorative_image_coverage,
+    looks_like_full_page_scan,
 )
 
 
@@ -98,28 +98,7 @@ class _TableRegionPrecheck:
 
     ruled: TableDetectionResult
     regions: tuple[Region, ...]
-
-
-def _text_layer_looks_scanned(
-    page: RawPageData,
-    text_quality: TextQualityStats,
-    repeating_logo_keys: set[tuple[int, int, int, int]],
-) -> bool:
-    """전체 페이지 스캔 판정(`detect_page_visuals`)과 같은 조건을 본다.
-
-    텍스트 레이어가 빈약하거나 깨졌더라도 비장식 이미지가 페이지의 65% 이상을 덮어야
-    스캔 페이지다. 텍스트 조건만으로 판정하면 이미지 없는 페이지를 스캔으로 오인해
-    무선 표 사전 탐지를 건너뛰게 된다.
-    """
-    text_looks_scanned = text_quality.usable_chars < 40 or (
-        text_quality.total_chars >= 15 and text_quality.garbage_ratio >= 0.35
-    )
-    if not text_looks_scanned:
-        return False
-    coverage = non_decorative_image_coverage(
-        page, text_quality=text_quality, repeating_logo_keys=repeating_logo_keys
-    )
-    return coverage >= 0.65
+    grid_regions: tuple[Region, ...]
 
 
 def _precheck_table_regions(
@@ -140,16 +119,22 @@ def _precheck_table_regions(
         excluded = set(certain_spans.get(page.page, frozenset()))
         ruled = extract_ruled_tables(page, excluded_span_indices=excluded)
         regions = list(ruled.consumed_table_boxes)
-        text_q = analyze_text_quality(page)
-        if detect_borderless and not _text_layer_looks_scanned(page, text_q, repeating_logo_keys):
-            borderless = extract_borderless_tables(
-                page,
-                excluded_span_indices=excluded | set(ruled.consumed_span_indices),
-                existing_boxes=ruled.consumed_table_boxes,
-                next_index=len(ruled.tables) + 1,
-            )
-            regions.extend(borderless.consumed_table_boxes)
-        precheck[page.page] = _TableRegionPrecheck(ruled=ruled, regions=tuple(regions))
+        # 무선 표 탐지는 스캔 판정(텍스트 품질 분석 포함)이 필요하므로 옵션이 켜진 때만 수행한다.
+        if detect_borderless:
+            text_q = analyze_text_quality(page)
+            if not looks_like_full_page_scan(
+                page, text_quality=text_q, repeating_logo_keys=repeating_logo_keys
+            ):
+                borderless = extract_borderless_tables(
+                    page,
+                    excluded_span_indices=excluded | set(ruled.consumed_span_indices),
+                    existing_boxes=ruled.consumed_table_boxes,
+                    next_index=len(ruled.tables) + 1,
+                )
+                regions.extend(borderless.consumed_table_boxes)
+        precheck[page.page] = _TableRegionPrecheck(
+            ruled=ruled, regions=tuple(regions), grid_regions=ruled.grid_table_boxes
+        )
     return precheck
 
 
@@ -850,17 +835,20 @@ class PdfDocumentAdapter:
             # 영역 인덱스는 한 번만 만들어 여러 머리글/바닥글 판정에서 재사용한다.
             hf_index = build_hf_zone_index(extracted.pages)
             certain_spans = find_certain_header_footer_spans(extracted.pages, index=hf_index)
-            # 3페이지 미만이면 반복 머리글/바닥글이 성립하지 않아 표 영역 사전 탐지를 건너뛴다.
-            if len(extracted.pages) >= 3:
-                table_precheck = _precheck_table_regions(
-                    extracted.pages,
-                    certain_spans=certain_spans,
-                    detect_borderless=options.detect_borderless_tables,
-                    repeating_logo_keys=repeating_logos,
-                )
+            # 표 행 보호(쪽번호 판정 포함)는 페이지 수와 무관하게 필요하다. 3페이지 기준은
+            # 반복 머리글/바닥글 판정(`_index_hf_zones`)에만 적용된다.
+            table_precheck = _precheck_table_regions(
+                extracted.pages,
+                certain_spans=certain_spans,
+                detect_borderless=options.detect_borderless_tables,
+                repeating_logo_keys=repeating_logos,
+            )
             hf_map, has_header, has_footer = detect_running_headers_footers(
                 extracted.pages,
                 table_regions={num: precheck.regions for num, precheck in table_precheck.items()},
+                grid_regions={
+                    num: precheck.grid_regions for num, precheck in table_precheck.items()
+                },
                 index=hf_index,
             )
         else:

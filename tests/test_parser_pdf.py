@@ -1942,15 +1942,15 @@ def test_two_recurring_revision_lines_are_removed_as_headers(tmp_path: Path) -> 
         assert "Revision 2" not in body_text
 
 
-def test_text_layer_looks_scanned_requires_image_coverage() -> None:
+def test_full_page_scan_predicate_requires_image_coverage() -> None:
     """사전 탐지의 스캔 판정은 실제 판정처럼 비장식 이미지 점유율 65% 이상도 요구해야 한다.
 
     수정 전에는 텍스트가 적기만 하면 이미지가 없어도 스캔으로 봐서 무선 표 사전 탐지를
     건너뛰었다. 실제 `detect_page_visuals`는 이미지 점유율 조건이 있어야 스캔으로 판정한다.
+    이제 두 경로가 `visuals.looks_like_full_page_scan` 술어 하나를 공유한다.
     """
-    from autoetl.parser.pdf.adapter import _text_layer_looks_scanned
     from autoetl.parser.pdf.geometry import RawImagePlacement
-    from autoetl.parser.pdf.visuals import analyze_text_quality
+    from autoetl.parser.pdf.visuals import analyze_text_quality, looks_like_full_page_scan
 
     few_text = [_hf_span("12345", 60, 400, 90, 410)]
     # 텍스트는 적지만 이미지가 없으면(점유율 0) 실제 스캔 판정에서는 스캔이 아니다
@@ -1967,7 +1967,10 @@ def test_text_layer_looks_scanned_requires_image_coverage() -> None:
     )
     tq = analyze_text_quality(no_image_page)
     assert tq.usable_chars < 40
-    assert _text_layer_looks_scanned(no_image_page, tq, set()) is False
+    assert (
+        looks_like_full_page_scan(no_image_page, text_quality=tq, repeating_logo_keys=set())
+        is False
+    )
 
     # 작은 이미지(점유율 < 65%)만 있어도 스캔이 아니다
     small_img = RawImagePlacement(
@@ -1991,7 +1994,12 @@ def test_text_layer_looks_scanned_requires_image_coverage() -> None:
         images=[small_img],
     )
     small_tq = analyze_text_quality(small_image_page)
-    assert _text_layer_looks_scanned(small_image_page, small_tq, set()) is False
+    assert (
+        looks_like_full_page_scan(
+            small_image_page, text_quality=small_tq, repeating_logo_keys=set()
+        )
+        is False
+    )
 
     # 전체 페이지 이미지 + 적은 텍스트 → 스캔
     full_img = RawImagePlacement(
@@ -2015,7 +2023,29 @@ def test_text_layer_looks_scanned_requires_image_coverage() -> None:
         images=[full_img],
     )
     full_tq = analyze_text_quality(full_image_page)
-    assert _text_layer_looks_scanned(full_image_page, full_tq, set()) is True
+    assert (
+        looks_like_full_page_scan(full_image_page, text_quality=full_tq, repeating_logo_keys=set())
+        is True
+    )
+
+    # 사전 탐지 술어와 실제 시각 영역 탐지의 스캔 판정이 항상 일치한다(단일 술어 공유).
+    from autoetl.parser.pdf.visuals import detect_page_visuals
+
+    for pg, quality in (
+        (no_image_page, tq),
+        (small_image_page, small_tq),
+        (full_image_page, full_tq),
+    ):
+        visuals_res = detect_page_visuals(
+            pg,
+            text_quality=quality,
+            table_boxes=(),
+            excluded_span_indices=frozenset(),
+            repeating_logo_keys=set(),
+        )
+        assert visuals_res.is_full_page_scan == looks_like_full_page_scan(
+            pg, text_quality=quality, repeating_logo_keys=set()
+        )
 
 
 def test_single_row_region_does_not_shield_running_header() -> None:

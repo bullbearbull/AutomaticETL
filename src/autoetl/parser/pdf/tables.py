@@ -56,6 +56,8 @@ class TableDetectionResult:
     tables: list[ExtractedTable]
     consumed_span_indices: frozenset[int]
     consumed_table_boxes: tuple[tuple[float, float, float, float], ...]
+    # 교차 격자 선분으로 확인된 표 영역(머리글/바닥글 판정에서 행 수와 무관하게 보호)
+    grid_table_boxes: tuple[tuple[float, float, float, float], ...] = ()
 
 
 def _cluster_coords(values: list[float], tol: float = 2.5) -> list[float]:
@@ -1292,6 +1294,7 @@ def extract_ruled_tables(
         tables=all_tables,
         consumed_span_indices=frozenset(consumed_spans),
         consumed_table_boxes=tuple(consumed_boxes),
+        grid_table_boxes=tuple(ruled_boxes),
     )
 
 
@@ -1339,4 +1342,5 @@ def extract_page_tables(
         tables=combined,
         consumed_span_indices=ruled.consumed_span_indices | borderless.consumed_span_indices,
         consumed_table_boxes=ruled.consumed_table_boxes + borderless.consumed_table_boxes,
+        grid_table_boxes=ruled.grid_table_boxes,
     )
