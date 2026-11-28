@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hmac
 import os
 import shutil
 import sqlite3
@@ -218,7 +219,12 @@ def test_hash_requested_only_on_numeric_key_prepares_key_under_either_error_poli
     with closing(connection):
         stored = connection.execute("SELECT member_no FROM members ORDER BY member_no").fetchall()
         recorded = connection.execute("SELECT key_id FROM _etl_masking_keys").fetchall()
-    assert stored == [(900001,), (900002,), (900003,)]
+    # 2번 패치부터 숫자 키도 해시해 저장한다(키 값은 정규화한 원래 값 문자열로 계산).
+    expected = sorted(
+        ("h_" + hmac.digest(key.key, value.encode(), "sha256").hex()[:24],)
+        for value in ("900001", "900002", "900003")
+    )
+    assert stored == expected
     assert recorded == [(key.key_id,)]
 
 
