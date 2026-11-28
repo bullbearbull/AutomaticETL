@@ -7,7 +7,6 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
-from datetime import date
 from pathlib import Path
 
 import duckdb
@@ -15,7 +14,7 @@ import pytest
 
 from autoetl.contracts import ColumnOverride, MaskingPolicy, SchemaOverrideSpec
 from autoetl.core.db_loader import inspect_db_catalog, load_tables
-from autoetl.core.load_planner import plan_multi_table_load
+from autoetl.core.load_planner import build_multi_table_load_plan
 from autoetl.core.multi_analyze import analyze_tables
 from autoetl.core.multi_context import NamedTableInput
 
@@ -45,8 +44,7 @@ def _assert_key_warning(warnings: Sequence[str], table: str, column: str) -> Non
         for entry in warnings
         if table in entry and column in entry and "키" in entry and "가리기" in entry
     ]
-    assert "원래 값" in warning
-    assert "문자열" in warning
+    assert "hash 정책을 지정" in warning
 
 
 def _fetch_rows(db_path: Path, engine: str, query: str) -> list[tuple[object, ...]]:
@@ -64,9 +62,7 @@ def _hash(value: str) -> str:
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
-def test_numeric_primary_key_keeps_values_and_reports_no_effective_hash(
-    tmp_path: Path, engine: str
-) -> None:
+def test_numeric_primary_key_is_stored_and_reported_as_hashed(tmp_path: Path, engine: str) -> None:
     source, overrides = _numeric_members()
     db_path = tmp_path / f"members.{engine}"
 
@@ -76,22 +72,27 @@ def test_numeric_primary_key_keeps_values_and_reports_no_effective_hash(
 
     assert result.status == "succeeded"
     values = _fetch_rows(db_path, engine, "SELECT member_no FROM members ORDER BY member_no")
-    assert values == [(900001,), (900002,), (900003,)]
+    assert values == [(value,) for value in sorted(_hash(raw) for (raw,) in source.rows)]
 
     catalog = inspect_db_catalog(db_path, engine=engine)
     (column,) = catalog["columns"]
     assert column["is_primary_key"] is True
-    assert column["masking_policy"] == "none"
-    assert result.tables[0].masked_columns == []
-    assert bundle.load_plan.table_plans[0].column_masking == {}
-    _assert_key_warning(bundle.warnings, "members", "member_no")
-    _assert_key_warning(result.warnings, "members", "member_no")
+    assert column["masking_policy"] == "hash"
+    assert column["db_type"] == "text"
+    assert result.tables[0].masked_columns == ["member_no"]
+    assert bundle.load_plan.table_plans[0].column_masking == {"member_no": MaskingPolicy.HASH}
+    assert not any("키 열 가리기 미적용" in w for w in [*bundle.warnings, *result.warnings])
     for (raw,) in source.rows:
         assert all(raw not in warning for warning in [*bundle.warnings, *result.warnings])
 
 
-def test_analysis_reports_skipped_numeric_primary_key_hash_once() -> None:
+def test_analysis_reports_skipped_key_mask_without_mutating_relation_notes() -> None:
     source, overrides = _numeric_members()
+    overrides = overrides.model_copy(
+        update={
+            "columns": [overrides.columns[0].model_copy(update={"masking": MaskingPolicy.MASK})]
+        }
+    )
 
     bundle = analyze_tables(extra_tables=[source], overrides=overrides)
 
@@ -100,10 +101,18 @@ def test_analysis_reports_skipped_numeric_primary_key_hash_once() -> None:
     for (raw,) in source.rows:
         assert all(raw not in warning for warning in bundle.warnings)
 
-    plan_multi_table_load(bundle.tables, bundle.relations, overrides=overrides)
-    _assert_key_warning(bundle.relations.notes, "members", "member_no")
-    plan_multi_table_load(bundle.tables, bundle.relations)
-    assert not any("키 열 가리기 미적용" in note for note in bundle.relations.notes)
+    notes = list(bundle.relations.notes)
+    assert not any("키 열 가리기 미적용" in note for note in notes)
+    plan = build_multi_table_load_plan(
+        bundle.tables,
+        bundle.relations,
+        purpose=bundle.purpose,
+        decompose_strings=True,
+        mctx=None,
+        overrides=overrides,
+    )
+    _assert_key_warning(plan.warnings, "members", "member_no")
+    assert bundle.relations.notes == notes
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
@@ -141,7 +150,7 @@ def test_linked_keys_report_effective_policy_and_keep_matching_values(
 
     assert result.status == "succeeded"
     assert result.total_rows_loaded == 7
-    stored = [_hash(key) if text_keys else int(key) for key in keys]
+    stored = [_hash(key) for key in keys]
     assert _fetch_rows(db_path, engine, "SELECT member_no FROM members ORDER BY member_no") == [
         (value,) for value in sorted(stored, key=str)
     ]
@@ -165,16 +174,11 @@ def test_linked_keys_report_effective_policy_and_keep_matching_values(
     child = registry["entries", "member_no"]
     assert parent["is_primary_key"] is True
     assert child["foreign_key_ref"] == "members(member_no)"
-    expected_policy = "hash" if text_keys else "none"
-    assert parent["masking_policy"] == child["masking_policy"] == expected_policy
+    assert parent["masking_policy"] == child["masking_policy"] == "hash"
     assert registry["entries", "memo"]["masking_policy"] == "mask"
 
     for warnings in (bundle.warnings, result.warnings):
-        if text_keys:
-            assert not any("키 열 가리기 미적용" in warning for warning in warnings)
-        else:
-            _assert_key_warning(warnings, "members", "member_no")
-            _assert_key_warning(warnings, "entries", "member_no")
+        assert not any("키 열 가리기 미적용" in warning for warning in warnings)
         assert all(key not in warning for key in keys for warning in warnings)
 
 
@@ -218,7 +222,7 @@ def test_auto_masking_preserves_non_text_key_and_reports_it_unprotected(
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
-def test_skipped_key_policy_still_protects_quarantine_payload(tmp_path: Path, engine: str) -> None:
+def test_hashed_key_policy_also_protects_quarantine_payload(tmp_path: Path, engine: str) -> None:
     source = NamedTableInput(
         "members",
         ("member_no", "sample_code"),
@@ -238,13 +242,11 @@ def test_skipped_key_policy_still_protects_quarantine_payload(tmp_path: Path, en
     assert (result.total_rows_loaded, result.total_rows_quarantined) == (2, 1)
     (rejected,) = inspect_db_catalog(db_path, engine=engine)["quarantine"]
     assert json.loads(rejected["raw_row_json"])["member_no"] == _hash("900003")
-    _assert_key_warning(result.warnings, "members", "member_no")
+    assert not any("키 열 가리기 미적용" in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
-def test_date_key_reports_each_engines_existing_storage_behavior(
-    tmp_path: Path, engine: str
-) -> None:
+def test_date_key_reports_effective_hash_on_both_engines(tmp_path: Path, engine: str) -> None:
     values = ("2031-03-01", "2031-03-02", "2031-03-03")
     source = NamedTableInput("dated", ("dated_id",), tuple((value,) for value in values))
     overrides = SchemaOverrideSpec(
@@ -261,18 +263,12 @@ def test_date_key_reports_each_engines_existing_storage_behavior(
     (column,) = inspect_db_catalog(db_path, engine=engine)["columns"]
     assert column["is_primary_key"] is True
     rows = _fetch_rows(db_path, engine, "SELECT dated_id FROM dated ORDER BY dated_id")
-    if engine == "sqlite":
-        assert column["masking_policy"] == "hash"
-        assert rows == [(value,) for value in sorted(_hash(value) for value in values)]
-        assert not any("키 열 가리기 미적용" in warning for warning in result.warnings)
-    else:
-        assert column["masking_policy"] == "none"
-        assert rows == [(date.fromisoformat(value),) for value in values]
-        _assert_key_warning(bundle.warnings, "dated", "dated_id")
-        _assert_key_warning(result.warnings, "dated", "dated_id")
+    assert column["masking_policy"] == "hash"
+    assert rows == [(value,) for value in sorted(_hash(value) for value in values)]
+    assert not any("키 열 가리기 미적용" in w for w in [*bundle.warnings, *result.warnings])
 
 
-def test_analysis_without_engine_says_date_key_masking_depends_on_engine() -> None:
+def test_analysis_plans_date_key_hash_without_needing_a_target_engine() -> None:
     values = ("2031-03-01", "2031-03-02", "2031-03-03")
     source = NamedTableInput("dated", ("dated_id",), tuple((value,) for value in values))
     overrides = SchemaOverrideSpec(
@@ -283,9 +279,8 @@ def test_analysis_without_engine_says_date_key_masking_depends_on_engine() -> No
 
     bundle = analyze_tables(extra_tables=[source], overrides=overrides)
 
-    (warning,) = [entry for entry in bundle.warnings if "키 열 가리기 미적용" in entry]
-    assert "'dated'.'dated_id'" in warning
-    assert "SQLite에 적재할 때만 가려지고" in warning
-    assert "그 밖의 엔진에서는 원래 값이 저장됩니다" in warning
-    assert bundle.load_plan.table_plans[0].column_masking == {}
-    assert all(value not in warning for value in values)
+    assert not any("키 열 가리기 미적용" in warning for warning in bundle.warnings)
+    (strategy,) = bundle.load_plan.table_plans
+    assert strategy.column_masking == {"dated_id": MaskingPolicy.HASH}
+    assert strategy.column_mappings[0].type_cast == "text"
+    assert all(value not in warning for value in values for warning in bundle.warnings)

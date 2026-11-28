@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hmac
 import json
 import os
@@ -10,10 +11,11 @@ import secrets
 import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal, overload
 
 from autoetl.core.errors import InputError
 
@@ -24,6 +26,12 @@ _KEY_HEX = re.compile(r"[0-9a-fA-F]{64}")
 _CORRUPT_KEY = "마스킹 키 파일 형식이 올바르지 않습니다."
 _MISSING_KEY = "마스킹 키 파일이 없습니다."
 _PERMISSION_WARNING = "마스킹 키 파일을 그룹 또는 다른 사용자가 읽을 수 있습니다."
+_DIRECTORY_SYNC_UNSUPPORTED = {
+    errno.EINVAL,
+    errno.ENOSYS,
+    getattr(errno, "ENOTSUP", errno.EINVAL),
+    getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+}
 
 
 @dataclass(frozen=True)
@@ -140,16 +148,16 @@ def _sync_directory(directory: Path) -> None:
     """Persist a new directory entry where the platform can open directories."""
     if os.name != "posix":
         return
+    fd = None
     try:
         fd = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        # 디렉터리 fsync를 지원하지 않는 파일 시스템에서는 파일 내용 동기화까지만 보장된다.
-        with suppress(OSError):
-            os.fsync(fd)
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in _DIRECTORY_SYNC_UNSUPPORTED:
+            raise
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def _shared_file_warning(path: Path) -> str | None:
@@ -258,14 +266,30 @@ def export_masking_key(destination: Path) -> MaskingKey:
     return replace(active, path=destination, permission_warning=_shared_file_warning(destination))
 
 
-def import_masking_key(source: Path, *, replace: bool = False) -> tuple[MaskingKey, bool]:
-    """Install a key and return whether the active key changed."""
+@overload
+def import_masking_key(
+    source: Path, *, replace: bool = False, include_backup_path: Literal[False] = False
+) -> tuple[MaskingKey, bool]: ...
+
+
+@overload
+def import_masking_key(
+    source: Path, *, replace: bool = False, include_backup_path: Literal[True]
+) -> tuple[MaskingKey, bool, Path | None]: ...
+
+
+def import_masking_key(
+    source: Path, *, replace: bool = False, include_backup_path: bool = False
+) -> tuple[MaskingKey, bool] | tuple[MaskingKey, bool, Path | None]:
+    """Install a key and return whether it changed, optionally with the old key's backup path."""
     incoming = _require_key(source)
     path = masking_key_path()
-    if replace:
-        with _replacement_lock(path):
-            return _install_key(path, incoming, allow_replace=True)
-    return _install_key(path, incoming, allow_replace=False)
+    lock = _replacement_lock(path) if replace else nullcontext()
+    with lock:
+        key, changed, backup = _install_key(path, incoming, allow_replace=replace)
+    if include_backup_path:
+        return key, changed, backup
+    return key, changed
 
 
 def _is_same_file(first: Path, second: Path) -> bool:
@@ -277,15 +301,15 @@ def _is_same_file(first: Path, second: Path) -> bool:
 
 def _install_key(
     path: Path, incoming: MaskingKey, *, allow_replace: bool
-) -> tuple[MaskingKey, bool]:
+) -> tuple[MaskingKey, bool, Path | None]:
     active = read_masking_key(path)
     if active is None:
         if _publish_key(path, incoming):
-            return replace(incoming, path=path, permission_warning=None), True
+            return replace(incoming, path=path, permission_warning=None), True, None
         active = _require_key(path)
 
     if hmac.compare_digest(active.key, incoming.key):
-        return active, False
+        return active, False, None
     if not allow_replace:
         raise InputError("이미 다른 마스킹 키가 있습니다. 교체하려면 --replace를 지정하세요.")
 
@@ -297,4 +321,4 @@ def _install_key(
         if _require_key(backup).key != active.key:
             raise InputError("기존 마스킹 키의 백업이 일치하지 않습니다.")
     _publish_key(path, incoming, overwrite=True)
-    return replace(incoming, path=path, permission_warning=None), True
+    return replace(incoming, path=path, permission_warning=None), True, backup

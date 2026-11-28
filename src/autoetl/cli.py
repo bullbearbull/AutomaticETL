@@ -238,12 +238,12 @@ def _run_key(args: argparse.Namespace) -> int:
                 print(f"주의 {exported.permission_warning}", file=sys.stderr)
             return 0
 
-        previous_key = read_masking_key() if args.replace else None
-        imported, changed = import_masking_key(args.file, replace=args.replace)
+        imported, changed, backup = import_masking_key(
+            args.file, replace=args.replace, include_backup_path=True
+        )
         if changed:
             print(f"마스킹 키 가져오기 완료 {imported.path} (key_id={imported.key_id})")
-            if previous_key is not None:
-                backup = previous_key.path.with_name(f"masking_key.{previous_key.key_id}.bak.json")
+            if backup is not None:
                 print(f"이전 키 백업 파일 {backup}")
         else:
             print(f"동일한 마스킹 키가 이미 설치되어 있습니다 (key_id={imported.key_id}).")

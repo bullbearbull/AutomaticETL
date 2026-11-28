@@ -9,15 +9,20 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as dt_time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from duckdb import DuckDBPyConnection
 from sqlglot import exp
 
-from autoetl.adapters.detectors.builtin import EXCEL_SERIAL_MAX, EXCEL_SERIAL_MIN
+from autoetl.adapters.detectors.builtin import EXCEL_SERIAL_MAX, EXCEL_SERIAL_MIN, parse_date_text
 from autoetl.contracts import (
     ColumnClassification,
     ColumnMapping,
@@ -83,6 +88,11 @@ _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _NON_IDENT_RE = re.compile(r"[^a-z0-9]+")
 _VARCHAR_LEN_RE = re.compile(r"^VARCHAR\((\d+)\)$", re.IGNORECASE)
 _NUMERIC_PS_RE = re.compile(r"^NUMERIC\((\d+),\s*(\d+)\)$", re.IGNORECASE)
+
+_KOREAN_DATE_RE = re.compile(r"^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일$")
+_KEY_INTEGER_RE = re.compile(r"[+-]?\d+")
+_KEY_CURRENCY_SHAPE_RE = re.compile(CURRENCY_DECIMAL_SHAPE)
+_KEY_CURRENCY_STRIP_RE = re.compile(r"[₩$원,\s]")
 
 _PURPOSE_WEIGHTS: dict[Purpose, dict[str, float]] = {
     Purpose.OLTP: {
@@ -263,8 +273,7 @@ class _BuiltCandidate:
     # target_table -> {source_column: MaskingPolicy}
     column_masking: dict[str, dict[str, MaskingPolicy]]
     skipped_key_masking: dict[str, dict[str, MaskingPolicy]]
-    # target_table -> {source_column}: 엔진을 몰라 미적용으로 본 날짜·시각 키(SQLite에서는 가려짐)
-    sqlite_only_key_masking: dict[str, set[str]]
+    propagated_key_hashes: dict[str, list[str]]
     # target_table -> [target_column, ...] explicitly confirmed UNIQUE by user
     confirmed_unique_cols: dict[str, list[str]]
 
@@ -317,7 +326,6 @@ def _build_candidate(
     omit_derivations: bool,
     analytics_mode: bool,
     overrides: SchemaOverrideSpec | None = None,
-    engine: str | None = None,
 ) -> _BuiltCandidate:
     """단일 후보 SchemaCandidate와 변환/원본 매핑 메타데이터를 결정론적으로 조립한다."""
     pk_map = relations.primary_keys
@@ -390,9 +398,9 @@ def _build_candidate(
     surrogate_tables: set[str] = set()
     omitted_derivations: dict[str, list[str]] = {}
     partition_notes: dict[str, list[str]] = {}
+    partition_choices: dict[str, list[str]] = {}
     column_masking: dict[str, dict[str, MaskingPolicy]] = {}
     skipped_key_masking: dict[str, dict[str, MaskingPolicy]] = {}
-    sqlite_only_key_masking: dict[str, set[str]] = {}
     confirmed_unique_cols: dict[str, list[str]] = {}
     materialized_slot_count = 0
 
@@ -441,7 +449,6 @@ def _build_candidate(
 
         # 2. 원본 컬럼 매핑
         index_cols: list[str] = []
-        temporal_partition_col: str | None = None
 
         for src_col in bundle.ingest.columns:
             col_name = src_col.name
@@ -476,23 +483,11 @@ def _build_candidate(
 
             if ov is not None and ov.masking is not MaskingPolicy.NONE:
                 if not is_pk and direct_fk is None:
-                    # 마스킹(예: 1988-**-**)·해시(h_...) 값은 문자열 타입으로 안전하게 저장
                     phys = PhysicalType.STRING
                     transform = f"pii_{ov.masking.value}"
-                # SQLite에 적재하는 날짜·시각은 기존 변환에서 문자열로 가려진다.
-                sqlite_masks_it = phys in {
-                    PhysicalType.DATE,
-                    PhysicalType.TIME,
-                    PhysicalType.TIMESTAMP,
-                    PhysicalType.TIMESTAMPTZ,
-                }
-                if phys is PhysicalType.STRING or (engine == "sqlite" and sqlite_masks_it):
                     column_masking.setdefault(t_name, {})[col_name] = ov.masking
-                else:
+                elif ov.masking is MaskingPolicy.MASK:
                     skipped_key_masking.setdefault(t_name, {})[col_name] = ov.masking
-                    if engine is None and sqlite_masks_it:
-                        # 엔진을 모르는 분석 단계: 적재 엔진에 따라 결과가 달라진다.
-                        sqlite_only_key_masking.setdefault(t_name, set()).add(col_name)
 
             if ov is not None and ov.unique is True:
                 uq_list = confirmed_unique_cols.setdefault(t_name, [])
@@ -532,12 +527,12 @@ def _build_candidate(
             if fk_spec is not None and sql_col not in index_cols:
                 index_cols.append(sql_col)
             if (
-                cls.category is ColumnRoleCategory.TEMPORAL
+                analytics_mode
+                and cls.category is ColumnRoleCategory.TEMPORAL
                 and not nullable
-                and temporal_partition_col is None
                 and (ov is None or ov.masking is MaskingPolicy.NONE)
             ):
-                temporal_partition_col = sql_col
+                partition_choices.setdefault(t_name, []).append(sql_col)
             if (
                 analytics_mode
                 and cls.category
@@ -607,45 +602,39 @@ def _build_candidate(
                     if slot_fk_spec is not None and slot_sql_col not in index_cols:
                         index_cols.append(slot_sql_col)
 
-        # 4. PostgreSQL 선언적 파티셔닝(C3_ANALYTICS):
-        #    - 실제 DDL(`PARTITION BY RANGE(...)`)이 실행 가능할 때만 `table.partition`을 설정한다.
-        #    - PostgreSQL은 파티션 키가 PRIMARY KEY에 포함되어야 하며, 자식 테이블이 단일 컬럼 PK로
-        #      참조 중인 부모 테이블은 복합 PK로 바꾸면 자식 FK가 깨지므로 안전하게 보류한다.
-        partition_expr: str | None = None
-        has_outgoing_fk = any(c.foreign_key is not None for c in target_cols)
-        if analytics_mode and temporal_partition_col is not None and has_outgoing_fk:
-            pk_names = [c.name for c in target_cols if c.is_primary_key]
-            can_partition = (
-                t_name not in referenced_parents
-                or temporal_partition_col in pk_names
-                or not pk_names
-            )
-            if can_partition:
-                target_cols = [
-                    c.model_copy(update={"is_primary_key": True, "nullable": False})
-                    if c.name == temporal_partition_col
-                    else c
-                    for c in target_cols
-                ]
-                partition_expr = f"RANGE ({temporal_partition_col})"
-            else:
-                partition_notes.setdefault(t_name, []).append(
-                    f"하위 테이블이 단일 PK를 참조 중이라 `{temporal_partition_col}` 자동 "
-                    "PARTITION BY RANGE 생성을 보류했다(파티셔닝 적용 시 자식 테이블에도 "
-                    "파티션 키를 포함한 복합 FK 설계 필요)."
-                )
-
-        tables.append(
-            TargetTable(
-                name=t_name,
-                columns=target_cols,
-                partition=partition_expr,
-                index=index_cols,
-            )
-        )
+        tables.append(TargetTable(name=t_name, columns=target_cols, index=index_cols))
 
     if not tables:
         raise ValueError("스키마 후보를 생성할 테이블이 없습니다.")
+
+    propagated_key_hashes = _apply_key_hashes(
+        tables, transforms, slot_extract_specs, override_by_col, column_masking
+    )
+    # 해시로 바뀐 날짜 키는 범위 파티션에 사용할 수 없다.
+    for table in tables:
+        choices = partition_choices.get(table.name)
+        if not choices or not any(col.foreign_key is not None for col in table.columns):
+            continue
+        hash_columns = {col.name for col in table.columns if col.key_hash_source_type is not None}
+        partition_col = next((name for name in choices if name not in hash_columns), None)
+        if partition_col is None:
+            continue
+        pk_names = [col.name for col in table.columns if col.is_primary_key]
+        # 자식이 단일 PK를 참조 중인 부모의 PK를 복합 키로 바꾸면 FK가 깨진다.
+        if table.name in referenced_parents and pk_names and partition_col not in pk_names:
+            partition_notes[table.name] = [
+                f"하위 테이블이 단일 PK를 참조 중이라 `{partition_col}` 자동 "
+                "PARTITION BY RANGE 생성을 보류했다(파티셔닝 적용 시 자식 테이블에도 "
+                "파티션 키를 포함한 복합 FK 설계 필요)."
+            ]
+            continue
+        table.columns = [
+            col.model_copy(update={"is_primary_key": True, "nullable": False})
+            if col.name == partition_col
+            else col
+            for col in table.columns
+        ]
+        table.partition = f"RANGE ({partition_col})"
 
     candidate = SchemaCandidate(
         id=candidate_id,
@@ -665,9 +654,71 @@ def _build_candidate(
         materialized_slot_count=materialized_slot_count,
         column_masking=column_masking,
         skipped_key_masking=skipped_key_masking,
-        sqlite_only_key_masking=sqlite_only_key_masking,
+        propagated_key_hashes=propagated_key_hashes,
         confirmed_unique_cols=confirmed_unique_cols,
     )
+
+
+def _apply_key_hashes(
+    tables: Sequence[TargetTable],
+    transforms: Mapping[tuple[str, str], str],
+    slots: Mapping[tuple[str, str], tuple[str, str, int]],
+    overrides: Mapping[tuple[str, str], ColumnOverride],
+    masking: dict[str, dict[str, MaskingPolicy]],
+) -> dict[str, list[str]]:
+    keys = {
+        (table.name, col.name): col
+        for table in tables
+        for col in table.columns
+        if not col.is_identity and (col.is_primary_key or col.foreign_key is not None)
+    }
+
+    # 각 FK에는 부모 하나만 있고 순환 FK는 제외되어 있다. 같은 최상위
+    # 키를 가리키는 열은 같은 그룹에 속하며 그 키의 원래 타입으로 정규화한다.
+    def root(key: tuple[str, str]) -> tuple[str, str]:
+        while (reference := keys[key].foreign_key) is not None:
+            parent, field = reference.split("(", 1)
+            parent_key = (parent, field.removesuffix(")"))
+            if parent_key not in keys:
+                break
+            key = parent_key
+        return key
+
+    requested = {
+        key
+        for key, col in keys.items()
+        if (override := overrides.get((key[0], col.source_columns[0]))) is not None
+        and override.masking is MaskingPolicy.HASH
+    }
+    hash_roots = {root(key) for key in requested}
+    propagated: dict[str, list[str]] = {}
+    for table in tables:
+        for index, col in enumerate(table.columns):
+            key = (table.name, col.name)
+            if key not in keys:
+                continue
+            root_key = root(key)
+            if root_key not in hash_roots:
+                continue
+            source_type = keys[root_key].physical_type
+            table.columns[index] = col.model_copy(
+                update={
+                    "physical_type": PhysicalType.STRING,
+                    "precision": None,
+                    "scale": None,
+                    "key_hash_source_type": source_type,
+                    "key_hash_currency": (
+                        source_type is PhysicalType.INTEGER
+                        and transforms[root_key] == "strip_currency_and_comma"
+                    ),
+                    "description": f"{col.description} · 개인정보보호: hash",
+                }
+            )
+            if key not in slots:
+                masking.setdefault(table.name, {})[col.source_columns[0]] = MaskingPolicy.HASH
+            if key not in requested:
+                propagated.setdefault(table.name, []).append(col.name)
+    return propagated
 
 
 def _default_transform(cls: ColumnClassification, t_assign: TypeAssignment) -> str:
@@ -765,6 +816,108 @@ def _raw_missing_predicate(qcol: str) -> str:
     clauses = [f"{qcol} IS NULL", f"regexp_matches({qcol}, '^\\s*$')"]
     clauses += [f"{qcol} = {_sql_literal(m)}" for m in sorted(DEFAULT_MISSING_MARKERS)]
     return " OR ".join(f"({c})" for c in clauses)
+
+
+def parse_temporal_date(raw: str, *, korean: bool) -> date | None:
+    s = raw.strip()
+    if korean:
+        m_ko = _KOREAN_DATE_RE.fullmatch(s)
+        if m_ko is not None:
+            try:
+                return date(int(m_ko.group(1)), int(m_ko.group(2)), int(m_ko.group(3)))
+            except ValueError:
+                return None
+    parsed = parse_date_text(s)
+    if parsed is not None:
+        return parsed
+    if not korean and s.isascii() and s.isdigit():
+        num = int(s)
+        if EXCEL_SERIAL_MIN <= num <= EXCEL_SERIAL_MAX:
+            return date(1899, 12, 30) + timedelta(days=num)
+    return None
+
+
+def parse_temporal_timestamp(raw: str) -> datetime | None:
+    s = raw.strip()
+    iso_s = s[:-1] + "+00:00" if s.endswith("Z") else s
+    try:
+        return datetime.fromisoformat(iso_s)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y.%m.%d %H:%M:%S"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def parse_temporal_time(raw: str) -> dt_time | None:
+    s = raw.strip()
+    try:
+        return dt_time.fromisoformat(s)
+    except ValueError:
+        pass
+    for fmt in ("%H:%M:%S.%f", "%H:%M:%S", "%H:%M"):
+        try:
+            return datetime.strptime(s, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def canonical_key_value(raw: str | None, physical_type: str, currency: bool) -> str | None:
+    """시험 적재와 실제 해시에 공통으로 사용할 연결 키의 정규화 값."""
+    if raw is None:
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+    try:
+        if physical_type == PhysicalType.DECIMAL or currency:
+            if not _KEY_CURRENCY_SHAPE_RE.search(raw):
+                return None
+            dec = Decimal(_KEY_CURRENCY_STRIP_RE.sub("", raw))
+            if not dec.is_finite():
+                return None
+            if dec.is_zero():
+                return "0"
+            normalized = format(dec, "f")
+            normalized = normalized.rstrip("0").rstrip(".") if "." in normalized else normalized
+            return None if currency and "." in normalized else normalized
+        if physical_type == PhysicalType.INTEGER:
+            return str(int(value)) if _KEY_INTEGER_RE.fullmatch(value) else None
+        if physical_type == PhysicalType.FLOAT:
+            number = float(value)
+            if not math.isfinite(number):
+                return None
+            return str(number if number else 0.0)
+        if physical_type == PhysicalType.BOOLEAN:
+            if value.lower() in {"y", "yes", "예", "o", "true"}:
+                return "true"
+            if value.lower() in {"n", "no", "아니오", "x", "false"}:
+                return "false"
+            return None
+        if physical_type == PhysicalType.DATE:
+            day = parse_temporal_date(value, korean=True) or parse_temporal_date(
+                value, korean=False
+            )
+            return day.isoformat() if day is not None else None
+        if physical_type == PhysicalType.TIME:
+            clock = parse_temporal_time(value)
+            return clock.replace(tzinfo=None).isoformat() if clock is not None else None
+        if physical_type in {PhysicalType.TIMESTAMP, PhysicalType.TIMESTAMPTZ}:
+            timestamp = parse_temporal_timestamp(value)
+            if timestamp is None:
+                return None
+            if physical_type == PhysicalType.TIMESTAMP:
+                return timestamp.replace(tzinfo=None).isoformat()
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            return timestamp.astimezone(timezone.utc).isoformat()
+    except (InvalidOperation, OverflowError, ValueError):
+        return None
+    return value
 
 
 def _trial_cast_expr(
@@ -873,6 +1026,43 @@ def _trial_cast_expr(
     return f"CAST({qcol} AS VARCHAR)", varchar_limit, False
 
 
+def _stage_trial_key_values(
+    conn: DuckDBPyConnection,
+    temp_table: str,
+    source_table: str,
+    source_column: str,
+    column: TargetColumn,
+    slot: tuple[str, str, int] | None,
+) -> None:
+    """조인과 중복 검사에 쓸 정규화 값을 비밀 키 없이 임시 테이블에 둔다."""
+    source_type = column.key_hash_source_type
+    assert source_type is not None
+    regex = re.compile(slot[1]) if slot is not None else None
+    raw_values: list[str] = []
+    cast_inputs: list[bool] = []
+    canonical_values: list[str | None] = []
+    for (raw,) in conn.execute(
+        f"SELECT DISTINCT {source_column} FROM {source_table} WHERE {source_column} IS NOT NULL"
+    ).fetchall():
+        value = str(raw)
+        has_input = bool(value.strip()) and value not in DEFAULT_MISSING_MARKERS
+        slot_value = value if has_input else None
+        if has_input and regex is not None and slot is not None:
+            match = regex.search(value)
+            slot_value = (match.group(slot[2]) or None) if match is not None else None
+        raw_values.append(value)
+        cast_inputs.append(has_input and (not column.nullable or slot_value is not None))
+        canonical_values.append(
+            canonical_key_value(slot_value, source_type.value, column.key_hash_currency)
+        )
+    conn.execute(
+        f"CREATE TEMP TABLE {temp_table} AS "
+        "SELECT unnest(?::VARCHAR[]) AS raw, unnest(?::BOOLEAN[]) AS cast_input, "
+        "unnest(?::VARCHAR[]) AS key_value",
+        [raw_values, cast_inputs, canonical_values],
+    )
+
+
 def _run_trial_load(
     mctx: MultiTableContext | None,
     built: _BuiltCandidate,
@@ -954,6 +1144,7 @@ def _run_trial_load(
             col_aliases: dict[str, str] = {}
             select_exprs: list[str] = []
             fail_predicates: list[str] = []
+            joins: list[str] = []
 
             for c_idx, col in enumerate(target_table.columns):
                 alias = f"v{c_idx}"
@@ -979,9 +1170,22 @@ def _run_trial_load(
                     _src_name, pattern, cap_group = slot_spec
                     pat_lit = _sql_literal(pattern)
                     extracted = f"NULLIF(regexp_extract({qcol}, {pat_lit}, {cap_group}), '')"
-                inner_expr, varchar_limit, check_int4 = _trial_cast_expr(
-                    qcol, col, transform, pg_type, extracted
-                )
+                if col.key_hash_source_type is not None:
+                    key_alias = f"k{c_idx}"
+                    key_table = f"_autoetl_trial_key_{idx}_{c_idx}"
+                    _stage_trial_key_values(conn, key_table, src_rel, qcol, col, slot_spec)
+                    created_temps.append(key_table)
+                    joins.append(
+                        f"LEFT JOIN temp.main.{key_table} {key_alias} ON {qcol} = {key_alias}.raw"
+                    )
+                    inner_expr = f"{key_alias}.key_value"
+                    varchar_limit, check_int4 = None, False
+                    miss_pred = f"{key_alias}.cast_input IS NOT TRUE"
+                    extracted = None
+                else:
+                    inner_expr, varchar_limit, check_int4 = _trial_cast_expr(
+                        qcol, col, transform, pg_type, extracted
+                    )
                 wrapped = f"CASE WHEN ({miss_pred}) THEN NULL ELSE ({inner_expr}) END"
                 select_exprs.append(f"{wrapped} AS {alias}")
 
@@ -1003,9 +1207,10 @@ def _run_trial_load(
                 fail_predicates.append("(" + " OR ".join(fail_parts) + ")")
 
             col_alias_by_table[t_name] = col_aliases
+            from_sql = " ".join([src_rel, *joins])
             conn.execute(
                 f"CREATE OR REPLACE TEMP TABLE {temp_tbl} AS "
-                f"SELECT {', '.join(select_exprs)} FROM {src_rel}"
+                f"SELECT {', '.join(select_exprs)} FROM {from_sql}"
             )
             created_temps.append(temp_tbl)
 
@@ -1018,7 +1223,7 @@ def _run_trial_load(
                 row_res = conn.execute(
                     f"SELECT ({sum_cells}), "
                     f"COALESCE(SUM(CASE WHEN {any_fail} THEN 1 ELSE 0 END), 0) "
-                    f"FROM {src_rel}"
+                    f"FROM {from_sql}"
                 ).fetchone()
                 if row_res is not None:
                     cast_failure_count += int(row_res[0] or 0)
@@ -1471,6 +1676,7 @@ def _build_table_load_strategies(
             src_cls = cls_by_col.get(src_col)
             if (
                 src_cls is not None
+                and col.key_hash_source_type is None
                 and src_cls.category is ColumnRoleCategory.TEMPORAL
                 and src_cls.missing_count == 0
                 and (t_name, col.name) not in built.slot_extract_specs
@@ -1584,6 +1790,10 @@ def _build_table_load_strategies(
             dedup = DeduplicationRule(enabled=False, keys=[])
 
         notes: list[str] = []
+        if propagated := built.propagated_key_hashes.get(t_name):
+            notes.append(
+                "연결된 키에 해시 정책을 적용합니다. " + ", ".join(f"`{c}`" for c in propagated)
+            )
         if uses_surrogate:
             notes.append(
                 "자연 PK 부재로 `GENERATED ALWAYS AS IDENTITY` 서로게이트 BIGINT 키와 "
@@ -1750,18 +1960,24 @@ def plan_multi_table_load(
     overrides: SchemaOverrideSpec | None = None,
 ) -> MultiTableLoadPlan:
     """Milestone E4 통합 실행: PII 탐지 → 후보 합성 → DDL+DuckDB 시험 적재 채점 → 플랜·ERD."""
-    plan, _, _ = _plan_multi_table_load(
+    return build_multi_table_load_plan(
         bundles,
         relations,
         purpose=purpose,
         decompose_strings=decompose_strings,
         mctx=mctx,
         overrides=overrides,
-    )
-    return plan
+    ).plan
 
 
-def _plan_multi_table_load(
+@dataclass(frozen=True)
+class LoadPlanningResult:
+    plan: MultiTableLoadPlan
+    skipped_key_masking: dict[str, dict[str, MaskingPolicy]]
+    warnings: list[str]
+
+
+def build_multi_table_load_plan(
     bundles: Sequence[TableProfileBundle],
     relations: MultiTableRelationAnalysis,
     *,
@@ -1769,8 +1985,8 @@ def _plan_multi_table_load(
     decompose_strings: bool,
     mctx: MultiTableContext | None,
     overrides: SchemaOverrideSpec | None,
-    engine: str | None = None,
-) -> tuple[MultiTableLoadPlan, dict[str, dict[str, MaskingPolicy]], list[str]]:
+) -> LoadPlanningResult:
+    """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다."""
     acyclic_fks, cycle_warnings = _select_acyclic_fks(relations)
     for fk in acyclic_fks:
         if fk.orphan_rows > 0:
@@ -1815,7 +2031,6 @@ def _plan_multi_table_load(
         omit_derivations=False,
         analytics_mode=False,
         overrides=overrides,
-        engine=engine,
     )
     built_candidates.append(c1)
 
@@ -1835,7 +2050,6 @@ def _plan_multi_table_load(
             omit_derivations=True,
             analytics_mode=False,
             overrides=overrides,
-            engine=engine,
         )
         built_candidates.append(c2)
 
@@ -1854,7 +2068,6 @@ def _plan_multi_table_load(
             omit_derivations=False,
             analytics_mode=False,
             overrides=overrides,
-            engine=engine,
         )
         built_candidates.append(c2_raw)
 
@@ -1873,7 +2086,6 @@ def _plan_multi_table_load(
         omit_derivations=False,
         analytics_mode=True,
         overrides=overrides,
-        engine=engine,
     )
     built_candidates.append(c3)
 
@@ -1930,24 +2142,18 @@ def _plan_multi_table_load(
         cycle_warnings=cycle_warnings,
     )
     skipped = best_built.skipped_key_masking
-    sqlite_only = best_built.sqlite_only_key_masking
     masking_warnings = [
         f"{_SKIPPED_KEY_MASKING_WARNING} {table!r}.{column!r}. "
-        + (
-            "키의 저장 타입이 날짜·시각 형식으로 유지되어, SQLite에 적재할 때만 가려지고 "
-            "그 밖의 엔진에서는 원래 값이 저장됩니다."
-            if column in sqlite_only.get(table, set())
-            else "키의 저장 타입이 문자열 외 형식으로 유지되어 원래 값이 저장됩니다."
-        )
+        "키를 가리려면 hash 정책을 지정해 주세요."
         for table, columns in skipped.items()
         for column in columns
     ]
-    # 분석 번들은 관계 메모에서 경고를 수집한다. 같은 관계를 다시 계획하면 갱신한다.
-    relations.notes[:] = [
-        *(note for note in relations.notes if not note.startswith(_SKIPPED_KEY_MASKING_WARNING)),
-        *masking_warnings,
-    ]
-    return plan, skipped, masking_warnings
+    masking_warnings.extend(
+        f"연결된 키에 해시 정책을 적용합니다. {table!r}.{column!r}"
+        for table, columns in best_built.propagated_key_hashes.items()
+        for column in columns
+    )
+    return LoadPlanningResult(plan, skipped, masking_warnings)
 
 
 def render_analysis_report(bundle: MultiTableAnalysisBundle) -> str:
@@ -2278,7 +2484,13 @@ def export_multi_table_bundle(
 
 
 __all__ = [
+    "LoadPlanningResult",
+    "build_multi_table_load_plan",
+    "canonical_key_value",
     "export_multi_table_bundle",
+    "parse_temporal_date",
+    "parse_temporal_time",
+    "parse_temporal_timestamp",
     "plan_multi_table_load",
     "render_analysis_report",
     "render_mermaid_erd",
