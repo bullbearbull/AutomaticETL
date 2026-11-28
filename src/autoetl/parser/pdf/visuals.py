@@ -156,6 +156,33 @@ def find_repeating_logo_signatures(pages: list[RawPageData]) -> set[tuple[int, i
     return {sig for sig, cnt in counts.items() if cnt >= threshold}
 
 
+def _collect_meaningful_images(
+    page: RawPageData,
+    text_quality: TextQualityStats,
+    repeating_logo_keys: set[tuple[int, int, int, int]],
+) -> list[tuple[RawImagePlacement, tuple[float, float, float, float]]]:
+    """장식(아이콘·배경·반복 로고)이 아닌 이미지와 페이지 범위로 클립한 박스를 모은다."""
+    meaningful_images: list[tuple[RawImagePlacement, tuple[float, float, float, float]]] = []
+    for img in page.images:
+        is_deco, _ = _is_decorative_image(img, page, text_quality, repeating_logo_keys)
+        if not is_deco:
+            clipped = _clip_to_page((img.x0, img.top, img.x1, img.bottom), page.width, page.height)
+            meaningful_images.append((img, clipped))
+    return meaningful_images
+
+
+def non_decorative_image_coverage(
+    page: RawPageData,
+    *,
+    text_quality: TextQualityStats,
+    repeating_logo_keys: set[tuple[int, int, int, int]] | None = None,
+) -> float:
+    """비장식 이미지가 페이지 면적에서 차지하는 비율(전체 스캔 판정의 이미지 조건)."""
+    meaningful_images = _collect_meaningful_images(page, text_quality, repeating_logo_keys or set())
+    page_area = max(1.0, page.width * page.height)
+    return clamp(union_area([box for _, box in meaningful_images]) / page_area, 0.0, 1.0)
+
+
 def _box_near(
     a: tuple[float, float, float, float],
     b: tuple[float, float, float, float],
@@ -279,12 +306,7 @@ def detect_page_visuals(
     logo_keys = repeating_logo_keys or set()
     page_area = max(1.0, page.width * page.height)
 
-    meaningful_images: list[tuple[RawImagePlacement, tuple[float, float, float, float]]] = []
-    for img in page.images:
-        is_deco, _ = _is_decorative_image(img, page, text_quality, logo_keys)
-        if not is_deco:
-            clipped = _clip_to_page((img.x0, img.top, img.x1, img.bottom), page.width, page.height)
-            meaningful_images.append((img, clipped))
+    meaningful_images = _collect_meaningful_images(page, text_quality, logo_keys)
 
     img_coverage = clamp(union_area([box for _, box in meaningful_images]) / page_area, 0.0, 1.0)
 

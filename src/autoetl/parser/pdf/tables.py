@@ -451,6 +451,14 @@ def _detect_ruled_grid_tables(
             and rect_contains_center(tbox, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
         ]
         if not in_table_indices:
+            # 표 안 텍스트가 전부 확실한 머리글/바닥글로 제외됐더라도 격자 영역 자체는 남긴다.
+            # 영역이 사라지면 그 안의 쪽번호성 숫자 행이 머리글/바닥글 판정에서 삭제된다.
+            if any(
+                idx in excluded_span_indices
+                and rect_contains_center(tbox, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+                for idx, sp in enumerate(page.spans)
+            ):
+                used_boxes.append(tbox)
             continue
 
         # 병합 셀 탐지: 점유 배열을 돌며 오른쪽/아래쪽 내부 경계선 부재를 확인

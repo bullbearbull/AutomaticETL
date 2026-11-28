@@ -55,6 +55,7 @@ from autoetl.parser.pdf.layout import (
     PageLayoutResult,
     Region,
     analyze_page_layout,
+    build_hf_zone_index,
     detect_running_headers_footers,
     estimate_document_body_font_size,
     find_certain_header_footer_spans,
@@ -72,6 +73,7 @@ from autoetl.parser.pdf.visuals import (
     analyze_text_quality,
     detect_page_visuals,
     find_repeating_logo_signatures,
+    non_decorative_image_coverage,
 )
 
 
@@ -98,11 +100,26 @@ class _TableRegionPrecheck:
     regions: tuple[Region, ...]
 
 
-def _text_layer_looks_scanned(text_quality: TextQualityStats) -> bool:
-    """전체 페이지 스캔 판정(`detect_page_visuals`) 중 텍스트 레이어 조건만 본다."""
-    return text_quality.usable_chars < 40 or (
+def _text_layer_looks_scanned(
+    page: RawPageData,
+    text_quality: TextQualityStats,
+    repeating_logo_keys: set[tuple[int, int, int, int]],
+) -> bool:
+    """전체 페이지 스캔 판정(`detect_page_visuals`)과 같은 조건을 본다.
+
+    텍스트 레이어가 빈약하거나 깨졌더라도 비장식 이미지가 페이지의 65% 이상을 덮어야
+    스캔 페이지다. 텍스트 조건만으로 판정하면 이미지 없는 페이지를 스캔으로 오인해
+    무선 표 사전 탐지를 건너뛰게 된다.
+    """
+    text_looks_scanned = text_quality.usable_chars < 40 or (
         text_quality.total_chars >= 15 and text_quality.garbage_ratio >= 0.35
     )
+    if not text_looks_scanned:
+        return False
+    coverage = non_decorative_image_coverage(
+        page, text_quality=text_quality, repeating_logo_keys=repeating_logo_keys
+    )
+    return coverage >= 0.65
 
 
 def _precheck_table_regions(
@@ -110,6 +127,7 @@ def _precheck_table_regions(
     *,
     certain_spans: dict[int, frozenset[int]],
     detect_borderless: bool,
+    repeating_logo_keys: set[tuple[int, int, int, int]],
 ) -> dict[int, _TableRegionPrecheck]:
     """머리글/바닥글 판정에서 표 행으로 보호할 페이지별 표 영역을 미리 탐지한다.
 
@@ -122,7 +140,8 @@ def _precheck_table_regions(
         excluded = set(certain_spans.get(page.page, frozenset()))
         ruled = extract_ruled_tables(page, excluded_span_indices=excluded)
         regions = list(ruled.consumed_table_boxes)
-        if detect_borderless and not _text_layer_looks_scanned(analyze_text_quality(page)):
+        text_q = analyze_text_quality(page)
+        if detect_borderless and not _text_layer_looks_scanned(page, text_q, repeating_logo_keys):
             borderless = extract_borderless_tables(
                 page,
                 excluded_span_indices=excluded | set(ruled.consumed_span_indices),
@@ -828,15 +847,21 @@ class PdfDocumentAdapter:
         table_precheck: dict[int, _TableRegionPrecheck] = {}
         if options.detect_running_headers_footers:
             # 표 영역을 먼저 탐지해 상·하단 영역에 걸친 표 행이 머리글/바닥글로 지워지지 않게 한다.
-            certain_spans = find_certain_header_footer_spans(extracted.pages)
-            table_precheck = _precheck_table_regions(
-                extracted.pages,
-                certain_spans=certain_spans,
-                detect_borderless=options.detect_borderless_tables,
-            )
+            # 영역 인덱스는 한 번만 만들어 여러 머리글/바닥글 판정에서 재사용한다.
+            hf_index = build_hf_zone_index(extracted.pages)
+            certain_spans = find_certain_header_footer_spans(extracted.pages, index=hf_index)
+            # 3페이지 미만이면 반복 머리글/바닥글이 성립하지 않아 표 영역 사전 탐지를 건너뛴다.
+            if len(extracted.pages) >= 3:
+                table_precheck = _precheck_table_regions(
+                    extracted.pages,
+                    certain_spans=certain_spans,
+                    detect_borderless=options.detect_borderless_tables,
+                    repeating_logo_keys=repeating_logos,
+                )
             hf_map, has_header, has_footer = detect_running_headers_footers(
                 extracted.pages,
                 table_regions={num: precheck.regions for num, precheck in table_precheck.items()},
+                index=hf_index,
             )
         else:
             hf_map = {p.page: frozenset() for p in extracted.pages}

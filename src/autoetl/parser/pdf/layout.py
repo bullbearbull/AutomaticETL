@@ -245,6 +245,10 @@ _HF_SAME_POSITION_MIN_PT = 4.0
 _HF_ROW_GAP_PT = 6.0
 # 숫자만 다른 표 행 패턴으로 볼 최소 반복 횟수
 _HF_ROW_PATTERN_MIN_LINES = 2
+# 이 이상의 행이 같은 영역에서 겹치면 본문 재반복 없이도 표 행 패턴으로 인정
+_HF_ROW_PATTERN_STRONG_ROWS = 3
+# 사전 탐지 영역을 표 행 보호 근거로 인정하려면 영역 안에 겹쳐야 하는 최소 줄(행) 수
+_HF_REGION_MIN_OVERLAP_ROWS = 2
 
 Region = tuple[float, float, float, float]
 
@@ -322,25 +326,42 @@ def _line_inside_regions(line: TextLine, regions: Iterable[Region]) -> bool:
     return any(rect_contains_center(region, box, margin=2.0) for region in regions)
 
 
-def _collect_row_pattern_signatures(zone_lines: dict[int, list[TextLine]]) -> frozenset[str]:
+def _count_lines_in_region(region: Region, lines: Sequence[TextLine]) -> int:
+    """영역 안에 중심이 들어오는 줄(행)의 개수를 센다."""
+    return sum(
+        1
+        for ln in lines
+        if rect_contains_center(region, (ln.x0, ln.top, ln.x1, ln.bottom), margin=2.0)
+    )
+
+
+def _collect_row_pattern_signatures(
+    zone_lines: dict[int, list[TextLine]],
+    body_signature_counts: dict[int, Counter[str]],
+) -> frozenset[str]:
     """표 행처럼 반복되는 숫자 포함 서명을 찾는다.
 
-    같은 페이지의 같은 영역에서 서명이 둘 이상의 줄(행)에 걸쳐 나타나면(예: `29 품목 029`,
-    `30 품목 030`) 페이지마다 반복되는 표 행이지 머리글/바닥글이 아니다. 숫자가 없는 서명은
-    장식용 구분선처럼 같은 글자가 위아래로 반복되는 머리글/바닥글일 수 있어 제외하지 않는다.
+    같은 페이지의 같은 영역에서 서명이 셋 이상의 줄(행)에 걸쳐 나타나면(예: `29 품목 029`,
+    `30 품목 030`, `31 품목 031`) 페이지마다 반복되는 표 행이지 머리글/바닥글이 아니다.
+    두 줄만 겹치는 경우는 본문(상·하단 영역 밖)에서 같은 서명이 재반복되는 증거가 있어야
+    표 행으로 본다. 그렇지 않으면 `Revision 1`/`Revision 2`처럼 숫자만 다른 두 머리글 줄이
+    표 행으로 오인되어 제거되지 않는다. 숫자가 없는 서명은 장식용 구분선처럼 같은 글자가
+    위아래로 반복되는 머리글/바닥글일 수 있어 제외하지 않는다.
     """
     patterns: set[str] = set()
-    for lines in zone_lines.values():
+    for page, lines in zone_lines.items():
         anchor_ys: dict[str, list[float]] = {}
         for ln in lines:
             signature = _normalize_hf_text(ln.text)
             if "#" in signature:
                 anchor_ys.setdefault(signature, []).append(ln.y_center)
-        patterns.update(
-            signature
-            for signature, ys in anchor_ys.items()
-            if _count_distinct_rows(ys) >= _HF_ROW_PATTERN_MIN_LINES
-        )
+        for signature, ys in anchor_ys.items():
+            n_rows = _count_distinct_rows(ys)
+            if n_rows >= _HF_ROW_PATTERN_STRONG_ROWS or (
+                n_rows >= _HF_ROW_PATTERN_MIN_LINES
+                and body_signature_counts[page][signature] >= _HF_ROW_PATTERN_MIN_LINES
+            ):
+                patterns.add(signature)
     return frozenset(patterns)
 
 
@@ -380,8 +401,8 @@ def _index_hf_zones(pages: list[RawPageData]) -> _HfZoneIndex:
         bottom_lines=bottom_lines,
         header_positions=header_positions,
         footer_positions=footer_positions,
-        row_pattern_headers=_collect_row_pattern_signatures(top_lines),
-        row_pattern_footers=_collect_row_pattern_signatures(bottom_lines),
+        row_pattern_headers=_collect_row_pattern_signatures(top_lines, body_signature_counts),
+        row_pattern_footers=_collect_row_pattern_signatures(bottom_lines, body_signature_counts),
         body_signature_counts=body_signature_counts,
     )
 
@@ -412,9 +433,17 @@ def _certain_header_footer_spans(index: _HfZoneIndex, page: RawPageData) -> set[
     return marked
 
 
-def find_certain_header_footer_spans(pages: list[RawPageData]) -> dict[int, frozenset[int]]:
+def build_hf_zone_index(pages: list[RawPageData]) -> _HfZoneIndex:
+    """머리글/바닥글 판정 공용 영역 인덱스를 만든다(여러 판정에서 한 번만 만들어 재사용)."""
+    return _index_hf_zones(pages)
+
+
+def find_certain_header_footer_spans(
+    pages: list[RawPageData], *, index: _HfZoneIndex | None = None
+) -> dict[int, frozenset[int]]:
     """표 영역 사전 탐지에서 제외할 확실한 머리글/바닥글·쪽번호 스팬을 페이지별로 찾는다."""
-    index = _index_hf_zones(pages)
+    if index is None:
+        index = _index_hf_zones(pages)
     return {page.page: frozenset(_certain_header_footer_spans(index, page)) for page in pages}
 
 
@@ -422,15 +451,19 @@ def detect_running_headers_footers(
     pages: list[RawPageData],
     *,
     table_regions: Mapping[int, Sequence[Region]] | None = None,
+    index: _HfZoneIndex | None = None,
 ) -> tuple[dict[int, frozenset[int]], bool, bool]:
     """문서 전체를 훑어 반복 머리글·바닥글과 쪽번호 스팬 인덱스를 찾아낸다.
 
     서명 비교는 숫자를 `#`로 바꿔 하므로, 페이지 상·하단 영역에 걸친 표의 행(`29 품목 029 …`,
     `30 품목 030 …`)이 페이지마다 같은 서명으로 반복되어 머리글/바닥글로 오판될 수 있다.
     `table_regions`(사전 탐지된 표 영역) 안의 줄과 같은 영역 안에서 여러 줄에 걸쳐 반복되는
-    숫자 포함 서명은 머리글/바닥글에서 제외해 표 행이 삭제되지 않게 한다.
+    숫자 포함 서명은 머리글/바닥글에서 제외해 표 행이 삭제되지 않게 한다. 다만 사전 탐지
+    영역은 두 줄 이상이 겹칠 때만 보호 근거로 인정해, 그림/도식이 무선 표로 오인되어 실제
+    머리글/바닥글을 가리는 일을 막는다.
     """
-    index = _index_hf_zones(pages)
+    if index is None:
+        index = _index_hf_zones(pages)
 
     result: dict[int, frozenset[int]] = {}
     has_header = False
@@ -438,13 +471,19 @@ def detect_running_headers_footers(
 
     for page in pages:
         regions: Sequence[Region] = (table_regions or {}).get(page.page, ())
+        zone_lines = index.top_lines[page.page] + index.bottom_lines[page.page]
+        protective_regions = [
+            region
+            for region in regions
+            if _count_lines_in_region(region, zone_lines) >= _HF_REGION_MIN_OVERLAP_ROWS
+        ]
         marked: set[int] = set()
         for top, lines in (
             (True, index.top_lines[page.page]),
             (False, index.bottom_lines[page.page]),
         ):
             for ln in lines:
-                if _line_inside_regions(ln, regions):
+                if _line_inside_regions(ln, protective_regions):
                     continue
                 signature = _normalize_hf_text(ln.text)
                 if _is_page_number_line(ln, page, top=top) or (
