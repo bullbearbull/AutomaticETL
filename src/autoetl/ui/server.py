@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import csv
 import io
 import ipaddress
@@ -50,6 +51,11 @@ _MAX_REQUEST_BYTES = 70 * 1024 * 1024  # base64 ~50MB 원본 대응
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _MAX_CACHED_BUNDLES = 10
 _MAX_INLINE_CROP_BYTES = 4 * 1024 * 1024
+# 본문을 읽지 않고 거절한 POST의 본문을 읽어 버리는 상한(바이트).
+# 읽지 않은 본문이 남은 소켓을 닫으면 Windows는 RST를 보내서 클라이언트가 4xx 응답 대신
+# 연결 중단(WinError 10053)을 겪을 수 있다. 그래서 거절 응답 앞에서 상한까지만 읽어 버리고,
+# 상한을 넘는 본문은 거절된 요청을 끝까지 읽는 것이 DoS가 될 수 있어 읽지 않는다.
+_MAX_REJECTED_BODY_DRAIN_BYTES = 64 * 1024
 _UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
 
 
@@ -92,6 +98,20 @@ def _is_allowed_host(hostname: str, *, allow_non_loopback: bool, bind_host: str)
     except ValueError:
         return False
     return True
+
+
+def _parse_content_length(raw: str) -> int | None:
+    """`Content-Length` 헤더 값을 정수로 반환한다(십진 숫자가 아니거나 변환할 수 없으면 `None`).
+
+    `²`는 `isdigit()`를 통과하지만 `int()`가 거부한다. 자릿수가 정수 변환 상한(기본 4300자리)을 넘는
+    ASCII 숫자도 `int()`가 `ValueError`를 일으키는데, 둘 다 길이를 알 수 없는 것으로 본다.
+    """
+    if not raw.isdigit():
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
 
 
 def _normalize_upload_filename(raw_name: Any) -> str:
@@ -388,12 +408,59 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+    def _send_json(
+        self,
+        status: int,
+        payload: dict[str, Any],
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(status, raw, content_type="application/json; charset=utf-8")
+        self._send_bytes(
+            status,
+            raw,
+            content_type="application/json; charset=utf-8",
+            extra_headers=extra_headers,
+        )
 
-    def _check_host(self) -> bool:
-        """`Host` 헤더의 호스트명이 허용 목록에 있는지 확인하고, 아니면 403을 응답한다."""
+    def _unread_body_length(self) -> int | None:
+        """아직 읽지 않은 요청 본문의 길이를 `Content-Length`에서 구한다(알 수 없으면 `None`)."""
+        if self.headers.get("Transfer-Encoding"):
+            return None
+        cl_str = self.headers.get("Content-Length", "0")
+        # `²`는 `isdigit()`를 통과하지만 `int()`가 거부하므로 ASCII 숫자만 길이로 인정한다.
+        return _parse_content_length(cl_str) if cl_str.isascii() and cl_str.isdigit() else None
+
+    def _expects_continue(self) -> bool:
+        """클라이언트가 `Expect: 100-continue`를 보냈는지 돌려준다.
+
+        헤더 이름의 대소문자는 헤더 파서가 무시하고, 값의 대소문자는 이 함수가 무시한다.
+        """
+        return any("100-continue" in value.lower() for value in self.headers.get_all("Expect", []))
+
+    def _reject_request(self, status: int, payload: dict[str, Any]) -> None:
+        """본문을 읽지 않고 거절한 POST에 4xx JSON을 보내고 연결을 닫는다.
+
+        응답하기 전에 남은 본문을 `_MAX_REJECTED_BODY_DRAIN_BYTES`까지만 읽어 버린다.
+        상한을 넘거나 길이를 알 수 없는 본문, `Expect: 100-continue`를 보낸 요청의 본문은 읽지 않고
+        응답만 보낸 뒤 연결을 닫는다.
+        """
+        # `Expect: 100-continue`를 보낸 클라이언트는 응답을 받기 전까지 본문을 보내지 않는다.
+        # 이 서버는 `protocol_version`이 HTTP/1.0 기본값이라 `100 Continue`를 보내지 않으므로,
+        # 본문을 읽으면 서버는 본문을, 클라이언트는 응답을 서로 기다리게 된다.
+        length = None if self._expects_continue() else self._unread_body_length()
+        if length is not None and 0 < length <= _MAX_REJECTED_BODY_DRAIN_BYTES:
+            # 클라이언트가 본문 도중에 연결을 끊는 등 읽기에 실패하면 거절 응답만 보낸다
+            with contextlib.suppress(OSError):
+                self.rfile.read(length)
+        self.close_connection = True
+        self._send_json(status, payload, extra_headers={"Connection": "close"})
+
+    def _check_host(self, *, drain_body: bool = False) -> bool:
+        """`Host` 헤더의 호스트명이 허용 목록에 있는지 확인하고, 아니면 403을 응답한다.
+
+        본문이 뒤따르는 POST는 `drain_body=True`로 호출해 거절 응답 전에 본문을 읽어 버린다.
+        """
         hostname = _parse_host_header(self.headers.get("Host"))
         if hostname is not None and _is_allowed_host(
             hostname,
@@ -401,7 +468,11 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             bind_host=self.server.bind_host,
         ):
             return True
-        self._send_json(HTTPStatus.FORBIDDEN, {"error": "허용하지 않는 Host 헤더다."})
+        error = {"error": "허용하지 않는 Host 헤더다."}
+        if drain_body:
+            self._reject_request(HTTPStatus.FORBIDDEN, error)
+        else:
+            self._send_json(HTTPStatus.FORBIDDEN, error)
         return False
 
     def _check_origin(self) -> bool:
@@ -412,7 +483,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         expected = "http://" + (self.headers.get("Host") or "").strip()
         if origin.strip().lower() == expected.lower():
             return True
-        self._send_json(HTTPStatus.FORBIDDEN, {"error": "다른 출처에서 온 요청은 허용하지 않는다."})
+        self._reject_request(
+            HTTPStatus.FORBIDDEN, {"error": "다른 출처에서 온 요청은 허용하지 않는다."}
+        )
         return False
 
     def do_GET(self) -> None:
@@ -476,19 +549,22 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
     def _read_json_body(self) -> dict[str, Any] | None:
         content_type = self.headers.get("Content-Type", "")
         if content_type.split(";", 1)[0].strip().lower() != "application/json":
-            self._send_json(
+            self._reject_request(
                 HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
                 {"error": "요청 본문은 application/json 형식이어야 한다."},
             )
             return None
-        cl_str = self.headers.get("Content-Length", "0")
-        if not cl_str.isdigit():
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "유효하지 않은 Content-Length다."})
+        # `isdigit()`를 통과하지만 `int()`가 거부하는 값(`²`, 4300자리를 넘는 숫자)은
+        # 길이를 알 수 없다.
+        content_len = _parse_content_length(self.headers.get("Content-Length", "0"))
+        if content_len is None:
+            self._reject_request(
+                HTTPStatus.BAD_REQUEST, {"error": "유효하지 않은 Content-Length다."}
+            )
             return None
-        content_len = int(cl_str)
         if content_len <= 0 or content_len > _MAX_REQUEST_BYTES:
             max_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
-            self._send_json(
+            self._reject_request(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 {"error": f"요청 본문 크기가 허용 상한({max_mb}MB)을 초과했다."},
             )
@@ -505,7 +581,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         return req
 
     def do_POST(self) -> None:
-        if not self._check_host() or not self._check_origin():
+        if not self._check_host(drain_body=True) or not self._check_origin():
             return
         path_only = self.path.split("?", 1)[0]
         if path_only == "/api/parse":
@@ -543,7 +619,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             if req is not None:
                 self._handle_docindex_table_sql(req)
             return
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": "알 수 없는 API 경로다."})
+        self._reject_request(HTTPStatus.NOT_FOUND, {"error": "알 수 없는 API 경로다."})
 
     def _resolve_docindex_db(self, req: dict[str, Any]) -> Path | None:
         index_id = str(req.get("index_id", "")).strip()
