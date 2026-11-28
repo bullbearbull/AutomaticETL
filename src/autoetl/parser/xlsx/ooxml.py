@@ -375,19 +375,21 @@ def _decode_x_text_escapes(text: str) -> str:
 def _extract_si_text(si_elem: ET.Element) -> str:
     """`<si>` 또는 `<is>` 내부 `<t>` 텍스트를 합친다(`<rPh>` 발음 기호 루비는 제외).
 
-    합친 텍스트의 `_xHHHH_` 이스케이프는 라이터(`xlsx_writer._xml_text`)가 쓴
-    엑셀 표기대로 문자로 되돌린다.
+    각 `<t>` 텍스트의 `_xHHHH_` 이스케이프는 라이터(`xlsx_writer._xml_text`)가 쓴
+    엑셀 표기대로 문자로 되돌린 뒤 순서대로 합친다. 엑셀은 이스케이프를 한 `<t>`
+    안에서만 쓰므로, 런 경계에 걸쳐 우연히 `_xHHHH_` 꼴로 이어진 텍스트
+    (예: `_x00` + `41_`)는 디코딩하지 않는다.
     """
     parts: list[str] = []
     for child in si_elem:
         tag = local_name(child.tag)
         if tag == "t" and child.text:
-            parts.append(child.text)
+            parts.append(_decode_x_text_escapes(child.text))
         elif tag == "r":
             for sub in child:
                 if local_name(sub.tag) == "t" and sub.text:
-                    parts.append(sub.text)
-    return _decode_x_text_escapes("".join(parts))
+                    parts.append(_decode_x_text_escapes(sub.text))
+    return "".join(parts)
 
 
 class XlsxPackage:

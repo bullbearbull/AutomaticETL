@@ -77,10 +77,21 @@ def test_extract_si_text_decodes_escapes(root_tag: str, raw: str, expected: str)
     assert _extract_si_text(elem) == expected
 
 
-def test_extract_si_text_decodes_escape_split_across_runs() -> None:
-    """이스케이프가 여러 `<r>` 런에 갈라져 있어도 합친 텍스트에서 디코딩한다."""
+def test_extract_si_text_keeps_escape_split_across_runs_literal() -> None:
+    """런 경계에 걸쳐 우연히 `_xHHHH_` 꼴로 이어진 텍스트는 디코딩하지 않는다.
+
+    엑셀은 `_xHHHH_` 이스케이프를 한 `<t>` 안에서만 쓰므로, `_x00` + `41_`은
+    합쳐진 뒤에도 원문 `_x0041_` 그대로다(`A`로 풀지 않는다).
+    """
     si = ET.fromstring(f'<si xmlns="{_NS_MAIN}"><r><t>_x00</t></r><r><t>41_</t></r></si>')
-    assert _extract_si_text(si) == "A"
+    assert _extract_si_text(si) == "_x0041_"
+
+
+@pytest.mark.parametrize("root_tag", ["si", "is"])
+def test_extract_si_text_decodes_escape_inside_single_run(root_tag: str) -> None:
+    """한 `<t>` 런 안에 온전히 들어 있는 `_x0041_`은 그대로 `A`로 디코딩한다."""
+    elem = ET.fromstring(f'<{root_tag} xmlns="{_NS_MAIN}"><r><t>_x0041_</t></r></{root_tag}>')
+    assert _extract_si_text(elem) == "A"
 
 
 def test_extract_si_text_decodes_but_still_skips_ruby() -> None:
