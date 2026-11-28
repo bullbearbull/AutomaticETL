@@ -1948,6 +1948,8 @@ def _mermaid_type(phys: PhysicalType, resolved_type: exp.DataType | None = None)
 
 
 _SKIPPED_KEY_MASKING_WARNING = "키 열 가리기 미적용"
+# 내보내기에서 개인정보 컬럼 패턴의 슬롯 추출 정규식(고정부 포함)을 대신하는 표시
+_REDACTED_SLOT_EXTRACT = "pii_pattern_redacted"
 
 
 def plan_multi_table_load(
@@ -2444,33 +2446,214 @@ def render_analysis_report(bundle: MultiTableAnalysisBundle) -> str:
     return "\n".join(lines)
 
 
+def personal_columns_by_table(bundle: MultiTableAnalysisBundle) -> dict[str, frozenset[str]]:
+    """원본 테이블별 개인정보 컬럼(S7 탐지 컬럼 + 사용자가 마스킹·해시로 확정한 컬럼)을 모은다."""
+    personal: dict[str, set[str]] = {}
+    for tp in bundle.load_plan.table_plans:
+        columns = personal.setdefault(tp.source_table, set())
+        columns.update(tp.sensitive_columns)
+        columns.update(
+            column
+            for column, policy in tp.column_masking.items()
+            if policy is not MaskingPolicy.NONE
+        )
+    return {table: frozenset(columns) for table, columns in personal.items()}
+
+
+_PATTERN_NOTE = " · 패턴: "
+_PROTECTION_NOTES = tuple(f" · 개인정보보호: {policy.value}" for policy in MaskingPolicy)
+
+
+def _without_pattern_note(description: str) -> str:
+    """컬럼 설명에서 문자열 패턴 조각(`패턴: …`)을 통째로 뺀다(고정부가 원본 값의 일부일 수 있다).
+
+    설명은 `유형 · 원본 · 패턴 · 개인정보보호` 순서로 만든다. 패턴 템플릿에는 고정부가
+    그대로 들어가 ` · `를 담을 수도 있으므로 설명을 구분자로 다시 나누지 않는다. `패턴:`
+    표시부터 끝까지를 지우고, 그 뒤에 붙는 `개인정보보호:` 표시만 되살린다.
+    """
+    start = description.find(_PATTERN_NOTE)
+    if start < 0:
+        return description
+    head, tail = description[:start], description[start:]
+    kept: list[str] = []
+    while True:
+        note = next((n for n in _PROTECTION_NOTES if tail.endswith(n)), None)
+        if note is None:
+            break
+        kept.insert(0, note)
+        tail = tail[: -len(note)]
+    return head + "".join(kept)
+
+
+def _redacted_stat(st: ColumnStats) -> ColumnStats:
+    """통계 한 건에서 개별 값(상위 범주 값·수치 분위·시점 범위)을 뺀다.
+
+    종류·엔트로피·고유 비율 같은 요약은 남긴다.
+    """
+    categorical = (
+        None if st.categorical is None else st.categorical.model_copy(update={"top_values": []})
+    )
+    return st.model_copy(update={"numeric": None, "categorical": categorical, "temporal": None})
+
+
+def _redacted_classification(cls: ColumnClassification) -> ColumnClassification:
+    """분류 한 건에서 서열 값·문자열 패턴과, 패턴 템플릿(고정부 포함)을 인용한 사유를 뺀다."""
+    template = cls.string_pattern.template if cls.string_pattern is not None else None
+    reasons = [reason for reason in cls.reasons if template is None or template not in reason]
+    return cls.model_copy(update={"ordinal_order": [], "string_pattern": None, "reasons": reasons})
+
+
+def _redacted_table(tb: TableProfileBundle, personal: frozenset[str]) -> TableProfileBundle:
+    if not personal:
+        return tb
+    stats = [_redacted_stat(st) if st.column in personal else st for st in tb.stats]
+    classifications = [
+        _redacted_classification(cls) if cls.column in personal else cls
+        for cls in tb.classifications
+    ]
+    strata = [s for s in tb.sampling.strata if s.column not in personal]
+    sampling = (
+        tb.sampling
+        if len(strata) == len(tb.sampling.strata)
+        else tb.sampling.model_copy(update={"strata": strata})
+    )
+    return tb.model_copy(
+        update={"stats": stats, "classifications": classifications, "sampling": sampling}
+    )
+
+
+def _redacted_target_table(table: TargetTable, personal: frozenset[str]) -> TargetTable:
+    if not personal:
+        return table
+    columns = [
+        col.model_copy(update={"description": _without_pattern_note(col.description)})
+        if any(src in personal for src in col.source_columns)
+        else col
+        for col in table.columns
+    ]
+    return table.model_copy(update={"columns": columns})
+
+
+def _redacted_table_plan(tp: TableLoadStrategy, personal: frozenset[str]) -> TableLoadStrategy:
+    """개인정보 컬럼의 패턴에서 슬롯을 뽑는 변환식을 자리 표시로 바꾼다.
+
+    추출 정규식에 원본 값의 고정부가 들어 있을 수 있다. `sensitive_columns`·`column_masking`
+    같은 개인정보 표시는 그대로 둔다.
+    """
+    if not personal:
+        return tp
+    mappings = [
+        m.model_copy(update={"transform": _REDACTED_SLOT_EXTRACT})
+        if m.source_column in personal and "regexp_extract(" in m.transform
+        else m
+        for m in tp.column_mappings
+    ]
+    return tp.model_copy(update={"column_mappings": mappings})
+
+
+def _redacted_relations(
+    relations: MultiTableRelationAnalysis, personal_by_table: Mapping[str, frozenset[str]]
+) -> MultiTableRelationAnalysis:
+    if not any(personal_by_table.values()):
+        return relations
+    foreign_keys = [
+        fk.model_copy(update={"child_extract_sql": None})
+        if fk.child_extract_sql is not None
+        and any(
+            col in personal_by_table.get(fk.child_table, frozenset()) for col in fk.child_columns
+        )
+        else fk
+        for fk in relations.foreign_keys
+    ]
+    return relations.model_copy(update={"foreign_keys": foreign_keys})
+
+
+def _redacted_load_plan(
+    lp: MultiTableLoadPlan, personal_by_table: Mapping[str, frozenset[str]]
+) -> MultiTableLoadPlan:
+    if not any(personal_by_table.values()):
+        return lp
+    source_by_target = {tp.target_table: tp.source_table for tp in lp.table_plans}
+    candidates = [
+        cand.model_copy(
+            update={
+                "tables": [
+                    _redacted_target_table(
+                        table,
+                        personal_by_table.get(source_by_target.get(table.name, ""), frozenset()),
+                    )
+                    for table in cand.tables
+                ]
+            }
+        )
+        for cand in lp.candidates
+    ]
+    table_plans = [
+        _redacted_table_plan(tp, personal_by_table.get(tp.source_table, frozenset()))
+        for tp in lp.table_plans
+    ]
+    return lp.model_copy(update={"candidates": candidates, "table_plans": table_plans})
+
+
+def redact_personal_values(bundle: MultiTableAnalysisBundle) -> MultiTableAnalysisBundle:
+    """개인정보 컬럼의 개별 값을 뺀 내보내기용 번들 사본을 만든다. 원본 번들은 바꾸지 않는다.
+
+    UI API 응답과 실제 적재는 원본 번들을 그대로 쓰고, 디스크로 내보내는 파일에만 이 사본을
+    쓴다. 개인정보 컬럼에서는 상위 범주 값·수치 최솟값/최댓값·분위수·시점 범위·서열 값·
+    문자열 패턴(고정부와 그 템플릿을 인용한 사유·컬럼 설명·슬롯 추출식 포함)·층화 값을
+    뺀다. 컬럼 이름·분류 라벨·결측·고유값 수·엔트로피·비율 같은 요약은 남긴다.
+
+    적재 계획의 DDL·인덱스·컬럼 코멘트·ERD 문자열(`ddl_sql`·`index_ddl_sql`·`comment_ddl_sql`·
+    `erd_mermaid`)은 다시 만들지 않고 그대로 옮긴다. 지금은 테이블·컬럼 이름과 타입만으로
+    만들어 값이 들어가지 않기 때문이다. 이 문자열에 설명이나 표본 값이 들어가게 바뀌면
+    여기서도 가려야 한다.
+    """
+    personal_by_table = personal_columns_by_table(bundle)
+    tables = [
+        _redacted_table(tb, personal_by_table.get(tb.source.table_name, frozenset()))
+        for tb in bundle.tables
+    ]
+    return bundle.model_copy(
+        update={
+            "tables": tables,
+            "relations": _redacted_relations(bundle.relations, personal_by_table),
+            "load_plan": _redacted_load_plan(bundle.load_plan, personal_by_table),
+        }
+    )
+
+
 def export_multi_table_bundle(
     bundle: MultiTableAnalysisBundle,
     out_dir: str | Path,
 ) -> dict[str, Path]:
-    """분석 번들을 DDL·적재플랜·관계 JSON·Mermaid ERD·Markdown 리포트로 저장한다."""
+    """분석 번들을 DDL·적재플랜·관계 JSON·Mermaid ERD·Markdown 리포트로 저장한다.
+
+    파일에는 개인정보 컬럼의 개별 값을 쓰지 않는다(`redact_personal_values`). 인자로 받은
+    번들 자체는 바꾸지 않는다.
+    """
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
 
-    lp = bundle.load_plan
+    export_bundle = redact_personal_values(bundle)
+    lp = export_bundle.load_plan
     ddl_content = lp.ddl_sql.rstrip() + "\n"
     if lp.index_ddl_sql.strip():
         ddl_content += "\n-- Recommended Indexes\n" + lp.index_ddl_sql.rstrip() + "\n"
     if lp.comment_ddl_sql.strip():
         ddl_content += "\n-- Column Comments\n" + lp.comment_ddl_sql.rstrip() + "\n"
 
-    report_md = render_analysis_report(bundle)
+    report_md = render_analysis_report(export_bundle)
 
     files: dict[str, tuple[Path, str]] = {
         "ddl.sql": (target / "ddl.sql", ddl_content),
         "load_plan.json": (target / "load_plan.json", lp.model_dump_json(indent=2) + "\n"),
         "relations.json": (
             target / "relations.json",
-            bundle.relations.model_dump_json(indent=2) + "\n",
+            export_bundle.relations.model_dump_json(indent=2) + "\n",
         ),
         "analysis_bundle.json": (
             target / "analysis_bundle.json",
-            bundle.model_dump_json(indent=2) + "\n",
+            export_bundle.model_dump_json(indent=2) + "\n",
         ),
         "erd.mmd": (target / "erd.mmd", lp.erd_mermaid),
         "analysis_report.md": (target / "analysis_report.md", report_md),
@@ -2491,7 +2674,9 @@ __all__ = [
     "parse_temporal_date",
     "parse_temporal_time",
     "parse_temporal_timestamp",
+    "personal_columns_by_table",
     "plan_multi_table_load",
+    "redact_personal_values",
     "render_analysis_report",
     "render_mermaid_erd",
 ]

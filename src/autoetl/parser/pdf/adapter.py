@@ -53,9 +53,11 @@ from autoetl.parser.pdf.geometry import (
 from autoetl.parser.pdf.layout import (
     LayoutTextBlock,
     PageLayoutResult,
+    Region,
     analyze_page_layout,
     detect_running_headers_footers,
     estimate_document_body_font_size,
+    find_certain_header_footer_spans,
     link_captions_to_elements,
 )
 from autoetl.parser.pdf.router import build_page_route_decision, build_routing_plan
@@ -86,6 +88,50 @@ class _AnalyzedPage:
     layout_page_image: EncodedImage | None = None
     layout_crop_rects: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
     layout_segmented: bool = False
+
+
+@dataclass(frozen=True)
+class _TableRegionPrecheck:
+    """머리글/바닥글 판정에서 표 행 보호에 쓰는 페이지별 표 영역 사전 탐지 결과."""
+
+    ruled: TableDetectionResult
+    regions: tuple[Region, ...]
+
+
+def _text_layer_looks_scanned(text_quality: TextQualityStats) -> bool:
+    """전체 페이지 스캔 판정(`detect_page_visuals`) 중 텍스트 레이어 조건만 본다."""
+    return text_quality.usable_chars < 40 or (
+        text_quality.total_chars >= 15 and text_quality.garbage_ratio >= 0.35
+    )
+
+
+def _precheck_table_regions(
+    pages: list[RawPageData],
+    *,
+    certain_spans: dict[int, frozenset[int]],
+    detect_borderless: bool,
+) -> dict[int, _TableRegionPrecheck]:
+    """머리글/바닥글 판정에서 표 행으로 보호할 페이지별 표 영역을 미리 탐지한다.
+
+    확실한 머리글/바닥글·쪽번호 스팬(`certain_spans`)만 제외하고 탐지하므로 실제 머리글/
+    바닥글이 표 행으로 흡수되어 보호를 받지 않는다. 격자·가로선 표 결과는 본 탐지에서 같은
+    스팬을 제외할 때 재사용한다.
+    """
+    precheck: dict[int, _TableRegionPrecheck] = {}
+    for page in pages:
+        excluded = set(certain_spans.get(page.page, frozenset()))
+        ruled = extract_ruled_tables(page, excluded_span_indices=excluded)
+        regions = list(ruled.consumed_table_boxes)
+        if detect_borderless and not _text_layer_looks_scanned(analyze_text_quality(page)):
+            borderless = extract_borderless_tables(
+                page,
+                excluded_span_indices=excluded | set(ruled.consumed_span_indices),
+                existing_boxes=ruled.consumed_table_boxes,
+                next_index=len(ruled.tables) + 1,
+            )
+            regions.extend(borderless.consumed_table_boxes)
+        precheck[page.page] = _TableRegionPrecheck(ruled=ruled, regions=tuple(regions))
+    return precheck
 
 
 def _assemble_reading_order_blocks(
@@ -778,8 +824,20 @@ class PdfDocumentAdapter:
         body_font_size = estimate_document_body_font_size(extracted.pages)
         repeating_logos = find_repeating_logo_signatures(extracted.pages)
 
+        certain_spans: dict[int, frozenset[int]] = {}
+        table_precheck: dict[int, _TableRegionPrecheck] = {}
         if options.detect_running_headers_footers:
-            hf_map, has_header, has_footer = detect_running_headers_footers(extracted.pages)
+            # 표 영역을 먼저 탐지해 상·하단 영역에 걸친 표 행이 머리글/바닥글로 지워지지 않게 한다.
+            certain_spans = find_certain_header_footer_spans(extracted.pages)
+            table_precheck = _precheck_table_regions(
+                extracted.pages,
+                certain_spans=certain_spans,
+                detect_borderless=options.detect_borderless_tables,
+            )
+            hf_map, has_header, has_footer = detect_running_headers_footers(
+                extracted.pages,
+                table_regions={num: precheck.regions for num, precheck in table_precheck.items()},
+            )
         else:
             hf_map = {p.page: frozenset() for p in extracted.pages}
             has_header, has_footer = False, False
@@ -801,10 +859,14 @@ class PdfDocumentAdapter:
             hf_spans = hf_map.get(raw_page.page, frozenset())
             text_q = analyze_text_quality(raw_page)
 
-            ruled_res = extract_ruled_tables(
-                raw_page,
-                excluded_span_indices=set(hf_spans),
-            )
+            precheck = table_precheck.get(raw_page.page)
+            if precheck is not None and hf_spans == certain_spans.get(raw_page.page, frozenset()):
+                ruled_res = precheck.ruled
+            else:
+                ruled_res = extract_ruled_tables(
+                    raw_page,
+                    excluded_span_indices=set(hf_spans),
+                )
             visuals_res = detect_page_visuals(
                 raw_page,
                 text_quality=text_q,
