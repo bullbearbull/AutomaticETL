@@ -82,6 +82,10 @@ class ExportManifest:
     tables_xlsx: Path | None = None
     xlsx_skipped_table_ids: tuple[str, ...] = ()
     xlsx_blocked_by_source: bool = False
+    # 이번 내보내기에서 기존 `tables.xlsx`를 지웠는지(표가 없는 문서를 내보낼 때).
+    xlsx_deleted_existing: bool = False
+    # 이번 내보내기에서 이 번들 소속이 아닌 기존 `tables.xlsx`를 덮어썼는지.
+    xlsx_overwrote_foreign: bool = False
 
 
 def _escape_md_cell(value: str) -> str:
@@ -578,9 +582,15 @@ def export_parse_bundle(
 
     `source_file`은 `doc`을 읽어 온 원본 파일이다. 원본이 `out_dir` 바로 아래의
     `tables.xlsx`이면 그 파일을 덮어쓰거나 지우지 않고 `tables.xlsx` 내보내기를 건너뛴다
-    (`ExportManifest.xlsx_blocked_by_source`).
+    (`ExportManifest.xlsx_blocked_by_source`). 기존 `tables.xlsx`를 지우거나 번들 소속이
+    아닌 같은 이름 파일을 덮어쓰면 `ExportManifest.xlsx_deleted_existing` /
+    `xlsx_overwrote_foreign`로 알린다.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    xlsx_path = out_dir / TABLES_XLSX_NAME
+    # parsed.json을 쓰기 전에 확인해야 이전 실행의 번들 소속 여부를 정확히 알 수 있다.
+    xlsx_foreign_present = xlsx_path.is_file() and not is_bundle_tables_workbook(xlsx_path)
 
     parsed_json = out_dir / "parsed.json"
     parsed_json.write_text(
@@ -632,15 +642,18 @@ def export_parse_bundle(
 
     tables_xlsx: Path | None = None
     xlsx_skipped: tuple[str, ...] = ()
-    xlsx_path = out_dir / TABLES_XLSX_NAME
+    xlsx_deleted_existing = False
+    xlsx_overwrote_foreign = False
     xlsx_blocked = source_file is not None and _is_same_file(xlsx_path, source_file)
     if xlsx_blocked:
         pass  # 내보낼 자리에 원본 파일이 있다. 덮어쓰지도 지우지도 않는다.
     elif doc.tables:
         tables_xlsx = xlsx_path
+        xlsx_overwrote_foreign = xlsx_foreign_present
         xlsx_skipped = export_tables_xlsx(doc.tables, xlsx_path)
     else:
         # 같은 폴더에 다시 내보낼 때, 이전 문서의 표 파일이 남아 이번 결과처럼 보이지 않게 한다.
+        xlsx_deleted_existing = xlsx_path.exists()
         xlsx_path.unlink(missing_ok=True)
 
     crop_paths = tuple(Path(v.crop_path) for v in doc.visual_regions if v.crop_path is not None)
@@ -659,4 +672,6 @@ def export_parse_bundle(
         tables_xlsx=tables_xlsx,
         xlsx_skipped_table_ids=xlsx_skipped,
         xlsx_blocked_by_source=xlsx_blocked,
+        xlsx_deleted_existing=xlsx_deleted_existing,
+        xlsx_overwrote_foreign=xlsx_overwrote_foreign,
     )
