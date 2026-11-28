@@ -88,7 +88,8 @@ test('step transitions require matching fileRevision and markExported after down
   assert.equal(statusFor(state).tone, 'warning');
 
   state = databaseReducer(state, { type: 'setSettings', patch: { purpose: 'archive' } });
-  assert.equal(statusFor(state).tone, 'done');
+  assert.equal(statusFor(state).tone, 'warning');
+  assert.match(statusFor(state).message, /원본 보관용/);
 
   const loadOutcome = normalizeLoadDbResponse({
     download_token: 'tok-1',
@@ -314,4 +315,71 @@ test('savingDb always clears when revisions drift during save or save fails/canc
   });
   assert.equal(state.savingDb, false);
   assert.equal(state.noticeError, err);
+});
+
+test('revalidation failure blocks saving on same fileRevision and savedUnmaskedCount keeps warning tone', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    skippedNotice: new AppError({
+      kind: 'unsupportedFile',
+      what: 'skip',
+      why: 'xls',
+      how: 'xlsx',
+    }),
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 100,
+  });
+  assert.ok(state.skippedFilesNotice);
+  assert.equal(canSaveDatabase(state), true);
+
+  // Live revalidation fails on same fileRevision -> blocks save + error tone.
+  const revalErr = new AppError({ kind: 'network', what: 'net', why: 'why', how: 'how' });
+  state = databaseReducer(state, { type: 'analyzeFailed', error: revalErr, now: 200 });
+  assert.equal(state.revalidationFailed, true);
+  assert.equal(canSaveDatabase(state), false);
+  assert.equal(statusFor(state).tone, 'error');
+
+  // Recover via analyzeSucceeded -> clears revalidationFailed, keeps skippedFilesNotice until dismissed.
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 300,
+  });
+  assert.equal(state.revalidationFailed, false);
+  assert.equal(canSaveDatabase(state), true);
+  assert.ok(state.skippedFilesNotice);
+  state = databaseReducer(state, { type: 'dismissSkippedNotice' });
+  assert.equal(state.skippedFilesNotice, null);
+
+  // Saving with unmasked columns sets warning status tone.
+  const loadOutcome = normalizeLoadDbResponse({
+    download_token: 'tok-unmasked',
+    download_filename: 'autoetl_data.sqlite',
+    load_result: {
+      batch_id: 'b1',
+      loaded_at: '2026-11-28T01:00:00Z',
+      db_engine: 'sqlite',
+      status: 'succeeded',
+      tables: [],
+      total_rows_read: 2,
+      total_rows_loaded: 2,
+      total_rows_quarantined: 0,
+    },
+  });
+  state = databaseReducer(state, {
+    type: 'saveDbSucceeded',
+    outcome: loadOutcome,
+    unmaskedCount: 2,
+    fileRevision: state.fileRevision,
+    editRevision: state.editRevision,
+    now: 400,
+  });
+  assert.equal(statusFor(state).tone, 'warning');
+  assert.match(statusFor(state).message, /2열 미보호/);
 });

@@ -22,6 +22,7 @@ export const settingsCopy = {
   topK: {
     label: '최대 몇 건까지 볼까요?',
     description: '1건부터 20건까지 고를 수 있어요.',
+    clampedNote: (value: number) => `입력 범위를 벗어나 ${value}건으로 맞췄어요. 다음 검색부터 반영돼요.`,
   },
   synonyms: {
     label: '같은 뜻 단어 함께 찾기',
@@ -32,13 +33,15 @@ export const settingsCopy = {
     label: '검색 방식',
     options: [
       { value: 'none' as RerankerKind, label: '빠른 기본 검색 (별도 AI 모델 불필요)' },
-      { value: 'onnx' as RerankerKind, label: '정밀 검색 (내 PC의 ONNX 모델 연결)' },
+      { value: 'onnx' as RerankerKind, label: '정밀 검색 (내 PC의 모델 파일 연결)' },
     ],
   },
   rerankerModel: {
-    label: '내 PC의 ONNX 모델 파일 경로',
-    placeholder: '예: /models/jina_v2_int8/onnx/model_int8.onnx',
-    description: '선택한 경우에만 사용하며, 외부로 문서를 보내지 않아요.',
+    label: '내 PC의 정밀 검색 모델 파일 위치',
+    placeholder: '예: /models/reranker/model.onnx',
+    description: '정밀 검색을 골랐을 때만 사용하며, 외부로 문서를 보내지 않아요.',
+    missingError: '모델 파일 위치를 적거나 기본 검색으로 바꿔 주세요.',
+    switchToFast: '기본 검색으로 바꾸기',
   },
 } as const;
 
@@ -96,14 +99,24 @@ export const resultCopy = {
       const modeLabel = mode === 'fts5+onnx_rerank' ? '정밀 검색' : '빠른 검색';
       return `${modeLabel}으로 ${count}곳을 찾았어요 · ${timeText}`;
     },
+    fragmentOnlySummary: (fragmentCount: number, elapsedMs: number, mode: string) => {
+      const timeText = elapsedMs < 100 ? '0.1초 미만' : `${(elapsedMs / 1000).toFixed(1)}초`;
+      const modeLabel = mode === 'fts5+onnx_rerank' ? '정밀 검색' : '빠른 검색';
+      return `${modeLabel}으로 찾았지만 일치하는 내용이 없어요 (비슷한 글자만 겹친 곳 ${fragmentCount}개) · ${timeText}`;
+    },
     emptyTitle: '일치하는 내용을 찾지 못했어요',
     emptyBody:
       '다른 단어로 다시 찾거나, 세부 설정의 "같은 뜻 단어 함께 찾기"를 추가해 보세요. 목차에서 직접 살펴볼 수도 있어요.',
+    fragmentOnlyBody: (fragmentCount: number) =>
+      `검색어와 뜻이 맞는 문단은 없었어요. 비슷한 글자만 일부 겹친 곳 ${fragmentCount}개는 아래에 접어 뒀으니 참고만 해 주세요.`,
+    fragmentOnlyToggle: (count: number) => `비슷한 글자만 겹친 곳 ${count}개 보기`,
     browseOutline: '목차에서 직접 보기',
-    matchLabel: (info: HitMatchInfo, outlineBoost: number) => {
+    matchLabel: (info: HitMatchInfo, _outlineBoost: number) => {
       switch (info.kind) {
         case 'all_words':
-          if (outlineBoost > 0) return '제목·본문 모두 일치';
+          if (info.titleMatchedWordCount === info.queryWordCount && info.bodyMatchedWordCount > 0) {
+            return '제목·본문 모두 일치';
+          }
           return info.queryWordCount >= 2 ? '검색어 모두 일치' : '본문 일치';
         case 'partial_words':
           return `일부 단어 일치 (${info.matchedWordCount}/${info.queryWordCount})`;
@@ -126,6 +139,8 @@ export const resultCopy = {
     loading: '목차 항목 원문을 불러오는 중이에요…',
     charCount: (chars: number) => `${chars.toLocaleString('ko-KR')}자`,
     embeddedTablesHeading: '이 목차 항목에 포함된 표',
+    tableSizeOnly: (rows: number, cols: number) => `${rows.toLocaleString('ko-KR')}행 × ${cols}열`,
+    fallbackTableLabel: (index: number) => `표 ${index + 1}`,
   },
   tables: {
     emptyTitle: '문서에서 추출한 표가 없어요',
@@ -134,6 +149,12 @@ export const resultCopy = {
     meta: (pageLabel: string, rows: number, cols: number) =>
       `${pageLabel} · ${rows.toLocaleString('ko-KR')}행 × ${cols}열`,
     columnsLabel: (cols: readonly string[]) => `열: ${cols.join(', ')}`,
+    defaultDocName: '문서',
+    defaultTableName: (fileName: string) => `${fileName} 표`,
+    numberedOptionLabel: (fileName: string, index: number, pageLabel: string, rows: number, cols: number) =>
+      `${fileName} · 표 ${index + 1} (${pageLabel}, ${rows.toLocaleString('ko-KR')}×${cols})`,
+    namedOptionLabel: (fileName: string, caption: string, pageLabel: string, rows: number, cols: number) =>
+      `${fileName} · ${caption} (${pageLabel}, ${rows.toLocaleString('ko-KR')}×${cols})`,
     sqlSummary: '조건으로 표 찾아보기 (SQL)',
     sqlHint: '표 이름은 tbl이에요. 합계(SUM), 평균(AVG), 조건(WHERE) 같은 읽기 전용 조회를 실행할 수 있어요.',
     sqlLabel: '조회 조건 (SQL)',
@@ -163,7 +184,9 @@ export const evidenceCopy = {
     location: '위치',
     section: '목차 항목',
     reason: '찾은 이유',
+    tableSize: '크기',
   },
+  tableSizeValue: (rows: number, cols: number) => `${rows.toLocaleString('ko-KR')}행 × ${cols}열`,
   reasonText: (matchInfo: HitMatchInfo, outlineBoost: number, rerankScore: number | null) => {
     const parts: string[] = [];
     if (matchInfo.kind === 'fragment' && matchInfo.displayTerms.length > 0) {
@@ -180,8 +203,11 @@ export const evidenceCopy = {
   },
   techLabels: {
     sectionId: '항목 번호',
-    scores: '종합 점수 / 단어 일치 점수',
-    rerankScore: '정밀 검색 점수',
+    matchedWords: '확인된 일치 표현',
+    noneMatched: '없음',
+    titleMatch: '목차 제목 겹침',
+    applied: '있음',
+    notApplied: '없음',
     mode: '검색 방식',
     modeValue: (mode: string) => (mode === 'fts5+onnx_rerank' ? '정밀 검색' : '빠른 검색'),
   },
@@ -215,6 +241,26 @@ export const searchErrorCopy = {
     why: '입력한 조건 문법에 맞지 않거나 없는 열 이름을 썼을 수 있어요.',
     how: '열 이름을 확인하고 SELECT 문으로 다시 조회해 주세요.',
   },
+  tableNotFound: {
+    what: '선택한 표를 찾지 못했어요',
+    why: '문서 준비 정보에서 해당 표가 빠졌거나 바뀌었을 수 있어요.',
+    how: '다른 표를 고르거나 [다시 준비하기]를 눌러 주세요.',
+  },
+  tableLoadFailed: {
+    what: '표 내용을 불러오지 못했어요',
+    why: 'AutoETL이 보낸 표 조회 요청을 처리하지 못했어요.',
+    how: '잠시 뒤 다시 누르거나 다른 표를 골라 주세요.',
+  },
+  missingRerankerModel: {
+    what: '정밀 검색 모델 파일 경로가 비어 있어요',
+    why: '정밀 검색을 쓰려면 내 PC에 있는 모델 파일 경로(.onnx)를 입력해야 해요.',
+    how: '세부 설정에서 모델 파일 위치를 적거나, "빠른 기본 검색"으로 바꿔 다시 찾아 주세요.',
+  },
+  rerankerError: {
+    what: '정밀 검색 모델 파일을 사용할 수 없어요',
+    why: '지정한 경로에 모델 파일(.onnx)이 없거나 불러오는 중 문제가 생겼어요.',
+    how: '모델 파일 위치를 다시 확인하거나, "빠른 기본 검색"으로 바꿔 다시 찾아 주세요.',
+  },
   noDocumentsIndexed: {
     what: '넣은 문서를 읽지 못했어요',
     why: '문서 내용이 비어 있거나 읽는 중 오류가 났어요.',
@@ -229,11 +275,13 @@ export const statusText = {
   loadingSection: '목차 항목 원문을 불러오는 중이에요',
   runningSql: '표 조건 조회를 실행하는 중이에요',
   ready: (docCount: number, sectionCount: number, elapsedSeconds: number) =>
-    `문서 ${docCount}개(목차 ${sectionCount}개) 검색 준비 완료 · ${elapsedSeconds.toFixed(1)}초`,
+    `문서 ${docCount}개(목차 ${sectionCount}개) 검색을 준비했어요 · ${elapsedSeconds.toFixed(1)}초`,
   searched: (count: number, query: string) =>
     count > 0
-      ? `"${query}" 검색 완료 · ${count}곳을 찾았어요`
-      : `"${query}"와 일치하는 내용을 찾지 못했어요`,
+      ? `"${query}" 검색을 마쳤어요 · ${count}곳을 찾았어요`
+      : `${withParticle(query, '과/와')} 일치하는 내용을 찾지 못했어요`,
+  searchedFragmentOnly: (query: string, fragmentCount: number) =>
+    `${withParticle(query, '과/와')} 일치하는 내용을 찾지 못했어요 (비슷한 글자만 겹친 곳 ${fragmentCount}개)`,
   copied: (fileName: string, pageLabel: string) => `${fileName} (${pageLabel}) 찾은 부분을 복사했어요`,
   stale: '문서 목록이 바뀌었어요 · [다시 준비하기]를 눌러 주세요',
   error: '문제를 확인해 주세요',

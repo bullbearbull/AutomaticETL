@@ -217,7 +217,56 @@ test('cancelSearch and searchFailed always reset searching flag', () => {
     now: 50,
   });
   assert.equal(state.searching, false);
+  assert.equal(state.searchResult, null);
+  assert.equal(state.selectedHitId, null);
   assert.equal(state.noticeError, err);
+});
+
+test('fragment-only hits clear selectedHitId and show warning status', () => {
+  let state = searchReducer(initialSearchState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+  });
+  state = searchReducer(state, {
+    type: 'buildSucceeded',
+    result: sampleBuild(),
+    fileRevision: state.fileRevision,
+    now: 10,
+  });
+  const fragPack = normalizeQueryResponse({
+    query: '주민등록번호',
+    mode: 'fts5_bm25',
+    elapsed_ms: 2.0,
+    total_candidates: 1,
+    hits: [
+      {
+        section_id: 'd1:s0002',
+        doc_id: 'd1',
+        source_path: 'a.docx',
+        title: '제2조 접수 번호',
+        section_path: ['제2조 접수 번호'],
+        page_start: 1,
+        page_end: 1,
+        full_text: '접수 번호를 안내한다.',
+        bm25_score: 0.4,
+        outline_boost: 0,
+        rerank_score: null,
+        final_score: 0.4,
+        matched_terms: ['번호'],
+        table_ids: [],
+      },
+    ],
+    table_hits: [],
+  });
+  state = searchReducer(state, {
+    type: 'searchSucceeded',
+    result: fragPack,
+    fileRevision: state.fileRevision,
+    now: 20,
+  });
+  assert.equal(state.selectedHitId, null);
+  assert.equal(statusFor(state).tone, 'warning');
+  assert.match(statusFor(state).message, /일치하는 내용을 찾지 못했어요/);
 });
 
 test('setDocFilter clears prior search results and setNoticeError preserves in-flight searching', () => {

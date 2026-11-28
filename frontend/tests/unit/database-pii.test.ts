@@ -7,6 +7,7 @@ import {
   extractPiiColumns,
   formatPiiPreviewList,
   groupPiiByTable,
+  hasHashMaskingSelection,
   unmaskedPiiColumns,
 } from '../../src/features/database/pii.ts';
 
@@ -84,15 +85,19 @@ test('extractPiiColumns parses notes, pattern masks, and effective overrides', (
   const unmasked = unmaskedPiiColumns(analysis, {});
   assert.deepEqual(unmasked.map((u) => u.sourceColumn), ['phone']);
 
-  // User overrides phone to 'hash' -> zero unmasked columns left.
+  // User overrides phone to 'hash' -> zero unmasked columns left & hasHashMaskingSelection turns true.
+  assert.equal(hasHashMaskingSelection(analysis, {}), false);
   const drafts = setOverrideDraft({}, 'customers', 'phone', { masking: 'hash' });
   assert.equal(unmaskedPiiColumns(analysis, drafts).length, 0);
+  assert.equal(hasHashMaskingSelection(analysis, drafts), true);
 });
 
 test('groupPiiByTable and formatPiiPreviewList summarize synthetic examples', () => {
   const analysis = sampleAnalysis();
   const all = extractPiiColumns(analysis, {});
-  assert.deepEqual(groupPiiByTable(all), [{ table: 'customers', columns: ['customer_name', 'phone'] }]);
+  assert.deepEqual(groupPiiByTable(all), [
+    { table: 'customers', displayName: 'customers.csv', columns: ['customer_name', 'phone'] },
+  ]);
   assert.equal(formatPiiPreviewList(all), '김*수, 010-****-5678');
 });
 

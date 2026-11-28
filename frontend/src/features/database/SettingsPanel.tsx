@@ -1,8 +1,8 @@
 import { useId } from 'react';
 import { Checkbox } from 'react-aria-components';
-import { Details, Icon } from '../../components/index.ts';
-import type { DbEngine, OrphanPolicy } from './api.ts';
-import { settingsCopy } from './copy.ts';
+import { Button, Details, Icon } from '../../components/index.ts';
+import type { DbEngine, MaskingKeyStatus, OrphanPolicy } from './api.ts';
+import { maskingKeyCopy, settingsCopy } from './copy.ts';
 import type { DatabaseSettings } from './state.ts';
 import styles from './SettingsPanel.module.css';
 
@@ -12,6 +12,11 @@ export interface SettingsPanelProps {
   isExpanded: boolean;
   onExpandedChange: (isExpanded: boolean) => void;
   disabled?: boolean;
+  maskingKeyStatus?: MaskingKeyStatus | null;
+  maskingKeyAvailable?: boolean;
+  backingUpKey?: boolean;
+  keyBackupFeedback?: { text: string; ok: boolean } | null;
+  onBackupKey?: () => void;
 }
 
 /**
@@ -24,10 +29,17 @@ export function SettingsPanel({
   isExpanded,
   onExpandedChange,
   disabled = false,
+  maskingKeyStatus = null,
+  maskingKeyAvailable = false,
+  backingUpKey = false,
+  keyBackupFeedback = null,
+  onBackupKey,
 }: SettingsPanelProps) {
   const engineId = useId();
   const orphanId = useId();
   const notesId = useId();
+  const notesDisabled = disabled || !settings.includeManagementTables;
+  const hasKey = maskingKeyAvailable || maskingKeyStatus?.exists === true;
 
   return (
     <Details
@@ -107,13 +119,44 @@ export function SettingsPanel({
             id={notesId}
             type="text"
             value={settings.notes}
-            disabled={disabled}
+            disabled={notesDisabled}
             onChange={(e) => onChange({ notes: e.target.value })}
             placeholder={settingsCopy.notes.placeholder}
             className={styles.input}
           />
-          <span className={styles.description}>{settingsCopy.notes.description}</span>
+          <span className={styles.description}>
+            {settings.includeManagementTables
+              ? settingsCopy.notes.description
+              : settingsCopy.notes.disabledDescription}
+          </span>
         </div>
+
+        {onBackupKey ? (
+          <div className={styles.field}>
+            <span className={styles.label}>{maskingKeyCopy.settingsHeading}</span>
+            <span className={styles.description}>
+              {hasKey
+                ? maskingKeyCopy.settingsDescriptionAvailable
+                : maskingKeyCopy.settingsDescriptionEmpty}
+            </span>
+            {hasKey ? (
+              <div className={styles.backupActions}>
+                <Button
+                  isPending={backingUpKey}
+                  isDisabled={disabled || backingUpKey}
+                  onPress={onBackupKey}
+                >
+                  {maskingKeyCopy.backupButton}
+                </Button>
+              </div>
+            ) : null}
+            {keyBackupFeedback ? (
+              <p role="status" className={keyBackupFeedback.ok ? styles.feedbackOk : styles.feedbackWarn}>
+                {keyBackupFeedback.text}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </Details>
   );

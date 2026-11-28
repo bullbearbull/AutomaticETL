@@ -2,7 +2,7 @@
 
 표(`tables.py`)와 시각 영역(`visuals.py`)이 점유한 스팬을 제외한 텍스트 스팬을 대상으로:
 1. 문서 전체 본문 글꼴 크기 추정
-2. 페이지 간 반복 머리글·바닥글 및 쪽번호 분리
+2. 페이지 간 반복 머리글·바닥글 및 쪽번호 분리(탐지된 표 영역 안의 줄은 제외)
 3. 스팬 → 시각적 텍스트 줄(가로 큰 간격은 다단 분리를 위해 유지)
 4. 전폭 배너 + 다단 본문이 섞인 혼합 레이아웃까지 지원하는 밴드-컬럼 XY-Cut 다단 탐지
 5. 읽기 순서 재구성 및 제목(H1~H4)·목록·캡션·코드/수식·본문 문단 분류
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -23,7 +24,7 @@ from autoetl.parser.contracts import (
     ParseStrategy,
     VisualRegion,
 )
-from autoetl.parser.pdf.geometry import RawPageData, RawTextSpan, make_bbox
+from autoetl.parser.pdf.geometry import RawPageData, RawTextSpan, make_bbox, rect_contains_center
 
 _PAGE_NUM_ONLY_RE = re.compile(
     r"^\s*(?:[-\u2013—]\s*\d{1,4}\s*[-\u2013—]|"
@@ -231,51 +232,230 @@ def _build_lines_from_spans(
     return lines
 
 
-def detect_running_headers_footers(
-    pages: list[RawPageData],
-) -> tuple[dict[int, frozenset[int]], bool, bool]:
-    """문서 전체를 훑어 반복 머리글·바닥글과 쪽번호 스팬 인덱스를 찾아낸다."""
-    header_counts: Counter[str] = Counter()
-    footer_counts: Counter[str] = Counter()
-    page_top_lines: dict[int, list[TextLine]] = {}
-    page_bot_lines: dict[int, list[TextLine]] = {}
+# 머리글/바닥글 후보 영역(페이지 상단 11%·하단 11%)과 쪽번호만 인정하는 가장자리(8%·92%)
+_HF_TOP_ZONE_RATIO = 0.11
+_HF_BOTTOM_ZONE_RATIO = 0.89
+_HF_PAGE_NUM_TOP_RATIO = 0.08
+_HF_PAGE_NUM_BOTTOM_RATIO = 0.92
+# 같은 서명이 페이지마다 같은 위치에 있을 때만 "확실한" 머리글/바닥글로 본다
+# (허용 오차: 페이지 높이 비율·최소 pt)
+_HF_SAME_POSITION_RATIO = 0.01
+_HF_SAME_POSITION_MIN_PT = 4.0
+# 같은 행의 셀 조각(작은 세로 어긋남)을 다른 행으로 세지 않는 최소 세로 간격
+_HF_ROW_GAP_PT = 6.0
+# 숫자만 다른 표 행 패턴으로 볼 최소 반복 횟수
+_HF_ROW_PATTERN_MIN_LINES = 2
+
+Region = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class _HfZoneIndex:
+    """문서 전체 페이지의 상·하단 영역 줄과 정규화 서명 집계(머리글/바닥글 판정 공용)."""
+
+    threshold: int
+    top_lines: dict[int, list[TextLine]]
+    bottom_lines: dict[int, list[TextLine]]
+    # 서명 → {페이지: {페이지 가장자리로부터의 거리}}
+    header_positions: dict[str, dict[int, set[float]]]
+    footer_positions: dict[str, dict[int, set[float]]]
+    # 같은 영역 안에서 여러 줄에 걸쳐 반복되는, 숫자만 다른 표 행 서명
+    row_pattern_headers: frozenset[str]
+    row_pattern_footers: frozenset[str]
+    # 페이지별, 상·하단 영역 밖 본문 줄의 서명 빈도
+    body_signature_counts: dict[int, Counter[str]]
+
+    def _positions(self, signature: str, *, top: bool) -> dict[int, set[float]]:
+        positions = self.header_positions if top else self.footer_positions
+        return positions.get(signature, {})
+
+    def is_repeated(self, signature: str, *, top: bool) -> bool:
+        return len(self._positions(signature, top=top)) >= self.threshold
+
+    def is_row_pattern(self, signature: str, *, top: bool) -> bool:
+        row_patterns = self.row_pattern_headers if top else self.row_pattern_footers
+        return signature in row_patterns
+
+    def recurs_in_body(self, page_number: int, signature: str) -> bool:
+        """숫자 포함 서명이 같은 페이지의 본문(상·하단 영역 밖)에서도 반복되는지 판정한다."""
+        if "#" not in signature:
+            return False
+        return self.body_signature_counts[page_number][signature] >= _HF_ROW_PATTERN_MIN_LINES
+
+    def is_at_same_position(
+        self, signature: str, page: RawPageData, anchor_y: float, *, top: bool
+    ) -> bool:
+        """임계 페이지 수 이상에서 같은 서명이 거의 같은 높이에 나타나는지 판정한다."""
+        tolerance = max(_HF_SAME_POSITION_MIN_PT, page.height * _HF_SAME_POSITION_RATIO)
+        pages_at_y = sum(
+            1
+            for anchors in self._positions(signature, top=top).values()
+            if any(abs(anchor - anchor_y) <= tolerance for anchor in anchors)
+        )
+        return pages_at_y >= self.threshold
+
+
+def _is_page_number_line(line: TextLine, page: RawPageData, *, top: bool) -> bool:
+    """페이지 가장자리에 홀로 있는 숫자(쪽번호) 줄인지 판정한다."""
+    if not _PAGE_NUM_ONLY_RE.match(line.text):
+        return False
+    if top:
+        return line.top <= page.height * _HF_PAGE_NUM_TOP_RATIO
+    return line.bottom >= page.height * _HF_PAGE_NUM_BOTTOM_RATIO
+
+
+def _edge_anchor_y(line: TextLine, page: RawPageData, *, top: bool) -> float:
+    """머리글은 페이지 위 가장자리부터, 바닥글은 아래 가장자리부터의 거리."""
+    return line.top if top else page.height - line.bottom
+
+
+def _count_distinct_rows(anchor_ys: Sequence[float]) -> int:
+    """허용 오차보다 멀리 떨어진 세로 위치(행)의 개수를 센다."""
+    if not anchor_ys:
+        return 0
+    ordered = sorted(anchor_ys)
+    return 1 + sum(1 for prev, cur in pairwise(ordered) if cur - prev > _HF_ROW_GAP_PT)
+
+
+def _line_inside_regions(line: TextLine, regions: Iterable[Region]) -> bool:
+    box = (line.x0, line.top, line.x1, line.bottom)
+    return any(rect_contains_center(region, box, margin=2.0) for region in regions)
+
+
+def _collect_row_pattern_signatures(zone_lines: dict[int, list[TextLine]]) -> frozenset[str]:
+    """표 행처럼 반복되는 숫자 포함 서명을 찾는다.
+
+    같은 페이지의 같은 영역에서 서명이 둘 이상의 줄(행)에 걸쳐 나타나면(예: `29 품목 029`,
+    `30 품목 030`) 페이지마다 반복되는 표 행이지 머리글/바닥글이 아니다. 숫자가 없는 서명은
+    장식용 구분선처럼 같은 글자가 위아래로 반복되는 머리글/바닥글일 수 있어 제외하지 않는다.
+    """
+    patterns: set[str] = set()
+    for lines in zone_lines.values():
+        anchor_ys: dict[str, list[float]] = {}
+        for ln in lines:
+            signature = _normalize_hf_text(ln.text)
+            if "#" in signature:
+                anchor_ys.setdefault(signature, []).append(ln.y_center)
+        patterns.update(
+            signature
+            for signature, ys in anchor_ys.items()
+            if _count_distinct_rows(ys) >= _HF_ROW_PATTERN_MIN_LINES
+        )
+    return frozenset(patterns)
+
+
+def _index_hf_zones(pages: list[RawPageData]) -> _HfZoneIndex:
+    """모든 페이지의 상·하단 영역 줄과 서명 위치를 한 번에 모은다."""
+    threshold = max(2, int(len(pages) * 0.6)) if len(pages) >= 3 else 9999
+    top_lines: dict[int, list[TextLine]] = {}
+    bottom_lines: dict[int, list[TextLine]] = {}
+    header_positions: dict[str, dict[int, set[float]]] = {}
+    footer_positions: dict[str, dict[int, set[float]]] = {}
+    body_signature_counts: dict[int, Counter[str]] = {}
 
     for page in pages:
         all_lines = _build_lines_from_spans(page, list(range(len(page.spans))))
-        top_lines = [ln for ln in all_lines if ln.top <= page.height * 0.11]
-        bot_lines = [ln for ln in all_lines if ln.bottom >= page.height * 0.89]
-        page_top_lines[page.page] = top_lines
-        page_bot_lines[page.page] = bot_lines
+        tops = [ln for ln in all_lines if ln.top <= page.height * _HF_TOP_ZONE_RATIO]
+        bottoms = [ln for ln in all_lines if ln.bottom >= page.height * _HF_BOTTOM_ZONE_RATIO]
+        top_lines[page.page] = tops
+        bottom_lines[page.page] = bottoms
+        zone_lines = set(tops) | set(bottoms)
+        body_signature_counts[page.page] = Counter(
+            _normalize_hf_text(ln.text) for ln in all_lines if ln not in zone_lines
+        )
+        for ln in tops:
+            signature = _normalize_hf_text(ln.text)
+            header_positions.setdefault(signature, {}).setdefault(page.page, set()).add(
+                _edge_anchor_y(ln, page, top=True)
+            )
+        for ln in bottoms:
+            signature = _normalize_hf_text(ln.text)
+            footer_positions.setdefault(signature, {}).setdefault(page.page, set()).add(
+                _edge_anchor_y(ln, page, top=False)
+            )
 
-        for sig in {_normalize_hf_text(ln.text) for ln in top_lines if ln.text.strip()}:
-            header_counts[sig] += 1
-        for sig in {_normalize_hf_text(ln.text) for ln in bot_lines if ln.text.strip()}:
-            footer_counts[sig] += 1
+    return _HfZoneIndex(
+        threshold=threshold,
+        top_lines=top_lines,
+        bottom_lines=bottom_lines,
+        header_positions=header_positions,
+        footer_positions=footer_positions,
+        row_pattern_headers=_collect_row_pattern_signatures(top_lines),
+        row_pattern_footers=_collect_row_pattern_signatures(bottom_lines),
+        body_signature_counts=body_signature_counts,
+    )
 
-    repeat_threshold = max(2, int(len(pages) * 0.6)) if len(pages) >= 3 else 9999
-    repeated_headers = {sig for sig, cnt in header_counts.items() if cnt >= repeat_threshold}
-    repeated_footers = {sig for sig, cnt in footer_counts.items() if cnt >= repeat_threshold}
+
+def _certain_header_footer_spans(index: _HfZoneIndex, page: RawPageData) -> set[int]:
+    """표 영역 사전 탐지에서 제외할 확실한 머리글/바닥글·쪽번호 스팬을 고른다.
+
+    실제 머리글/바닥글이 표 행으로 흡수되어 표 영역 보호를 받지 않도록, 여기서는 쪽번호와
+    "임계 페이지 수 이상에서 같은 서명이 거의 같은 위치에 반복되는" 줄만 제외한다. 위치가
+    페이지마다 다른 줄이나 숫자만 다른 표 행 패턴은 표 탐지에 그대로 참여시킨다.
+    """
+    marked: set[int] = set()
+    for top, lines in ((True, index.top_lines[page.page]), (False, index.bottom_lines[page.page])):
+        for ln in lines:
+            if _is_page_number_line(ln, page, top=top):
+                marked.update(ln.span_indices)
+                continue
+            signature = _normalize_hf_text(ln.text)
+            if (
+                index.is_repeated(signature, top=top)
+                and not index.is_row_pattern(signature, top=top)
+                and not index.recurs_in_body(page.page, signature)
+                and index.is_at_same_position(
+                    signature, page, _edge_anchor_y(ln, page, top=top), top=top
+                )
+            ):
+                marked.update(ln.span_indices)
+    return marked
+
+
+def find_certain_header_footer_spans(pages: list[RawPageData]) -> dict[int, frozenset[int]]:
+    """표 영역 사전 탐지에서 제외할 확실한 머리글/바닥글·쪽번호 스팬을 페이지별로 찾는다."""
+    index = _index_hf_zones(pages)
+    return {page.page: frozenset(_certain_header_footer_spans(index, page)) for page in pages}
+
+
+def detect_running_headers_footers(
+    pages: list[RawPageData],
+    *,
+    table_regions: Mapping[int, Sequence[Region]] | None = None,
+) -> tuple[dict[int, frozenset[int]], bool, bool]:
+    """문서 전체를 훑어 반복 머리글·바닥글과 쪽번호 스팬 인덱스를 찾아낸다.
+
+    서명 비교는 숫자를 `#`로 바꿔 하므로, 페이지 상·하단 영역에 걸친 표의 행(`29 품목 029 …`,
+    `30 품목 030 …`)이 페이지마다 같은 서명으로 반복되어 머리글/바닥글로 오판될 수 있다.
+    `table_regions`(사전 탐지된 표 영역) 안의 줄과 같은 영역 안에서 여러 줄에 걸쳐 반복되는
+    숫자 포함 서명은 머리글/바닥글에서 제외해 표 행이 삭제되지 않게 한다.
+    """
+    index = _index_hf_zones(pages)
 
     result: dict[int, frozenset[int]] = {}
     has_header = False
     has_footer = False
 
     for page in pages:
+        regions: Sequence[Region] = (table_regions or {}).get(page.page, ())
         marked: set[int] = set()
-        for ln in page_top_lines[page.page]:
-            sig = _normalize_hf_text(ln.text)
-            if sig in repeated_headers or (
-                ln.top <= page.height * 0.08 and _PAGE_NUM_ONLY_RE.match(ln.text)
-            ):
-                marked.update(ln.span_indices)
-                has_header = True
-        for ln in page_bot_lines[page.page]:
-            sig = _normalize_hf_text(ln.text)
-            if sig in repeated_footers or (
-                ln.bottom >= page.height * 0.92 and _PAGE_NUM_ONLY_RE.match(ln.text)
-            ):
-                marked.update(ln.span_indices)
-                has_footer = True
+        for top, lines in (
+            (True, index.top_lines[page.page]),
+            (False, index.bottom_lines[page.page]),
+        ):
+            for ln in lines:
+                if _line_inside_regions(ln, regions):
+                    continue
+                signature = _normalize_hf_text(ln.text)
+                if _is_page_number_line(ln, page, top=top) or (
+                    index.is_repeated(signature, top=top)
+                    and not index.is_row_pattern(signature, top=top)
+                ):
+                    marked.update(ln.span_indices)
+                    if top:
+                        has_header = True
+                    else:
+                        has_footer = True
         result[page.page] = frozenset(marked)
 
     return result, has_header, has_footer

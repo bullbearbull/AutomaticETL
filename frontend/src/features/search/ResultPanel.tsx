@@ -13,6 +13,7 @@ import { resultCopy } from './copy.ts';
 import { baseFileName, formatPageRange, pageUnitFor } from './formats.ts';
 import {
   analyzeHitMatch,
+  cleanPreviewText,
   collectHighlightTerms,
   extractSurroundingPassage,
   partitionHitsByRelevance,
@@ -33,6 +34,8 @@ export interface ResultPanelProps {
   error: AppError | null;
   noticeError: AppError | null;
   onDismissNotice: () => void;
+  skippedFilesNotice: AppError | null;
+  onDismissSkippedNotice: () => void;
   onPickOther: (files: File[]) => void;
   onRetryBuild: () => void;
   queryInput: string;
@@ -76,6 +79,8 @@ export function ResultPanel({
   error,
   noticeError,
   onDismissNotice,
+  skippedFilesNotice,
+  onDismissSkippedNotice,
   onPickOther,
   onRetryBuild,
   queryInput,
@@ -119,6 +124,12 @@ export function ResultPanel({
             {resultCopy.errorTitle}
           </h2>
         </header>
+        {skippedFilesNotice ? (
+          <ErrorNotice
+            error={skippedFilesNotice}
+            actions={<Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>}
+          />
+        ) : null}
         <ErrorNotice
           error={error}
           actions={
@@ -166,12 +177,18 @@ export function ResultPanel({
   };
 
   const docFormatById = new Map(index.documents.map((d) => [d.docId, d.format]));
+  const filteredDoc = docFilterId
+    ? index.documents.find((d) => d.docId === docFilterId) ?? null
+    : null;
   const visibleSections = docFilterId
     ? index.sections.filter((s) => s.docId === docFilterId)
     : index.sections;
   const visibleTables = docFilterId
     ? index.tables.filter((t) => t.docId === docFilterId)
     : index.tables;
+  const headerDocCount = filteredDoc ? 1 : index.summary.documentsIndexed;
+  const headerSectionCount = filteredDoc ? visibleSections.length : index.summary.sectionsIndexed;
+  const headerTableCount = filteredDoc ? visibleTables.length : index.summary.tablesIndexed;
 
   const { primary: primaryHits, lowRelevance: lowHits } = searchResult
     ? partitionHitsByRelevance(searchResult.hits, searchResult.query)
@@ -187,6 +204,9 @@ export function ResultPanel({
   const selectedTable =
     visibleTables.find((t) => t.tableUid === selectedTableUid) ?? visibleTables[0] ?? null;
   const selectedTableFile = selectedTable ? baseFileName(selectedTable.sourcePath) : '';
+  const selectedTableIndex = selectedTable
+    ? visibleTables.findIndex((t) => t.tableUid === selectedTable.tableUid)
+    : -1;
   const matchedSectionContent =
     sectionContent && (!selectedSectionId || sectionContent.section.sectionId === selectedSectionId)
       ? sectionContent
@@ -203,7 +223,7 @@ export function ResultPanel({
     const sectionHeading = hit.sectionPath.length > 0 ? hit.sectionPath.join(' › ') : hit.title;
     const matchInfo = analyzeHitMatch(hit, searchResult?.query ?? '');
     const hitTerms = collectHighlightTerms(searchResult?.query ?? '', hit.matchedTerms);
-    const { passage } = extractSurroundingPassage(hit.fullText, hitTerms, {
+    const { passage } = extractSurroundingPassage(cleanPreviewText(hit.fullText), hitTerms, {
       maxChars: 280,
       contextSentences: 1,
     });
@@ -246,11 +266,7 @@ export function ResultPanel({
       <header className={styles.header}>
         <div className={styles.titleRow}>
           <h2 ref={headingRef} tabIndex={-1} className={styles.title}>
-            {resultCopy.headerTitle(
-              index.summary.documentsIndexed,
-              index.summary.sectionsIndexed,
-              index.summary.tablesIndexed,
-            )}
+            {resultCopy.headerTitle(headerDocCount, headerSectionCount, headerTableCount)}
           </h2>
           {isStale && buildPhase !== 'building' ? (
             <Button variant="primary" onPress={onRetryBuild}>
@@ -281,6 +297,28 @@ export function ResultPanel({
             </ul>
           </div>
         </div>
+      ) : null}
+
+      {skippedFilesNotice ? (
+        <ErrorNotice
+          error={skippedFilesNotice}
+          actions={
+            <>
+              {skippedFilesNotice.kind === 'unsupportedFile' ? (
+                <FileTrigger
+                  allowsMultiple
+                  onSelect={(list) => {
+                    const files = list ? Array.from(list) : [];
+                    if (files.length > 0) onPickOther(files);
+                  }}
+                >
+                  <Button variant="primary">{resultCopy.pickOtherFiles}</Button>
+                </FileTrigger>
+              ) : null}
+              <Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>
+            </>
+          }
+        />
       ) : null}
 
       {noticeError ? (
@@ -338,7 +376,7 @@ export function ResultPanel({
       >
         <TabList aria-label={resultCopy.tabs.listLabel} className={styles.tabList}>
           <Tab id="results" className={styles.tab}>
-            {resultCopy.tabs.results(searchResult ? searchResult.hits.length : null)}
+            {resultCopy.tabs.results(searchResult ? primaryHits.length : null)}
           </Tab>
           <Tab id="outline" className={styles.tab}>
             {resultCopy.tabs.outline(visibleSections.length)}
@@ -356,14 +394,6 @@ export function ResultPanel({
             </div>
           ) : (
             <div className={styles.resultsStack}>
-              <p className={`${styles.meta} tabular-nums`}>
-                {resultCopy.results.summary(
-                  searchResult.hits.length,
-                  searchResult.elapsedMs,
-                  searchResult.mode,
-                )}
-              </p>
-
               {searchResult.hits.length === 0 ? (
                 <div className={styles.emptyBox}>
                   <p className={styles.emptyTitle}>{resultCopy.results.emptyTitle}</p>
@@ -374,8 +404,42 @@ export function ResultPanel({
                     </Button>
                   </div>
                 </div>
+              ) : primaryHits.length === 0 ? (
+                <>
+                  <p className={`${styles.meta} tabular-nums`}>
+                    {resultCopy.results.fragmentOnlySummary(
+                      lowHits.length,
+                      searchResult.elapsedMs,
+                      searchResult.mode,
+                    )}
+                  </p>
+                  <div className={styles.emptyBox}>
+                    <p className={styles.emptyTitle}>{resultCopy.results.emptyTitle}</p>
+                    <p className={styles.emptyBody}>
+                      {resultCopy.results.fragmentOnlyBody(lowHits.length)}
+                    </p>
+                    <div>
+                      <Button onPress={() => onTabChange('outline')}>
+                        {resultCopy.results.browseOutline}
+                      </Button>
+                    </div>
+                  </div>
+                  <Details
+                    summary={resultCopy.results.fragmentOnlyToggle(lowHits.length)}
+                    className={styles.lowRelevance}
+                  >
+                    <ul className={styles.hitList}>{lowHits.map(renderHitCard)}</ul>
+                  </Details>
+                </>
               ) : (
                 <>
+                  <p className={`${styles.meta} tabular-nums`}>
+                    {resultCopy.results.summary(
+                      primaryHits.length,
+                      searchResult.elapsedMs,
+                      searchResult.mode,
+                    )}
+                  </p>
                   <ul className={styles.hitList}>{primaryHits.map(renderHitCard)}</ul>
                   {lowHits.length > 0 ? (
                     <Details
@@ -473,16 +537,19 @@ export function ResultPanel({
                     )} · ${resultCopy.outline.charCount(matchedSectionContent.section.charCount)}`}
                   </p>
                   <pre className={styles.sectionBody}>
-                    <HighlightedText text={matchedSectionContent.fullText} terms={highlightTerms} />
+                    <HighlightedText
+                      text={cleanPreviewText(matchedSectionContent.fullText)}
+                      terms={highlightTerms}
+                    />
                   </pre>
                   {matchedSectionContent.tables.length > 0 ? (
                     <div className={styles.embeddedSection}>
                       <h4 className={styles.subHeading}>{resultCopy.outline.embeddedTablesHeading}</h4>
                       <ul className={styles.relatedList}>
-                        {matchedSectionContent.tables.map((tbl) => (
+                        {matchedSectionContent.tables.map((tbl, idx) => (
                           <li key={tbl.tableUid} className={styles.relatedRow}>
                             <span className={styles.relatedMeta}>
-                              {`${tbl.caption || tbl.tableId} (${tbl.rowCount}×${tbl.colCount})`}
+                              {`${tbl.caption || resultCopy.outline.fallbackTableLabel(idx)} (${resultCopy.outline.tableSizeOnly(tbl.rowCount, tbl.colCount)})`}
                             </span>
                             <Button onPress={() => onOpenTable(tbl.tableUid)}>
                               {resultCopy.results.openTable}
@@ -522,9 +589,10 @@ export function ResultPanel({
                     {visibleTables.map((tbl, idx) => {
                       const fname = baseFileName(tbl.sourcePath);
                       const unit = pageUnitFor(docFormatById.get(tbl.docId) ?? fname);
+                      const pageText = `${tbl.page}${unit}`;
                       const label = tbl.caption
-                        ? `${fname} · ${tbl.caption} (${tbl.page}${unit}, ${tbl.rowCount}×${tbl.colCount})`
-                        : `${fname} · 표 ${idx + 1} (${tbl.page}${unit}, ${tbl.rowCount}×${tbl.colCount})`;
+                        ? resultCopy.tables.namedOptionLabel(fname, tbl.caption, pageText, tbl.rowCount, tbl.colCount)
+                        : resultCopy.tables.numberedOptionLabel(fname, idx, pageText, tbl.rowCount, tbl.colCount);
                       return (
                         <option key={tbl.tableUid} value={tbl.tableUid}>
                           {label}
@@ -533,20 +601,19 @@ export function ResultPanel({
                     })}
                   </select>
                   <p className={`${styles.meta} tabular-nums`}>
-                    {resultCopy.tables.meta(
-                      `${selectedTable.page}${pageUnitFor(
-                        docFormatById.get(selectedTable.docId) ?? selectedTableFile,
-                      )}`,
-                      selectedTable.rowCount,
-                      selectedTable.colCount,
-                    )}
                     {matchedTableResult
-                      ? ` · ${resultCopy.tables.rowCount(
+                      ? resultCopy.tables.rowCount(
                           matchedTableResult.rows.length,
                           matchedTableResult.totalMatched,
                           matchedTableResult.truncated,
-                        )}`
-                      : ''}
+                        )
+                      : resultCopy.tables.meta(
+                          `${selectedTable.page}${pageUnitFor(
+                            docFormatById.get(selectedTable.docId) ?? selectedTableFile,
+                          )}`,
+                          selectedTable.rowCount,
+                          selectedTable.colCount,
+                        )}
                   </p>
                 </div>
               ) : null}
@@ -558,7 +625,14 @@ export function ResultPanel({
                 </p>
               ) : matchedTableResult ? (
                 <DataTable
-                  name={selectedTable?.caption || `${selectedTableFile || '문서'} 표`}
+                  name={
+                    selectedTable?.caption ||
+                    (selectedTableIndex >= 0
+                      ? `${selectedTableFile || resultCopy.tables.defaultDocName} ${resultCopy.outline.fallbackTableLabel(selectedTableIndex)}`
+                      : resultCopy.tables.defaultTableName(
+                          selectedTableFile || resultCopy.tables.defaultDocName,
+                        ))
+                  }
                   columns={matchedTableResult.columns}
                   rows={matchedTableResult.rows}
                   onCopied={() => onCopied()}

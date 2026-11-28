@@ -2,7 +2,7 @@
  * API client and defensive normalizers for `/api/analyze-tables`,
  * `/api/etl/load-db`, and `/api/download/<token>`.
  */
-import { postJson, type RequestOptions } from '../../api/http.ts';
+import { getJson, postJson, type RequestOptions } from '../../api/http.ts';
 import { errorCopy } from '../../copy/common.ts';
 import { AppError, isAbortError } from '../../lib/errors.ts';
 import { databaseErrorCopy } from './copy.ts';
@@ -230,16 +230,116 @@ export interface LoadDbResult {
   };
   quarantine: QuarantineRowInfo[];
   managementDdlSql: string;
+  maskingKeyCreated: boolean;
+  maskingKeyAvailable: boolean;
+}
+
+export interface MaskingKeyStatus {
+  exists: boolean;
+  keyId: string | null;
+  createdAt: string | null;
+  hasPermissionWarning: boolean;
+}
+
+export function extractEmptyDataFileName(error: AppError): string | null {
+  if (error.kind !== 'unreadable' || !error.detail) return null;
+  const marker = '데이터 행이 0건인 빈 테이블 파일이다(';
+  const start = error.detail.indexOf(marker);
+  if (start >= 0) {
+    const afterStart = error.detail.slice(start + marker.length);
+    const suffixIdx = afterStart.search(/\)\.\s*헤더/);
+    const rawName =
+      suffixIdx >= 0
+        ? afterStart.slice(0, suffixIdx)
+        : afterStart.replace(/\)\.?$/, '');
+    return rawName.split(/[\\/]/).pop()?.trim() || null;
+  }
+  const emptyCsvMatch = /빈 CSV:\s*(.+)/.exec(error.detail);
+  if (emptyCsvMatch?.[1]) {
+    return emptyCsvMatch[1].split(/[\\/]/).pop()?.trim() || null;
+  }
+  return null;
 }
 
 export async function analyzeTables(request: AnalyzeTablesRequest, options: RequestOptions = {}): Promise<AnalyzeResult> {
-  const raw = await postJson<unknown>('/api/analyze-tables', request, options);
-  return normalizeAnalyzeResponse(raw);
+  try {
+    const raw = await postJson<unknown>('/api/analyze-tables', request, options);
+    return normalizeAnalyzeResponse(raw);
+  } catch (error) {
+    if (error instanceof AppError) {
+      const emptyFile = extractEmptyDataFileName(error);
+      if (emptyFile) {
+        throw new AppError({
+          kind: 'unreadable',
+          ...databaseErrorCopy.noDataRows(emptyFile),
+          detail: error.detail,
+          status: error.status,
+        });
+      }
+    }
+    throw error;
+  }
 }
 
 export async function loadDatabase(request: LoadDbRequest, options: RequestOptions = {}): Promise<LoadDbResult> {
   const raw = await postJson<unknown>('/api/etl/load-db', request, options);
   return normalizeLoadDbResponse(raw);
+}
+
+export async function fetchMaskingKeyStatus(options: RequestOptions = {}): Promise<MaskingKeyStatus> {
+  const raw = await getJson<unknown>('/api/etl/masking-key/status', options);
+  const body = rec(raw);
+  return {
+    exists: body.exists === true,
+    keyId: optStr(body.key_id),
+    createdAt: optStr(body.created_at),
+    hasPermissionWarning: body.has_permission_warning === true,
+  };
+}
+
+export async function exportMaskingKeyFile(
+  signal: AbortSignal,
+  deps: DownloadDeps = browserDownloadDeps,
+): Promise<DownloadOutcome> {
+  let response: Response;
+  try {
+    response = await deps.fetch('/api/etl/masking-key/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      credentials: 'same-origin',
+      signal,
+    });
+  } catch (error) {
+    return signal.aborted || isAbortError(error) ? { type: 'aborted' } : { type: 'failed', status: null };
+  }
+  if (response.status === 404) return { type: 'missing' };
+  if (response.status !== 200) {
+    let message: string | undefined;
+    try {
+      const payload = (await response.json()) as { error?: unknown };
+      if (typeof payload?.error === 'string' && payload.error.trim()) {
+        message = payload.error.trim();
+      }
+    } catch {
+      // Ignore non-JSON error payloads and fall back to status code.
+    }
+    return { type: 'failed', status: response.status, ...(message ? { message } : {}) };
+  }
+  try {
+    const blob = await response.blob();
+    if (signal.aborted) return { type: 'aborted' };
+    return {
+      type: 'ok',
+      blob,
+      fileName: downloadFileName(
+        response.headers.get('Content-Disposition'),
+        'autoetl_masking_key.json',
+      ),
+    };
+  } catch (error) {
+    return signal.aborted || isAbortError(error) ? { type: 'aborted' } : { type: 'failed', status: response.status };
+  }
 }
 
 export function downloadPath(token: string): string {
@@ -272,7 +372,7 @@ export function downloadFileName(contentDisposition: string | null, fallbackName
 export type DownloadOutcome =
   | { type: 'ok'; blob: Blob; fileName: string }
   | { type: 'missing' }
-  | { type: 'failed'; status: number | null }
+  | { type: 'failed'; status: number | null; message?: string }
   | { type: 'aborted' };
 
 export interface DownloadDeps {
@@ -296,7 +396,18 @@ export async function fetchDownloadFile(
     return signal.aborted || isAbortError(error) ? { type: 'aborted' } : { type: 'failed', status: null };
   }
   if (response.status === 404) return { type: 'missing' };
-  if (response.status !== 200) return { type: 'failed', status: response.status };
+  if (response.status !== 200) {
+    let message: string | undefined;
+    try {
+      const payload = (await response.json()) as { error?: unknown };
+      if (typeof payload?.error === 'string' && payload.error.trim()) {
+        message = payload.error.trim();
+      }
+    } catch {
+      // Ignore non-JSON error payloads and fall back to status code.
+    }
+    return { type: 'failed', status: response.status, ...(message ? { message } : {}) };
+  }
   try {
     const blob = await response.blob();
     if (signal.aborted) return { type: 'aborted' };
@@ -562,6 +673,9 @@ export function normalizeLoadDbResponse(raw: unknown): LoadDbResult {
   const fallbackName = engine === 'duckdb' ? 'autoetl_data.duckdb' : 'autoetl_data.sqlite';
   const cat = rec(body.catalog);
 
+  const warnings = strList(lr.warnings);
+  const inferredCreated = warnings.some((w) => w.includes('비밀 키를 만들었습니다'));
+
   return {
     downloadToken: optStr(body.download_token),
     downloadFilename: str(body.download_filename, fallbackName),
@@ -586,7 +700,7 @@ export function normalizeLoadDbResponse(raw: unknown): LoadDbResult {
       totalRowsRead: nonNegInt(lr.total_rows_read),
       totalRowsLoaded: nonNegInt(lr.total_rows_loaded),
       totalRowsQuarantined: nonNegInt(lr.total_rows_quarantined),
-      warnings: strList(lr.warnings),
+      warnings,
     },
     quarantine: arr(cat.quarantine).map((qItem) => {
       const q = rec(qItem);
@@ -599,5 +713,7 @@ export function normalizeLoadDbResponse(raw: unknown): LoadDbResult {
       };
     }),
     managementDdlSql: str(body.management_ddl_sql),
+    maskingKeyCreated: body.masking_key_created === true || inferredCreated,
+    maskingKeyAvailable: body.masking_key_available === true || inferredCreated,
   };
 }

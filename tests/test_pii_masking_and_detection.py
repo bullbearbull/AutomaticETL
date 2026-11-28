@@ -226,6 +226,142 @@ def test_name_hints_distinguish_people_addresses_and_accounts() -> None:
     ]
 
 
+_PERSON_NAME_HEADERS = (
+    "담당자",
+    "담당자명",
+    "담당자이름",
+    "작성자",
+    "작성자명",
+    "신청자",
+    "신청자명",
+    "신청인",
+    "신청인성명",
+    "성함",
+    "수령인",
+    "수령인명",
+    "수령자",
+    "수령자명",
+    "보호자",
+    "보호자명",
+    "보호자성명",
+    "대표자",
+    "대표자명",
+    "대표자이름",
+    "applicant",
+    "applicant_name",
+    "co_applicant_name",
+    "guardian",
+    "guardian_name",
+    "recipient",
+    "recipient_name",
+    "manager_name",
+    "author_name",
+    "owner_name",
+    "representative_name",
+)
+
+
+@pytest.mark.parametrize("header", _PERSON_NAME_HEADERS)
+def test_person_name_header_hints_detect_managers_writers_applicants_and_guardians(
+    header: str,
+) -> None:
+    result = _detect({header: ["synthetic person"]})
+
+    (assignment,) = result.assignments
+    assert assignment.column == header
+    assert assignment.types == [SensitiveType.NAME]
+    assert assignment.level is SensitivityLevel.L2
+    assert assignment.detector == "name_hint"
+
+
+_REQUIRED_MARK_NAME_HEADERS = (
+    "성명_필수",
+    "고객명 필수",
+    "고객명 (필수)",
+    "이름_필수",
+    "이름*",
+    "담당자명 필수",
+    "customer_name_required",
+)
+
+
+@pytest.mark.parametrize("header", _REQUIRED_MARK_NAME_HEADERS)
+def test_person_name_headers_with_required_marks_are_still_names(header: str) -> None:
+    """`필수`의 `수`를 수량 접미사(`신청자수`)로 읽어 성명 열을 놓치지 않는다."""
+    result = _detect({header: ["synthetic person"]})
+
+    (assignment,) = result.assignments
+    assert assignment.types == [SensitiveType.NAME]
+    assert assignment.detector == "name_hint"
+
+
+def test_count_headers_stay_excluded_next_to_required_marks() -> None:
+    result = _detect({"신청자수": ["3"], "담당자수": ["2"], "담당자수 필수": ["2"]})
+
+    assert result.assignments == []
+
+
+_ORGANIZATION_NAME_HEADERS = (
+    "회사명",
+    "지점명",
+    "부서명",
+    "법인명",
+    "기관명",
+    "가맹점명",
+    "상품명",
+    "업체명",
+    "거래처명",
+    "company_name",
+    "branch_name",
+    "department_name",
+    "vendor_name",
+)
+
+
+def test_organization_name_headers_are_not_person_names() -> None:
+    result = _detect({header: ["synthetic entity"] for header in _ORGANIZATION_NAME_HEADERS})
+
+    assert result.assignments == []
+
+
+def test_person_hint_headers_for_affiliates_contacts_and_flags_are_not_person_names() -> None:
+    """사람 힌트가 들어가도 성명이 아닌 열은 성명으로 분류하지 않는다.
+
+    `신청자구분`·`담당자부서`·`보호자동의여부`는 부가 정보이고 `담당자연락처`·
+    `신청자생년월일`은 다른 개인정보 유형이다.
+    """
+    result = _detect(
+        {
+            "신청자구분": ["individual"],
+            "신청자유형": ["individual"],
+            "신청자수": ["3"],
+            "담당자인원": ["2"],
+            "담당자코드": ["A-1"],
+            "작성자소속": ["synthetic team"],
+            "작성자직급": ["staff"],
+            "보호자동의여부": ["Y"],
+            "대표자여부": ["N"],
+            "수령인관계": ["family"],
+            "applicant_count": ["3"],
+            "guardian_consent_flag": ["Y"],
+            "manager_id": ["A-1"],
+            "담당자연락처": ["010-0000-0000"],
+            "보호자휴대폰": ["010-0000-0000"],
+            "작성자이메일": ["synthetic@example.invalid"],
+            "신청자생년월일": [""],
+            "수령인계좌번호": ["00-00-00"],
+        }
+    )
+
+    assert {item.column: item.types for item in result.assignments} == {
+        "담당자연락처": [SensitiveType.PHONE_NUMBER],
+        "보호자휴대폰": [SensitiveType.PHONE_NUMBER],
+        "작성자이메일": [SensitiveType.EMAIL],
+        "신청자생년월일": [SensitiveType.DATE_OF_BIRTH],
+        "수령인계좌번호": [SensitiveType.BANK_ACCOUNT],
+    }
+
+
 def test_s7_uses_manifest_positions_and_upstream_semantic_types() -> None:
     type_cases = (
         (
