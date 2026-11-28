@@ -39,6 +39,7 @@ from autoetl.parser.xlsx.ooxml import (
     XlsxPackage,
     XlsxSheetRef,
     XlsxStyleCatalog,
+    _decode_x_text_escapes,
     _extract_si_text,
     format_excel_number,
     parse_cell_range,
@@ -298,7 +299,11 @@ def _stream_parse_sheet_xml(
                                 val_text = shared_strings[si]
                     elif c_type == "b":
                         val_text = "TRUE" if raw_v.strip() in ("1", "true", "TRUE") else "FALSE"
-                    elif c_type in ("str", "e"):
+                    elif c_type == "str":
+                        # 수식 결과 셀의 `<v>`도 `ST_Xstring`이라 공유 문자열과 같은
+                        # `_xHHHH_` 이스케이프를 쓴다(ECMA-376).
+                        val_text = _decode_x_text_escapes(raw_v)
+                    elif c_type == "e":
                         val_text = raw_v
                     elif raw_v:
                         val_text = format_excel_number(
