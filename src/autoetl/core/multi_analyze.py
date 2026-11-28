@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from autoetl.contracts import MultiTableAnalysisBundle, Purpose, SchemaOverrideSpec
-from autoetl.core.load_planner import export_multi_table_bundle, plan_multi_table_load
+from autoetl.core.load_planner import build_multi_table_load_plan, export_multi_table_bundle
 from autoetl.core.multi_context import MultiTableContext, NamedTableInput, profile_all_tables
 from autoetl.core.relations_multi import MIN_INCLUSION_RATE, analyze_multi_table_relations
 
@@ -46,7 +46,7 @@ def analyze_tables(
             tables,
             min_inclusion_rate=min_inclusion_rate,
         )
-        load_plan = plan_multi_table_load(
+        planning = build_multi_table_load_plan(
             tables,
             relations,
             purpose=resolved_purpose,
@@ -59,12 +59,13 @@ def analyze_tables(
     for tb in tables:
         warnings.extend(tb.warnings)
     warnings.extend(relations.notes)
+    warnings.extend(planning.warnings)
 
     bundle = MultiTableAnalysisBundle(
         purpose=resolved_purpose,
         tables=tables,
         relations=relations,
-        load_plan=load_plan,
+        load_plan=planning.plan,
         warnings=warnings,
     )
     if out_dir is not None:

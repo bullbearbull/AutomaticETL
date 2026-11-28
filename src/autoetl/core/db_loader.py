@@ -26,7 +26,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
@@ -35,7 +35,6 @@ from typing import Any
 
 import duckdb
 
-from autoetl.adapters.detectors.builtin import EXCEL_SERIAL_MAX, EXCEL_SERIAL_MIN, parse_date_text
 from autoetl.contracts import (
     ColumnClassification,
     ColumnMapping,
@@ -62,7 +61,13 @@ from autoetl.contracts import (
 from autoetl.core.context import RAW_TABLE, quote_identifier
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
 from autoetl.core.errors import InputError
-from autoetl.core.load_planner import _plan_multi_table_load
+from autoetl.core.load_planner import (
+    build_multi_table_load_plan,
+    canonical_key_value,
+    parse_temporal_date,
+    parse_temporal_time,
+    parse_temporal_timestamp,
+)
 from autoetl.core.multi_context import (
     MultiTableContext,
     NamedTableInput,
@@ -75,6 +80,10 @@ from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity
 from autoetl.security.masking_key import MaskingKey, get_or_create_masking_key, read_masking_key
 
+_parse_temporal_date = parse_temporal_date
+_parse_temporal_time = parse_temporal_time
+_parse_temporal_timestamp = parse_temporal_timestamp
+
 DEFAULT_MANAGEMENT_TABLES: tuple[str, ...] = (
     "_etl_load_batches",
     "_etl_datasets",
@@ -82,8 +91,14 @@ DEFAULT_MANAGEMENT_TABLES: tuple[str, ...] = (
     "_etl_quarantine_rows",
 )
 _MASKING_KEY_TABLE = "_etl_masking_keys"
+_KEY_HASH_COLUMNS_TABLE = "_etl_key_hash_columns"
+_HASH_HEX_DIGITS = 24
+_LEGACY_HASH_HEX_DIGITS = 16
+_HASH_PREFIX = "h_"
 _MASKING_SCHEME = "hmac-sha256-24"
 _MASKING_KEY_ID_RE = re.compile(r"k_[0-9a-f]{12}\Z")
+
+_KeyHashColumns = Mapping[str, Mapping[str, tuple[str, int]]]
 
 AUDIT_COLUMNS: tuple[str, ...] = (
     "_etl_batch_id",
@@ -96,7 +111,6 @@ _CURRENCY_STRIP_RE = re.compile(r"[₩$원,\s]")
 _INT_RE = re.compile(r"^[+-]?\d+$")
 _VARCHAR_LEN_RE = re.compile(r"^varchar\((\d+)\)$", re.IGNORECASE)
 _DECIMAL_PS_RE = re.compile(r"^(?:numeric|decimal)\((\d+),\s*(-?\d+)\)$", re.IGNORECASE)
-_KOREAN_DATE_RE = re.compile(r"^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일$")
 _YEAR_RE = re.compile(r"(19\d{2}|20\d{2})")
 _PHONE_PARTS_RE = re.compile(
     r"^(\+?\d{2,4}(?=[-.\s])|02|050\d|0(?!2|50)\d{2})([-.\s]?)(\d{3,4})([-.\s]?)(\d{4})$"
@@ -152,7 +166,8 @@ def mask_value(
     if policy is MaskingPolicy.HASH:
         if hash_key is None:
             raise ValueError("hash 정책에는 비밀 키가 필요합니다.")
-        return "h_" + hmac.digest(hash_key, val.encode("utf-8"), "sha256").hex()[:24]
+        digest = hmac.digest(hash_key, val.encode("utf-8"), "sha256").hex()
+        return _HASH_PREFIX + digest[:_HASH_HEX_DIGITS]
 
     s = val.strip()
     if not s:
@@ -648,6 +663,18 @@ class _DbAdapter:
         )
         return {str(r[0]): str(r[1]).strip().lower() for r in rows}
 
+    def column_character_limits(self, table_name: str) -> dict[str, int]:
+        """PostgreSQL이 실제로 강제하는 문자 열 길이 한도를 확인한다."""
+        if self.engine != "postgres":
+            return {}
+        rows = self.fetchall(
+            "SELECT column_name, character_maximum_length FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name=%s "
+            "AND character_maximum_length IS NOT NULL",
+            (table_name,),
+        )
+        return {str(name): int(limit) for name, limit in rows}
+
     def has_self_referencing_fk(self, table_name: str) -> bool:
         """테이블이 자기 자신을 참조하는 외래 키(SELF-FK)를 가지는지 확인한다."""
         if not self.table_exists(table_name):
@@ -674,7 +701,7 @@ class _DbAdapter:
             self._conn = None
 
 
-def _database_masking_key_id(adapter: _DbAdapter, *, reject_legacy: bool = False) -> str | None:
+def _database_masking_key_id(adapter: _DbAdapter) -> str | None:
     if adapter.table_exists(_MASKING_KEY_TABLE):
         rows = adapter.fetchall('SELECT "key_id", "scheme" FROM "_etl_masking_keys" LIMIT 2')
         if rows:
@@ -687,16 +714,177 @@ def _database_masking_key_id(adapter: _DbAdapter, *, reject_legacy: bool = False
             ):
                 raise InputError("DB의 가리기 키 기록이 올바르지 않습니다.")
             return key_id
-    if reject_legacy and adapter.table_exists("_etl_column_registry"):
-        legacy = adapter.fetchone(
-            'SELECT 1 FROM "_etl_column_registry" WHERE "masking_policy" = \'hash\' LIMIT 1'
-        )
-        if legacy is not None:
-            raise InputError(
-                "예전 방식으로 만든 해시가 DB에 있어 새 방식의 해시를 섞을 수 없습니다. "
-                "새 DB에 다시 적재해 주세요."
-            )
     return None
+
+
+def _reject_legacy_hashes(
+    adapter: _DbAdapter, database_id: str | None, hash_columns: Mapping[str, Sequence[str]]
+) -> None:
+    registry_has_legacy = (
+        database_id is None
+        and adapter.table_exists("_etl_column_registry")
+        and adapter.fetchone(
+            """SELECT 1 FROM "_etl_column_registry" WHERE "masking_policy" = 'hash' LIMIT 1"""
+        )
+        is not None
+    )
+    if registry_has_legacy or (hash_columns and _has_legacy_hash_values(adapter, hash_columns)):
+        raise InputError(
+            "예전 방식으로 만든 해시가 DB에 있어 새 방식의 해시를 섞을 수 없습니다. "
+            "새 DB에 다시 적재해 주세요."
+        )
+
+
+def _hash_shape_predicate(adapter: _DbAdapter, digits: int) -> tuple[str, str]:
+    """SQL 식의 `{col}`을 인용된 식별자로 바꾸고 패턴은 파라미터로 전달한다."""
+    p = adapter.placeholder
+    chars = "[0-9a-fA-F]" if digits == _LEGACY_HASH_HEX_DIGITS else "[0-9a-f]"
+    pattern = f"^{_HASH_PREFIX}{chars}{{{digits}}}$"
+    if adapter.engine == "sqlite":
+        # GLOB은 NUL에서 문자열을 잘라 비교하므로 NUL을 따로 제외한다.
+        return (
+            f"(typeof({{col}}) = 'text' AND {{col}} GLOB {p} AND instr({{col}}, char(0)) = 0)",
+            _HASH_PREFIX + chars * digits,
+        )
+    if adapter.engine == "duckdb":
+        return (
+            f"(typeof({{col}}) <> 'BLOB' AND regexp_full_match(CAST({{col}} AS VARCHAR), {p}))",
+            pattern,
+        )
+    return f'(CAST({{col}} AS TEXT) COLLATE "C") ~ {p}', pattern
+
+
+def _existing_hash_targets(
+    adapter: _DbAdapter, columns_by_table: Mapping[str, Collection[str]]
+) -> Iterable[tuple[str, dict[str, str]]]:
+    """SQLite/DuckDB가 대상 이름과 같은 식별자로 해석하는 기존 열을 찾는다."""
+    ignore_case = adapter.engine != "postgres"
+    table_names = {
+        (name.lower() if ignore_case else name): name
+        for name in adapter.list_user_tables()
+        if not ignore_case or name.isascii()
+    }
+    for table, columns in columns_by_table.items():
+        if table not in table_names:
+            continue
+        selected = set(columns)
+        types = adapter.column_data_types(table_names[table])
+        existing = {
+            column: data_type
+            for column, data_type in types.items()
+            if (not ignore_case or column.isascii())
+            and (column.lower() if ignore_case else column) in selected
+        }
+        if existing:
+            yield table_names[table], existing
+
+
+def _has_legacy_hash_values(adapter: _DbAdapter, hash_columns: Mapping[str, Sequence[str]]) -> bool:
+    """적재 대상에 실제 저장된 예전 해시 형식을 DB 안에서 확인한다."""
+    condition, pattern = _hash_shape_predicate(adapter, _LEGACY_HASH_HEX_DIGITS)
+    for table, existing in _existing_hash_targets(adapter, hash_columns):
+        predicates = " OR ".join(condition.format(col=_qi(col)) for col in existing)
+        if adapter.fetchone(
+            f"SELECT 1 FROM {_qi(table)} WHERE {predicates} LIMIT 1",
+            (pattern,) * len(existing),
+        ):
+            return True
+    return False
+
+
+def _matching_key_hash_columns(
+    adapter: _DbAdapter,
+    key_hash_columns: _KeyHashColumns,
+    hash_columns: Mapping[str, Collection[str]],
+) -> set[tuple[str, str]]:
+    matched: set[tuple[str, str]] = set()
+    if not hash_columns or not adapter.table_exists(_KEY_HASH_COLUMNS_TABLE):
+        return matched
+    p = adapter.placeholder
+    for table, hashed in hash_columns.items():
+        planned = key_hash_columns.get(table, {})
+        rows = adapter.fetchall(
+            f'SELECT "target_column", "source_type", "currency_integer" '
+            f'FROM "{_KEY_HASH_COLUMNS_TABLE}" WHERE "target_table" = {p}',
+            (table,),
+        )
+        for column, source_type, currency in rows:
+            if column not in hashed:
+                continue
+            if (source_type, currency) != planned.get(column):
+                raise InputError(
+                    f"`{table}.{column}`의 기존 키 해시 정규화 타입 또는 방식이 "
+                    "이번 적재 계획과 다릅니다. 기존 키와 같은 타입으로 입력을 정리하거나 "
+                    "새 DB에 적재해 주세요."
+                )
+            matched.add((table, column))
+    return matched
+
+
+def _verify_existing_key_hash_columns(
+    adapter: _DbAdapter,
+    key_hash_columns: _KeyHashColumns,
+    database_id: str | None,
+    *,
+    hash_columns: Mapping[str, Sequence[str]],
+) -> None:
+    recorded = _matching_key_hash_columns(adapter, key_hash_columns, hash_columns)
+    if not key_hash_columns:
+        return
+    condition, pattern = _hash_shape_predicate(adapter, _HASH_HEX_DIGITS)
+    digest_length = len(_HASH_PREFIX) + _HASH_HEX_DIGITS
+    for table, existing in _existing_hash_targets(adapter, key_hash_columns):
+        limits = adapter.column_character_limits(table)
+        for col, data_type in existing.items():
+            text_type = any(token in data_type for token in ("char", "text", "clob"))
+            if not text_type:
+                raise InputError(
+                    f"`{table}.{col}`의 기존 키 타입에 해시 문자열을 저장할 수 없습니다. "
+                    "새 DB에 다시 적재해 주세요."
+                )
+            if col in limits and limits[col] < digest_length:
+                raise InputError(
+                    f"`{table}.{col}`의 기존 문자 열 길이가 {digest_length}자보다 짧아 "
+                    "해시를 저장할 수 없습니다. 새 DB에 다시 적재해 주세요."
+                )
+            names = (table, col) if adapter.engine == "postgres" else (table.lower(), col.lower())
+            predicate = f"{_qi(col)} IS NOT NULL"
+            params: tuple[str, ...] = ()
+            trusted = database_id is not None and names in recorded
+            if trusted:
+                predicate += f" AND NOT ({condition.format(col=_qi(col))})"
+                params = (pattern,)
+            if adapter.fetchone(f"SELECT 1 FROM {_qi(table)} WHERE {predicate} LIMIT 1", params):
+                reason = "원래 키 값" if trusted else "정규화 기록 없이 기존 키 값"
+                raise InputError(
+                    f"`{table}.{col}`에 {reason}이 있어 해시 키를 적재할 수 없습니다. "
+                    "새 DB에 다시 적재해 주세요."
+                )
+
+
+def _record_key_hash_columns(adapter: _DbAdapter, key_hash_columns: _KeyHashColumns) -> None:
+    """선택적인 관리 대장과 별도로 키 해시의 정규화 방식을 적재 트랜잭션에 고정한다."""
+    if not key_hash_columns:
+        return
+    adapter.execute(
+        f'CREATE TABLE IF NOT EXISTS "{_KEY_HASH_COLUMNS_TABLE}" ('
+        '"target_table" TEXT NOT NULL, "target_column" TEXT NOT NULL, '
+        '"source_type" TEXT NOT NULL, "currency_integer" INTEGER NOT NULL, '
+        'PRIMARY KEY ("target_table", "target_column"))'
+    )
+    p = adapter.placeholder
+    adapter.executemany(
+        f'INSERT INTO "{_KEY_HASH_COLUMNS_TABLE}" '
+        '("target_table", "target_column", "source_type", "currency_integer") '
+        f'VALUES ({p}, {p}, {p}, {p}) ON CONFLICT ("target_table", "target_column") DO NOTHING',
+        [
+            (table, column, *key_hash_columns[table][column])
+            for table in sorted(key_hash_columns)
+            for column in sorted(key_hash_columns[table])
+        ],
+    )
+    # 첫 적재가 겹친 경우 경쟁 트랜잭션이 등록한 방식과도 일치해야 한다.
+    _matching_key_hash_columns(adapter, key_hash_columns, key_hash_columns)
 
 
 def masking_key_id_for_database(db_path: str | Path) -> str | None:
@@ -728,23 +916,53 @@ def _require_matching_masking_key(database_id: str, local_id: str | None) -> Non
         )
 
 
-def _existing_masking_key_id(db_path: str | Path, engine: str, *, read_only: bool) -> str | None:
+def _existing_masking_key_id(
+    db_path: str | Path,
+    engine: str,
+    *,
+    read_only: bool,
+    hash_columns: Mapping[str, Sequence[str]] | None = None,
+    key_hash_columns: _KeyHashColumns | None = None,
+) -> str | None:
     adapter = _DbAdapter(db_path, engine, read_only=read_only)
     try:
-        return _database_masking_key_id(adapter, reject_legacy=True)
+        database_id = _database_masking_key_id(adapter)
+        _reject_legacy_hashes(adapter, database_id, hash_columns or {})
+        _verify_existing_key_hash_columns(
+            adapter, key_hash_columns or {}, database_id, hash_columns=hash_columns or {}
+        )
+        return database_id
     finally:
         adapter.close()
 
 
-def _prepare_masking_key(db_path: str | Path, engine: str) -> tuple[MaskingKey, bool]:
+def _prepare_masking_key(
+    db_path: str | Path,
+    engine: str,
+    *,
+    hash_columns: Mapping[str, Sequence[str]] | None = None,
+    key_hash_columns: _KeyHashColumns | None = None,
+) -> tuple[MaskingKey, bool]:
     database_id = None
     if engine == "postgres" or (str(db_path) != ":memory:" and Path(db_path).exists()):
         try:
-            database_id = _existing_masking_key_id(db_path, engine, read_only=True)
+            database_id = _existing_masking_key_id(
+                db_path,
+                engine,
+                read_only=True,
+                hash_columns=hash_columns,
+                key_hash_columns=key_hash_columns,
+            )
         except (sqlite3.Error, duckdb.Error):
             # 읽기 전용으로 열 수 없는 파일(복구할 롤백 저널이 남은 SQLite, 같은 프로세스가
             # 이미 열어 둔 DuckDB, URI로 쓸 수 없는 경로)은 적재와 같은 일반 연결로 조회만 한다.
-            database_id = _existing_masking_key_id(db_path, engine, read_only=False)
+            database_id = _existing_masking_key_id(
+                db_path,
+                engine,
+                read_only=False,
+                hash_columns=hash_columns,
+                key_hash_columns=key_hash_columns,
+            )
 
     if database_id is None:
         return get_or_create_masking_key()
@@ -755,10 +973,20 @@ def _prepare_masking_key(db_path: str | Path, engine: str) -> tuple[MaskingKey, 
 
 
 def _register_masking_key(
-    adapter: _DbAdapter, key_id: str, batch_id: str, registered_at: str
+    adapter: _DbAdapter,
+    key_id: str,
+    batch_id: str,
+    registered_at: str,
+    *,
+    hash_columns: Mapping[str, Sequence[str]] | None = None,
+    key_hash_columns: _KeyHashColumns | None = None,
 ) -> None:
     """적재 트랜잭션 안에서 기록을 재확인하고 첫 키를 고정한다."""
-    database_id = _database_masking_key_id(adapter, reject_legacy=True)
+    database_id = _database_masking_key_id(adapter)
+    _reject_legacy_hashes(adapter, database_id, hash_columns or {})
+    _verify_existing_key_hash_columns(
+        adapter, key_hash_columns or {}, database_id, hash_columns=hash_columns or {}
+    )
     if database_id is not None:
         _require_matching_masking_key(database_id, key_id)
         return
@@ -898,54 +1126,6 @@ def _build_business_table_ddl(
     return f"CREATE TABLE IF NOT EXISTS {_qi(target_table.name)} (\n    {body}\n)"
 
 
-def _parse_temporal_date(raw: str, *, korean: bool) -> date | None:
-    s = raw.strip()
-    if korean:
-        m_ko = _KOREAN_DATE_RE.fullmatch(s)
-        if m_ko is not None:
-            try:
-                return date(int(m_ko.group(1)), int(m_ko.group(2)), int(m_ko.group(3)))
-            except ValueError:
-                return None
-    parsed = parse_date_text(s)
-    if parsed is not None:
-        return parsed
-    if not korean and s.isascii() and s.isdigit():
-        num = int(s)
-        if EXCEL_SERIAL_MIN <= num <= EXCEL_SERIAL_MAX:
-            return date(1899, 12, 30) + timedelta(days=num)
-    return None
-
-
-def _parse_temporal_timestamp(raw: str) -> datetime | None:
-    s = raw.strip()
-    iso_s = s[:-1] + "+00:00" if s.endswith("Z") else s
-    try:
-        return datetime.fromisoformat(iso_s)
-    except ValueError:
-        pass
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y.%m.%d %H:%M:%S"):
-        try:
-            return datetime.strptime(s, fmt)
-        except ValueError:
-            continue
-    return None
-
-
-def _parse_temporal_time(raw: str) -> dt_time | None:
-    s = raw.strip()
-    try:
-        return dt_time.fromisoformat(s)
-    except ValueError:
-        pass
-    for fmt in ("%H:%M:%S.%f", "%H:%M:%S", "%H:%M"):
-        try:
-            return datetime.strptime(s, fmt).time()
-        except ValueError:
-            continue
-    return None
-
-
 def _is_missing_raw(raw: Any) -> bool:
     if raw is None:
         return True
@@ -953,6 +1133,16 @@ def _is_missing_raw(raw: Any) -> bool:
     if not s.strip():
         return True
     return s in DEFAULT_MISSING_MARKERS
+
+
+def _column_masking_policy(
+    table_plan: TableLoadStrategy, col: TargetColumn, source: str
+) -> MaskingPolicy:
+    if col.key_hash_source_type is not None:
+        return MaskingPolicy.HASH
+    if col.is_identity or col.is_primary_key or col.foreign_key is not None:
+        return MaskingPolicy.NONE
+    return table_plan.column_masking.get(source, MaskingPolicy.NONE)
 
 
 def _transform_cell(
@@ -987,6 +1177,12 @@ def _transform_cell(
                 return True, None, ""
             return False, None, "추출된 슬롯 값이 비어 있음"
         s = extracted
+
+    if col.key_hash_source_type is not None:
+        canonical = canonical_key_value(s, col.key_hash_source_type.value, col.key_hash_currency)
+        if canonical is None:
+            return False, None, "해시 대상 키의 원래 타입으로 변환할 수 없음"
+        return True, mask_value(canonical, None, MaskingPolicy.HASH, hash_key=hash_key), ""
 
     # 2. 마스킹/해시가 우선 지정된 비-PK/FK 컬럼(문자열 타입으로 승격됨)
     if mapping.transform in {"pii_mask", "pii_hash"} or (
@@ -1129,6 +1325,7 @@ def _safe_quarantine_row_json(
     raw_row: Sequence[Any],
     *,
     table_masking: Mapping[str, MaskingPolicy],
+    key_hashes: Mapping[str, Mapping[str, Any]],
     pii_type_by_col: Mapping[str, SensitiveType],
     pii_level_by_col: Mapping[str, SensitivityLevel],
     hash_key: bytes | None = None,
@@ -1138,6 +1335,9 @@ def _safe_quarantine_row_json(
     for h, cell in zip(headers, raw_row, strict=True):
         if cell is None:
             payload[h] = None
+            continue
+        if hashes := key_hashes.get(h):
+            payload[h] = next(iter(hashes.values())) if len(hashes) == 1 else dict(hashes)
             continue
         s = str(cell)
         policy = table_masking.get(h, MaskingPolicy.NONE)
@@ -1640,8 +1840,8 @@ def _load_single_table(
     map_by_target = {m.target_column: m for m in table_plan.column_mappings}
     pii_type_by_col = {a.column: a.types[0] for a in smap.assignments if a.types}
     pii_level_by_col = {a.column: a.level for a in smap.assignments}
-    # 원래의 요청 정책은 행 변환과 격리함 보호에 계속 사용한다.
-    table_masking = {**table_plan.column_masking, **(skipped_key_masking or {})}
+    quarantine_masking = {**(skipped_key_masking or {}), **table_plan.column_masking}
+    hashed_keys = [col for col in target_table.columns if col.key_hash_source_type is not None]
 
     # 미리 정규식·슬롯 정보 준비
     slot_rx_by_target: dict[str, tuple[re.Pattern[str], int] | None] = {}
@@ -1751,7 +1951,7 @@ def _load_single_table(
             src_col = mapping.source_column
             pos = header_pos.get(src_col)
             raw_val = raw_row[pos] if pos is not None else None
-            policy = table_masking.get(src_col, MaskingPolicy.NONE)
+            policy = _column_masking_policy(table_plan, col, src_col)
             stype = pii_type_by_col.get(src_col)
 
             ok, val, detail = _transform_cell(
@@ -1840,10 +2040,34 @@ def _load_single_table(
                     [],
                     f"`{target_table.name}` {row_idx}행 `{err_col}` ({err_cat}): {err_detail}",
                 )
+            key_hashes: dict[str, dict[str, Any]] = {}
+            for key_col in hashed_keys:
+                key_mapping = map_by_target[key_col.name]
+                source = key_mapping.source_column
+                raw_key = raw_row[header_pos[source]]
+                if key_col.name in converted:
+                    digest = converted[key_col.name]
+                else:
+                    ok, digest, _ = _transform_cell(
+                        raw_key,
+                        col=key_col,
+                        mapping=key_mapping,
+                        slot_rx=slot_rx_by_target[key_col.name],
+                        mask_policy=MaskingPolicy.HASH,
+                        sensitive_type=None,
+                        engine=adapter.engine,
+                        hash_key=hash_key,
+                    )
+                    if not ok:
+                        digest = mask_value(
+                            str(raw_key).strip(), None, MaskingPolicy.HASH, hash_key=hash_key
+                        )
+                key_hashes.setdefault(source, {})[key_col.name] = digest
             safe_json = _safe_quarantine_row_json(
                 raw_headers,
                 raw_row,
-                table_masking=table_masking,
+                table_masking=quarantine_masking,
+                key_hashes=key_hashes,
                 pii_type_by_col=pii_type_by_col,
                 pii_level_by_col=pii_level_by_col,
                 hash_key=hash_key,
@@ -2098,20 +2322,21 @@ def load_tables(
 
         overrides_json = spec.model_dump_json()
 
-        load_plan, skipped_key_masking, masking_warnings = _plan_multi_table_load(
+        planning = build_multi_table_load_plan(
             tables,
             relations,
             purpose=resolved_purpose,
             decompose_strings=decompose_strings,
             mctx=mctx,
             overrides=spec,
-            engine=norm_engine,
         )
+        load_plan = planning.plan
 
         analysis_warnings: list[str] = []
         for tb in tables:
             analysis_warnings.extend(tb.warnings)
         analysis_warnings.extend(relations.notes)
+        analysis_warnings.extend(planning.warnings)
 
         bundle = MultiTableAnalysisBundle(
             purpose=resolved_purpose,
@@ -2130,20 +2355,34 @@ def load_tables(
             t.name: sum(1 for c in t.columns if c.is_primary_key) for t in selected_cand.tables
         }
 
-        load_warnings = list(masking_warnings)
-        # 건너뛴 키의 요청 정책도 셀 변환과 격리 행에 그대로 전달되므로,
-        # 오류 처리 정책과 관계없이 해시 요청이 하나라도 있으면 키를 준비한다.
-        needs_hash_key = any(
-            MaskingPolicy.HASH in policies.values()
-            for policies in (
-                *(tp.column_masking for tp in load_plan.table_plans),
-                *skipped_key_masking.values(),
-            )
-        )
+        load_warnings = list(planning.warnings)
+        column_policies: dict[str, dict[str, MaskingPolicy]] = {}
+        hash_columns: dict[str, list[str]] = {}
+        key_hash_columns: dict[str, dict[str, tuple[str, int]]] = {}
+        for tp in load_plan.table_plans:
+            target = cand_table_by_name[tp.target_table]
+            source_by_target = {cm.target_column: cm.source_column for cm in tp.column_mappings}
+            column_policies[target.name] = {
+                col.name: _column_masking_policy(tp, col, source_by_target[col.name])
+                for col in target.columns
+            }
+            for col in target.columns:
+                if column_policies[target.name][col.name] is MaskingPolicy.HASH:
+                    hash_columns.setdefault(target.name, []).append(col.name)
+                if col.key_hash_source_type is not None:
+                    key_hash_columns.setdefault(target.name, {})[col.name] = (
+                        col.key_hash_source_type.value,
+                        int(col.key_hash_currency),
+                    )
         masking_key = None
         note_overrides: dict[str, str] = {}
-        if needs_hash_key:
-            masking_key, created = _prepare_masking_key(db_path, norm_engine)
+        if hash_columns:
+            masking_key, created = _prepare_masking_key(
+                db_path,
+                norm_engine,
+                hash_columns=hash_columns,
+                key_hash_columns=key_hash_columns,
+            )
             if created:
                 backup_hint = "`autoetl key export <파일>`로 백업해 두세요."
                 created_warning = (
@@ -2161,8 +2400,22 @@ def load_tables(
 
         try:
             adapter.begin()
+            if norm_engine == "postgres":
+                # 동시 적재·롤백 AB-BA 교착 방지를 위해 롤백과 동일한 테이블명 정렬 순서로 선잠금
+                for lock_tbl in sorted({tp.target_table for tp in load_plan.table_plans}):
+                    if adapter.table_exists(lock_tbl):
+                        adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
+
             if masking_key is not None:
-                _register_masking_key(adapter, masking_key.key_id, batch_id, loaded_at)
+                _register_masking_key(
+                    adapter,
+                    masking_key.key_id,
+                    batch_id,
+                    loaded_at,
+                    hash_columns=hash_columns,
+                    key_hash_columns=key_hash_columns,
+                )
+                _record_key_hash_columns(adapter, key_hash_columns)
 
             # 1. 디폴트 관리 테이블 생성 (+ 구버전 DB 스냅샷 컬럼 진화)
             if spec.include_management_tables:
@@ -2197,16 +2450,17 @@ def load_tables(
             all_quarantine_rows: list[tuple[Any, ...]] = []
             reject_reason: str | None = None
 
-            if norm_engine == "postgres":
-                # 동시 적재·롤백 AB-BA 교착 방지를 위해 롤백과 동일한 테이블명 정렬 순서로 선잠금
-                for lock_tbl in sorted({tp.target_table for tp in load_plan.table_plans}):
-                    if adapter.table_exists(lock_tbl):
-                        adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
-
             # 3. 위상 적재 순서(부모 -> 자식)대로 테이블 생성·진화·적재
             for tp in load_plan.table_plans:
                 t_name = tp.target_table
                 target_tbl = cand_table_by_name[t_name]
+                masked_sources = sorted(
+                    {
+                        cm.source_column
+                        for cm in tp.column_mappings
+                        if column_policies[t_name][cm.target_column] is not MaskingPolicy.NONE
+                    }
+                )
                 tb = bundle_by_name[tp.source_table]
                 slot = mctx.get_by_name(tp.source_table)
                 src_sha = slot.source_sha256 or _sha256_path(slot.spec.load_path)
@@ -2266,7 +2520,7 @@ def load_tables(
                             rows_quarantined=0,
                             skipped_duplicate_file=True,
                             schema_drift_detected=schema_drift,
-                            masked_columns=sorted(tp.column_masking.keys()),
+                            masked_columns=masked_sources,
                         )
                     )
                     continue
@@ -2331,7 +2585,7 @@ def load_tables(
                     bundle=tb,
                     target_table=target_tbl,
                     table_plan=tp,
-                    skipped_key_masking=skipped_key_masking.get(t_name, {}),
+                    skipped_key_masking=planning.skipped_key_masking.get(t_name, {}),
                     smap=smap,
                     batch_id=batch_id,
                     dataset_id=dataset_id,
@@ -2425,7 +2679,7 @@ def load_tables(
                             [st.value for st in s_assign.types] if s_assign is not None else [],
                             ensure_ascii=False,
                         )
-                        mask_pol = tp.column_masking.get(cm.source_column, MaskingPolicy.NONE).value
+                        mask_pol = column_policies[t_name][cm.target_column].value
                         reg_rows.append(
                             (
                                 dataset_id,
@@ -2469,7 +2723,7 @@ def load_tables(
                         rows_quarantined=len(q_entries),
                         skipped_duplicate_file=False,
                         schema_drift_detected=schema_drift,
-                        masked_columns=sorted(tp.column_masking.keys()),
+                        masked_columns=masked_sources,
                     )
                 )
 
@@ -2611,7 +2865,7 @@ def inspect_db_catalog(
     try:
         p = adapter.placeholder
         all_tables = adapter.list_user_tables()
-        mgmt_set = {*DEFAULT_MANAGEMENT_TABLES, _MASKING_KEY_TABLE}
+        mgmt_set = {*DEFAULT_MANAGEMENT_TABLES, _MASKING_KEY_TABLE, _KEY_HASH_COLUMNS_TABLE}
         business_tables: list[dict[str, Any]] = []
         for tbl in all_tables:
             if tbl in mgmt_set:
