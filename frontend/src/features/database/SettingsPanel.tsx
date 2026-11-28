@@ -150,6 +150,11 @@ export function SettingsPanel({
                 </Button>
               </div>
             ) : null}
+            {hasKey && maskingKeyStatus?.hasPermissionWarning ? (
+              <p role="status" className={styles.feedbackWarn}>
+                {maskingKeyCopy.permissionWarningNotice}
+              </p>
+            ) : null}
             {keyBackupFeedback ? (
               <p role="status" className={keyBackupFeedback.ok ? styles.feedbackOk : styles.feedbackWarn}>
                 {keyBackupFeedback.text}

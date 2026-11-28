@@ -1,6 +1,7 @@
 import type { AppError } from '../../lib/errors.ts';
 import type {
   DocIndexBuildResult,
+  EvidenceHitInfo,
   RerankerKind,
   SearchEvidencePack,
 } from './api.ts';
@@ -53,6 +54,7 @@ export interface SearchState {
   query: string;
   searching: boolean;
   searchResult: SearchEvidencePack | null;
+  partitionedHits: { primary: EvidenceHitInfo[]; lowRelevance: EvidenceHitInfo[] } | null;
   selectedHitId: string | null;
   /** True after [찾은 부분 복사하기] or table copy succeeded for the active revision. */
   copied: boolean;
@@ -74,6 +76,7 @@ export const initialSearchState: SearchState = {
   query: '',
   searching: false,
   searchResult: null,
+  partitionedHits: null,
   selectedHitId: null,
   copied: false,
   startedAt: null,
@@ -137,6 +140,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         searching: false,
         docFilterId: '',
         searchResult: null,
+        partitionedHits: null,
         selectedHitId: null,
         copied: false,
       };
@@ -160,6 +164,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         searching: false,
         docFilterId: '',
         searchResult: null,
+        partitionedHits: null,
         selectedHitId: null,
         copied: false,
       };
@@ -190,6 +195,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         docFilterId: action.docId,
         searching: false,
         searchResult: null,
+        partitionedHits: null,
         selectedHitId: null,
         noticeError: null,
         copied: false,
@@ -255,12 +261,13 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
       };
     case 'searchSucceeded': {
       if (action.fileRevision !== state.fileRevision) return state;
-      const { primary } = partitionHitsByRelevance(action.result.hits, action.result.query);
+      const partitioned = partitionHitsByRelevance(action.result.hits, action.result.query);
       return {
         ...state,
         searching: false,
         searchResult: action.result,
-        selectedHitId: primary[0]?.sectionId ?? null,
+        partitionedHits: partitioned,
+        selectedHitId: partitioned.primary[0]?.sectionId ?? null,
         noticeError: null,
         endedAt: action.now,
       };
@@ -273,6 +280,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         ...state,
         searching: false,
         searchResult: null,
+        partitionedHits: null,
         selectedHitId: null,
         noticeError: action.error,
         endedAt: action.now,
@@ -356,10 +364,9 @@ export function statusFor(state: SearchState): SearchStatusSummary {
     };
   }
   if (state.searchResult) {
-    const { primary, lowRelevance } = partitionHitsByRelevance(
-      state.searchResult.hits,
-      state.searchResult.query,
-    );
+    const { primary, lowRelevance } =
+      state.partitionedHits ??
+      partitionHitsByRelevance(state.searchResult.hits, state.searchResult.query);
     if (primary.length > 0) {
       return {
         message: statusText.searched(primary.length, state.searchResult.query),

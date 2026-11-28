@@ -440,7 +440,7 @@ test('keeps valid files in mixed/header-only upload, jumps to invalid column, wa
     '고객.csv',
     '고객번호,고객명,전화번호,지점코드\nC01,김민수,010-1234-5678,B01\nC02,이서연,010-9876-5432,B02\n',
   );
-  const headerOnlyCsv = csvPayload('빈표.csv', 'col_a,col_b\n');
+  const headerOnlyCsv = csvPayload('report (1). 헤더.csv', 'col_a,col_b\n');
   const legacyXls = {
     name: '예전목록.xls',
     mimeType: 'application/vnd.ms-excel',
@@ -453,7 +453,7 @@ test('keeps valid files in mixed/header-only upload, jumps to invalid column, wa
   const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
   await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeVisible({ timeout: 20_000 });
   await expect(result).toContainText('예전목록.xls');
-  await expect(result).toContainText('빈표.csv');
+  await expect(result).toContainText('report (1). 헤더.csv');
   await expect(panel.getByRole('region', { name: workspaceCopy.list, exact: true })).toContainText('고객.csv');
 
   // Display name (고객.csv, branches.csv) appears instead of internal table_1 in relations & plan.

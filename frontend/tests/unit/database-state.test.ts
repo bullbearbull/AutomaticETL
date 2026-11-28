@@ -7,6 +7,7 @@ import {
   databaseReducer,
   DEFAULT_DATABASE_SETTINGS,
   initialDatabaseState,
+  isAnalysisOutOfSync,
   isAnalysisStale,
   statusFor,
   stepFor,
@@ -145,12 +146,23 @@ test('adding or removing a file marks previous analysis stale and blocks saving 
     type: 'analyzeSucceeded',
     result: sampleAnalyze(),
     fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
     now: 100,
   });
   state = databaseReducer(state, {
     type: 'setOverrides',
     overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }),
   });
+  assert.equal(isAnalysisOutOfSync(state), true);
+  assert.equal(canSaveDatabase(state), false);
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 110,
+  });
+  assert.equal(isAnalysisOutOfSync(state), false);
   assert.equal(canSaveDatabase(state), true);
 
   // Add second file -> previous analysis is marked stale, save is blocked immediately.
@@ -172,6 +184,43 @@ test('adding or removing a file marks previous analysis stale and blocks saving 
   state = databaseReducer(state, { type: 'removeFile', id: 'f1' });
   assert.deepEqual(state.overrides, {});
   assert.equal(canSaveDatabase(state), false);
+});
+
+test('canSaveDatabase stays blocked when override or purpose changes during in-flight analysis', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+  });
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 90 });
+  const staleRevision = state.analysisRevision;
+  state = databaseReducer(state, {
+    type: 'setOverrides',
+    overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }),
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: staleRevision,
+    now: 100,
+  });
+  assert.equal(isAnalysisOutOfSync(state), true);
+  assert.equal(canSaveDatabase(state), false);
+  state = databaseReducer(state, {
+    type: 'setSettings',
+    patch: { purpose: 'archive' },
+  });
+  assert.equal(isAnalysisOutOfSync(state), true);
+  assert.equal(canSaveDatabase(state), false);
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 120,
+  });
+  assert.equal(isAnalysisOutOfSync(state), false);
+  assert.equal(canSaveDatabase(state), true);
 });
 
 test('replacing a file with the same name updates it in place instead of duplicating', () => {

@@ -127,24 +127,51 @@ export function collectHighlightTerms(query: string, matchedTerms: readonly stri
 
 const TABLE_SEPARATOR_RE = /^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$|^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
 
+function isPipeTableRow(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.length >= 2;
+}
+
 /** Formats plain preview text by removing markdown table borders (`| --- |`). */
 export function cleanPreviewText(text: string): string {
   const lines = text.split('\n');
   const isSeparator = lines.map((line) => TABLE_SEPARATOR_RE.test(line));
+  const inTableBlock = new Array<boolean>(lines.length).fill(false);
+
+  let runStart = 0;
+  while (runStart < lines.length) {
+    if (!isSeparator[runStart] && !isPipeTableRow(lines[runStart]!)) {
+      runStart += 1;
+      continue;
+    }
+    let runEnd = runStart;
+    let hasSep = false;
+    while (
+      runEnd < lines.length &&
+      (isSeparator[runEnd] || isPipeTableRow(lines[runEnd]!))
+    ) {
+      if (isSeparator[runEnd]) hasSep = true;
+      runEnd += 1;
+    }
+    if (hasSep && runEnd - runStart >= 2) {
+      for (let j = runStart; j < runEnd; j += 1) {
+        inTableBlock[j] = true;
+      }
+    }
+    runStart = runEnd;
+  }
+
   const out: string[] = [];
   for (let i = 0; i < lines.length; i += 1) {
-    if (isSeparator[i]) continue;
+    if (inTableBlock[i] && isSeparator[i]) continue;
     const line = lines[i]!;
-    const trimmed = line.trim();
-    const hasInnerPipe = trimmed.slice(1, -1).includes('|');
-    const nearTableSep = Boolean(isSeparator[i - 1] || isSeparator[i + 1]);
-    if (trimmed.startsWith('|') && trimmed.endsWith('|') && (hasInnerPipe || nearTableSep)) {
+    if (inTableBlock[i]) {
+      const trimmed = line.trim();
       out.push(
         trimmed
           .slice(1, -1)
           .split('|')
-          .map((cell) => cell.trim())
-          .filter(Boolean)
+          .map((cell) => cell.trim() || '-')
           .join(' · '),
       );
     } else {
@@ -415,6 +442,10 @@ export function analyzeHitMatch(
   const bodyMatchedWordCount = specs.filter((s) => matchesSpec(s, bodyText, bodyCompact)).length;
   const displayTerms = filterDisplayMatchedTerms(query, hit.matchedTerms);
 
+  const isFillerToken = (term: string): boolean => {
+    const low = term.toLowerCase();
+    return fillerTokens.some((f) => f === low || (f.length > low.length && f.includes(low)));
+  };
   const isSubOrFiller = (term: string): boolean => {
     const low = term.toLowerCase();
     return (
@@ -422,13 +453,18 @@ export function analyzeHitMatch(
         (s) =>
           (s.raw.length > low.length && s.raw.includes(low)) ||
           (s.stem.length > low.length && s.stem.includes(low)),
-      ) || fillerTokens.some((f) => f === low || (f.length > low.length && f.includes(low)))
+      ) || isFillerToken(term)
     );
   };
   const queryWordSet = new Set(specs.flatMap((s) => [s.raw, s.stem]));
   const synonymCount = displayTerms.filter(
     (term) => !queryWordSet.has(term.toLowerCase()) && !isSubOrFiller(term),
   ).length;
+  const fillerOnlyMatch =
+    matchedWordCount === 0 &&
+    synonymCount === 0 &&
+    displayTerms.length > 0 &&
+    displayTerms.every((term) => isFillerToken(term));
 
   let kind: HitMatchKind;
   if (queryWords.length > 0 && matchedWordCount === queryWords.length) {
@@ -437,6 +473,8 @@ export function analyzeHitMatch(
     kind = 'partial_words';
   } else if (synonymCount > 0) {
     kind = 'synonym';
+  } else if (fillerOnlyMatch) {
+    kind = 'fragment';
   } else if (hit.rerankScore !== null) {
     kind = 'semantic';
   } else if (displayTerms.length > 0) {
@@ -471,7 +509,6 @@ export function partitionHitsByRelevance<
   const primary: T[] = [];
   const lowRelevance: T[] = [];
   let anchorScore: number | null = null;
-  let anchorKind: HitMatchKind | null = null;
 
   hits.forEach((hit) => {
     let info: HitMatchInfo | null = null;
@@ -486,7 +523,7 @@ export function partitionHitsByRelevance<
         },
         query,
       );
-      if (info.kind === 'fragment' && (hit.rerankScore ?? null) === null) {
+      if (info.kind === 'fragment') {
         lowRelevance.push(hit);
         return;
       }
@@ -494,24 +531,12 @@ export function partitionHitsByRelevance<
 
     if (anchorScore === null) {
       anchorScore = hit.finalScore;
-      anchorKind = info?.kind ?? null;
       primary.push(hit);
       return;
     }
 
     if (info?.kind === 'all_words') {
       primary.push(hit);
-      return;
-    }
-
-    if (
-      anchorKind === 'all_words' &&
-      info?.kind === 'partial_words' &&
-      (hit.rerankScore ?? null) === null &&
-      anchorScore > 0 &&
-      hit.finalScore < anchorScore * RELATIVE_SCORE_RATIO
-    ) {
-      lowRelevance.push(hit);
       return;
     }
 

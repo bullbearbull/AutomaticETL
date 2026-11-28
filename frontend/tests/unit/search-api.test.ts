@@ -238,4 +238,35 @@ test('queryDocIndex maps ONNX 422 errors to missingRerankerModel or rerankerErro
     (err: unknown) =>
       err instanceof AppError && err.what === searchErrorCopy.rerankerError.what,
   );
+
+  // Structured error_code works even when the server message has no ONNX keywords.
+  const codedMissingFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ error: 'generic', error_code: 'missing_reranker_model' }), {
+      status: 422,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  await assert.rejects(
+    () =>
+      queryDocIndex(
+        { index_id: 'idx-1', query: '보관', top_k: 5, reranker: 'onnx', reranker_model: null },
+        { fetchImpl: codedMissingFetch },
+      ),
+    (err: unknown) =>
+      err instanceof AppError && err.what === searchErrorCopy.missingRerankerModel.what,
+  );
+
+  const codedErrFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ error: 'generic', error_code: 'reranker_error' }), {
+      status: 422,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  await assert.rejects(
+    () =>
+      queryDocIndex(
+        { index_id: 'idx-1', query: '보관', top_k: 5, reranker: 'onnx', reranker_model: '/bad.onnx' },
+        { fetchImpl: codedErrFetch },
+      ),
+    (err: unknown) =>
+      err instanceof AppError && err.what === searchErrorCopy.rerankerError.what,
+  );
 });

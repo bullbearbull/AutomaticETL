@@ -11,6 +11,7 @@ import {
   hasInvalidTargetColumnNames,
   isValidTargetColumnName,
   setOverrideDraft,
+  tablesOwnedByFile,
 } from '../../src/features/database/overrides.ts';
 
 test('identifier validation enforces ^[a-z][a-z0-9_]*$ or empty', () => {
@@ -174,4 +175,43 @@ test('hasInvalidTargetColumnNames scopes validation to editable columns in curre
   let blankDrafts = setOverrideDraft({}, 'orders', 'a', { targetColumn: '' });
   blankDrafts = setOverrideDraft(blankDrafts, 'orders', 'b', { targetColumn: 'col_a' });
   assert.deepEqual(findDuplicateTargetColumns(blankDrafts, twoColAnalysis, 'orders'), ['col_a']);
+
+  const withAutoColsAnalysis = normalizeAnalyzeResponse({
+    session_id: 's3',
+    tables: [{ source: { table_name: 'orders', display_name: 'orders.csv', row_count: 1, column_count: 1 } }],
+    load_plan: {
+      table_plans: [
+        {
+          source_table: 'orders',
+          target_table: 'orders',
+          load_order_index: 0,
+          column_mappings: [
+            { source_column: '__surrogate__', target_table: 'orders', target_column: 'orders_id', transform: 'generated_always_as_identity', type_cast: 'integer', null_handling: 'reject_row' },
+            { source_column: 'item_code', target_table: 'orders', target_column: 'item_code', transform: 'identity', type_cast: 'varchar', null_handling: 'null' },
+            { source_column: 'item_code', target_table: 'orders', target_column: 'item_code_year', transform: "NULLIF(regexp_extract(item_code, '^ORD-(\\d+)', 1), '')", type_cast: 'integer', null_handling: 'null' },
+          ],
+        },
+      ],
+    },
+  });
+  const collisionDrafts = setOverrideDraft({}, 'orders', 'item_code', { targetColumn: 'orders_id' });
+  assert.deepEqual(findDuplicateTargetColumns(collisionDrafts, withAutoColsAnalysis, 'orders'), ['orders_id']);
+  const decompCollisionDrafts = setOverrideDraft({}, 'orders', 'item_code', { targetColumn: 'item_code_year' });
+  assert.deepEqual(findDuplicateTargetColumns(decompCollisionDrafts, withAutoColsAnalysis, 'orders'), ['item_code_year']);
+});
+
+test('tablesOwnedByFile prefers sourcePath over prefix matching on displayName', () => {
+  const analysis = normalizeAnalyzeResponse({
+    session_id: 's-own',
+    tables: [
+      { source: { table_name: 'customers', source_path: '/tmp/customers.csv', display_name: 'customers.csv', row_count: 1, column_count: 1 } },
+      { source: { table_name: 'customers_bak', source_path: '/tmp/customers.csv (backup).csv', display_name: 'customers.csv (backup).csv', row_count: 1, column_count: 1 } },
+      { source: { table_name: 'sales_q1', source_path: 'C:\\data\\sales.xlsx', display_name: 'sales.xlsx::Q1 (2행)', row_count: 1, column_count: 1 } },
+      { source: { table_name: 'legacy_sheet', display_name: 'sales.xlsx::Q2', row_count: 1, column_count: 1 } },
+    ],
+    load_plan: { table_plans: [] },
+  });
+
+  assert.deepEqual([...tablesOwnedByFile(analysis, 'customers.csv')], ['customers']);
+  assert.deepEqual([...tablesOwnedByFile(analysis, 'sales.xlsx')], ['sales_q1', 'legacy_sheet']);
 });

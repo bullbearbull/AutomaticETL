@@ -1,5 +1,13 @@
-import { postJson, type RequestOptions } from '../../api/http.ts';
-import { AppError, isAppError } from '../../lib/errors.ts';
+import { postJson, serverMessageFrom, type RequestOptions } from '../../api/http.ts';
+import { errorCopy } from '../../copy/common.ts';
+import {
+  abortedError,
+  AppError,
+  errorFromResponse,
+  isAbortError,
+  isAppError,
+  networkError,
+} from '../../lib/errors.ts';
 import { searchErrorCopy } from './copy.ts';
 
 export type RerankerKind = 'none' | 'onnx';
@@ -331,34 +339,100 @@ export async function buildDocIndex(
   return normalizeBuildResponse(raw);
 }
 
+async function postDocIndexQueryJson<T>(
+  path: string,
+  body: unknown,
+  options: RequestOptions = {},
+): Promise<T> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  let response: Response;
+  try {
+    response = await fetchImpl(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      signal: options.signal ?? null,
+      credentials: 'same-origin',
+    });
+  } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted) throw abortedError(error);
+    throw networkError(error);
+  }
+
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    if (isAbortError(error) || options.signal?.aborted) throw abortedError(error);
+    throw networkError(error);
+  }
+
+  if (!response.ok) {
+    const serverMsg = serverMessageFrom(text);
+    if (response.status === 422) {
+      let errorCode: string | null = null;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (typeof parsed === 'object' && parsed !== null && 'error_code' in parsed) {
+          const code = (parsed as { error_code: unknown }).error_code;
+          if (typeof code === 'string') errorCode = code;
+        }
+      } catch {
+        // Non-JSON 422 body: fall back to text matching below.
+      }
+      if (errorCode === 'missing_reranker_model') {
+        throw new AppError({
+          kind: 'request',
+          ...searchErrorCopy.missingRerankerModel,
+          detail: `HTTP ${response.status} · ${serverMsg}`,
+          status: response.status,
+        });
+      }
+      if (errorCode === 'reranker_error') {
+        throw new AppError({
+          kind: 'request',
+          ...searchErrorCopy.rerankerError,
+          detail: `HTTP ${response.status} · ${serverMsg}`,
+          status: response.status,
+        });
+      }
+      if (
+        serverMsg.includes('ONNX') ||
+        serverMsg.includes('리랭커') ||
+        serverMsg.toLowerCase().includes('reranker') ||
+        serverMsg.toLowerCase().includes('.onnx')
+      ) {
+        const isMissing =
+          serverMsg.includes('경로') && (serverMsg.includes('필요하다') || serverMsg.includes('비어'));
+        throw new AppError({
+          kind: 'request',
+          ...(isMissing ? searchErrorCopy.missingRerankerModel : searchErrorCopy.rerankerError),
+          detail: `HTTP ${response.status} · ${serverMsg}`,
+          status: response.status,
+        });
+      }
+    }
+    throw errorFromResponse(response.status, serverMsg);
+  }
+
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new AppError({
+      kind: 'server',
+      ...errorCopy.server,
+      detail: `HTTP ${response.status} · ${text.slice(0, 500)}`,
+      status: response.status,
+    });
+  }
+}
+
 export async function queryDocIndex(
   payload: DocIndexQueryRequest,
   options: RequestOptions = {},
 ): Promise<SearchEvidencePack> {
-  try {
-    const raw = await postJson<unknown>('/api/docindex/query', payload, options);
-    return normalizeQueryResponse(raw);
-  } catch (error) {
-    if (isAppError(error) && error.status === 422) {
-      const msg = error.detail ?? '';
-      if (
-        msg.includes('ONNX') ||
-        msg.includes('리랭커') ||
-        msg.toLowerCase().includes('reranker') ||
-        msg.toLowerCase().includes('.onnx')
-      ) {
-        const isMissing =
-          msg.includes('경로') && (msg.includes('필요하다') || msg.includes('비어'));
-        throw new AppError({
-          kind: 'request',
-          ...(isMissing ? searchErrorCopy.missingRerankerModel : searchErrorCopy.rerankerError),
-          detail: error.detail,
-          status: error.status,
-        });
-      }
-    }
-    throw error;
-  }
+  const raw = await postDocIndexQueryJson<unknown>('/api/docindex/query', payload, options);
+  return normalizeQueryResponse(raw);
 }
 
 export async function readDocSection(

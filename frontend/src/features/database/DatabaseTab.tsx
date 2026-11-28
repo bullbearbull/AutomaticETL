@@ -51,6 +51,7 @@ import {
   canSaveDatabase,
   databaseReducer,
   initialDatabaseState,
+  isAnalysisOutOfSync,
   isAnalysisStale,
   statusFor,
   stepFor,
@@ -191,6 +192,7 @@ export default function DatabaseTab() {
     fileRevision: number,
     previousAnalysis: AnalyzeResult | null = stateRef.current.analysis,
     initialSkipped: ReadonlyArray<{ name: string; error: AppError }> = [],
+    requestAnalysisRevision: number = stateRef.current.analysisRevision,
   ): Promise<boolean> => {
     if (items.length === 0) return false;
     window.clearTimeout(debounceTimer.current);
@@ -233,7 +235,28 @@ export default function DatabaseTab() {
           if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) {
             return false;
           }
-          dispatch({ type: 'analyzeSucceeded', result, fileRevision, now: Date.now() });
+          dispatch({
+            type: 'analyzeSucceeded',
+            result,
+            fileRevision,
+            analysisRevision: requestAnalysisRevision,
+            now: Date.now(),
+          });
+          const latest = stateRef.current;
+          if (
+            latest.fileRevision === fileRevision &&
+            latest.analysisRevision !== requestAnalysisRevision &&
+            !hasInvalidTargetColumnNames(latest.overrides, result)
+          ) {
+            void runSessionRevalidate(
+              latest.overrides,
+              latest.settings,
+              latest.analysisRevision,
+              result,
+              fileRevision,
+            );
+            return false;
+          }
           return true;
         } catch (innerError) {
           if (controller.signal.aborted || (isAppError(innerError) && innerError.kind === 'aborted')) {
@@ -273,10 +296,13 @@ export default function DatabaseTab() {
   const runSessionRevalidate = async (
     overrides: Readonly<Record<string, ColumnOverrideDraft>>,
     settings: DatabaseSettings,
+    requestAnalysisRevision: number = stateRef.current.analysisRevision,
+    analysisSnapshot: AnalyzeResult | null = stateRef.current.analysis,
+    snapshotFileRevision: number | null = stateRef.current.analyzedFileRevision,
   ): Promise<boolean> => {
     const cur = stateRef.current;
-    if (!cur.analysis || isAnalysisStale(cur)) return false;
-    if (hasInvalidTargetColumnNames(overrides, cur.analysis)) return false;
+    if (!analysisSnapshot || snapshotFileRevision !== cur.fileRevision) return false;
+    if (hasInvalidTargetColumnNames(overrides, analysisSnapshot)) return false;
 
     const startFileRev = cur.fileRevision;
     window.clearTimeout(debounceTimer.current);
@@ -287,12 +313,12 @@ export default function DatabaseTab() {
     const seq = ++analyzeSeq.current;
 
     dispatch({ type: 'startAnalyze', mode: 'revalidate', now: Date.now() });
-    const spec = buildSchemaOverrideSpec(overrides, settings, cur.analysis);
+    const spec = buildSchemaOverrideSpec(overrides, settings, analysisSnapshot);
 
     try {
       const result = await analyzeTables(
         {
-          session_id: cur.analysis.sessionId,
+          session_id: analysisSnapshot.sessionId,
           options: {
             purpose: settings.purpose,
             decompose_strings: settings.decomposeStrings,
@@ -302,7 +328,28 @@ export default function DatabaseTab() {
         { signal: controller.signal },
       );
       if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== startFileRev) return false;
-      dispatch({ type: 'analyzeSucceeded', result, fileRevision: startFileRev, now: Date.now() });
+      dispatch({
+        type: 'analyzeSucceeded',
+        result,
+        fileRevision: startFileRev,
+        analysisRevision: requestAnalysisRevision,
+        now: Date.now(),
+      });
+      const latest = stateRef.current;
+      if (
+        latest.fileRevision === startFileRev &&
+        latest.analysisRevision !== requestAnalysisRevision &&
+        !hasInvalidTargetColumnNames(latest.overrides, result)
+      ) {
+        void runSessionRevalidate(
+          latest.overrides,
+          latest.settings,
+          latest.analysisRevision,
+          result,
+          startFileRev,
+        );
+        return false;
+      }
       return true;
     } catch (error) {
       if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return false;
@@ -320,6 +367,8 @@ export default function DatabaseTab() {
           'revalidate',
           startFileRev,
           latest.analysis,
+          [],
+          latest.analysisRevision,
         );
       }
       if (seq !== analyzeSeq.current || latest.fileRevision !== startFileRev) return false;
@@ -331,10 +380,11 @@ export default function DatabaseTab() {
   const scheduleRevalidate = (
     overrides: Readonly<Record<string, ColumnOverrideDraft>>,
     settings: DatabaseSettings,
+    requestAnalysisRevision: number,
   ) => {
     window.clearTimeout(debounceTimer.current);
     debounceTimer.current = window.setTimeout(() => {
-      void runSessionRevalidate(overrides, settings);
+      void runSessionRevalidate(overrides, settings, requestAnalysisRevision);
     }, REVALIDATE_DEBOUNCE_MS);
   };
 
@@ -381,6 +431,7 @@ export default function DatabaseTab() {
 
     if (focus && !stateRef.current.analysis) pendingFocus.current = focus;
     const nextFileRevision = stateRef.current.fileRevision + 1;
+    const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     const skippedNotice =
       rejected.length > 0 ? buildRejectedFilesError(rejected, validIncoming.length) : null;
     downloadSeq.current += 1;
@@ -398,6 +449,7 @@ export default function DatabaseTab() {
       nextFileRevision,
       stateRef.current.analysis,
       rejected,
+      nextAnalysisRevision,
     );
   };
 
@@ -406,6 +458,7 @@ export default function DatabaseTab() {
     const removed = stateRef.current.files.find((f) => f.id === id);
     const remaining = stateRef.current.files.filter((f) => f.id !== id);
     const nextFileRevision = stateRef.current.fileRevision + 1;
+    const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     downloadSeq.current += 1;
     redownloadController.current?.abort();
     redownloadController.current = null;
@@ -439,6 +492,9 @@ export default function DatabaseTab() {
       nextOverrides,
       'revalidate',
       nextFileRevision,
+      stateRef.current.analysis,
+      [],
+      nextAnalysisRevision,
     );
   };
 
@@ -456,6 +512,7 @@ export default function DatabaseTab() {
       patch.includeManagementTables !== undefined;
     if (!affectsAnalysis || cur.files.length === 0) return;
 
+    const nextAnalysisRevision = cur.analysisRevision + 1;
     if (cur.phase === 'analyzing' || isAnalysisStale(cur)) {
       // An initial/replacement upload analysis is still running or failed: re-upload with new settings.
       void runUploadAnalyze(
@@ -465,9 +522,11 @@ export default function DatabaseTab() {
         cur.analysis ? 'revalidate' : 'initial',
         cur.fileRevision,
         cur.analysis,
+        [],
+        nextAnalysisRevision,
       );
     } else if (cur.analysis) {
-      void runSessionRevalidate(cur.overrides, nextSettings);
+      void runSessionRevalidate(cur.overrides, nextSettings, nextAnalysisRevision);
     }
   };
 
@@ -478,9 +537,10 @@ export default function DatabaseTab() {
     const nextOverrides = setOverrideDraft(cur.overrides, table, sourceColumn, {
       targetColumn,
     });
+    const nextAnalysisRevision = cur.analysisRevision + 1;
     dispatch({ type: 'setOverrides', overrides: nextOverrides });
     if (!hasInvalidTargetColumnNames(nextOverrides, cur.analysis)) {
-      scheduleRevalidate(nextOverrides, cur.settings);
+      scheduleRevalidate(nextOverrides, cur.settings, nextAnalysisRevision);
     } else {
       window.clearTimeout(debounceTimer.current);
     }
@@ -491,7 +551,7 @@ export default function DatabaseTab() {
     if (cur.savingDb || !cur.analysis || !pendingNameEditRef.current) return;
     if (!hasInvalidTargetColumnNames(cur.overrides, cur.analysis)) {
       window.clearTimeout(debounceTimer.current);
-      void runSessionRevalidate(cur.overrides, cur.settings);
+      void runSessionRevalidate(cur.overrides, cur.settings, cur.analysisRevision);
     }
   };
 
@@ -501,8 +561,9 @@ export default function DatabaseTab() {
     const nextOverrides = setOverrideDraft(cur.overrides, table, sourceColumn, {
       unique,
     });
+    const nextAnalysisRevision = cur.analysisRevision + 1;
     dispatch({ type: 'setOverrides', overrides: nextOverrides });
-    void runSessionRevalidate(nextOverrides, cur.settings);
+    void runSessionRevalidate(nextOverrides, cur.settings, nextAnalysisRevision);
   };
 
   const handleChangeMasking = (table: string, sourceColumn: string, masking: MaskingPolicy) => {
@@ -511,16 +572,18 @@ export default function DatabaseTab() {
     const nextOverrides = setOverrideDraft(cur.overrides, table, sourceColumn, {
       masking,
     });
+    const nextAnalysisRevision = cur.analysisRevision + 1;
     dispatch({ type: 'setOverrides', overrides: nextOverrides });
-    void runSessionRevalidate(nextOverrides, cur.settings);
+    void runSessionRevalidate(nextOverrides, cur.settings, nextAnalysisRevision);
   };
 
   const handleResetOverrides = () => {
     const cur = stateRef.current;
     if (cur.savingDb) return;
     pendingNameEditRef.current = false;
+    const nextAnalysisRevision = cur.analysisRevision + 1;
     dispatch({ type: 'resetOverrides' });
-    void runSessionRevalidate({}, cur.settings);
+    void runSessionRevalidate({}, cur.settings, nextAnalysisRevision);
   };
 
   const downloadOutcomeFile = async (outcome: LoadDbResult) => {
@@ -601,9 +664,17 @@ export default function DatabaseTab() {
     overridesToUse: Readonly<Record<string, ColumnOverrideDraft>>,
     shouldReanalyzeAfter: boolean,
     expectedEditRevision: number = stateRef.current.editRevision,
+    expectedAnalysisRevision: number = stateRef.current.analysisRevision,
   ) => {
     const cur = stateRef.current;
-    if (!cur.analysis || isAnalysisStale(cur) || cur.savingDb) return;
+    if (
+      !cur.analysis ||
+      isAnalysisStale(cur) ||
+      (!shouldReanalyzeAfter && isAnalysisOutOfSync(cur)) ||
+      cur.savingDb
+    ) {
+      return;
+    }
     if (hasInvalidTargetColumnNames(overridesToUse, cur.analysis)) return;
 
     const startFileRev = cur.fileRevision;
@@ -708,7 +779,13 @@ export default function DatabaseTab() {
       }
 
       if (shouldReanalyzeAfter) {
-        void runSessionRevalidate(overridesToUse, cur.settings);
+        void runSessionRevalidate(
+          overridesToUse,
+          cur.settings,
+          expectedAnalysisRevision,
+          analysisSnapshot,
+          startFileRev,
+        );
       }
     };
 
@@ -759,6 +836,7 @@ export default function DatabaseTab() {
             type: 'analyzeSucceeded',
             result: refreshed,
             fileRevision: startFileRev,
+            analysisRevision: expectedAnalysisRevision,
             now: Date.now(),
           });
           if (curAfterRefresh.editRevision !== expectedEditRevision) {
@@ -821,7 +899,7 @@ export default function DatabaseTab() {
       setPiiDialogOpen(true);
       return;
     }
-    void executeSaveDb(cur.overrides, false, cur.editRevision);
+    void executeSaveDb(cur.overrides, false, cur.editRevision, cur.analysisRevision);
   };
 
   const handleConfirmMaskAndSave = () => {
@@ -836,14 +914,15 @@ export default function DatabaseTab() {
     const targets = unmaskedPiiColumns(cur.analysis, cur.overrides);
     const maskedDrafts = applyMaskToUnmaskedColumns(cur.overrides, targets);
     const nextEditRevision = cur.editRevision + 1;
+    const nextAnalysisRevision = cur.analysisRevision + 1;
     dispatch({ type: 'setOverrides', overrides: maskedDrafts });
-    void executeSaveDb(maskedDrafts, true, nextEditRevision);
+    void executeSaveDb(maskedDrafts, true, nextEditRevision, nextAnalysisRevision);
   };
 
   const handleConfirmSaveAsIs = () => {
     const cur = stateRef.current;
     if (!canSaveDatabase(cur)) return;
-    void executeSaveDb(cur.overrides, false, cur.editRevision);
+    void executeSaveDb(cur.overrides, false, cur.editRevision, cur.analysisRevision);
   };
 
   const maskingKeyAvailable = Boolean(
@@ -917,6 +996,9 @@ export default function DatabaseTab() {
                   state.overrides,
                   state.analysis ? 'revalidate' : 'initial',
                   state.fileRevision,
+                  state.analysis,
+                  [],
+                  state.analysisRevision,
                 )
               }
               overrides={state.overrides}

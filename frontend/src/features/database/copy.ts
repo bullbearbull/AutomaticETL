@@ -66,6 +66,8 @@ export const maskingKeyCopy = {
     '이 PC에 저장된 비밀 키가 있어요. 컴퓨터를 옮기거나 초기화할 때를 대비해 백업 파일을 저장해 둘 수 있어요.',
   settingsDescriptionEmpty:
     '아직 이 PC에 비밀 키가 없어요. "알아볼 수 없게 바꾸기"를 골라 DB를 저장하면 자동으로 만들어져요.',
+  permissionWarningNotice:
+    '주의: 이 PC의 비밀 키 파일을 다른 계정도 읽을 수 있게 열려 있어요. 본인만 읽을 수 있도록 파일 권한을 제한해 주세요.',
 } as const;
 
 export const settingsCopy = {

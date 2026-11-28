@@ -43,6 +43,7 @@ export interface ResultPanelProps {
   onSubmitSearch: () => void;
   searching: boolean;
   searchResult: SearchEvidencePack | null;
+  partitionedHits?: { primary: EvidenceHitInfo[]; lowRelevance: EvidenceHitInfo[] } | null;
   selectedHitId: string | null;
   onSelectHit: (sectionId: string) => void;
   activeTab: SearchSubTabId;
@@ -88,6 +89,7 @@ export function ResultPanel({
   onSubmitSearch,
   searching,
   searchResult,
+  partitionedHits = null,
   selectedHitId,
   onSelectHit,
   activeTab,
@@ -190,9 +192,11 @@ export function ResultPanel({
   const headerSectionCount = filteredDoc ? visibleSections.length : index.summary.sectionsIndexed;
   const headerTableCount = filteredDoc ? visibleTables.length : index.summary.tablesIndexed;
 
-  const { primary: primaryHits, lowRelevance: lowHits } = searchResult
-    ? partitionHitsByRelevance(searchResult.hits, searchResult.query)
-    : { primary: [] as EvidenceHitInfo[], lowRelevance: [] as EvidenceHitInfo[] };
+  const { primary: primaryHits, lowRelevance: lowHits } =
+    partitionedHits ??
+    (searchResult
+      ? partitionHitsByRelevance(searchResult.hits, searchResult.query)
+      : { primary: [] as EvidenceHitInfo[], lowRelevance: [] as EvidenceHitInfo[] });
 
   const highlightTerms = searchResult
     ? collectHighlightTerms(
@@ -546,16 +550,22 @@ export function ResultPanel({
                     <div className={styles.embeddedSection}>
                       <h4 className={styles.subHeading}>{resultCopy.outline.embeddedTablesHeading}</h4>
                       <ul className={styles.relatedList}>
-                        {matchedSectionContent.tables.map((tbl, idx) => (
-                          <li key={tbl.tableUid} className={styles.relatedRow}>
-                            <span className={styles.relatedMeta}>
-                              {`${tbl.caption || resultCopy.outline.fallbackTableLabel(idx)} (${resultCopy.outline.tableSizeOnly(tbl.rowCount, tbl.colCount)})`}
-                            </span>
-                            <Button onPress={() => onOpenTable(tbl.tableUid)}>
-                              {resultCopy.results.openTable}
-                            </Button>
-                          </li>
-                        ))}
+                        {matchedSectionContent.tables.map((tbl, idx) => {
+                          const visibleIdx = visibleTables.findIndex(
+                            (vt) => vt.tableUid === tbl.tableUid,
+                          );
+                          const displayIdx = visibleIdx >= 0 ? visibleIdx : idx;
+                          return (
+                            <li key={tbl.tableUid} className={styles.relatedRow}>
+                              <span className={styles.relatedMeta}>
+                                {`${tbl.caption || resultCopy.outline.fallbackTableLabel(displayIdx)} (${resultCopy.outline.tableSizeOnly(tbl.rowCount, tbl.colCount)})`}
+                              </span>
+                              <Button onPress={() => onOpenTable(tbl.tableUid)}>
+                                {resultCopy.results.openTable}
+                              </Button>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   ) : null}

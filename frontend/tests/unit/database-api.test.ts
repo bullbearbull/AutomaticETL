@@ -272,6 +272,15 @@ test('analyzeTables maps header-only CSV 422 errors to noDataRows and extracts f
   });
   assert.equal(extractEmptyDataFileName(parenErr), 'report (1). final.csv');
 
+  const headerInNameErr = new AppError({
+    kind: 'unreadable',
+    what: 'w',
+    why: 'y',
+    how: 'h',
+    detail: 'HTTP 422 · 데이터 행이 0건인 빈 테이블 파일이다(report (1). 헤더.csv). 헤더 외에 최소 1행 이상의 데이터가 필요하다.',
+  });
+  assert.equal(extractEmptyDataFileName(headerInNameErr), 'report (1). 헤더.csv');
+
   const fetchMock: typeof fetch = async () =>
     new Response(
       JSON.stringify({
