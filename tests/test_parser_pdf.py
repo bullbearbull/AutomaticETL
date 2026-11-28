@@ -34,6 +34,7 @@ from autoetl.parser import (
 )
 from autoetl.parser.adapters import UnavailablePageRenderer
 from autoetl.parser.exporters import export_table_csv
+from autoetl.parser.pdf.geometry import RawPageData, RawTextSpan
 
 # ---------------------------------------------------------------------------
 # 순수 Python PDF 1.4 픽스처 빌더 (외부 의존성 없이 정확한 벡터·이미지·폼·목차 생성)
@@ -1558,3 +1559,320 @@ def test_pdf_type0_cidfont_widths_digit_one_and_tz_scaling(tmp_path: Path) -> No
     extracted = extract_pdf_document(pdf_path)
     sp_normal, sp_half = extracted.pages[0].spans
     assert sp_half.width == pytest.approx(sp_normal.width * 0.5, rel=0.05)
+
+
+# ---------------------------------------------------------------------------
+# 머리글/바닥글 탐지가 여러 페이지에 걸친 표 행을 지우지 않는지(숫자만 다른 반복 행)
+# ---------------------------------------------------------------------------
+
+_HF_TABLE_COLS = ("No", "Item", "Note")
+_HF_TABLE_XS = (60.0, 140.0, 300.0, 460.0)
+_HF_TABLE_ROW_H = 20.0
+_HF_TABLE_ROWS_PER_PAGE = 32
+_HF_TABLE_PAGES = 5
+
+
+def _add_running_header_footer(pg: _PdfPageSpec, page_num: int) -> None:
+    """모든 페이지에 같은 위치로 반복되는 머리글 1줄과 쪽번호 1줄을 넣는다."""
+    pg.add_text("Sample Inventory Report 2026", 60, 50, size=9.0)
+    pg.add_text(f"- {page_num} -", 280, 815, size=9.0)
+
+
+def _add_multipage_table_page(
+    pg: _PdfPageSpec,
+    page_idx: int,
+    *,
+    ruled: bool,
+    top: float,
+    shift_per_page: float = 0.0,
+) -> list[list[str]]:
+    """페이지당 32행짜리 표 한 쪽을 그리고 해당 페이지의 데이터 행을 반환한다(전부 지어낸 값).
+
+    기본 위치에서는 마지막 2개 행(기준선 752pt·772pt)이 하단 11% 영역(≥749pt)에 걸리고 셀
+    텍스트는 숫자만 달라 머리글/바닥글 서명(`#`, `item ###`, `sample note ##`)이 모든
+    페이지에서 같다. `shift_per_page`로 페이지마다 표 시작 위치를 달리할 수 있다(페이지마다
+    행 위치가 조금씩 다른 실제 문서 모양).
+    """
+    y0 = top + shift_per_page * page_idx
+    if ruled:
+        n_lines = _HF_TABLE_ROWS_PER_PAGE + 1
+        for r in range(n_lines + 1):
+            y = y0 + r * _HF_TABLE_ROW_H
+            pg.add_line(_HF_TABLE_XS[0], y, _HF_TABLE_XS[-1], y)
+        for x in _HF_TABLE_XS:
+            pg.add_line(x, y0, x, y0 + n_lines * _HF_TABLE_ROW_H)
+    for c, head in enumerate(_HF_TABLE_COLS):
+        pg.add_text(head, _HF_TABLE_XS[c] + 8, y0 + 13, font="F2", size=10.0)
+    rows: list[list[str]] = []
+    for r in range(_HF_TABLE_ROWS_PER_PAGE):
+        n = page_idx * _HF_TABLE_ROWS_PER_PAGE + r + 1
+        row = [str(n), f"Item {n:03d}", f"Sample note {n}"]
+        yb = y0 + _HF_TABLE_ROW_H * (r + 1) + 13
+        for c, cell in enumerate(row):
+            pg.add_text(cell, _HF_TABLE_XS[c] + 8, yb, size=10.0)
+        rows.append(row)
+    return rows
+
+
+def _create_multipage_table_pdf(
+    path: Path,
+    *,
+    ruled: bool,
+    top: float = 119.0,
+    shift_per_page: float = 0.0,
+) -> list[list[str]]:
+    """5페이지에 걸친 160행 표(페이지당 32행)와 반복 머리글·쪽번호를 담은 PDF를 만든다."""
+    pages: list[_PdfPageSpec] = []
+    all_rows: list[list[str]] = []
+    for p_idx in range(_HF_TABLE_PAGES):
+        pg = _PdfPageSpec()
+        _add_running_header_footer(pg, p_idx + 1)
+        all_rows.extend(
+            _add_multipage_table_page(
+                pg, p_idx, ruled=ruled, top=top, shift_per_page=shift_per_page
+            )
+        )
+        pages.append(pg)
+    path.write_bytes(_build_pdf_bytes(pages))
+    return all_rows
+
+
+@pytest.mark.parametrize("shift_per_page", [0.0, -2.5], ids=["same-position", "shifted"])
+@pytest.mark.parametrize("ruled", [True, False], ids=["ruled", "borderless"])
+def test_multipage_table_rows_survive_running_header_footer_detection(
+    tmp_path: Path, ruled: bool, shift_per_page: float
+) -> None:
+    """여러 페이지에 걸친 표의 행이 숫자만 다른 반복 줄이라고 머리글/바닥글로 지워지지 않는다.
+
+    페이지 상·하단 11% 영역의 줄을 숫자를 `#`로 바꿔 비교하면 `31 / Item 031 / Sample note 31`과
+    `63 / Item 063 / Sample note 63`이 같은 서명이 되어 모든 페이지에서 바닥글로 오판됐다.
+    """
+    pdf_path = tmp_path / "multipage_table.pdf"
+    expected = _create_multipage_table_pdf(pdf_path, ruled=ruled, shift_per_page=shift_per_page)
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    rows = [row for page in doc.pages for table in page.tables for row in table.rows]
+    assert [row[0] for row in rows] == [row[0] for row in expected]
+    assert rows == expected
+    for page in doc.pages:
+        # 하단 영역에 걸린 마지막 행의 셀 값이 머리글/바닥글 블록으로 새어 나가지 않는다
+        assert [b.text for b in page.header_footer_blocks] == [
+            "Sample Inventory Report 2026",
+            f"- {page.page} -",
+        ]
+        assert page.tables[0].rows[-1] == [
+            str(page.page * _HF_TABLE_ROWS_PER_PAGE),
+            f"Item {page.page * _HF_TABLE_ROWS_PER_PAGE:03d}",
+            f"Sample note {page.page * _HF_TABLE_ROWS_PER_PAGE}",
+        ]
+    # 실제 머리글·바닥글(쪽번호) 분리 판정은 그대로 유지된다
+    assert doc.routing_plan.summary.running_header_detected is True
+    assert doc.routing_plan.summary.running_footer_detected is True
+
+
+def test_cli_parse_bundle_keeps_every_row_of_multipage_table(tmp_path: Path) -> None:
+    """`autoetl parse --out` 번들의 표 CSV에도 160행이 모두 그대로 담긴다.
+
+    수정 전에는 페이지마다 하단 영역에 걸린 두 행의 셀이 비어(`31,,,`) 내보내졌다.
+    """
+    pdf_path = tmp_path / "multipage_table.pdf"
+    expected = _create_multipage_table_pdf(pdf_path, ruled=True)
+    out_dir = tmp_path / "bundle"
+
+    assert cli_main(["parse", str(pdf_path), "--out", str(out_dir), "--no-crops"]) == 0
+
+    csv_paths = sorted((out_dir / "tables").glob("*.csv"))
+    assert len(csv_paths) == _HF_TABLE_PAGES
+    rows: list[list[str]] = []
+    for csv_path in csv_paths:
+        with csv_path.open(encoding="utf-8-sig", newline="") as fh:
+            rows.extend(row for row in csv.reader(fh) if row != list(_HF_TABLE_COLS))
+    assert rows == expected
+
+
+def test_repeated_table_header_row_in_top_zone_is_not_a_running_header(tmp_path: Path) -> None:
+    """페이지 상단 11% 영역에 있고 모든 페이지에서 같은 위치의 표 열 머리글 행은 표에 남는다."""
+    pdf_path = tmp_path / "top_zone_table_header.pdf"
+    expected = _create_multipage_table_pdf(pdf_path, ruled=True, top=70.0)
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    for idx, page in enumerate(doc.pages):
+        assert len(page.tables) == 1
+        assert page.tables[0].headers == list(_HF_TABLE_COLS)
+        assert [b.text for b in page.header_footer_blocks] == [
+            "Sample Inventory Report 2026",
+            f"- {page.page} -",
+        ]
+        if idx > 0:
+            assert page.tables[0].continued_from_table_id == doc.pages[idx - 1].tables[0].table_id
+    assert [row for page in doc.pages for row in page.tables[0].rows] == expected
+
+
+def test_numbered_body_lines_at_page_bottom_are_not_running_footers(tmp_path: Path) -> None:
+    """표가 아닌 본문 줄도 숫자만 다르다고(`Entry 031 …`/`Entry 032 …`) 바닥글로 지워지지 않는다."""
+    pages: list[_PdfPageSpec] = []
+    for p_idx in range(_HF_TABLE_PAGES):
+        pg = _PdfPageSpec()
+        _add_running_header_footer(pg, p_idx + 1)
+        pg.add_text("Daily Inventory Log", 60, 112, font="F2", size=14.0)
+        for r in range(_HF_TABLE_ROWS_PER_PAGE):
+            n = p_idx * _HF_TABLE_ROWS_PER_PAGE + r + 1
+            pg.add_text(
+                f"Entry {n:03d} checked by clerk {n}", 60, 152 + r * _HF_TABLE_ROW_H, size=10.0
+            )
+        pages.append(pg)
+    pdf_path = tmp_path / "numbered_body_lines.pdf"
+    pdf_path.write_bytes(_build_pdf_bytes(pages))
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    for page in doc.pages:
+        body_texts = [b.text for b in page.blocks]
+        last_two = [
+            f"Entry {page.page * 32 - 1:03d} checked by clerk {page.page * 32 - 1}",
+            f"Entry {page.page * 32:03d} checked by clerk {page.page * 32}",
+        ]
+        assert all(txt in body_texts for txt in last_two)
+        assert [b.text for b in page.header_footer_blocks] == [
+            "Sample Inventory Report 2026",
+            f"- {page.page} -",
+        ]
+
+
+def test_running_headers_footers_and_page_numbers_still_removed(tmp_path: Path) -> None:
+    """반복 머리글(2줄)·바닥글(고지문 + 쪽번호)은 표 행 보호와 무관하게 계속 분리된다."""
+    pages: list[_PdfPageSpec] = []
+    for p_idx in range(_HF_TABLE_PAGES):
+        pg = _PdfPageSpec()
+        pg.add_text("Sample Inventory Report 2026", 60, 40, size=9.0)
+        pg.add_text("Issued 2026-03-01", 60, 54, size=8.0)
+        pg.add_text("Confidential - internal use only", 60, 812, size=8.0)
+        pg.add_text(f"- {p_idx + 1} -", 280, 826, size=9.0)
+        pg.add_text("Daily Operations Summary", 60, 112, font="F2", size=14.0)
+        for i in range(20):
+            pg.add_text(
+                f"Paragraph line {i + 1} describes the inventory workflow at site {p_idx + 1}.",
+                60,
+                130 + i * 18,
+                size=10.5,
+            )
+        if p_idx == 2:
+            # 3쪽 가운데의 소형 격자 표(상·하단 영역 밖)는 머리글/바닥글 판정과 무관해야 한다
+            for y in (510, 530, 550, 570):
+                pg.add_line(60, y, 360, y)
+            for x in (60, 200, 360):
+                pg.add_line(x, 510, x, 570)
+            pg.add_text("Site", 70, 525, font="F2", size=10.0)
+            pg.add_text("Count", 210, 525, font="F2", size=10.0)
+            pg.add_text("North", 70, 545, size=10.0)
+            pg.add_text("12", 210, 545, size=10.0)
+            pg.add_text("South", 70, 565, size=10.0)
+            pg.add_text("7", 210, 565, size=10.0)
+        pages.append(pg)
+    pdf_path = tmp_path / "running_hf.pdf"
+    pdf_path.write_bytes(_build_pdf_bytes(pages))
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    assert doc.routing_plan.summary.running_header_detected is True
+    assert doc.routing_plan.summary.running_footer_detected is True
+    for page in doc.pages:
+        assert [b.text for b in page.header_footer_blocks] == [
+            "Sample Inventory Report 2026",
+            "Issued 2026-03-01",
+            "Confidential - internal use only",
+            f"- {page.page} -",
+        ]
+        body_text = "\n".join(b.text for b in page.blocks)
+        for furniture in ("Sample Inventory Report", "Issued 2026", "Confidential", "- "):
+            assert furniture not in body_text
+        assert "Paragraph line 1 describes" in body_text
+    p3_table = doc.pages[2].tables[0]
+    assert p3_table.rows == [["North", "12"], ["South", "7"]]
+
+    markdown = render_document_markdown(doc)
+    assert "Confidential - internal use only" not in markdown
+    assert "Paragraph line 1 describes" in markdown
+    markdown_with_hf = render_document_markdown(doc, include_header_footer=True)
+    assert "머리글·바닥글: Sample Inventory Report 2026 / Issued 2026-03-01" in markdown_with_hf
+    assert "Confidential - internal use only / - 3 -" in markdown_with_hf
+
+
+def _hf_span(text: str, x0: float, top: float, x1: float, bottom: float) -> RawTextSpan:
+    return RawTextSpan(
+        text=text,
+        x0=x0,
+        top=top,
+        x1=x1,
+        bottom=bottom,
+        font_name="Helvetica",
+        font_size=10.0,
+        is_bold=False,
+        is_italic=False,
+    )
+
+
+def _hf_fixture_pages() -> list[RawPageData]:
+    """5페이지: 같은 위치의 머리글·쪽번호와 하단 영역에 걸친 표 행 3줄(전부 지어낸 값).
+
+    마지막 행의 숫자 셀(`31`)은 쪽번호로 인정되는 하단 92% 영역(≥775pt)에까지 걸쳐 있다.
+    """
+    pages: list[RawPageData] = []
+    for p in range(1, _HF_TABLE_PAGES + 1):
+        pages.append(
+            RawPageData(
+                page=p,
+                width=595.0,
+                height=842.0,
+                rotation=0,
+                spans=[
+                    _hf_span("Sample Inventory Report 2026", 60, 33, 190, 40),
+                    _hf_span(f"{29 + 2 * (p - 1)}", 60, 744, 75, 752),
+                    _hf_span("Item", 140, 744, 165, 752),
+                    _hf_span(f"{30 + 2 * (p - 1)}", 60, 764, 75, 772),
+                    _hf_span("Note", 140, 764, 170, 772),
+                    _hf_span(f"{31 + 2 * (p - 1)}", 60, 800, 75, 810),
+                    _hf_span(f"- {p} -", 280, 816, 310, 824),
+                ],
+                lines=[],
+                rects=[],
+                curves=[],
+                images=[],
+            )
+        )
+    return pages
+
+
+def test_header_footer_detector_skips_lines_inside_table_regions() -> None:
+    """탐지된 표 영역 안의 줄은 같은 서명·위치로 반복되거나 숫자만이어도 머리글/바닥글이 아니다."""
+    from autoetl.parser.pdf.layout import detect_running_headers_footers
+
+    pages = _hf_fixture_pages()
+    page_texts = [[sp.text for sp in page.spans] for page in pages]
+
+    def marked_texts(hf_map: dict[int, frozenset[int]], page: int) -> set[str]:
+        return {page_texts[page - 1][i] for i in hf_map[page]}
+
+    # 표 영역 정보가 없으면(수정 전 동작) 페이지마다 같은 위치의 텍스트 셀(`Item`/`Note`)은
+    # 바닥글과 구분할 수 없고, 쪽번호 영역의 숫자 셀(`31`)은 쪽번호로 오판된다
+    legacy_map, _, _ = detect_running_headers_footers(pages)
+    assert marked_texts(legacy_map, 1) == {
+        "Sample Inventory Report 2026",
+        "Item",
+        "Note",
+        "31",
+        "- 1 -",
+    }
+
+    # 표 영역(x 60~260, y 738~815) 안의 셀은 머리글/바닥글·쪽번호 어느 쪽으로도 표시하지 않는다
+    table_regions = dict.fromkeys(range(1, _HF_TABLE_PAGES + 1), ((60.0, 738.0, 260.0, 815.0),))
+    hf_map, has_header, has_footer = detect_running_headers_footers(
+        pages, table_regions=table_regions
+    )
+    assert has_header is True
+    assert has_footer is True
+    for p in range(1, _HF_TABLE_PAGES + 1):
+        # 표 행(숫자·텍스트 셀)은 남고, 영역 밖의 실제 머리글과 쪽번호만 분리된다
+        assert marked_texts(hf_map, p) == {"Sample Inventory Report 2026", f"- {p} -"}
