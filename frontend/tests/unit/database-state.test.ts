@@ -432,3 +432,53 @@ test('revalidation failure blocks saving on same fileRevision and savedUnmaskedC
   assert.equal(statusFor(state).tone, 'warning');
   assert.match(statusFor(state).message, /2열 미보호/);
 });
+
+test('preserveNoticeError keeps saveDbFailed notice while restoring analysisRevision sync', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  state = databaseReducer(state, {
+    type: 'setOverrides',
+    overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }),
+  });
+  const saveAnalysisRev = state.analysisRevision;
+  state = databaseReducer(state, { type: 'startSaveDb', now: 120 });
+  const saveErr = new AppError({ kind: 'network', what: '저장 실패', why: '원인', how: '방법' });
+  state = databaseReducer(state, {
+    type: 'saveDbFailed',
+    error: saveErr,
+    fileRevision: state.fileRevision,
+    editRevision: state.editRevision,
+    now: 130,
+  });
+  assert.equal(state.noticeError, saveErr);
+  assert.equal(isAnalysisOutOfSync(state), true);
+  assert.equal(canSaveDatabase(state), false);
+
+  state = databaseReducer(state, {
+    type: 'startAnalyze',
+    mode: 'revalidate',
+    now: 140,
+    preserveNoticeError: true,
+  });
+  assert.equal(state.noticeError, saveErr);
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: saveAnalysisRev,
+    preserveNoticeError: true,
+    now: 150,
+  });
+  assert.equal(state.noticeError, saveErr);
+  assert.equal(isAnalysisOutOfSync(state), false);
+  assert.equal(canSaveDatabase(state), true);
+});

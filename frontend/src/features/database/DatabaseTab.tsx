@@ -299,6 +299,7 @@ export default function DatabaseTab() {
     requestAnalysisRevision: number = stateRef.current.analysisRevision,
     analysisSnapshot: AnalyzeResult | null = stateRef.current.analysis,
     snapshotFileRevision: number | null = stateRef.current.analyzedFileRevision,
+    preserveNoticeError = false,
   ): Promise<boolean> => {
     const cur = stateRef.current;
     if (!analysisSnapshot || snapshotFileRevision !== cur.fileRevision) return false;
@@ -312,7 +313,12 @@ export default function DatabaseTab() {
     analyzeController.current = controller;
     const seq = ++analyzeSeq.current;
 
-    dispatch({ type: 'startAnalyze', mode: 'revalidate', now: Date.now() });
+    dispatch({
+      type: 'startAnalyze',
+      mode: 'revalidate',
+      now: Date.now(),
+      preserveNoticeError,
+    });
     const spec = buildSchemaOverrideSpec(overrides, settings, analysisSnapshot);
 
     try {
@@ -333,6 +339,7 @@ export default function DatabaseTab() {
         result,
         fileRevision: startFileRev,
         analysisRevision: requestAnalysisRevision,
+        preserveNoticeError,
         now: Date.now(),
       });
       const latest = stateRef.current;
@@ -789,6 +796,25 @@ export default function DatabaseTab() {
       }
     };
 
+    const revalidateAfterFailure = () => {
+      if (!shouldReanalyzeAfter) return;
+      const latestAfterFail = stateRef.current;
+      if (
+        latestAfterFail.fileRevision === startFileRev &&
+        latestAfterFail.analysisRevision === expectedAnalysisRevision &&
+        latestAfterFail.analysis
+      ) {
+        void runSessionRevalidate(
+          overridesToUse,
+          latestAfterFail.settings,
+          expectedAnalysisRevision,
+          latestAfterFail.analysis,
+          startFileRev,
+          true,
+        );
+      }
+    };
+
     try {
       await runSaveWithSession(cur.analysis.sessionId);
     } catch (error) {
@@ -802,6 +828,7 @@ export default function DatabaseTab() {
         latest.editRevision === expectedEditRevision
       ) {
         const seq = ++analyzeSeq.current;
+        let refreshedForExpectedRevision = false;
         try {
           const encodedFiles = await Promise.all(
             latest.files.map(async (item) => ({
@@ -839,6 +866,7 @@ export default function DatabaseTab() {
             analysisRevision: expectedAnalysisRevision,
             now: Date.now(),
           });
+          refreshedForExpectedRevision = true;
           if (curAfterRefresh.editRevision !== expectedEditRevision) {
             saveSettled = true;
             dispatch({ type: 'cancelSaveDb', now: Date.now() });
@@ -858,6 +886,7 @@ export default function DatabaseTab() {
             editRevision: expectedEditRevision,
             now: Date.now(),
           });
+          if (!refreshedForExpectedRevision) revalidateAfterFailure();
           return;
         }
       }
@@ -869,6 +898,7 @@ export default function DatabaseTab() {
         editRevision: expectedEditRevision,
         now: Date.now(),
       });
+      revalidateAfterFailure();
     } finally {
       if (!saveSettled && saveSeq.current === mySaveSeq && !controller.signal.aborted) {
         dispatch({ type: 'cancelSaveDb', now: Date.now() });

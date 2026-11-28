@@ -116,12 +116,13 @@ export type DatabaseAction =
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
   | { type: 'resetOverrides' }
   | { type: 'selectTable'; tableName: string }
-  | { type: 'startAnalyze'; mode: 'initial' | 'revalidate'; now: number }
+  | { type: 'startAnalyze'; mode: 'initial' | 'revalidate'; now: number; preserveNoticeError?: boolean }
   | {
       type: 'analyzeSucceeded';
       result: AnalyzeResult;
       fileRevision: number;
       analysisRevision?: number;
+      preserveNoticeError?: boolean;
       now: number;
     }
   | { type: 'analyzeFailed'; error: AppError; now: number }
@@ -318,7 +319,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         phase: action.mode === 'revalidate' && state.analysis ? 'revalidating' : 'analyzing',
         error: null,
-        noticeError: null,
+        noticeError: action.preserveNoticeError ? state.noticeError : null,
         revalidationFailed: false,
         bundleExpired: false,
         startedAt: action.now,
@@ -337,7 +338,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         selectedTable: resolveSelectedTable(state.selectedTable, action.result),
         phase: 'ready',
         error: null,
-        noticeError: null,
+        noticeError: action.preserveNoticeError ? state.noticeError : null,
         revalidationFailed: false,
         bundleExpired: false,
         endedAt: action.now,
