@@ -29,7 +29,11 @@ def _targets_same_file(out: Path, source: Path) -> bool:
 
 
 def _run_analyze(args: argparse.Namespace) -> int:
-    from autoetl.core.load_planner import export_multi_table_bundle, render_analysis_report
+    from autoetl.core.load_planner import (
+        export_multi_table_bundle,
+        redact_personal_values,
+        render_analysis_report,
+    )
     from autoetl.core.multi_analyze import analyze_tables
 
     inputs: list[Path] = list(args.files)
@@ -66,11 +70,13 @@ def _run_analyze(args: argparse.Namespace) -> int:
         return 3
 
     lp = bundle.load_plan
+    # 파일·stdout으로 내보내는 결과는 개인정보 컬럼의 개별 값을 뺀 사본에서 만든다
+    export_bundle = redact_personal_values(bundle)
     if args.out is not None:
         out_path: Path = args.out
         if out_path.suffix.lower() == ".json":
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(bundle.model_dump_json(indent=2) + "\n", encoding="utf-8")
+            out_path.write_text(export_bundle.model_dump_json(indent=2) + "\n", encoding="utf-8")
             print(
                 f"분석 번들 JSON 저장 완료: {out_path} "
                 f"(테이블 {len(bundle.tables)}개, FK {len(bundle.relations.foreign_keys)}건, "
@@ -91,8 +97,9 @@ def _run_analyze(args: argparse.Namespace) -> int:
         return 0
 
     if args.format == "json":
-        print(bundle.model_dump_json(indent=2))
+        print(export_bundle.model_dump_json(indent=2))
     elif args.format == "ddl":
+        lp = export_bundle.load_plan
         ddl_out = lp.ddl_sql.rstrip()
         if lp.index_ddl_sql.strip():
             ddl_out += "\n\n-- Recommended Indexes\n" + lp.index_ddl_sql.rstrip()
@@ -100,9 +107,9 @@ def _run_analyze(args: argparse.Namespace) -> int:
             ddl_out += "\n\n-- Column Comments\n" + lp.comment_ddl_sql.rstrip()
         print(ddl_out)
     elif args.format == "erd":
-        print(lp.erd_mermaid, end="")
+        print(export_bundle.load_plan.erd_mermaid, end="")
     else:
-        print(render_analysis_report(bundle), end="")
+        print(render_analysis_report(export_bundle), end="")
     return 0
 
 
@@ -766,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "번들 저장 폴더(ddl.sql, load_plan.json, relations.json, "
             "erd.mmd, analysis_report.md) 또는 .json 파일"
+            "(개인정보 컬럼의 개별 값은 제외)"
         ),
     )
     analyze.add_argument(
