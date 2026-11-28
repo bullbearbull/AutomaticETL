@@ -190,8 +190,8 @@ export default function DatabaseTab() {
     fileRevision: number,
     previousAnalysis: AnalyzeResult | null = stateRef.current.analysis,
     initialSkipped: ReadonlyArray<{ name: string; error: AppError }> = [],
-  ) => {
-    if (items.length === 0) return;
+  ): Promise<boolean> => {
+    if (items.length === 0) return false;
     window.clearTimeout(debounceTimer.current);
     pendingNameEditRef.current = false;
     analyzeController.current?.abort();
@@ -229,12 +229,14 @@ export default function DatabaseTab() {
             },
             { signal: controller.signal },
           );
-          if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return;
+          if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) {
+            return false;
+          }
           dispatch({ type: 'analyzeSucceeded', result, fileRevision, now: Date.now() });
-          return;
+          return true;
         } catch (innerError) {
           if (controller.signal.aborted || (isAppError(innerError) && innerError.kind === 'aborted')) {
-            return;
+            return false;
           }
           const appErr = toAppError(innerError);
           const emptyFile = extractEmptyDataFileName(appErr);
@@ -247,7 +249,9 @@ export default function DatabaseTab() {
           }
           skippedInRun.push({ name: offending.name, error: appErr });
           activeItems = activeItems.filter((f) => f.name !== offending.name);
-          if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return;
+          if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) {
+            return false;
+          }
           dispatch({
             type: 'dropFailedFiles',
             fileNames: [offending.name],
@@ -255,20 +259,22 @@ export default function DatabaseTab() {
           });
         }
       }
+      return false;
     } catch (error) {
-      if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return;
-      if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return;
+      if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return false;
+      if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return false;
       dispatch({ type: 'analyzeFailed', error: toAppError(error), now: Date.now() });
+      return false;
     }
   };
 
   const runSessionRevalidate = async (
     overrides: Readonly<Record<string, ColumnOverrideDraft>>,
     settings: DatabaseSettings,
-  ) => {
+  ): Promise<boolean> => {
     const cur = stateRef.current;
-    if (!cur.analysis || isAnalysisStale(cur)) return;
-    if (hasInvalidTargetColumnNames(overrides, cur.analysis)) return;
+    if (!cur.analysis || isAnalysisStale(cur)) return false;
+    if (hasInvalidTargetColumnNames(overrides, cur.analysis)) return false;
 
     const startFileRev = cur.fileRevision;
     window.clearTimeout(debounceTimer.current);
@@ -293,10 +299,11 @@ export default function DatabaseTab() {
         },
         { signal: controller.signal },
       );
-      if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== startFileRev) return;
+      if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== startFileRev) return false;
       dispatch({ type: 'analyzeSucceeded', result, fileRevision: startFileRev, now: Date.now() });
+      return true;
     } catch (error) {
-      if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return;
+      if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return false;
       const latest = stateRef.current;
       if (
         isAppError(error) &&
@@ -304,7 +311,7 @@ export default function DatabaseTab() {
         latest.files.length > 0 &&
         latest.fileRevision === startFileRev
       ) {
-        void runUploadAnalyze(
+        return await runUploadAnalyze(
           latest.files,
           latest.settings,
           latest.overrides,
@@ -312,10 +319,10 @@ export default function DatabaseTab() {
           startFileRev,
           latest.analysis,
         );
-        return;
       }
-      if (seq !== analyzeSeq.current || latest.fileRevision !== startFileRev) return;
+      if (seq !== analyzeSeq.current || latest.fileRevision !== startFileRev) return false;
       dispatch({ type: 'analyzeFailed', error: toAppError(error), now: Date.now() });
+      return false;
     }
   };
 
@@ -581,6 +588,11 @@ export default function DatabaseTab() {
     let saveSettled = false;
     window.clearTimeout(debounceTimer.current);
     saveController.current?.abort();
+    redownloadController.current?.abort();
+    setRedownloadingDb(false);
+    setDownloadState((prev) =>
+      prev.status === 'downloading' ? { status: 'idle', filename: null } : prev,
+    );
     const controller = new AbortController();
     saveController.current = controller;
     dispatch({ type: 'startSaveDb', now: Date.now() });
@@ -757,8 +769,8 @@ export default function DatabaseTab() {
     }
   };
 
-  const handleRequestSaveDb = () => {
-    const cur = stateRef.current;
+  const handleRequestSaveDb = async () => {
+    let cur = stateRef.current;
     if (!cur.analysis) return;
     if (hasInvalidTargetColumnNames(cur.overrides, cur.analysis)) {
       pushFeedback(validationCopy.fixIdentifiersFirst, false);
@@ -766,7 +778,17 @@ export default function DatabaseTab() {
       return;
     }
     if (!canSaveDatabase(cur)) return;
-    if (unmaskedForPrompt.length > 0) {
+    if (pendingNameEditRef.current) {
+      const ok = await runSessionRevalidate(cur.overrides, cur.settings);
+      if (!ok) return;
+      cur = stateRef.current;
+      if (!cur.analysis || !canSaveDatabase(cur)) return;
+    }
+    const pendingPromptTargets =
+      cur.settings.purpose === 'archive'
+        ? []
+        : unmaskedPiiColumns(cur.analysis, cur.overrides);
+    if (pendingPromptTargets.length > 0) {
       setPiiDialogOpen(true);
       return;
     }

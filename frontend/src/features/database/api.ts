@@ -243,11 +243,16 @@ export interface MaskingKeyStatus {
 
 export function extractEmptyDataFileName(error: AppError): string | null {
   if (error.kind !== 'unreadable' || !error.detail) return null;
-  const zeroRowMatch = /데이터 행이 0건인 빈 테이블 파일이다\((.+?)\)(?:\.(?:\s|$)|$)/.exec(
-    error.detail,
-  );
-  if (zeroRowMatch?.[1]) {
-    return zeroRowMatch[1].split(/[\\/]/).pop()?.trim() || null;
+  const marker = '데이터 행이 0건인 빈 테이블 파일이다(';
+  const start = error.detail.indexOf(marker);
+  if (start >= 0) {
+    const afterStart = error.detail.slice(start + marker.length);
+    const suffixIdx = afterStart.search(/\)\.\s*헤더/);
+    const rawName =
+      suffixIdx >= 0
+        ? afterStart.slice(0, suffixIdx)
+        : afterStart.replace(/\)\.?$/, '');
+    return rawName.split(/[\\/]/).pop()?.trim() || null;
   }
   const emptyCsvMatch = /빈 CSV:\s*(.+)/.exec(error.detail);
   if (emptyCsvMatch?.[1]) {

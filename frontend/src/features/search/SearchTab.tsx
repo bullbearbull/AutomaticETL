@@ -66,6 +66,7 @@ export default function SearchTab() {
   const nextId = useRef(0);
   const buildSeq = useRef(0);
   const searchSeq = useRef(0);
+  const docFilterSeq = useRef(0);
   const sectionSeq = useRef(0);
   const tableSeq = useRef(0);
   const buildController = useRef<AbortController | null>(null);
@@ -151,6 +152,7 @@ export default function SearchTab() {
     const controller = new AbortController();
     buildController.current = controller;
     const seq = ++buildSeq.current;
+    const buildStartFilterSeq = docFilterSeq.current;
 
     dispatch({ type: 'startBuild', now: Date.now() });
     try {
@@ -176,7 +178,10 @@ export default function SearchTab() {
         return null;
       }
       dispatch({ type: 'buildSucceeded', result: built, fileRevision, now: Date.now() });
-      const candidateFilter = options.preferredDocFilterId ?? stateRef.current.docFilterId;
+      const filterChangedDuringBuild = docFilterSeq.current !== buildStartFilterSeq;
+      const candidateFilter = filterChangedDuringBuild
+        ? stateRef.current.docFilterId
+        : (options.preferredDocFilterId ?? stateRef.current.docFilterId);
       const nextFilter =
         candidateFilter && built.documents.some((d) => d.docId === candidateFilter)
           ? candidateFilter
@@ -604,6 +609,7 @@ export default function SearchTab() {
   const handleDocFilterChange = (docId: string) => {
     const cur = stateRef.current;
     if (docId === cur.docFilterId) return;
+    docFilterSeq.current += 1;
     const shouldRerun =
       (cur.searchResult !== null || cur.searching) &&
       cur.query.trim() !== '' &&

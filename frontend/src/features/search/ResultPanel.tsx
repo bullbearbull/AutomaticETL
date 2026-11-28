@@ -124,6 +124,12 @@ export function ResultPanel({
             {resultCopy.errorTitle}
           </h2>
         </header>
+        {skippedFilesNotice ? (
+          <ErrorNotice
+            error={skippedFilesNotice}
+            actions={<Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>}
+          />
+        ) : null}
         <ErrorNotice
           error={error}
           actions={
