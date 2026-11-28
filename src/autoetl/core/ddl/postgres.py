@@ -227,6 +227,8 @@ def _postgres_type(
     - string: 전수 관측 최대 길이+20의 VARCHAR(n). 관측이 표본이거나 길이를
       모르거나 상한을 넘으면 TEXT.
     """
+    if column.key_hash_source_type is not None:
+        return exp.DataType.build("TEXT", dialect="postgres")
     kind = column.physical_type
     if kind is PhysicalType.INTEGER:
         if column.is_identity:
