@@ -366,27 +366,51 @@ def _infer_header_row_count(
 def _is_rect_box_pair(a: _HSeg, b: _HSeg, v_segs: list[_VSeg]) -> bool:
     """두 가로선이 한 테두리 사각형의 위·아래 변 쌍인지 판정한다.
 
-    두 선이 같은 테두리 사각형의 위·아래 변이면(병합 뒤에도 남긴 출처로 확인) 테두리 상자
-    하나(서명란·체크박스 등)이므로 다른 표의 선 군집이 아니다. 그 사이 두 끝을 잇는
-    세로선이 있을 때만 사각형으로 본다. 서로 다른 사각형의 변끼리는(세로로 맞붙은 안쪽
-    표의 위·아래 변 등) 쌍이 아니다.
+    두 선이 같은 테두리 사각형의 위·아래 변이고 x 범위가 같은데, 그 사이 두 끝을 잇는
+    세로선이 있으면 같은 사각형의 위·아래 변이다. 테두리 상자 하나(서명란·체크박스 등)는
+    다른 표의 선 군집이 아니다. 서로 다른 사각형의 변끼리 짝지어지면(세로로 맞붙은 안쪽
+    표의 위·아래 변 등) 사각형으로 보지 않는다.
     """
     tol = 2.5
     if abs(a.x0 - b.x0) > tol or abs(a.x1 - b.x1) > tol:
         return False
     y0, y1 = min(a.y, b.y), max(a.y, b.y)
-    if not any(
-        max(r[0], r[1]) - min(r[0], r[1]) >= 8.0
+    edges = tuple(
+        r
+        for r in (*a.rect_edges, *b.rect_edges)
+        if max(r[0], r[1]) - min(r[0], r[1]) >= 8.0
         and abs(r[2] - a.x0) <= tol
         and abs(r[3] - a.x1) <= tol
-        and (
-            (abs(a.y - r[0]) <= tol and abs(b.y - r[1]) <= tol)
-            or (abs(a.y - r[1]) <= tol and abs(b.y - r[0]) <= tol)
-        )
-        for r in (*a.rect_edges, *b.rect_edges)
+    )
+    if not any(
+        (abs(a.y - r[0]) <= tol and abs(b.y - r[1]) <= tol)
+        or (abs(a.y - r[1]) <= tol and abs(b.y - r[0]) <= tol)
+        for r in edges
     ):
         return False
     return all(_has_v_border(v_segs, x, y0, y1, x_tol=4.0) for x in (a.x0, a.x1))
+
+
+def _rect_box_pairs(
+    a: _HSeg,
+    b: _HSeg,
+    index_tops: set[float],
+    index_bottoms: set[float],
+) -> list[tuple[float, float]]:
+    """한 사각형의 위·아래 변이 이 두 선 자리에 모두 있는지 돌려준다.
+
+    위·아래로 맞붙은 두 사각형의 경계선은 하나의 가로선으로 합쳐져 두 사각형의 출처를
+    모두 남긴다(위 사각형의 아래 변과 아래 사각형의 위 변이 같은 자리). 그래서 쌍을 이루는
+    변 자리도 같은 폭 사각형들의 합집합에서 찾는다. 두 선 사이에 다른 선이 끼어 있으면
+    (`a`, `b`가 인접하지 않으면) 한 사각형의 위·아래 변 쌍으로 보지 않는다.
+    """
+    pairs = [
+        (at, bt)
+        for at, bt in ((a.y, b.y), (b.y, a.y))
+        if any(abs(at - t) <= 2.5 for t in index_tops)
+        and any(abs(bt - c) <= 2.5 for c in index_bottoms)
+    ]
+    return pairs
 
 
 def _is_other_table_cluster(lines: list[_HSeg], *, v_segs: list[_VSeg] | None = None) -> bool:
@@ -394,19 +418,35 @@ def _is_other_table_cluster(lines: list[_HSeg], *, v_segs: list[_VSeg] | None = 
 
     x 범위가 (짧은 선의 70% 이상) 겹치고 8pt 이상 떨어진 가로선 2개 이상이어야 한다.
     외톨이 구분선이나 테두리 상자 가장자리 하나(같은 사각형의 위·아래 변 쌍)만으로는 보호
-    영역 좁히기를 촉발하지 않는다(그렇게 하면 가운데 열의 제외 칸이 보호를 잃는다).
+    영역 좁히기를 촉발하지 않는다(그렇게 하면 가운데 열의 제외 칸이 보호를 잃는다). 맞붙은
+    사각형의 경계선이 하나로 합쳐진 경우처럼 한 사각형이 두 선의 사이를 채우면 두 선은
+    그 사각형 하나로 묶이지 않는다.
     """
     if len(lines) < 2:
         return False
+    rects = tuple(dict.fromkeys(r for h in lines for r in h.rect_edges))
     ordered = sorted(lines, key=lambda h: h.y)
     for i, a in enumerate(ordered):
-        for b in ordered[i + 1 :]:
+        for j in range(i + 1, len(ordered)):
+            b = ordered[j]
             if b.y - a.y < 8.0:
                 continue
             ov = min(a.x1, b.x1) - max(a.x0, b.x0)
-            if ov >= min(a.length, b.length) * 0.7:
-                if _is_rect_box_pair(a, b, v_segs or []):
-                    continue
+            if ov < min(a.length, b.length) * 0.7:
+                continue
+            if not _is_rect_box_pair(a, b, v_segs or []):
+                return True
+            # 사이에 낀 선이 있으면 한 사각형의 위·아래 변 쌍이 아니다.
+            if ordered[i + 1 : j]:
+                return True
+            same_width = [
+                r
+                for r in rects
+                if r[1] - r[0] >= 8.0 and abs(r[2] - a.x0) <= 2.5 and abs(r[3] - a.x1) <= 2.5
+            ]
+            index_tops = {r[0] for r in same_width}
+            index_bottoms = {r[1] for r in same_width}
+            if not _rect_box_pairs(a, b, index_tops, index_bottoms):
                 return True
     return False
 

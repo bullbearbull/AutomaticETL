@@ -25,8 +25,13 @@ from autoetl.parser.pdf.geometry import (
     rect_contains_center,
 )
 from autoetl.parser.pdf.tables import (
+    TableDetectionResult,
     _clipped_cell_guard_box,
     _collect_axis_segments,
+    _HSeg,
+    _is_other_table_cluster,
+    _is_rect_box_pair,
+    _VSeg,
     extract_ruled_tables,
 )
 from tests.test_parser_pdf import (
@@ -819,6 +824,66 @@ def test_wide_header_label_does_not_protect_centered_page_number(pn_center: floa
     ), "가운데 정렬 쪽번호는 보호되면 안 된다"
 
 
+# ---------------------------------------------------------------------------
+# 후속: 멀리 떨어진 꾸민 쪽번호는 헤더 칸과 한 줄로 합쳐지지 않는다
+# ---------------------------------------------------------------------------
+
+# 같은 행이지만 넓은 헤더 레이블과 30pt 넘게 떨어져 한 줄로 합쳐질 수 없는 꾸민 쪽번호 표기
+_FAR_DECORATED_PAGE_NUMBERS = ("Page 1", "- 1 -", "1/5")
+
+
+def _far_page_number_page(decorated: str, pn_x1: float) -> tuple[RawPageData, RawTextSpan]:
+    """넓은 헤더 레이블 + 오른쪽 멀리 꾸민 쪽번호를 가진 2선 가로선 표(전부 지어낸 값).
+
+    `7` 칸(열 구간 x 250~269)의 헤더 레이블 `Total amount`가 x=330 근처에서 끝나므로, 그보다
+    오른쪽(`pn_x1` >= 330)의 쪽번호는 한 줄 병합 간격(30pt) 밖이다. `pn_x1` < 330이면 이웃과
+    한 줄로 합쳐질 수 있어 보호 범위에 들어가야 한다.
+    """
+    pn = _hf_span(decorated, pn_x1 - 26.0, 52, pn_x1, 62)
+    page = _wide_merged_header_page(pn)
+    return page, pn
+
+
+def _covered(ruled: TableDetectionResult, sp: RawTextSpan) -> bool:
+    return any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    )
+
+
+@pytest.mark.parametrize("decorated", _FAR_DECORATED_PAGE_NUMBERS)
+def test_far_decorated_page_number_is_not_pulled_into_header_guard(decorated: str) -> None:
+    """같은 행이지만 한 줄로 합쳐질 수 없는 꾸민 쪽번호는 헤더 보호 상자에 끌려오지 않는다(1-e).
+
+    수정 전에는 같은 행 이웃을 세로 거리만으로 골라, 헤더 레이블에서 70pt 넘게 떨어진
+    `Page 1`·`- 1 -`·`1/5`까지 보호 범위에 넣어 보호 상자가 x~426까지 늘어났다. 한 줄로
+    합쳐질 수 없는 이웃은 줄 범위·줄 중심 계산에서 빼야 한다.
+    """
+    page, pn = _far_page_number_page(decorated, pn_x1=400.0)
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert len(ruled.tables) == 1
+    header_boxes = [box for box in ruled.consumed_table_boxes if box[1] < 70.0]
+    assert any(
+        box[0] <= page.spans[0].x0 and box[2] <= _WIDE_LABEL_X1 + 2.0 for box in header_boxes
+    ), "헤더 보호 상자는 한 줄로 합쳐지는 넓은 레이블까지만 넓혀야 한다"
+    assert not _covered(ruled, pn), "한 줄로 합쳐질 수 없는 쪽번호는 보호되면 안 된다"
+
+
+def test_nearby_same_row_label_keeps_guard_extended() -> None:
+    """한 줄로 합쳐질 수 있는(간격 30pt 이내) 같은 행 이웃은 계속 보호 범위에 넣는다(1-e 회귀 방지).
+
+    멀리 떨어진 이웃을 빼면서 가까운 넓은 레이블(`_wide_merged_header_page`) 보호가
+    약해지면 안 된다.
+    """
+    page, _ = _far_page_number_page("Page 1", pn_x1=310.0)
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert len(ruled.tables) == 1
+    merged_line = (250.0, 52.0, 310.0, 62.0)
+    assert any(
+        rect_contains_center(box, merged_line, margin=2.0) for box in ruled.consumed_table_boxes
+    ), "가까운 같은 행 이웃까지 넓힌 헤더 줄은 보호돼야 한다"
+
+
 def test_lone_bordered_rectangle_does_not_narrow_open_grid_guard() -> None:
     """테두리 사각형 하나(위·아래 변 2개)만으로는 보호 영역을 좁히지 않는다(2-e).
 
@@ -937,3 +1002,54 @@ def test_inner_table_of_two_stacked_rectangles_narrows_open_grid_guard() -> None
     assert inner[0].bbox.x1 == pytest.approx(520.0)
     assert inner[0].bbox.bottom == pytest.approx(290.0)
     assert [cell.text for cell in inner[0].cells] == ["Gamma", "300", "Delta", "400"]
+
+
+def _hseg(y: float, *, x0: float, x1: float, origin: tuple[float, float, float, float]) -> _HSeg:
+    return _HSeg(y=y, x0=x0, x1=x1, from_rect=True, rect_edges=(origin,))
+
+
+def _box_v_segs(x0: float, x1: float, top: float, bottom: float) -> list[_VSeg]:
+    return [_VSeg(x=x0, y0=top, y1=bottom), _VSeg(x=x1, y0=top, y1=bottom)]
+
+
+def test_rect_box_pair_needs_both_edges_from_the_same_rectangle() -> None:
+    """세로로 맞붙은 사각형 두 개는 한 사각형의 위·아래 변 쌍으로 보지 않는다(2-g).
+
+    두 사각형이 세로로 맞붙으면 위 사각형의 아래 변과 아래 사각형의 위 변이 같은 자리의
+    하나의 가로선으로 합쳐지고, 그 선에는 두 사각형의 출처가 모두 남는다. 사각형 출처를
+    x 범위로만 대조하거나(수정 전 `70fcace`) 쌍을 이루는 변 자리를 사각형 하나에서만
+    찾으면, 합쳐진 경계선과 바깥 변의 쌍이 "한 사각형의 위·아래 변"으로 판정돼 다른 표 선
+    군집이 사라진다. 세로선·x 범위·세로 간격(8pt)은 모두 같고 오직 두 변의 출처만 다르다.
+    """
+    upper = (260.0, 280.0, 330.0, 520.0)  # 위 사각형 (위, 아래, x0, x1)
+    lower = (280.0, 300.0, 330.0, 520.0)  # 아래 사각형 (위, 아래, x0, x1), 위 사각형과 겹침
+    v_segs = _box_v_segs(330.0, 520.0, 260.0, 300.0)
+
+    upper_top = _hseg(260.0, x0=330.0, x1=520.0, origin=upper)
+    middle = _HSeg(
+        y=280.0, x0=330.0, x1=520.0, from_rect=True, rect_edges=(upper, lower)
+    )  # 합쳐진 경계선
+    lower_bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lower)
+
+    assert _is_rect_box_pair(upper_top, lower_bottom, v_segs) is False, (
+        "서로 다른 사각형의 변끼리는 테두리 상자 하나로 보면 안 된다"
+    )
+    assert _is_other_table_cluster([upper_top, middle, lower_bottom], v_segs=v_segs) is True, (
+        "합쳐진 경계선과 바깥 변이 한 사각형의 위·아래 변 쌍으로 보이면 안 된다"
+    )
+
+    # 같은 사각형의 위·아래 변 쌍(서명란·체크박스 하나)은 계속 예외로 둔다
+    lone = (260.0, 300.0, 330.0, 520.0)
+    lone_top = _hseg(260.0, x0=330.0, x1=520.0, origin=lone)
+    lone_bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lone)
+    lone_v = _box_v_segs(330.0, 520.0, 260.0, 300.0)
+    assert _is_rect_box_pair(lone_top, lone_bottom, lone_v) is True
+    assert _is_other_table_cluster([lone_top, lone_bottom], v_segs=lone_v) is False
+
+    # 두 선 사이에 낀 선이 있으면(인접하지 않으면) 한 사각형의 위·아래 변 쌍이 아니다
+    assert (
+        _is_other_table_cluster(
+            [lone_top, _hseg(280.0, x0=330.0, x1=520.0, origin=lone), lone_bottom], v_segs=lone_v
+        )
+        is True
+    )
