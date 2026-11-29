@@ -1281,14 +1281,20 @@ def _merged_line_extent(
 ) -> tuple[float, float]:
     """보호 칸과 한 줄로 합쳐질 수 있는 같은 행 이웃 칸까지 가로 범위를 넓힌다.
 
-    이웃은 보호 칸과 같은 행(y 중심 ±3pt)에서 30pt 안(행 띠 병합 한계)이어야 하고, 한
-    줄로 합쳐진 줄의 중심이 넓힌 범위 안에 들어오도록 이웃의 반대쪽 끝까지 덮는다. 넓힌
-    범위에 정수 전용 이웃(쪽번호성)이 들어오면 넓히지 않아, 가운데 정렬 쪽번호가 표
-    머리글 보호에 섞여 표로 새어 들어오는 일을 막는다. `page_width`는 호출부와 맞춘
-    인자다.
+    이웃은 보호 칸과 같은 행(y 중심 ±3pt)이면서 한 줄로 합쳐질 수 있는 가로 간격(넓힌
+    범위 기준 30pt 안)이어야 하고, 한 줄로 합쳐진 줄의 중심이 넓힌 범위 안에 들어오도록
+    이웃의 반대쪽 끝까지 덮는다. 멀리 떨어진 같은 행 스팬(한 줄로 합쳐질 수 있는 간격
+    `max(16pt, 글꼴*1.45)`를 넘는 위치의 꾸민 쪽번호 등)은 줄 범위·줄 중심 계산에 넣지
+    않아 보호 상자가 그 스팬까지 늘어나지 않는다. 넓힌 범위에 정수 전용 이웃(쪽번호성)이
+    들어오면 넓히지 않아, 가운데 정렬 쪽번호가 표 머리글 보호에 섞여 표로 새어 들어오는
+    일을 막는다. `page_width`는 호출부와 맞춘 인자다.
     """
     line_cy = sp.y_center
     same_row = [n for n in neighbors if abs(n.y_center - line_cy) <= 3.0 and n is not sp]
+    # 한 줄로 합쳐질 수 있는 이웃만 본다(줄 병합 간격 상한). 페이지 오른쪽 끝에 홀로 놓인
+    # 꾸민 쪽번호(`Page 1` 등)처럼 같은 행이어도 멀리 떨어진 스팬을 포함하면 줄 범위와 줄
+    # 중심이 쪽번호 쪽으로 밀려, 좁은 헤더 칸의 보호 상자가 쪽번호까지 늘어난다.
+    same_row = [n for n in same_row if _line_merge_gap(n, x0, x1) <= 30.0]
     line_x0 = min([x0, *(n.x0 for n in same_row)])
     line_x1 = max([x1, *(n.x1 for n in same_row)])
     line_center = (line_x0 + line_x1) / 2.0
@@ -1303,6 +1309,15 @@ def _merged_line_extent(
             continue
         out_x0, out_x1 = cand
     return out_x0, out_x1
+
+
+def _line_merge_gap(nb: RawTextSpan, x0: float, x1: float) -> float:
+    """보호 칸(넓힌 범위 포함)과 이웃 스팬 사이의, 겹치면 0인 가로 간격."""
+    if nb.x0 >= x1:
+        return nb.x0 - x1
+    if nb.x1 <= x0:
+        return x0 - nb.x1
+    return 0.0
 
 
 def _digit_like_span_near_center(nb: RawTextSpan, box: tuple[float, float]) -> bool:

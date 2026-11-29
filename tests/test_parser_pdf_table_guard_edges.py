@@ -24,7 +24,7 @@ from autoetl.parser.pdf.geometry import (
     estimate_text_width,
     rect_contains_center,
 )
-from autoetl.parser.pdf.tables import extract_ruled_tables
+from autoetl.parser.pdf.tables import TableDetectionResult, extract_ruled_tables
 from tests.test_parser_pdf import (
     _HF_TABLE_PAGES,
     _add_running_header_footer,
@@ -735,6 +735,66 @@ def test_wide_header_label_does_not_protect_centered_page_number(pn_center: floa
         rect_contains_center(box, (pn.x0, pn.top, pn.x1, pn.bottom), margin=2.0)
         for box in ruled.consumed_table_boxes
     ), "가운데 정렬 쪽번호는 보호되면 안 된다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 멀리 떨어진 꾸민 쪽번호는 헤더 칸과 한 줄로 합쳐지지 않는다
+# ---------------------------------------------------------------------------
+
+# 같은 행이지만 x 간격이 30pt를 넘어 한 줄로 합쳐질 수 없는 꾸민 쪽번호 표기
+_FAR_DECORATED_PAGE_NUMBERS = ("Page 1", "- 1 -", "1/5")
+
+
+def _far_page_number_page(decorated: str, pn_x1: float) -> tuple[RawPageData, RawTextSpan]:
+    """넓은 헤더 레이블 + 오른쪽 멀리 꾸민 쪽번호를 가진 2선 가로선 표(전부 지어낸 값).
+
+    `7` 칸(열 구간 x 250~269)의 헤더 레이블 `Total amount`가 x=330 근처에서 끝나므로, 그보다
+    오른쪽(`pn_x1` >= 330)의 쪽번호는 한 줄 병합 간격(30pt) 밖이다. `pn_x1` < 330이면 이웃과
+    한 줄로 합쳐질 수 있어 보호 범위에 들어가야 한다.
+    """
+    pn = _hf_span(decorated, pn_x1 - 26.0, 52, pn_x1, 62)
+    page = _wide_merged_header_page(pn)
+    return page, pn
+
+
+def _covered(ruled: TableDetectionResult, sp: RawTextSpan) -> bool:
+    return any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    )
+
+
+@pytest.mark.parametrize("decorated", _FAR_DECORATED_PAGE_NUMBERS)
+def test_far_decorated_page_number_is_not_pulled_into_header_guard(decorated: str) -> None:
+    """같은 행이지만 한 줄로 합쳐질 수 없는 꾸민 쪽번호는 헤더 보호 상자에 끌려오지 않는다(1-e).
+
+    수정 전에는 같은 행 이웃을 세로 거리만으로 골라, 헤더 레이블에서 70pt 넘게 떨어진
+    `Page 1`·`- 1 -`·`1/5`까지 보호 범위에 넣어 보호 상자가 x~426까지 늘어났다. 한 줄로
+    합쳐질 수 없는 이웃은 줄 범위·줄 중심 계산에서 빼야 한다.
+    """
+    page, pn = _far_page_number_page(decorated, pn_x1=400.0)
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert len(ruled.tables) == 1
+    header_boxes = [box for box in ruled.consumed_table_boxes if box[1] < 70.0]
+    assert any(
+        box[0] <= page.spans[0].x0 and box[2] <= _WIDE_LABEL_X1 + 2.0 for box in header_boxes
+    ), "헤더 보호 상자는 한 줄로 합쳐지는 넓은 레이블까지만 넓혀야 한다"
+    assert not _covered(ruled, pn), "한 줄로 합쳐질 수 없는 쪽번호는 보호되면 안 된다"
+
+
+def test_nearby_same_row_label_keeps_guard_extended() -> None:
+    """한 줄로 합쳐질 수 있는(간격 30pt 이내) 같은 행 이웃은 계속 보호 범위에 넣는다(1-e 회귀 방지).
+
+    멀리 떨어진 이웃을 빼면서 가까운 넓은 레이블(`_wide_merged_header_page`) 보호가
+    약해지면 안 된다.
+    """
+    page, _ = _far_page_number_page("Page 1", pn_x1=310.0)
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert len(ruled.tables) == 1
+    merged_line = (250.0, 52.0, 310.0, 62.0)
+    assert any(
+        rect_contains_center(box, merged_line, margin=2.0) for box in ruled.consumed_table_boxes
+    ), "가까운 같은 행 이웃까지 넓힌 헤더 줄은 보호돼야 한다"
 
 
 def test_lone_bordered_rectangle_does_not_narrow_open_grid_guard() -> None:
