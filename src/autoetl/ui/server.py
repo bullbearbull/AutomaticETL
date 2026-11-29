@@ -804,7 +804,23 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         try:
             reranker_obj: Any = None
             if reranker_kind == "onnx":
-                reranker_obj = self.server.docindex_store.get_onnx_reranker(reranker_model)
+                if not reranker_model:
+                    self._send_json(
+                        HTTPStatus.UNPROCESSABLE_ENTITY,
+                        {
+                            "error": "ONNX 리랭커 모델 파일 경로(`reranker_model`)가 필요하다.",
+                            "error_code": "missing_reranker_model",
+                        },
+                    )
+                    return
+                try:
+                    reranker_obj = self.server.docindex_store.get_onnx_reranker(reranker_model)
+                except ParserInputError as exc:
+                    self._send_json(
+                        HTTPStatus.UNPROCESSABLE_ENTITY,
+                        {"error": str(exc), "error_code": "reranker_error"},
+                    )
+                    return
             elif reranker_kind != "none":
                 raise ParserInputError(
                     f"지원하지 않는 리랭커 유형이다: '{reranker_kind}' (지원: none, onnx)"
@@ -1061,6 +1077,18 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         from autoetl.core.errors import InputError
         from autoetl.security.masking_key import read_masking_key
 
+        if self.server.allow_non_loopback:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {
+                    "error": (
+                        "원격 접속 허용 모드에서는 웹 UI에서 비밀 키 상태를 조회할 수 없습니다. "
+                        "서버 PC에서 직접 확인해 주세요."
+                    )
+                },
+            )
+            return
+
         try:
             key = read_masking_key()
             if key is None:
@@ -1179,6 +1207,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         dl_name = f"autoetl_data.{ext}"
 
         try:
+            had_key_before = self._has_local_masking_key()
             with tempfile.TemporaryDirectory(prefix="autoetl_ui_dbload_") as td:
                 db_file = Path(td) / dl_name
                 _bundle, load_res = load_tables(
@@ -1200,21 +1229,25 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     if db_file.is_file()
                     else None
                 )
-            masking_key_created = any("비밀 키를 만들었습니다" in w for w in load_res.warnings)
-            load_payload = load_res.model_dump(mode="json")
+            has_key_after = self._has_local_masking_key()
+            masking_key_created = (not had_key_before and has_key_after) or any(
+                "비밀 키를 만들었습니다" in w for w in load_res.warnings
+            )
+            load_payload = load_res.model_dump(mode="json", exclude={"db_target"})
             raw_warnings = load_payload.get("warnings")
             if isinstance(raw_warnings, list):
                 load_payload["warnings"] = [_sanitize_load_warning(str(w)) for w in raw_warnings]
+            catalog_payload = {k: v for k, v in catalog.items() if k != "db_target"}
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "download_token": download_token,
                     "download_filename": dl_name,
                     "load_result": load_payload,
-                    "catalog": catalog,
+                    "catalog": catalog_payload,
                     "management_ddl_sql": render_management_tables_ddl(db_engine),
                     "masking_key_created": masking_key_created,
-                    "masking_key_available": self._has_local_masking_key(),
+                    "masking_key_available": has_key_after,
                 },
             )
         except (InputError, ValueError) as exc:

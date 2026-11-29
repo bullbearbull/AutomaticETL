@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import http.client
+import io
 import json
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -13,6 +15,37 @@ import pytest
 from autoetl.parser.ui import create_ui_server
 from autoetl.security.masking_key import get_or_create_masking_key
 from autoetl.ui.server import LocalParserUiServer
+
+
+def _minimal_docx_bytes(text: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.'
+            'openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.'
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/'
+            '2006/relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>",
+        )
+    return buf.getvalue()
 
 
 @pytest.fixture
@@ -164,6 +197,36 @@ def test_load_db_reports_masking_key_created_without_exposing_key_bytes(
     assert st == 200
     session_id = json.loads(raw.decode("utf-8"))["session_id"]
 
+    st0, _, raw0 = _request(
+        port,
+        "POST",
+        "/api/etl/load-db",
+        headers={"Content-Type": "application/json"},
+        body=json.dumps(
+            {
+                "session_id": session_id,
+                "db_engine": "sqlite",
+                "options": {"purpose": "oltp", "decompose_strings": False},
+                "overrides": {
+                    "columns": [
+                        {
+                            "table": "customers",
+                            "source_column": "customer_name",
+                            "masking": "none",
+                        }
+                    ]
+                },
+                "notes": "",
+            }
+        ).encode("utf-8"),
+    )
+    assert st0 == 200
+    payload0 = json.loads(raw0.decode("utf-8"))
+    assert payload0["masking_key_created"] is False
+    assert payload0["masking_key_available"] is False
+    assert "db_target" not in payload0["load_result"]
+    assert "db_target" not in payload0["catalog"]
+
     load_body = json.dumps(
         {
             "session_id": session_id,
@@ -193,6 +256,9 @@ def test_load_db_reports_masking_key_created_without_exposing_key_bytes(
     payload1 = json.loads(raw1.decode("utf-8"))
     assert payload1["masking_key_created"] is True
     assert payload1["masking_key_available"] is True
+    assert "db_target" not in payload1["load_result"]
+    assert "db_target" not in payload1["catalog"]
+    assert "autoetl_ui_dbload_" not in raw1.decode("utf-8")
     assert str(key_path) not in raw1.decode("utf-8")
     assert any("비밀 키를 만들었습니다." in w for w in payload1["load_result"]["warnings"])
 
@@ -217,12 +283,17 @@ def test_load_db_reports_masking_key_created_without_exposing_key_bytes(
 def test_masking_key_export_blocked_when_allow_non_loopback_enabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`allow_non_loopback=True` 서버에서는 비밀 키 내보내기 요청을 403으로 차단한다."""
+    """`allow_non_loopback=True` 서버에서는 비밀 키 상태 조회·내보내기 요청을 403으로 차단한다."""
     key_path = tmp_path / "isolated_masking_key.json"
     monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
     created_key, _ = get_or_create_masking_key(key_path)
 
     with create_ui_server(host="127.0.0.1", port=0, allow_non_loopback=True) as srv:
+        st_status, _, raw_status = _request(srv.port, "GET", "/api/etl/masking-key/status")
+        assert st_status == 403
+        assert "원격 접속" in json.loads(raw_status.decode("utf-8"))["error"]
+        assert created_key.key.hex() not in raw_status.decode("utf-8")
+
         st, _, raw = _request(
             srv.port,
             "POST",
@@ -234,6 +305,84 @@ def test_masking_key_export_blocked_when_allow_non_loopback_enabled(
     text = raw.decode("utf-8")
     assert "원격 접속" in json.loads(text)["error"]
     assert created_key.key.hex() not in text
+
+
+def test_corrupt_masking_key_file_returns_422_without_exposing_contents(
+    isolated_ui_server: tuple[LocalParserUiServer, Path],
+) -> None:
+    """손상된 비밀 키 파일은 상태·내보내기 모두 422로 반환하며 파일 내용을 노출하지 않는다."""
+    srv, key_path = isolated_ui_server
+    key_path.write_text('{"key": "not-valid-secret-marker"}', encoding="utf-8")
+
+    st_status, _, raw_status = _request(srv.port, "GET", "/api/etl/masking-key/status")
+    assert st_status == 422
+    assert "not-valid-secret-marker" not in raw_status.decode("utf-8")
+
+    st_exp, _, raw_exp = _request(
+        srv.port,
+        "POST",
+        "/api/etl/masking-key/export",
+        headers={"Content-Type": "application/json"},
+        body=b"{}",
+    )
+    assert st_exp == 422
+    assert "not-valid-secret-marker" not in raw_exp.decode("utf-8")
+
+
+def test_docindex_query_returns_structured_reranker_error_codes(
+    tmp_path: Path,
+) -> None:
+    """`/api/docindex/query`는 ONNX 경로 미입력과 파일 오류에 구분된 `error_code`를 반환한다."""
+    docx_b64 = base64.b64encode(_minimal_docx_bytes("제1조 보관 기간 안내")).decode("ascii")
+    with create_ui_server(host="127.0.0.1", port=0) as srv:
+        st_b, _, raw_b = _request(
+            srv.port,
+            "POST",
+            "/api/docindex/build",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {"files": [{"filename": "guide.docx", "content_base64": docx_b64}]}
+            ).encode("utf-8"),
+        )
+        assert st_b == 200
+        index_id = json.loads(raw_b.decode("utf-8"))["index_id"]
+
+        st_missing, _, raw_missing = _request(
+            srv.port,
+            "POST",
+            "/api/docindex/query",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "index_id": index_id,
+                    "query": "보관",
+                    "top_k": 5,
+                    "reranker": "onnx",
+                    "reranker_model": "",
+                }
+            ).encode("utf-8"),
+        )
+        assert st_missing == 422
+        assert json.loads(raw_missing.decode("utf-8"))["error_code"] == "missing_reranker_model"
+
+        missing_onnx = tmp_path / "missing_reranker.onnx"
+        st_bad, _, raw_bad = _request(
+            srv.port,
+            "POST",
+            "/api/docindex/query",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "index_id": index_id,
+                    "query": "보관",
+                    "top_k": 5,
+                    "reranker": "onnx",
+                    "reranker_model": str(missing_onnx),
+                }
+            ).encode("utf-8"),
+        )
+        assert st_bad == 422
+        assert json.loads(raw_bad.decode("utf-8"))["error_code"] == "reranker_error"
 
 
 def test_masking_key_export_unreadable_error_is_422_not_404(

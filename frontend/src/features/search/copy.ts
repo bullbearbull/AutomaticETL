@@ -23,6 +23,7 @@ export const settingsCopy = {
     label: '최대 몇 건까지 볼까요?',
     description: '1건부터 20건까지 고를 수 있어요.',
     clampedNote: (value: number) => `입력 범위를 벗어나 ${value}건으로 맞췄어요. 다음 검색부터 반영돼요.`,
+    roundedNote: (value: number) => `소수는 쓸 수 없어 ${value}건으로 맞췄어요. 다음 검색부터 반영돼요.`,
   },
   synonyms: {
     label: '같은 뜻 단어 함께 찾기',
@@ -116,6 +117,9 @@ export const resultCopy = {
         case 'all_words':
           if (info.titleMatchedWordCount === info.queryWordCount && info.bodyMatchedWordCount > 0) {
             return '제목·본문 모두 일치';
+          }
+          if (info.titleMatchedWordCount === info.queryWordCount && info.bodyMatchedWordCount === 0) {
+            return '제목 일치';
           }
           return info.queryWordCount >= 2 ? '검색어 모두 일치' : '본문 일치';
         case 'partial_words':

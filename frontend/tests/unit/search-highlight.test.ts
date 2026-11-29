@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { resultCopy } from '../../src/features/search/copy.ts';
 import {
   analyzeHitMatch,
   cleanPreviewText,
@@ -365,7 +366,58 @@ test('normalizes Korean particles/sentence queries and folds fragment-only top h
     ['filler-only'],
   );
 
-  // cleanPreviewText keeps single-pipe math lines intact while formatting actual markdown tables.
+  // cleanPreviewText keeps single-pipe math lines and isolated pipe lines intact while formatting markdown tables with empty cells as '-'.
   assert.equal(cleanPreviewText('|-5|'), '|-5|');
-  assert.equal(cleanPreviewText('| 항목 | 기간 |\n| --- | --- |\n| 교육 | 5년 |'), '항목 · 기간\n교육 · 5년');
+  assert.equal(cleanPreviewText('| a | b |'), '| a | b |');
+  assert.equal(cleanPreviewText('| 항목 | 기간 |\n| --- | --- |\n| 교육 |  |'), '항목 · 기간\n교육 · -');
+
+  // Reranked filler-only hit still folds into lowRelevance, while pure semantic hit remains primary.
+  const rerankedFillerHit = {
+    ...fillerOnlyHit,
+    id: 'filler-reranked',
+    rerankScore: 0.7,
+    finalScore: 0.7,
+  };
+  const pureSemanticHit = {
+    id: 'pure-semantic',
+    title: '문서 파기 기준',
+    sectionPath: ['문서 파기 기준'],
+    fullText: '만료된 문서의 보존 연한 안내.',
+    matchedTerms: [],
+    rerankScore: 0.7,
+    finalScore: 0.7,
+  };
+  assert.equal(analyzeHitMatch(rerankedFillerHit, '보관 기간은 얼마인가요').kind, 'fragment');
+  assert.equal(analyzeHitMatch(pureSemanticHit, '보관 기간은 얼마인가요').kind, 'semantic');
+  const mixedRerankPart = partitionHitsByRelevance(
+    [rerankedFillerHit, pureSemanticHit],
+    '보관 기간은 얼마인가요',
+  );
+  assert.deepEqual(mixedRerankPart.primary.map((h) => h.id), ['pure-semantic']);
+  assert.deepEqual(mixedRerankPart.lowRelevance.map((h) => h.id), ['filler-reranked']);
+
+  // Title-only vs title+body labels.
+  const titleOnlyInfo = analyzeHitMatch(
+    {
+      title: '보관 기간 안내',
+      sectionPath: ['보관 기간 안내'],
+      fullText: '세부 내용은 별표를 따른다.',
+      matchedTerms: ['보관', '기간'],
+      rerankScore: null,
+    },
+    '보관 기간',
+  );
+  assert.equal(resultCopy.results.matchLabel(titleOnlyInfo, 1), '제목 일치');
+
+  const titleAndBodyInfo = analyzeHitMatch(
+    {
+      title: '보관 기간 안내',
+      sectionPath: ['보관 기간 안내'],
+      fullText: '문서의 보관 기간은 5년이다.',
+      matchedTerms: ['보관', '기간'],
+      rerankScore: null,
+    },
+    '보관 기간',
+  );
+  assert.equal(resultCopy.results.matchLabel(titleAndBodyInfo, 1), '제목·본문 모두 일치');
 });

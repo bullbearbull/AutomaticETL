@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button, Details } from '../../components/index.ts';
 import type { RerankerKind } from './api.ts';
 import { settingsCopy } from './copy.ts';
@@ -30,6 +30,7 @@ export function SettingsPanel({
 }: SettingsPanelProps) {
   const [topKDraft, setTopKDraft] = useState(String(settings.topK));
   const [topKClampedNote, setTopKClampedNote] = useState<string | null>(null);
+  const lastCommittedTopKRef = useRef<number | null>(null);
   const topKId = useId();
   const topKDescId = useId();
   const synonymsId = useId();
@@ -41,6 +42,11 @@ export function SettingsPanel({
 
   useEffect(() => {
     setTopKDraft(String(settings.topK));
+    if (lastCommittedTopKRef.current === settings.topK) {
+      lastCommittedTopKRef.current = null;
+      return;
+    }
+    setTopKClampedNote(null);
   }, [settings.topK]);
 
   const commitTopK = () => {
@@ -53,10 +59,17 @@ export function SettingsPanel({
     const raw = Number(trimmed);
     const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.trunc(raw))) : settings.topK;
     setTopKDraft(String(clamped));
-    setTopKClampedNote(
-      Number.isFinite(raw) && raw !== clamped ? settingsCopy.topK.clampedNote(clamped) : null,
-    );
+    let note: string | null = null;
+    if (Number.isFinite(raw)) {
+      if (raw < 1 || raw > 20) {
+        note = settingsCopy.topK.clampedNote(clamped);
+      } else if (!Number.isInteger(raw)) {
+        note = settingsCopy.topK.roundedNote(clamped);
+      }
+    }
+    setTopKClampedNote(note);
     if (clamped !== settings.topK) {
+      lastCommittedTopKRef.current = clamped;
       onChange({ topK: clamped });
     }
   };

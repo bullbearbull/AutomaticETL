@@ -54,7 +54,11 @@ export interface DatabaseState {
   fileRevision: number;
   /** The `fileRevision` that produced `analysis`, or null if no analysis matches. */
   analyzedFileRevision: number | null;
-  /** Monotonic revision bumped on file changes, override changes, or analysis-affecting settings. */
+  /** Monotonic revision bumped whenever files, column overrides, or analysis-affecting settings change. */
+  analysisRevision: number;
+  /** The `analysisRevision` that produced `analysis`, or null if analysis is missing/superseded. */
+  analyzedRevision: number | null;
+  /** Monotonic revision bumped on file changes, override changes, or any save-affecting settings. */
   editRevision: number;
   /** Blocking error shown when no analysis result is available. */
   error: AppError | null;
@@ -84,6 +88,8 @@ export const initialDatabaseState: DatabaseState = {
   phase: 'idle',
   fileRevision: 0,
   analyzedFileRevision: null,
+  analysisRevision: 0,
+  analyzedRevision: null,
   editRevision: 0,
   error: null,
   noticeError: null,
@@ -110,8 +116,15 @@ export type DatabaseAction =
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
   | { type: 'resetOverrides' }
   | { type: 'selectTable'; tableName: string }
-  | { type: 'startAnalyze'; mode: 'initial' | 'revalidate'; now: number }
-  | { type: 'analyzeSucceeded'; result: AnalyzeResult; fileRevision: number; now: number }
+  | { type: 'startAnalyze'; mode: 'initial' | 'revalidate'; now: number; preserveNoticeError?: boolean }
+  | {
+      type: 'analyzeSucceeded';
+      result: AnalyzeResult;
+      fileRevision: number;
+      analysisRevision?: number;
+      preserveNoticeError?: boolean;
+      now: number;
+    }
   | { type: 'analyzeFailed'; error: AppError; now: number }
   | { type: 'startSaveDb'; now: number }
   | {
@@ -158,15 +171,20 @@ export function isAnalysisStale(state: DatabaseState): boolean {
   return state.analysis === null || state.analyzedFileRevision !== state.fileRevision;
 }
 
+/** True when `analysis` is absent or does not match current `files`, `overrides`, or analysis settings. */
+export function isAnalysisOutOfSync(state: DatabaseState): boolean {
+  return isAnalysisStale(state) || state.analyzedRevision !== state.analysisRevision;
+}
+
 /**
- * True only when `analysis` matches the current `files`, analysis/revalidation
- * is settled (`phase === 'ready'`), no save is in flight, and no active DB
- * column name has a syntax error.
+ * True only when `analysis` matches current `files`, `overrides`, and analysis
+ * settings, analysis/revalidation is settled (`phase === 'ready'`), no save is
+ * in flight, and no active DB column name has a syntax error.
  */
 export function canSaveDatabase(state: DatabaseState): boolean {
   return (
     state.analysis !== null &&
-    !isAnalysisStale(state) &&
+    !isAnalysisOutOfSync(state) &&
     state.phase === 'ready' &&
     !state.savingDb &&
     !hasInvalidTargetColumnNames(state.overrides, state.analysis)
@@ -180,6 +198,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         files: mergeFileLists(state.files, action.items),
         fileRevision: state.fileRevision + 1,
+        analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         error: null,
         noticeError: null,
@@ -208,6 +227,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
           ...initialDatabaseState,
           settings: state.settings,
           fileRevision: state.fileRevision + 1,
+          analysisRevision: state.analysisRevision + 1,
           editRevision: state.editRevision + 1,
         };
       }
@@ -219,6 +239,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         files: remaining,
         overrides: pruneOverridesForTables(state.overrides, removedTables),
         fileRevision: state.fileRevision + 1,
+        analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         error: null,
         noticeError: null,
@@ -235,6 +256,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...initialDatabaseState,
         settings: state.settings,
         fileRevision: state.fileRevision + 1,
+        analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
       };
     case 'setValidationError':
@@ -255,6 +277,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return {
         ...state,
         settings: { ...state.settings, ...action.patch },
+        ...(affectsAnalysis ? { analysisRevision: state.analysisRevision + 1 } : {}),
         ...(affectsAnalysis || action.patch.dbEngine !== undefined || action.patch.notes !== undefined
           ? {
               editRevision: state.editRevision + 1,
@@ -269,6 +292,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return {
         ...state,
         overrides: action.overrides,
+        analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         noticeError: null,
         revalidationFailed: false,
@@ -280,6 +304,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return {
         ...state,
         overrides: {},
+        analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         noticeError: null,
         revalidationFailed: false,
@@ -294,7 +319,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         phase: action.mode === 'revalidate' && state.analysis ? 'revalidating' : 'analyzing',
         error: null,
-        noticeError: null,
+        noticeError: action.preserveNoticeError ? state.noticeError : null,
         revalidationFailed: false,
         bundleExpired: false,
         startedAt: action.now,
@@ -309,10 +334,11 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         analysis: action.result,
         analyzedFileRevision: action.fileRevision,
+        analyzedRevision: action.analysisRevision ?? state.analysisRevision,
         selectedTable: resolveSelectedTable(state.selectedTable, action.result),
         phase: 'ready',
         error: null,
-        noticeError: null,
+        noticeError: action.preserveNoticeError ? state.noticeError : null,
         revalidationFailed: false,
         bundleExpired: false,
         endedAt: action.now,
