@@ -1,0 +1,799 @@
+"""PDF 표 보호 영역 가장자리 사례 검증(팔로업 리뷰).
+
+모든 데이터는 지어낸 합성 값이다. 핵심 테스트는 해당 수정 이전 코드에서 실패하도록
+설계됐다.
+- E-1: 첫 가로선 바로 위(상단 8% 쪽번호 영역)의 정수 전용 헤더 셀이 쪽번호로 제외돼
+       가로선 표가 그 셀 없이 검증에 통과하더라도, 셀은 보호 영역에 남아 삭제되지
+       않는다. 선에서 멀리 떨어진 실제 쪽번호는 계속 제거된다.
+- E-2: 거부된 열린 격자(세로 외곽선 생략)의 보호 영역은 제외 스팬이 든 날개만 남겨,
+       격자 안에 세로로 끼인 다른 가로선 표의 탐지를 가로막지 않는다.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from autoetl.parser import ParseOptions, ParseStrategy, parse_document
+from autoetl.parser.pdf.geometry import (
+    RawPageData,
+    RawTextSpan,
+    RawVectorLine,
+    RawVectorRect,
+    estimate_text_width,
+    rect_contains_center,
+)
+from autoetl.parser.pdf.tables import extract_ruled_tables
+from tests.test_parser_pdf import (
+    _HF_TABLE_PAGES,
+    _add_running_header_footer,
+    _build_pdf_bytes,
+    _hf_span,
+    _PdfPageSpec,
+)
+
+# ---------------------------------------------------------------------------
+# E-1. 첫 가로선 바로 위 정수 헤더 셀이 쪽번호로 제외돼도 보호된다
+# ---------------------------------------------------------------------------
+
+
+def _header_digit_above_first_rule_page() -> RawPageData:
+    """2선 가로선 표 + 첫 선(y=70) 위 24pt 안의 정수 전용 헤더 셀(전부 지어낸 값).
+
+    헤더 셀 `2024`는 상단 8%(<=67.36pt) 쪽번호 영역에 걸쳐 사전 탐지에서 제외된다.
+    나머지 본문 2행만으로 표 검증이 통과하므로, 수정 전에는 표 영역(y>=70)이 헤더 셀을
+    덮지 못해 셀이 쪽번호로 삭제됐다.
+    """
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("2024", 250, 52, 272, 62),  # 정수 전용 헤더 셀(쪽번호 후보로 제외)
+            _hf_span("Alpha", 70, 77, 98, 87),
+            _hf_span("100", 250, 77, 268, 87),
+            _hf_span("Beta", 70, 95, 95, 105),
+            _hf_span("200", 250, 95, 268, 105),
+            _hf_span("7", 280, 15, 286, 25),  # 선에서 멀리 떨어진 실제 쪽번호
+        ],
+        lines=[RawVectorLine(x0=60.0, top=y, x1=340.0, bottom=y) for y in (70, 110)],
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_horizontal_ruled_region_protects_excluded_header_digit_above_first_rule() -> None:
+    """제외된 정수 헤더 셀 없이 검증이 통과해도 그 셀은 보호 영역에 남아야 한다(단위 검증).
+
+    수정 전에는 통과한 표의 영역이 첫 가로선(y=70)부터 시작해, 선 위 헤더 위치의 제외
+    셀(y 중심 57)을 덮지 못했다. 영역 밖의 셀은 머리글/바닥글 판정에서 쪽번호로 삭제된다.
+    """
+    page = _header_digit_above_first_rule_page()
+
+    # 헤더 셀(인덱스 0)과 먼 쪽번호(인덱스 5) 제외 → 본문 2행만으로 검증 통과
+    partial = extract_ruled_tables(page, excluded_span_indices={0, 5})
+    assert len(partial.tables) == 1
+    header_span = page.spans[0]
+    assert any(
+        rect_contains_center(
+            box,
+            (header_span.x0, header_span.top, header_span.x1, header_span.bottom),
+            margin=2.0,
+        )
+        for box in partial.consumed_table_boxes
+    ), "첫 선 위 헤더 위치의 제외 셀이 보호 영역에 남아야 한다"
+
+    # 선에서 멀리 떨어진(밴드 밖) 실제 쪽번호는 보호되지 않는다
+    far_span = page.spans[5]
+    assert not any(
+        rect_contains_center(
+            box, (far_span.x0, far_span.top, far_span.x1, far_span.bottom), margin=2.0
+        )
+        for box in partial.consumed_table_boxes
+    )
+
+    # 제외가 없으면 헤더 셀이 표에 그대로 포함된다
+    full = extract_ruled_tables(page, excluded_span_indices=set())
+    assert len(full.tables) == 1
+    assert "2024" in full.tables[0].headers
+
+
+# 페이지마다 다른 레이블: 상단 영역에 같은 서명이 같은 위치로 반복되면 확실한
+# 머리글/바닥글로 제외되므로, 본문 레이블을 페이지별로 달리해 쪽번호 제외만 재현한다.
+# `_HF_TABLE_PAGES`가 커져도 IndexError가 나지 않도록 쪽마다 고유한 (숫자 없는) 단어를
+# 생성한다. 숫자를 붙이면 정규화 서명이 반복돼 머리글로 제외되므로 문자만 사용한다.
+_E1_WORD_POOL = (
+    "Alpha",
+    "Beta",
+    "Gamma",
+    "Delta",
+    "Epsilon",
+    "Zeta",
+    "Eta",
+    "Theta",
+    "Iota",
+    "Kappa",
+    "Lambda",
+    "Mu",
+    "Nu",
+    "Xi",
+    "Omicron",
+    "Pi",
+    "Rho",
+    "Sigma",
+    "Tau",
+    "Upsilon",
+    "Phi",
+    "Chi",
+    "Psi",
+    "Omega",
+)
+
+
+def _e1_labels(p_idx: int) -> tuple[str, str]:
+    """쪽 인덱스에 대해 서로 다른 (그리고 쪽 간에도 다른) 레이블 두 개를 만든다."""
+
+    def word(k: int) -> str:
+        base = _E1_WORD_POOL[k % len(_E1_WORD_POOL)]
+        suffix = k // len(_E1_WORD_POOL)
+        # 풀을 넘어서면 숫자 없이 문자 접미사로 고유성을 유지한다.
+        return base if suffix == 0 else f"{base}{chr(ord('A') + (suffix - 1) % 26)}"
+
+    return word(2 * p_idx), word(2 * p_idx + 1)
+
+
+def _top_rule_table_pages(*, extra_page_number: bool = False) -> list[_PdfPageSpec]:
+    """상단 2선 가로선 표 + 첫 선 위 정수 헤더 셀(전부 지어낸 값)."""
+    pages: list[_PdfPageSpec] = []
+    for p_idx in range(_HF_TABLE_PAGES):
+        pg = _PdfPageSpec()
+        _add_running_header_footer(pg, p_idx + 1)
+        if extra_page_number:
+            # 첫 가로선(y=70)의 24pt 헤더 탐색 범위보다 멀리 위쪽의 실제 쪽번호
+            pg.add_text(str(p_idx + 1), 280, 20, size=9.0)
+        # 2선 가로선 표: 첫 가로선 y=70, 하단선 y=110
+        pg.add_line(60, 70, 340, 70)
+        pg.add_line(60, 110, 340, 110)
+        # 정수 전용 헤더 셀: 상단 8%(<=67.36pt) 안 + 첫 선 위 24pt 안(기준선 60)
+        pg.add_text("2024", 250, 60, size=10.0)
+        left, right = _e1_labels(p_idx)
+        pg.add_text(left, 70, 88, size=10.0)
+        pg.add_text("100", 250, 88, size=10.0)
+        pg.add_text(right, 70, 106, size=10.0)
+        pg.add_text("200", 250, 106, size=10.0)
+        pg.add_text("Daily Operations Summary", 60, 140, font="F2", size=14.0)
+        for i in range(4):
+            pg.add_text(
+                f"Paragraph line {i + 1} describes the inventory workflow at site {p_idx + 1}.",
+                60,
+                180 + i * 30,
+                size=10.5,
+            )
+        pages.append(pg)
+    return pages
+
+
+def test_top_zone_header_digit_above_first_rule_survives(tmp_path: Path) -> None:
+    """첫 가로선 바로 위 정수 헤더 셀이 쪽번호 후보로 제외돼도 삭제되지 않는다.
+
+    수정 전에는 셀 없이 통과한 표 영역이 셀을 덮지 못해 `2024`가 쪽번호로 삭제됐다.
+    보호 영역이 셀을 덮으면 최종 탐지에서 셀이 표 헤더로 복원돼야 한다.
+    """
+    pdf_path = tmp_path / "top_rule_header_digit.pdf"
+    pdf_path.write_bytes(_build_pdf_bytes(_top_rule_table_pages()))
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    for idx, page in enumerate(doc.pages):
+        assert len(page.tables) == 1
+        table = page.tables[0]
+        assert table.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE
+        assert "2024" in table.headers
+        left, right = _e1_labels(idx)
+        assert table.rows == [[left, "100"], [right, "200"]]
+        # 헤더 셀은 머리글/바닥글로 새지 않고, 실제 머리글·쪽번호는 계속 분리된다
+        assert [b.text for b in page.header_footer_blocks] == [
+            "Sample Inventory Report 2026",
+            f"- {page.page} -",
+        ]
+
+
+def test_page_number_far_from_first_rule_is_still_removed(tmp_path: Path) -> None:
+    """표의 선에서 멀리 떨어진 실제 쪽번호는 헤더 셀 보호와 무관하게 계속 제거된다.
+
+    쪽번호는 첫 가로선의 24pt 헤더 탐색 범위(y >= 46) 밖(y 중심 ~17)에 있으므로
+    보호 영역에 포함되지 않아야 한다.
+    """
+    pdf_path = tmp_path / "top_rule_far_page_number.pdf"
+    pdf_path.write_bytes(_build_pdf_bytes(_top_rule_table_pages(extra_page_number=True)))
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    for idx, page in enumerate(doc.pages):
+        assert [b.text for b in page.header_footer_blocks] == [
+            str(page.page),
+            "Sample Inventory Report 2026",
+            f"- {page.page} -",
+        ]
+        assert len(page.tables) == 1
+        assert "2024" in page.tables[0].headers
+        left, right = _e1_labels(idx)
+        assert page.tables[0].rows == [[left, "100"], [right, "200"]]
+        body_text = "\n".join(b.text for b in page.blocks)
+        assert "Paragraph line 1 describes" in body_text
+
+
+# ---------------------------------------------------------------------------
+# E-2. 거부된 열린 격자는 제외 스팬이 든 날개만 보호에 남긴다
+# ---------------------------------------------------------------------------
+
+
+def _open_grid_with_sandwiched_table_page() -> RawPageData:
+    """거부된 열린 격자 + 그 안에 세로로 끼인 가로선 표(전부 지어낸 값).
+
+    열린 격자: 가로선 y 200·216·320(x 60~540), 세로선 x=320·530. 왼쪽 날개(x 60~320)
+    정수 셀은 전부 제외돼 열 복원에 실패하고(n_cols=1), 오른쪽 날개는 폭이 10pt뿐이라
+    복원 대상이 아니어서 격자는 거부된다. 끼인 가로선 표(y 240·290, x 330~520)는
+    세로로 격자 안에 있지만 가로선이 격자 세로선과 교차하지 않아 별도 표다.
+    """
+    lines = [RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (200, 216, 320)]
+    lines += [RawVectorLine(x0=x, top=200.0, x1=x, bottom=320.0) for x in (320, 530)]
+    # 끼인 가로선 표의 가로선(격자 세로선 x=320·530과 교차하지 않음)
+    lines += [RawVectorLine(x0=330.0, top=y, x1=520.0, bottom=y) for y in (240, 290)]
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 정수 셀(제외)
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 정수 셀(제외)
+            _hf_span("Gamma", 335, 250, 370, 260),  # 끼인 표 1행
+            _hf_span("300", 480, 250, 498, 260),
+            _hf_span("Delta", 335, 270, 367, 280),  # 끼인 표 2행
+            _hf_span("400", 480, 270, 498, 280),
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_rejected_open_grid_keeps_only_wings_with_excluded_spans() -> None:
+    """거부된 열린 격자의 보호 영역은 제외 스팬이 든 날개만 남기고, 끼인 표는 탐지돼야 한다.
+
+    수정 전에는 보호 영역이 전체 폭(x 60~540)이라 그 안의 끼인 가로선 표 가로선이
+    후보에서 빠져 표가 탐지되지 않았다. 왼쪽 날개(x 60~320)만 남기면 끼인 표(x 330~520)
+    가로선은 후보에 남아 표가 복원된다. 제외된 왼쪽 날개 정수 셀은 계속 보호된다.
+    """
+    page = _open_grid_with_sandwiched_table_page()
+
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1})
+    # 거부된 격자의 보호 영역은 전체 폭(x 60~540)이 아니라 제외 스팬이 든 왼쪽 날개만 남는다
+    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes
+    assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes
+    for idx in (0, 1):
+        sp = page.spans[idx]
+        assert any(
+            rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+            for box in ruled.consumed_table_boxes
+        ), "제외된 날개 정수 셀은 계속 보호돼야 한다"
+
+    # 끼인 가로선 표는 자체 영역으로 탐지돼야 한다
+    sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(sandwiched) == 1
+    assert [cell.text for cell in sandwiched[0].cells] == ["Gamma", "300", "Delta", "400"]
+    assert sandwiched[0].bbox.x0 == pytest.approx(330.0)
+    assert sandwiched[0].bbox.top == pytest.approx(240.0)
+    assert sandwiched[0].bbox.x1 == pytest.approx(520.0)
+    assert sandwiched[0].bbox.bottom == pytest.approx(290.0)
+
+
+# ---------------------------------------------------------------------------
+# E-1 후속: 보호 조건을 맨숫자(정수) 칸으로 한정하고 실제 쪽번호와 구분한다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_page(spans: list[RawTextSpan]) -> RawPageData:
+    """첫 가로선 y=70, 하단선 y=110(x 60~340)의 2선 가로선 표 페이지."""
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=spans,
+        lines=[RawVectorLine(x0=60.0, top=y, x1=340.0, bottom=y) for y in (70, 110)],
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def _body_spans() -> list[RawTextSpan]:
+    return [
+        _hf_span("Alpha", 70, 77, 98, 87),
+        _hf_span("100", 250, 77, 268, 87),
+        _hf_span("Beta", 70, 95, 95, 105),
+        _hf_span("200", 250, 95, 268, 105),
+    ]
+
+
+@pytest.mark.parametrize("decorated", ["Page 1", "- 1 -", "1/5", "3 쪽"])
+def test_decorated_page_number_above_first_rule_is_not_protected(decorated: str) -> None:
+    """꾸민 쪽 번호 표기(`Page 1` 등)는 첫 선 위 헤더 위치라도 보호하지 않는다(1-a).
+
+    수정 전에는 `_PAGE_NUM_ONLY_RE`가 이런 표기까지 일치시켜 보호 영역에 남겨, 쪽번호가
+    표 머리글/본문으로 새어 들어왔다. 맨숫자(정수) 칸만 보호해야 한다.
+    """
+    page = _two_rule_page([_hf_span(decorated, 250, 52, 285, 62), *_body_spans()])
+
+    ruled = extract_ruled_tables(page, excluded_span_indices={0})
+    assert len(ruled.tables) == 1
+    sp = page.spans[0]
+    assert not any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    ), "꾸민 쪽번호 표기는 보호 영역에 남으면 안 된다"
+
+
+def test_bare_integer_header_cell_above_first_rule_still_protected() -> None:
+    """맨숫자 헤더 셀은 계속 보호된다(1-a 회귀 방지)."""
+    page = _two_rule_page([_hf_span("2024", 250, 52, 272, 62), *_body_spans()])
+    ruled = extract_ruled_tables(page, excluded_span_indices={0})
+    assert len(ruled.tables) == 1
+    sp = page.spans[0]
+    assert any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    )
+
+
+def _near_rule_page_number_pages() -> list[_PdfPageSpec]:
+    """2선 가로선 표 + 첫 선 위 15pt의 실제 쪽번호(가운데 정렬, 열과 무관) + 정수 헤더 셀."""
+    pages: list[_PdfPageSpec] = []
+    for p_idx in range(_HF_TABLE_PAGES):
+        pg = _PdfPageSpec()
+        _add_running_header_footer(pg, p_idx + 1)
+        pg.add_line(60, 70, 340, 70)
+        pg.add_line(60, 110, 340, 110)
+        # 정수 헤더 셀: 숫자 열(x=250)과 정렬 → 보호되어 머리글로 남는다.
+        pg.add_text("2024", 250, 60, size=10.0)
+        # 실제 쪽번호: 첫 선(y=70) 위 ~15pt, 페이지 가운데(x=290) → 열과 무관해 제거돼야 한다.
+        pg.add_text(str(p_idx + 1), 290, 55, size=9.0)
+        left, right = _e1_labels(p_idx)
+        pg.add_text(left, 70, 88, size=10.0)
+        pg.add_text("100", 250, 88, size=10.0)
+        pg.add_text(right, 70, 106, size=10.0)
+        pg.add_text("200", 250, 106, size=10.0)
+        pg.add_text("Daily Operations Summary", 60, 140, font="F2", size=14.0)
+        for i in range(4):
+            pg.add_text(
+                f"Paragraph line {i + 1} describes the inventory workflow at site {p_idx + 1}.",
+                60,
+                180 + i * 30,
+                size=10.5,
+            )
+        pages.append(pg)
+    return pages
+
+
+def test_page_number_just_above_first_rule_is_removed(tmp_path: Path) -> None:
+    """첫 선 위 10~20pt의 실제 쪽번호는 보호되지 않고 제거된다(1-b).
+
+    수정 전에는 밴드 안 쪽번호라는 이유만으로 보호돼 표 머리글/본문으로 들어왔다.
+    표 열 위치와 맞지 않는(가운데 정렬) 맨숫자 칸은 쪽번호로 제거돼야 한다.
+    """
+    pdf_path = tmp_path / "near_rule_page_number.pdf"
+    pdf_path.write_bytes(_build_pdf_bytes(_near_rule_page_number_pages()))
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    for idx, page in enumerate(doc.pages):
+        assert len(page.tables) == 1
+        table = page.tables[0]
+        assert "2024" in table.headers
+        left, right = _e1_labels(idx)
+        assert table.rows == [[left, "100"], [right, "200"]]
+        hf_texts = [b.text for b in page.header_footer_blocks]
+        assert str(page.page) in hf_texts, "첫 선 위 실제 쪽번호는 머리글/바닥글로 분리돼야 한다"
+        body_text = "\n".join(b.text for b in page.blocks)
+        assert "Paragraph line 1 describes" in body_text
+
+
+def test_merged_header_line_above_first_rule_still_protected() -> None:
+    """헤더 칸이 이웃 칸과 한 줄로 합쳐져도 보호된다(1-c).
+
+    수정 전에는 보호 상자가 칸 하나 크기라, 합쳐진 줄의 중심이 상자 밖에 놓여 보호되지
+    않았다. 보호 상자를 행 띠(열 구간)로 넓혀 합쳐진 줄도 덮어야 한다.
+    """
+    # 좁은 정수 칸 `7`(x 250~255.6)이 이웃 레이블 `Total`(x 260~285)과 한 줄로 합쳐진다.
+    page = _two_rule_page(
+        [
+            _hf_span("7", 250, 52, 255.6, 62),
+            _hf_span("Total", 260, 52, 285, 62),
+            *_body_spans(),
+        ]
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1})
+    assert len(ruled.tables) == 1
+    merged_line_box = (250.0, 52.0, 285.0, 62.0)
+    assert any(
+        rect_contains_center(box, merged_line_box, margin=2.0) for box in ruled.consumed_table_boxes
+    ), "합쳐진 헤더 줄의 중심이 보호 영역 안에 있어야 한다"
+
+
+# ---------------------------------------------------------------------------
+# E-2 후속: 거절된 열린 격자 보호 영역 좁히기 조건 강화
+# ---------------------------------------------------------------------------
+
+
+def _open_grid_lines(v_xs: tuple[float, ...]) -> list[RawVectorLine]:
+    lines = [RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (200, 216, 320)]
+    lines += [RawVectorLine(x0=x, top=200.0, x1=x, bottom=320.0) for x in v_xs]
+    return lines
+
+
+def _sandwiched_table_lines() -> list[RawVectorLine]:
+    return [RawVectorLine(x0=330.0, top=y, x1=520.0, bottom=y) for y in (240, 290)]
+
+
+def test_single_stray_line_does_not_narrow_open_grid_guard() -> None:
+    """격자 소속이 아닌 가로선 하나만으로는 보호 영역을 좁히지 않는다(2-a).
+
+    수정 전에는 외톨이 가로선(테두리 가장자리·구분선) 하나만 있어도 좁혀져, 가운데 열의
+    제외 칸이 보호를 잃고 삭제됐다. 다른 표의 선 묶음(겹치는 x 범위의 2개 이상 가로선)이
+    있을 때만 좁혀야 한다.
+    """
+    lines = _open_grid_lines((320.0, 530.0))
+    # 외톨이 가로선 하나(끼인 표가 아님: 세로선과 교차하지 않고 혼자다)
+    lines += [RawVectorLine(x0=330.0, top=260.0, x1=520.0, bottom=260.0)]
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
+            _hf_span("33", 400, 202, 411, 212),  # 가운데 열 제외 칸
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    # 외톨이 선만으로는 좁히지 않으므로 전체 폭 보호가 유지되고 가운데 열 칸도 보호된다
+    assert (60.0, 200.0, 540.0, 320.0) in ruled.consumed_table_boxes
+    sp = page.spans[2]
+    assert any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    ), "가운데 열의 제외 칸이 보호돼야 한다"
+
+
+def test_narrow_wing_excluded_cell_stays_protected_when_narrowing() -> None:
+    """날개 폭이 25pt 미만이어도 그 안의 제외 칸은 보호된다(2-a).
+
+    수정 전에는 좁힐 때 폭>=25pt 날개만 보호 상자로 남겨, 좁은 날개(오른쪽 15pt)의 제외
+    칸이 보호 밖으로 빠졌다.
+    """
+    lines = _open_grid_lines((320.0, 525.0))  # 오른쪽 날개 x 525~540 = 15pt(<25)
+    lines += _sandwiched_table_lines()
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
+            _hf_span("99", 528, 202, 539, 212),  # 좁은 오른쪽 날개 제외 칸
+            _hf_span("Gamma", 335, 250, 370, 260),
+            _hf_span("300", 480, 250, 498, 260),
+            _hf_span("Delta", 335, 270, 367, 280),
+            _hf_span("400", 480, 270, 498, 280),
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    sp = page.spans[2]
+    assert any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    ), "좁은 날개의 제외 칸도 보호돼야 한다"
+    # 끼인 표는 계속 탐지된다
+    sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(sandwiched) == 1
+
+
+def test_narrowing_keeps_middle_column_excluded_cell_protected() -> None:
+    """날개와 가운데 열 둘 다 제외 칸이 있으면 좁힐 때 가운데 열 칸도 보호한다(2-b).
+
+    수정 전에는 좁히면 날개만 보호에 남아 가운데 열의 제외 숫자 칸이 삭제됐다. 관계없는
+    선 묶음 때문에 표 데이터가 지워지면 안 된다.
+    """
+    lines = _open_grid_lines((320.0, 530.0))
+    lines += _sandwiched_table_lines()
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
+            _hf_span("33", 400, 202, 411, 212),  # 가운데 열 제외 칸(끼인 표 위쪽 행)
+            _hf_span("Gamma", 335, 250, 370, 260),
+            _hf_span("300", 480, 250, 498, 260),
+            _hf_span("Delta", 335, 270, 367, 280),
+            _hf_span("400", 480, 270, 498, 280),
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    sp = page.spans[2]
+    assert any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    ), "가운데 열의 제외 칸도 보호돼야 한다"
+    # 끼인 표는 자체 영역으로 탐지돼야 한다(보호가 끼인 표를 가로막지 않음)
+    sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(sandwiched) == 1
+    assert [cell.text for cell in sandwiched[0].cells] == ["Gamma", "300", "Delta", "400"]
+
+
+def test_rejected_grid_outer_lines_not_reused_by_inner_table() -> None:
+    """거절된 격자의 바깥 가로선은 안쪽 표 선과 묶이지 않는다(2-c).
+
+    세로선 하나를 x=100으로 옮기면 왼쪽 날개가 좁아져, 수정 전에는 격자 바깥 가로선
+    (x 60~540)이 가로선 표 후보에 남아 안쪽 표 선과 묶여 안쪽 표가 너무 넓은 영역
+    (60,200,540,320)을 받았다. 선 후보 제외와 글자 보호 영역은 따로 판정해야 한다.
+    """
+    lines = _open_grid_lines((100.0, 530.0))
+    lines += _sandwiched_table_lines()
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개(x 60~100) 제외 칸
+            _hf_span("22", 70, 240, 81, 250),
+            _hf_span("Gamma", 335, 250, 370, 260),
+            _hf_span("300", 480, 250, 498, 260),
+            _hf_span("Delta", 335, 270, 367, 280),
+            _hf_span("400", 480, 270, 498, 280),
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1})
+    sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(sandwiched) == 1
+    assert sandwiched[0].bbox.x0 == pytest.approx(330.0)
+    assert sandwiched[0].bbox.top == pytest.approx(240.0)
+    assert sandwiched[0].bbox.x1 == pytest.approx(520.0)
+    assert sandwiched[0].bbox.bottom == pytest.approx(290.0)
+    assert [cell.text for cell in sandwiched[0].cells] == ["Gamma", "300", "Delta", "400"]
+
+
+# ---------------------------------------------------------------------------
+# 후속: 보호 상자가 다른 표 가로선과 같은 행 띠에 걸리는 경우
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 후속: 보호 상자가 다른 표 가로선과 같은 행 띠에 걸리는 경우
+# ---------------------------------------------------------------------------
+
+
+def _wide_open_grid_page(middle_top: float) -> RawPageData:
+    """거절되는 넓은 열린 격자 + 안에 세로로 끼인 가로선 표(전부 지어낸 값).
+
+    넓은 페이지(720pt)에서 가로선(y 200·216·320, x 60~640)이 끼인 표(가로선 y 240·290,
+    x 330~520)보다 120pt 이상 길어야 가로선 표 후보 조건을 만족한다. `middle_top`은 가운데
+    열 제외 칸 `33`의 위쪽 좌표로, 아래 가로선(y=290)이 그 칸의 행 띠(290~320)에 걸린다.
+    """
+    lines = [RawVectorLine(x0=60.0, top=y, x1=640.0, bottom=y) for y in (200, 216, 320)]
+    lines += [RawVectorLine(x0=x, top=200.0, x1=x, bottom=320.0) for x in (320, 620)]
+    lines += _sandwiched_table_lines()
+    return RawPageData(
+        page=1,
+        width=720.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
+            _hf_span("33", 400, middle_top, 411, middle_top + 10),  # 가운데 열 제외 칸
+            _hf_span("Gamma", 335, 250, 370, 260),
+            _hf_span("300", 480, 250, 498, 260),
+            _hf_span("Delta", 335, 270, 367, 280),
+            _hf_span("400", 480, 270, 498, 280),
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_middle_cell_in_band_of_horizontal_line_keeps_center_protected() -> None:
+    """가운데 열 제외 칸의 행 띠에 다른 표 가로선이 걸려도 칸 중심은 보호된다(2-d).
+
+    `33` 칸의 행 띠(y 290~320)에 끼인 표의 아래 가로선(y=290)이 있으면, 칸 상자를 그대로
+    쓰면 가로선 중심을 덮어 끼인 표 탐지를 막게 된다. 수정 전에는 이런 칸 상자를 아예
+    건너뛰어 칸 중심(y=305)이 어떤 보호 상자에도 들어가지 않아 지워졌다. 상자를 행 띠
+    안에서 가로선 위쪽으로 자르거나 칸 영역만 남겨 칸 중심을 보호하면서, 끼인 표는 여전히
+    자기 영역(가로선 y 240~290)으로 탐지돼야 한다.
+    """
+    page = _wide_open_grid_page(middle_top=300.0)
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    sp = page.spans[2]
+    assert any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    ), "다른 표 가로선과 겹쳐도 가운데 열 제외 칸의 중심은 보호돼야 한다"
+    # 끼인 표는 여전히 자기 영역(y 240~290)의 별도 표로 탐지된다
+    sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(sandwiched) == 1
+    assert sandwiched[0].bbox.x0 == pytest.approx(330.0)
+    assert sandwiched[0].bbox.top == pytest.approx(240.0)
+    assert sandwiched[0].bbox.x1 == pytest.approx(520.0)
+    assert sandwiched[0].bbox.bottom == pytest.approx(290.0)
+    assert [cell.text for cell in sandwiched[0].cells] == ["Gamma", "300", "Delta", "400"]
+    # 칸 중심을 덮는 작은 보호 상자는 어느 다른 표 가로선의 중심도 덮지 않는다
+    line_centers = [(330.0, 240.0, 520.0, 240.0), (330.0, 290.0, 520.0, 290.0)]
+    for box in ruled.consumed_table_boxes:
+        if (sp.x0, sp.top, sp.x1, sp.bottom) != box:
+            continue
+        for line_box in line_centers:
+            assert not rect_contains_center(box, line_box, margin=0.0)
+
+
+# 넓은 레이블과 한 줄로 합쳐지는 좁은 정수 헤더 칸: 표선이 합쳐진 줄보다 길어야 헤더 줄이
+# 표 영역 안에 있다.
+_WIDE_LABEL = "Total amount"
+_WIDE_LABEL_X1 = 256.0 + estimate_text_width(_WIDE_LABEL, 10.0)
+
+
+def _wide_merged_header_page(*extra: RawTextSpan) -> RawPageData:
+    """첫 가로선 y=70, 하단선 y=110(x 60~460)의 표 + 좁은 `7` 칸과 넓은 레이블 헤더."""
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("7", 250, 52, 255.6, 62),
+            _hf_span(_WIDE_LABEL, 256.0, 52, _WIDE_LABEL_X1, 62),
+            *extra,
+            _hf_span("Alpha", 70, 77, 98, 87),
+            _hf_span("100", 250, 77, 268, 87),
+            _hf_span("300", 420, 77, 438, 87),
+            _hf_span("Beta", 70, 95, 95, 105),
+            _hf_span("200", 250, 95, 268, 105),
+            _hf_span("400", 420, 95, 438, 105),
+        ],
+        lines=[RawVectorLine(x0=60.0, top=y, x1=460.0, bottom=y) for y in (70, 110)],
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_wide_merged_header_line_above_first_rule_still_protected() -> None:
+    """보호 칸과 이웃 레이블이 길어 합쳐진 줄 중심이 열 구간 밖에 있어도 보호된다(1-d).
+
+    좁은 정수 칸 `7`(x 250~255.6)의 열 구간은 오른쪽 끝이 x=269에서 끊긴다. 이웃 레이블
+    `Total amount`(x 256~315.8)와 한 줄로 합쳐지면 줄 중심(x~285.9)이 그 끝을 넘는다.
+    수정 전에는 상자를 열 구간까지만 넓혀 합쳐진 줄 중심이 상자 오른쪽 끝을 넘어 보호되지
+    않았다. 한 줄로 합쳐질 수 있는 같은 행 이웃까지 넓혀야 한다.
+    """
+    page = _wide_merged_header_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1})
+    assert len(ruled.tables) == 1
+    merged_line_box = (250.0, 52.0, _WIDE_LABEL_X1, 62.0)
+    line_center = (merged_line_box[0] + merged_line_box[2]) / 2.0
+    assert line_center > 269.0, "줄 중심이 열 구간 끝을 넘어야 함"
+    assert any(
+        rect_contains_center(box, merged_line_box, margin=2.0) for box in ruled.consumed_table_boxes
+    ), "넓게 합쳐진 헤더 줄의 중심이 보호 영역 안에 있어야 한다"
+
+
+@pytest.mark.parametrize("pn_center", [285.0, 292.5, 300.0])
+def test_wide_header_label_does_not_protect_centered_page_number(pn_center: float) -> None:
+    """넓은 헤더 레이블이 있어도 가운데 정렬 쪽번호는 보호되지 않는다(1-d 회귀 방지).
+
+    이웃을 넓혀 헤더 줄을 보호하더라도, 표 열과 무관한 맨숫자 쪽번호(가운데 정렬 부근,
+    이웃 사이 간격 10pt 이상)는 보호 범위에 섞이지 않아야 한다.
+    """
+    page = _wide_merged_header_page(
+        _hf_span("1", pn_center - 2.8, 55, pn_center + 2.8, 65),
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert len(ruled.tables) == 1
+    digits = page.spans[0]
+    assert any(
+        rect_contains_center(box, (digits.x0, digits.top, digits.x1, digits.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    ), "표 열과 정렬된 헤더 정수 칸은 보호돼야 한다"
+    pn = page.spans[2]
+    assert not any(
+        rect_contains_center(box, (pn.x0, pn.top, pn.x1, pn.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    ), "가운데 정렬 쪽번호는 보호되면 안 된다"
+
+
+def test_lone_bordered_rectangle_does_not_narrow_open_grid_guard() -> None:
+    """테두리 사각형 하나(위·아래 변 2개)만으로는 보호 영역을 좁히지 않는다(2-e).
+
+    `_collect_axis_segments`는 테두리 사각형의 위·아래 변을 가로선 두 개로 내놓아, 수정
+    전에는 서명란이나 체크박스 같은 사각형 하나만 날개에 있어도 다른 표의 선 군집으로
+    오인해 좁혔다. 그러면 가운데 열 제외 칸이 보호를 잃고 삭제됐다. 한 사각형의 두 변
+    쌍은 군집이 아니므로 전체 폭 보호가 유지돼야 한다.
+    """
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
+            _hf_span("33", 400, 202, 411, 212),  # 가운데 열 제외 칸
+        ],
+        lines=_open_grid_lines((320.0, 530.0)),
+        rects=[RawVectorRect(x0=330.0, top=240.0, x1=520.0, bottom=290.0)],  # 서명란 사각형
+        curves=[],
+        images=[],
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert (60.0, 200.0, 540.0, 320.0) in ruled.consumed_table_boxes
+    for idx in (0, 1, 2):
+        sp = page.spans[idx]
+        assert any(
+            rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+            for box in ruled.consumed_table_boxes
+        ), f"제외 칸 {idx}가 사각형 하나 때문에 보호를 잃으면 안 된다"
+
+
+def test_wedged_table_still_narrows_open_grid_guard() -> None:
+    """여러 가로선을 가진 끼인 표는 테두리 사각형 예외와 무관하게 계속 좁힌다(2-e 회귀 방지)."""
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),
+            _hf_span("22", 70, 240, 81, 250),
+            _hf_span("33", 400, 202, 411, 212),
+            _hf_span("Gamma", 335, 250, 370, 260),
+            _hf_span("300", 480, 250, 498, 260),
+            _hf_span("Delta", 335, 270, 367, 280),
+            _hf_span("400", 480, 270, 498, 280),
+        ],
+        lines=[*_open_grid_lines((320.0, 530.0)), *_sandwiched_table_lines()],
+        rects=[],
+        curves=[],
+        images=[],
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes
+    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes
+    sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(sandwiched) == 1
+    assert [cell.text for cell in sandwiched[0].cells] == ["Gamma", "300", "Delta", "400"]
