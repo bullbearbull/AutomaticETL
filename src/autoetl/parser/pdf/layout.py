@@ -315,12 +315,20 @@ class _HfZoneIndex:
         return pages_at_y >= self.threshold
 
 
+def in_top_page_number_zone(top: float, page_height: float) -> bool:
+    """스팬 상단이 페이지 상단 쪽번호 구역(상단 8%) 안에 있는지 판정한다.
+
+    표 탐지(`tables.py`) 등 다른 모듈이 상단 쪽번호 구역 기준을 공유하도록 공개한다.
+    """
+    return top <= page_height * _HF_PAGE_NUM_TOP_RATIO
+
+
 def _is_page_number_line(line: TextLine, page: RawPageData, *, top: bool) -> bool:
     """페이지 가장자리에 홀로 있는 숫자(쪽번호) 줄인지 판정한다."""
     if not _PAGE_NUM_ONLY_RE.match(line.text):
         return False
     if top:
-        return line.top <= page.height * _HF_PAGE_NUM_TOP_RATIO
+        return in_top_page_number_zone(line.top, page.height)
     return line.bottom >= page.height * _HF_PAGE_NUM_BOTTOM_RATIO
 
 
