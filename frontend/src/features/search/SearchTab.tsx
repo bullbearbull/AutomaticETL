@@ -350,6 +350,7 @@ export default function SearchTab() {
         }),
         fileRevision: activeFileRev,
         now: Date.now(),
+        beforeRequest: true,
       });
       return;
     }

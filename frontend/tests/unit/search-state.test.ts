@@ -388,4 +388,20 @@ test('scope change re-runs the query only after a failed search, not after other
   // Dismissing the error or a later success clears it.
   state = searchReducer(state, { type: 'dismissNoticeError' });
   assert.equal(shouldRerunSearchOnScopeChange(state), false);
+
+  // A failed check before the request (for example a missing model path) sends no
+  // request, so a scope change must not run the check again, even after a real failure.
+  state = searchReducer(state, { type: 'searchFailed', error: searchErr, fileRevision: state.fileRevision, now: 80 });
+  assert.equal(state.lastSearchFailed, true);
+  const checkErr = new AppError({ kind: 'request', what: '모델 경로 없음', why: '원인', how: '방법' });
+  state = searchReducer(state, {
+    type: 'searchFailed',
+    error: checkErr,
+    fileRevision: state.fileRevision,
+    now: 90,
+    beforeRequest: true,
+  });
+  assert.equal(state.noticeError, checkErr);
+  assert.equal(state.lastSearchFailed, false);
+  assert.equal(shouldRerunSearchOnScopeChange(state), false);
 });

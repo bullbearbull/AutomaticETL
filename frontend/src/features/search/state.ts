@@ -102,7 +102,14 @@ export type SearchAction =
   | { type: 'buildFailed'; error: AppError; fileRevision: number; now: number }
   | { type: 'startSearch'; query: string; now: number }
   | { type: 'searchSucceeded'; result: SearchEvidencePack; fileRevision: number; now: number }
-  | { type: 'searchFailed'; error: AppError; fileRevision: number; now: number }
+  | {
+      type: 'searchFailed';
+      error: AppError;
+      fileRevision: number;
+      now: number;
+      /** The check before the request failed (no request was sent), so a scope change does not rerun it. */
+      beforeRequest?: boolean;
+    }
   | { type: 'cancelSearch'; now: number }
   | { type: 'selectHit'; sectionId: string }
   | { type: 'markCopied'; fileRevision: number };
@@ -304,7 +311,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         partitionedHits: null,
         selectedHitId: null,
         noticeError: action.error,
-        lastSearchFailed: true,
+        lastSearchFailed: action.beforeRequest !== true,
         endedAt: action.now,
       };
     case 'cancelSearch':

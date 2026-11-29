@@ -190,6 +190,34 @@ test('normalizeLoadDbResponse handles load outcome and quarantine rows', () => {
   assert.equal(res.quarantine[0]?.sourceRowNumber, 3);
 });
 
+test('normalizeLoadDbResponse trusts the server key flags over the key-created warning', () => {
+  const withWarning = (extra: Record<string, unknown>) =>
+    normalizeLoadDbResponse({
+      download_filename: 'autoetl_data.sqlite',
+      load_result: {
+        batch_id: 'b-1',
+        db_engine: 'sqlite',
+        status: 'succeeded',
+        warnings: ['마스킹용 비밀 키를 만들었습니다. 백업해 두세요.'],
+      },
+      ...extra,
+    });
+
+  // Remote mode: the server says false for both, even though the warning is there.
+  const remote = withWarning({ masking_key_created: false, masking_key_available: false });
+  assert.equal(remote.maskingKeyCreated, false);
+  assert.equal(remote.maskingKeyAvailable, false);
+
+  const local = withWarning({ masking_key_created: true, masking_key_available: true });
+  assert.equal(local.maskingKeyCreated, true);
+  assert.equal(local.maskingKeyAvailable, true);
+
+  // A response without the flags still falls back to the warning.
+  const legacy = withWarning({});
+  assert.equal(legacy.maskingKeyCreated, true);
+  assert.equal(legacy.maskingKeyAvailable, true);
+});
+
 test('normalizeLoadDbResponse rejects missing or unknown load status and cardinalityLabel distinguishes N:1', () => {
   assert.throws(
     () =>

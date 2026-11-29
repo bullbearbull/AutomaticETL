@@ -726,7 +726,11 @@ export function normalizeLoadDbResponse(raw: unknown): LoadDbResult {
       };
     }),
     managementDdlSql: str(body.management_ddl_sql),
-    maskingKeyCreated: body.masking_key_created === true || inferredCreated,
-    maskingKeyAvailable: body.masking_key_available === true || inferredCreated,
+    // The server's own flags win: in remote mode it sends false for both even
+    // when the load warning says a key was made. The warning is only a
+    // fallback for a response without the flags.
+    maskingKeyCreated: typeof body.masking_key_created === 'boolean' ? body.masking_key_created : inferredCreated,
+    maskingKeyAvailable:
+      typeof body.masking_key_available === 'boolean' ? body.masking_key_available : inferredCreated,
   };
 }
