@@ -428,6 +428,25 @@ class _DbAdapter:
             self._conn.execute("BEGIN TRANSACTION")
         self._in_tx = True
 
+    def lock_postgres_target_names(self, table_names: Sequence[str]) -> None:
+        """Lock target names for this transaction even when the tables do not exist."""
+        if self.engine != "postgres" or not table_names:
+            return
+        row = self.fetchone("SELECT current_schema()")
+        if row is None or row[0] is None:
+            raise InputError("PostgreSQL 적재 대상 스키마를 확인할 수 없습니다.")
+        keys = {
+            int.from_bytes(
+                hashlib.sha256(f"autoetl:target:{row[0]}:{name}".encode()).digest()[:8],
+                "big",
+                signed=True,
+            )
+            for name in table_names
+        }
+        # 해시 충돌이 있어도 잠금 자체의 번호 순서로 획득하면 교착되지 않는다.
+        for key in sorted(keys):
+            self.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+
     def commit(self) -> None:
         if not self._in_tx:
             return
@@ -949,24 +968,47 @@ def _has_loaded_source(adapter: _DbAdapter, table: str, source_sha: str) -> bool
 
 def _verify_unhashed_columns(
     adapter: _DbAdapter,
-    unhashed_columns: Mapping[str, Sequence[str]],
+    column_policies: Mapping[str, Mapping[str, MaskingPolicy]],
     duplicate_sources: Mapping[str, str],
 ) -> None:
-    """대장에서 해시로 기록된 열에는 같은 보호 정책을 유지해야 한다."""
-    if not unhashed_columns or not adapter.table_exists("_etl_column_registry"):
+    """기존에 기록된 열의 보호 정책을 실제 적재에서 약화하지 않는다."""
+    if not column_policies:
         return
+    has_registry = adapter.table_exists("_etl_column_registry")
+    has_key_hashes = adapter.table_exists(_KEY_HASH_COLUMNS_TABLE)
+    if not has_registry and not has_key_hashes:
+        return
+
     p = adapter.placeholder
-    for table, columns in unhashed_columns.items():
-        if not columns:
+    blocked: list[str] = []
+    for table, planned in sorted(column_policies.items()):
+        if all(policy is MaskingPolicy.HASH for policy in planned.values()):
             continue
-        planned = set(columns)
-        rows = adapter.fetchall(
-            f'SELECT DISTINCT "target_column" FROM "_etl_column_registry" '
-            f'WHERE "target_table" = {p} AND "masking_policy" = {p} ORDER BY "target_column"',
-            (table, "hash"),
-        )
-        blocked = next((col for (col,) in rows if col in planned), None)
-        if blocked is None:
+
+        required: dict[str, MaskingPolicy] = {}
+        if has_registry:
+            rows = adapter.fetchall(
+                f'SELECT DISTINCT "target_column", "masking_policy" FROM "_etl_column_registry" '
+                f"WHERE \"target_table\" = {p} AND \"masking_policy\" IN ('mask', 'hash')",
+                (table,),
+            )
+            for column, policy in rows:
+                if column not in required or policy == MaskingPolicy.HASH.value:
+                    required[column] = MaskingPolicy(policy)
+        if has_key_hashes:
+            rows = adapter.fetchall(
+                f'SELECT "target_column" FROM "{_KEY_HASH_COLUMNS_TABLE}" '
+                f'WHERE "target_table" = {p}',
+                (table,),
+            )
+            required.update((column, MaskingPolicy.HASH) for (column,) in rows)
+
+        downgraded = [
+            (column, policy)
+            for column, policy in sorted(required.items())
+            if column in planned and planned[column] not in (policy, MaskingPolicy.HASH)
+        ]
+        if not downgraded:
             continue
         source_sha = duplicate_sources.get(table)
         if (
@@ -975,10 +1017,14 @@ def _verify_unhashed_columns(
             and _has_loaded_source(adapter, table, source_sha)
         ):
             continue
-        raise InputError(
-            f"`{table}.{blocked}`에 이미 해시 정책이 적용되어 있습니다. "
-            "이 열에 hash를 다시 지정한 뒤 적재해 주세요."
-        )
+        for column, policy in downgraded:
+            action = f"{policy.value}를 다시 지정"
+            if policy is MaskingPolicy.MASK:
+                action += "하거나 hash로 강화"
+            blocked.append(f"`{table}.{column}`에 {action}해 주세요.")
+
+    if blocked:
+        raise InputError("이전 적재의 열 보호 정책을 유지해야 합니다. " + " ".join(blocked))
 
 
 def _read_existing_hash_state(
@@ -988,7 +1034,7 @@ def _read_existing_hash_state(
     read_only: bool,
     hash_columns: Mapping[str, Sequence[str]],
     key_hash_columns: _KeyHashColumns,
-    unhashed_columns: Mapping[str, Sequence[str]],
+    column_policies: Mapping[str, Mapping[str, MaskingPolicy]],
     duplicate_sources: Mapping[str, str],
 ) -> str | None:
     adapter = _DbAdapter(db_path, engine, read_only=read_only)
@@ -1000,7 +1046,7 @@ def _read_existing_hash_state(
             _verify_existing_key_hash_columns(
                 adapter, key_hash_columns, database_id, hash_columns=hash_columns
             )
-        _verify_unhashed_columns(adapter, unhashed_columns, duplicate_sources)
+        _verify_unhashed_columns(adapter, column_policies, duplicate_sources)
         return database_id
     finally:
         adapter.close()
@@ -1012,7 +1058,7 @@ def _prepare_masking_key(
     *,
     hash_columns: Mapping[str, Sequence[str]],
     key_hash_columns: _KeyHashColumns,
-    unhashed_columns: Mapping[str, Sequence[str]],
+    column_policies: Mapping[str, Mapping[str, MaskingPolicy]],
     duplicate_sources: Mapping[str, str],
 ) -> tuple[MaskingKey | None, bool]:
     database_id = None
@@ -1024,7 +1070,7 @@ def _prepare_masking_key(
                 read_only=True,
                 hash_columns=hash_columns,
                 key_hash_columns=key_hash_columns,
-                unhashed_columns=unhashed_columns,
+                column_policies=column_policies,
                 duplicate_sources=duplicate_sources,
             )
         except (sqlite3.Error, duckdb.Error):
@@ -1036,7 +1082,7 @@ def _prepare_masking_key(
                 read_only=False,
                 hash_columns=hash_columns,
                 key_hash_columns=key_hash_columns,
-                unhashed_columns=unhashed_columns,
+                column_policies=column_policies,
                 duplicate_sources=duplicate_sources,
             )
 
@@ -1201,7 +1247,9 @@ def _build_business_table_ddl(
             col_defs.append(f"FOREIGN KEY ({c_expr}) REFERENCES {_qi(p_tbl)} ({p_expr})")
 
     body = ",\n    ".join(col_defs)
-    return f"CREATE TABLE IF NOT EXISTS {_qi(target_table.name)} (\n    {body}\n)"
+    # PostgreSQL에서 선잠금 이후 외부 DDL이 만든 표를 그대로 받아들이지 않는다.
+    if_not_exists = "" if engine == "postgres" else " IF NOT EXISTS"
+    return f"CREATE TABLE{if_not_exists} {_qi(target_table.name)} (\n    {body}\n)"
 
 
 def _is_missing_raw(raw: Any) -> bool:
@@ -2439,7 +2487,6 @@ def load_tables(
         load_warnings = [*override_warnings, *planning.warnings]
         column_policies: dict[str, dict[str, MaskingPolicy]] = {}
         hash_columns: dict[str, list[str]] = {}
-        unhashed_columns: dict[str, list[str]] = {}
         source_hashes: dict[str, str | None] = {}
         key_hash_columns: dict[str, dict[str, tuple[str, int]]] = {}
         for tp in load_plan.table_plans:
@@ -2454,8 +2501,6 @@ def load_tables(
             for col in target.columns:
                 if column_policies[target.name][col.name] is MaskingPolicy.HASH:
                     hash_columns.setdefault(target.name, []).append(col.name)
-                elif not col.is_identity:
-                    unhashed_columns.setdefault(target.name, []).append(col.name)
                 if col.key_hash_source_type is not None:
                     key_hash_columns.setdefault(target.name, {})[col.name] = (
                         col.key_hash_source_type.value,
@@ -2471,7 +2516,7 @@ def load_tables(
             norm_engine,
             hash_columns=hash_columns,
             key_hash_columns=key_hash_columns,
-            unhashed_columns=unhashed_columns,
+            column_policies=column_policies,
             duplicate_sources=duplicate_sources,
         )
         note_overrides: dict[str, str] = {}
@@ -2495,13 +2540,15 @@ def load_tables(
             adapter.begin()
             locked_targets: set[str] = set()
             if norm_engine == "postgres":
-                # 동시 적재·롤백 AB-BA 교착 방지를 위해 롤백과 동일한 테이블명 정렬 순서로 선잠금
-                for lock_tbl in sorted({tp.target_table for tp in load_plan.table_plans}):
+                # 존재하지 않는 표도 적재·롤백에서 같은 순서로 이름을 먼저 잠근다.
+                targets = sorted(column_policies)
+                adapter.lock_postgres_target_names(targets)
+                for lock_tbl in targets:
                     if adapter.table_exists(lock_tbl):
                         adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
                         locked_targets.add(lock_tbl)
 
-            _verify_unhashed_columns(adapter, unhashed_columns, duplicate_sources)
+            _verify_unhashed_columns(adapter, column_policies, duplicate_sources)
             if masking_key is not None:
                 _register_masking_key(
                     adapter,
@@ -2614,6 +2661,10 @@ def load_tables(
 
                 # 3b. 업무 테이블 DDL 생성(없으면 생성, 이미 있으면 신규 컬럼 진화 추가)
                 existed = adapter.table_exists(t_name)
+                if norm_engine == "postgres" and existed and t_name not in locked_targets:
+                    raise InputError(
+                        f"`{t_name}` 잠금 이후에 대상 표가 생성되었습니다. 다시 적재해 주세요."
+                    )
                 if not existed:
                     ddl_stmt = _build_business_table_ddl(
                         target_tbl,
@@ -2639,22 +2690,6 @@ def load_tables(
                                 adapter.execute(
                                     f"ALTER TABLE {_qi(t_name)} ADD COLUMN {_qi(ac)} {audit_type}"
                                 )
-
-                if norm_engine == "postgres" and t_name not in locked_targets:
-                    # 선잠금 당시 없던 표가 CREATE IF NOT EXISTS 전에 생겼을 수 있다.
-                    adapter.execute(f"LOCK TABLE {_qi(t_name)} IN SHARE ROW EXCLUSIVE MODE")
-                    if t_name in unhashed_columns:
-                        _verify_unhashed_columns(adapter, {t_name: unhashed_columns[t_name]}, {})
-                    if masking_key is not None and t_name in hash_columns:
-                        table_hash_columns = {t_name: hash_columns[t_name]}
-                        table_key_hash = key_hash_columns.get(t_name)
-                        _reject_legacy_hashes(adapter, masking_key.key_id, table_hash_columns)
-                        _verify_existing_key_hash_columns(
-                            adapter,
-                            {t_name: table_key_hash} if table_key_hash else {},
-                            masking_key.key_id,
-                            hash_columns=table_hash_columns,
-                        )
 
                 # 3c. 권고·확정 인덱스 생성
                 for idx_i, idx_rec in enumerate(tp.recommended_indexes):
@@ -3171,7 +3206,9 @@ def rollback_batch(
         adapter.begin()
         if norm_engine == "postgres":
             # 동시 PostgreSQL 적재·롤백과 동일한 테이블명 정렬 순서로 잠금(AB-BA 교착 방지)
-            for lock_tbl in sorted({str(r[0]) for r in ds_rows}):
+            targets = sorted({str(r[0]) for r in ds_rows})
+            adapter.lock_postgres_target_names(targets)
+            for lock_tbl in targets:
                 if adapter.table_exists(lock_tbl):
                     adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
             # 잠금 대기 중 다른 롤백이 먼저 커밋했을 수 있으므로 행 잠금 후 상태를 재확인한다.

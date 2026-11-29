@@ -93,3 +93,43 @@ def test_ambiguous_original_table_name_does_not_choose_a_table() -> None:
 
     assert all(not plan.column_masking for plan in bundle.load_plan.table_plans)
     assert sum("오버라이드" in w and "My Members" in w for w in bundle.warnings) == 1
+
+
+def _sheet_table(display_suffix: str) -> NamedTableInput:
+    from autoetl.contracts import TableSourceKind
+
+    return NamedTableInput(
+        f"sheet.xlsx::Mail Sheet_{display_suffix}",
+        _MEMBERS.headers,
+        _MEMBERS.rows,
+        source_path="sheet.xlsx",
+        sheet_name="Mail Sheet",
+        source_kind=TableSourceKind.XLSX_SHEET,
+    )
+
+
+def test_override_accepts_original_xlsx_sheet_name_after_display_suffix() -> None:
+    override = ColumnOverride(
+        table="Mail Sheet", source_column="Mail Address", masking=MaskingPolicy.HASH
+    )
+    bundle = analyze_tables(
+        extra_tables=[_sheet_table("1")], overrides=SchemaOverrideSpec(columns=[override])
+    )
+
+    assert bundle.load_plan.table_plans[0].column_masking == {"Mail Address": MaskingPolicy.HASH}
+    assert not any("오버라이드" in w for w in bundle.warnings)
+
+
+def test_override_reports_an_ambiguous_original_xlsx_sheet_name() -> None:
+    override = ColumnOverride(
+        table="Mail Sheet", source_column="Mail Address", masking=MaskingPolicy.HASH
+    )
+    bundle = analyze_tables(
+        extra_tables=[_sheet_table("1"), _sheet_table("2")],
+        overrides=SchemaOverrideSpec(columns=[override]),
+    )
+
+    assert all(not t.column_masking for t in bundle.load_plan.table_plans)
+    assert (
+        sum("오버라이드" in w and "Mail Sheet" in w and "하나로" in w for w in bundle.warnings) == 1
+    )

@@ -1,4 +1,4 @@
-"""Text key whitespace canonicalization stays consistent across loads."""
+"""Verify text keys preserve whitespace across hashed loads."""
 
 from __future__ import annotations
 
@@ -12,12 +12,13 @@ import pytest
 
 from autoetl.contracts import ColumnOverride, MaskingPolicy, SchemaOverrideSpec
 from autoetl.core.db_loader import load_tables
+from autoetl.core.load_planner import canonical_key_value
 from autoetl.core.multi_context import NamedTableInput
 from autoetl.security.masking_key import read_masking_key
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
-def test_reloading_a_text_key_with_trailing_space_updates_the_same_hmac(
+def test_reloading_text_keys_with_different_spaces_creates_distinct_hashes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str
 ) -> None:
     key_path = tmp_path / "masking_key.json"
@@ -48,10 +49,19 @@ def test_reloading_a_text_key_with_trailing_space_updates_the_same_hmac(
         with duckdb.connect(str(db_path), read_only=True) as db:
             rows = db.execute(query).fetchall()
 
-    stored_labels = ((b"SKU-A", "revised"), (b"SKU-B", "stable"), (b"SKU-C", "stable"))
+    stored_labels = (
+        (b"SKU-A", "original"),
+        (b"SKU-A ", "revised"),
+        (b"SKU-B", "stable"),
+        (b"SKU-C", "stable"),
+    )
     assert rows == sorted(
         [
             (f"h_{hmac.digest(masking_key.key, item_no, 'sha256').hex()[:24]}", label)
             for item_no, label in stored_labels
         ]
     )
+
+
+def test_only_whitespace_in_a_text_key_is_missing() -> None:
+    assert canonical_key_value(" \t ", "string", False) is None

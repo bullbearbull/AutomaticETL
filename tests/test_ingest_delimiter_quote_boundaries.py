@@ -48,6 +48,18 @@ def test_oversized_field_rejects_even_with_lookalike_delimiter(
         probe_source(source)
 
 
+def test_quoted_field_alignment_wins_over_modal_field_count_after_fallback(tmp_path: Path) -> None:
+    source = tmp_path / "oversized.csv"
+    line = ("x" * 27_000) + "; tag"
+    cell = "\n".join([line] * 5)
+    source.write_text(
+        f'code,note;tag\n001,"{cell}"\n002,plain; text\n', encoding="utf-8", newline=""
+    )
+
+    with pytest.raises(InputError, match="입력 CSV를 끝까지 읽지 못했다"):
+        probe_source(source)
+
+
 @pytest.mark.parametrize("lookalike", [";y;z", ",y;z"], ids=["semicolons", "comma-semicolon"])
 @pytest.mark.parametrize("field_size", [131_060, 131_072], ids=["near-limit", "at-limit"])
 def test_sample_boundary_does_not_extend_open_quoted_field(

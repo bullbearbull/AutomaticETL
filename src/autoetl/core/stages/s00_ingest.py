@@ -450,8 +450,8 @@ def _choose_delimiter(load_path: Path, path: Path) -> str:
             continue
         modal_count, hits = Counter(counts).most_common(1)[0]
         score = (
-            int(modal_count > 1),
             int(not check_quotes or _sample_quotes_are_aligned(sample, delimiter)),
+            int(modal_count > 1),
             hits / len(counts),
             modal_count,
             -priority,

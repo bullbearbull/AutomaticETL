@@ -322,6 +322,7 @@ def _build_candidate(
     bundles: Sequence[TableProfileBundle],
     relations: MultiTableRelationAnalysis,
     acyclic_fks: Sequence[CrossTableForeignKey],
+    protected_sources: set[tuple[str, str]],
     *,
     decompose_strings: bool,
     omit_derivations: bool,
@@ -550,7 +551,7 @@ def _build_candidate(
             if (
                 decompose_strings
                 and cls.string_pattern is not None
-                and (ov is None or ov.masking is MaskingPolicy.NONE)
+                and (t_name, col_name) not in protected_sources
             ):
                 slot_fk_names = {
                     s_name for (ct, cc, s_name) in slot_fk_by_key if ct == t_name and cc == col_name
@@ -664,6 +665,14 @@ def _build_candidate(
     )
 
 
+def _key_root(
+    key: tuple[str, str], parents: Mapping[tuple[str, str], tuple[str, str]]
+) -> tuple[str, str]:
+    while key in parents:
+        key = parents[key]
+    return key
+
+
 def _apply_key_hashes(
     tables: Sequence[TargetTable],
     transforms: Mapping[tuple[str, str], str],
@@ -680,14 +689,13 @@ def _apply_key_hashes(
 
     # 각 FK에는 부모 하나만 있고 순환 FK는 제외되어 있다. 같은 최상위
     # 키를 가리키는 열은 같은 그룹에 속하며 그 키의 원래 타입으로 정규화한다.
-    def root(key: tuple[str, str]) -> tuple[str, str]:
-        while (reference := keys[key].foreign_key) is not None:
-            parent, field = reference.split("(", 1)
+    parents: dict[tuple[str, str], tuple[str, str]] = {}
+    for key, col in keys.items():
+        if col.foreign_key is not None:
+            parent, field = col.foreign_key.split("(", 1)
             parent_key = (parent, field.removesuffix(")"))
-            if parent_key not in keys:
-                break
-            key = parent_key
-        return key
+            if parent_key in keys:
+                parents[key] = parent_key
 
     requested = {
         key
@@ -695,14 +703,14 @@ def _apply_key_hashes(
         if (override := overrides.get((key[0], col.source_columns[0]))) is not None
         and override.masking is MaskingPolicy.HASH
     }
-    hash_roots = {root(key) for key in requested}
+    hash_roots = {_key_root(key, parents) for key in requested}
     propagated: dict[str, list[str]] = {}
     for table in tables:
         for index, col in enumerate(table.columns):
             key = (table.name, col.name)
             if key not in keys:
                 continue
-            root_key = root(key)
+            root_key = _key_root(key, parents)
             if root_key not in hash_roots:
                 continue
             source_type = keys[root_key].physical_type
@@ -875,10 +883,12 @@ def canonical_key_value(raw: str | None, physical_type: str, currency: bool) -> 
     """시험 적재와 실제 해시에 공통으로 사용할 연결 키의 정규화 값."""
     if raw is None:
         return None
-    # 문자열 키는 앞뒤 공백을 제거한 값으로 같은 해시를 생성한다.
     value = raw.strip()
     if not value:
         return None
+    if physical_type == PhysicalType.STRING:
+        # 일반 적재와 같게 글자 키의 앞뒤 공백도 값의 일부로 유지한다.
+        return raw
     try:
         if physical_type == PhysicalType.DECIMAL or currency:
             if not _KEY_CURRENCY_SHAPE_RE.search(raw):
@@ -1998,6 +2008,8 @@ def resolve_column_overrides(
         elif source.source_kind is TableSourceKind.XLSX_SHEET:
             sheet = source.display_name.removeprefix(f"{source.source_path}::")
             original_names.update({sheet, f"{Path(source.source_path).stem}_{sheet}"})
+            if source.sheet_name is not None:
+                original_names.add(source.sheet_name)
         for name in original_names:
             aliases.setdefault(name, set()).add(table)
 
@@ -2017,15 +2029,15 @@ def resolve_column_overrides(
     warnings: list[str] = []
     for override in overrides.columns:
         table = override.table
+        issue = "적용 대상을 찾지 못했습니다."
         if table not in by_name:
             matches = aliases.get(table, set())
+            if len(matches) > 1:
+                issue = "적용 대상이 하나로 정해지지 않았습니다."
             table = next(iter(matches)) if len(matches) == 1 else ""
         column = column_names.get(table, {}).get(override.source_column)
         if column is None:
-            warnings.append(
-                f"오버라이드 적용 대상을 찾지 못했습니다. "
-                f"{override.table!r}.{override.source_column!r}"
-            )
+            warnings.append(f"오버라이드 {issue} {override.table!r}.{override.source_column!r}")
             continue
         resolved.append(override.model_copy(update={"table": table, "source_column": column}))
 
@@ -2050,22 +2062,45 @@ def build_multi_table_load_plan(
 ) -> LoadPlanningResult:
     """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다."""
     override_warnings: list[str] = []
-    fk_relations = relations
+    masking: dict[tuple[str, str], MaskingPolicy] = {}
     if overrides is not None:
         overrides, override_warnings = resolve_column_overrides(bundles, relations, overrides)
         masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
+    protected_sources = {key for key, policy in masking.items() if policy is not MaskingPolicy.NONE}
+    fk_relations = relations
+    if protected_sources:
         fk_relations = relations.model_copy(
             update={
                 "foreign_keys": [
                     fk
                     for fk in relations.foreign_keys
                     if fk.child_slot_name is None
-                    or masking.get((fk.child_table, fk.child_columns[0]), MaskingPolicy.NONE)
-                    is MaskingPolicy.NONE
+                    or (fk.child_table, fk.child_columns[0]) not in protected_sources
                 ]
             }
         )
     acyclic_fks, cycle_warnings = _select_acyclic_fks(fk_relations)
+
+    hash_requests = {key for key, policy in masking.items() if policy is MaskingPolicy.HASH}
+    if hash_requests:
+        # 슬롯은 원본 키를 참조하는 말단이므로 직접 FK만으로 원본 열의 해시 전파를 알 수 있다.
+        parents = {
+            (fk.child_table, fk.child_columns[0]): (fk.parent_table, fk.parent_columns[0])
+            for fk in acyclic_fks
+            if fk.child_slot_name is None
+        }
+        hash_roots = {_key_root(key, parents) for key in hash_requests}
+        protected_sources.update(
+            key
+            for key in parents.keys() | set(parents.values())
+            if _key_root(key, parents) in hash_roots
+        )
+        acyclic_fks = [
+            fk
+            for fk in acyclic_fks
+            if fk.child_slot_name is None
+            or (fk.child_table, fk.child_columns[0]) not in protected_sources
+        ]
     for fk in acyclic_fks:
         if fk.orphan_rows > 0:
             cycle_warnings.append(
@@ -2105,6 +2140,7 @@ def build_multi_table_load_plan(
         bundles,
         relations,
         acyclic_fks,
+        protected_sources,
         decompose_strings=decompose_strings,
         omit_derivations=False,
         analytics_mode=False,
@@ -2124,6 +2160,7 @@ def build_multi_table_load_plan(
             bundles,
             relations,
             acyclic_fks,
+            protected_sources,
             decompose_strings=decompose_strings,
             omit_derivations=True,
             analytics_mode=False,
@@ -2142,6 +2179,7 @@ def build_multi_table_load_plan(
             bundles,
             relations,
             acyclic_fks,
+            protected_sources,
             decompose_strings=False,
             omit_derivations=False,
             analytics_mode=False,
@@ -2160,6 +2198,7 @@ def build_multi_table_load_plan(
         bundles,
         relations,
         acyclic_fks,
+        protected_sources,
         decompose_strings=decompose_strings,
         omit_derivations=False,
         analytics_mode=True,

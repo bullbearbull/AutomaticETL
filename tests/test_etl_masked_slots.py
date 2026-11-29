@@ -151,3 +151,47 @@ def test_unprotected_source_keeps_its_typed_and_hidden_fk_slots(tmp_path: Path) 
         "sqlite",
         "SELECT branch_code, order_code_date FROM orders WHERE order_id = 1001",
     ) == [("KR", "2025-03-01")]
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_propagated_hash_on_foreign_key_has_no_derived_slots(tmp_path: Path, engine: str) -> None:
+    branches, orders = _inputs()
+    order_keys = NamedTableInput(
+        "order_keys", ("order_code",), tuple((row[1],) for row in orders.rows[:3])
+    )
+    db_path = tmp_path / f"propagated.{engine}"
+    overrides = SchemaOverrideSpec(
+        columns=[
+            ColumnOverride(
+                table="order_keys", source_column="order_code", masking=MaskingPolicy.HASH
+            )
+        ]
+    )
+    bundle, result = load_tables(
+        extra_tables=[branches, order_keys, orders],
+        db_path=db_path,
+        engine=engine,
+        overrides=overrides,
+    )
+    assert result.status == "succeeded"
+    assert any(
+        fk.child_table == "orders"
+        and fk.child_columns == ["order_code"]
+        and fk.child_slot_name is not None
+        and fk.parent_table == "branches"
+        for fk in bundle.relations.foreign_keys
+    )
+    order_plan = next(p for p in bundle.load_plan.table_plans if p.target_table == "orders")
+    assert order_plan.column_masking["order_code"] is MaskingPolicy.HASH
+    assert order_plan.depends_on == ["order_keys"]
+    for candidate in bundle.load_plan.candidates:
+        table = next(table for table in candidate.tables if table.name == "orders")
+        assert [
+            (c.name, c.foreign_key) for c in table.columns if c.source_columns == ["order_code"]
+        ] == [("order_code", "order_keys(order_code)")]
+    assert _fetch_rows(
+        db_path, engine, "SELECT count(*) FROM orders JOIN order_keys USING (order_code)"
+    ) == [(len(orders.rows),)]
+    assert _fetch_rows(
+        db_path, engine, "SELECT branch_code FROM branches ORDER BY branch_code"
+    ) == [("JP",), ("KR",), ("US",)]
