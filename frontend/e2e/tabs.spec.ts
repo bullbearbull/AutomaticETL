@@ -56,3 +56,32 @@ test('the four tabs move with arrow keys, Home and End', async ({ page }) => {
   await page.keyboard.press('Home');
   await expectSelected(page, 'extract');
 });
+
+test('old per-tab addresses open that tab', async ({ page }) => {
+  for (const id of ['database', 'search', 'settings'] as const) {
+    await page.goto(`/next/${id}`);
+    await expect(page).toHaveURL(new RegExp(`/next/#${id}$`));
+    const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+    await expect(tabList.getByRole('tab', { name: tabLabels[id] })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tabpanel', { name: tabLabels[id], exact: true })).toBeVisible();
+  }
+  // An unknown fragment falls back to the extract tab. Leave the page first:
+  // a fragment-only change is not a new page load.
+  await page.goto('about:blank');
+  await page.goto('/next/#nowhere');
+  await expect(page.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+});
+
+test.describe('a browser set to a locale the bundle does not carry', () => {
+  test.use({ locale: 'de-DE' });
+
+  test('still renders the tabs without errors', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await openApp(page);
+    const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+    await tabList.getByRole('tab', { name: tabLabels.database }).click();
+    await expect(page.getByRole('heading', { name: databaseStartCopy.title })).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+});

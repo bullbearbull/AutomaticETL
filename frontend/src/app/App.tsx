@@ -33,8 +33,18 @@ function blockStrayFileDrop(event: DragEvent) {
   if (event.type === 'dragover') event.dataTransfer.dropEffect = 'none';
 }
 
+/**
+ * The server sends the old per-tab addresses (/next/database and the like) to
+ * /next/#<tab>, so the first tab comes from that fragment. Anything else opens
+ * the extract tab.
+ */
+function tabFromHash(hash: string): TabId {
+  const slug = hash.replace(/^#/, '');
+  return (tabIds as readonly string[]).includes(slug) ? (slug as TabId) : 'extract';
+}
+
 export function App() {
-  const [selected, setSelected] = useState<TabId>('extract');
+  const [selected, setSelected] = useState<TabId>(() => tabFromHash(window.location.hash));
 
   useEffect(() => {
     window.addEventListener('dragover', blockStrayFileDrop);

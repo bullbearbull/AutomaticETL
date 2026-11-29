@@ -9,7 +9,13 @@ const API_TARGET = 'http://127.0.0.1:8765';
 const NON_KOREAN_ARIA_LOCALE_RE =
   /\/node_modules\/(?:react-aria-components|react-aria|react-stately|@react-aria\/[^/]+|@react-stately\/[^/]+|@internationalized\/[^/]+)\/(?:.*\/)?(?:i18n|intl)\/(?:.+\/)?(?!index\.|ko-KR\.|en-US\.)[a-z]{2}(?:-[A-Z]{2})?\.(?:mjs|js)$/;
 
-/** Drops non-Korean/English React Aria locale dictionaries from the client bundle. */
+/**
+ * Drops non-Korean/English React Aria locale dictionaries from the client bundle.
+ *
+ * Each dropped dictionary re-exports the sibling en-US one instead of an empty object: React Aria
+ * keeps the locale key registered, so an empty dictionary would make it throw
+ * "Could not find intl message" for browsers set to that locale (for example de-DE).
+ */
 function trimReactAriaLocales(): Plugin {
   return {
     name: 'trim-react-aria-locales',
@@ -17,7 +23,8 @@ function trimReactAriaLocales(): Plugin {
     load(id) {
       const normalized = id.split('?')[0]?.replace(/\\/g, '/') ?? '';
       if (NON_KOREAN_ARIA_LOCALE_RE.test(normalized)) {
-        return 'export default {};';
+        const ext = normalized.endsWith('.mjs') ? 'mjs' : 'js';
+        return `export { default } from './en-US.${ext}';`;
       }
       return null;
     },
