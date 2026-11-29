@@ -913,8 +913,8 @@ def test_lone_bordered_rectangle_does_not_narrow_open_grid_guard() -> None:
         images=[],
     )
     ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
-    assert (60.0, 200.0, 250.0, 320.0) in ruled.consumed_table_boxes, (
-        "한 사각형의 두 변 쌍은 다른 표 선 군집이 아니므로 좁히지 않아야 한다"
+    assert (60.0, 200.0, 540.0, 320.0) in ruled.consumed_table_boxes, (
+        "한 사각형의 두 변 쌍은 다른 표 선 군집이 아니므로 전체 폭 보호를 유지해야 한다"
     )
     for idx in (0, 1, 2):
         sp = page.spans[idx]
@@ -1053,3 +1053,22 @@ def test_rect_box_pair_needs_both_edges_from_the_same_rectangle() -> None:
         )
         is True
     )
+
+
+def test_rect_box_pair_matches_edges_with_y_tolerance() -> None:
+    """한 사각형의 위·아래 변은 병합 y 값이 2.5pt 안에서 어긋나도 같은 사각형 변 쌍이다(2-g).
+
+    선분 병합은 같은 y 군집의 평균을 쓰므로 사각형 변과 결과 y가 정확히 같지 않을 수 있다.
+    수정 전에는 사각형 변 y를 `==`로 비교해, 같은 사각형의 변인데 y가 조금 어긋나면 쌍으로
+    인정하지 않아 테두리 상자 하나가 다른 표 선 군집으로 오인됐다. 허용 오차 2.5pt 안이면
+    같은 사각형의 변 쌍이고, 그보다 크게 벗어나면 쌍이 아니다.
+    """
+    lone = (240.0, 290.0, 330.0, 520.0)
+    v_segs = _box_v_segs(330.0, 520.0, 240.0, 290.0)
+    # 병합 결과 y가 사각형 변에서 1.2pt / 1.8pt 어긋난 경우(둘 다 2.5pt 안)
+    top = _hseg(241.2, x0=330.0, x1=520.0, origin=lone)
+    bottom = _hseg(291.8, x0=330.0, x1=520.0, origin=lone)
+    assert _is_rect_box_pair(top, bottom, v_segs) is True
+    # 2.5pt를 넘게 어긋나면 같은 사각형 변 쌍으로 보지 않는다
+    far_top = _hseg(244.0, x0=330.0, x1=520.0, origin=lone)
+    assert _is_rect_box_pair(far_top, bottom, v_segs) is False

@@ -451,22 +451,6 @@ def _is_other_table_cluster(lines: list[_HSeg], *, v_segs: list[_VSeg] | None = 
     return False
 
 
-def _has_inner_rectangle_cell(lines: list[_HSeg], min_width: float = 20.0) -> bool:
-    """겹치는 둘 이상의 너비 있는 테두리 사각형 변(안쪽 표)이 끼어 있는지 판정한다.
-
-    테두리 사각형 셀이 세로로 맞붙은 안쪽 표는 각 사각형이 자기 위·아래 변 쌍으로만
-    끝나 다른 표 선 군집으로 보이지 않는다. 같은 x 범위의 너비 있는 사각형 변이 2개
-    이상 겹쳐 있으면 한 사각형이 아니라 표로 보고 좁히기를 허용한다. 사각형 하나
-    (서명란·체크박스)나 너비 없는 얇은 선 사각형은 해당하지 않는다.
-    """
-    rects = [h for h in lines if h.from_rect and h.length >= min_width]
-    return any(
-        abs(a.x0 - b.x0) <= 4.0 and abs(a.x1 - b.x1) <= 4.0
-        for i, a in enumerate(rects)
-        for b in rects[i + 1 :]
-    )
-
-
 def _grid_cell_box_for_span(
     sp: RawTextSpan,
     boundaries_x: list[float],
@@ -677,10 +661,9 @@ def _detect_ruled_grid_tables(
                 # 다른 표의 선 묶음으로 볼 만할 때만(겹치는 x 범위의 2개 이상 가로선)
                 # 보호 영역을 좁힌다. 외톨이 구분선·테두리 상자 하나로는 좁히지
                 # 않아, 가운데 열의 제외 칸이 보호를 잃고 삭제되는 일을 막는다.
-                # 테두리 사각형 두 개가 세로로 맞붙은 안쪽 표도 선 군집으로 본다.
-                if _is_other_table_cluster(other_lines, v_segs=v_segs) or (
-                    _has_inner_rectangle_cell(other_lines)
-                ):
+                # 세로로 맞붙은 테두리 사각형 두 개(안쪽 표)는 사각형 출처가 달라 한 사각형의
+                # 변 쌍으로 걸러지지 않으므로 선 군집으로 판정된다.
+                if _is_other_table_cluster(other_lines, v_segs=v_segs):
                     wing_guards = [
                         g
                         for g, failed in ((left_guard, left_failed), (right_guard, right_failed))
