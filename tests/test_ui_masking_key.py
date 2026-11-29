@@ -572,3 +572,20 @@ def test_load_db_masking_key_created_requires_both_file_transition_and_warning(
     )
     assert st_2 == 200
     assert json.loads(raw_2.decode("utf-8"))["masking_key_created"] is False
+
+    # 3) 요청 전에는 키가 없고 뒤에는 있으며 생성 경고도 있으면 -> True
+    states_3 = iter([False, True])
+    monkeypatch.setattr(
+        ui_server._ParserUiRequestHandler, "_has_local_masking_key", lambda self: next(states_3)
+    )
+    st_3, _, raw_3 = _request(
+        srv.port,
+        "POST",
+        "/api/etl/load-db",
+        headers={"Content-Type": "application/json"},
+        body=req_body,
+    )
+    assert st_3 == 200
+    payload_3 = json.loads(raw_3.decode("utf-8"))
+    assert payload_3["masking_key_created"] is True
+    assert payload_3["masking_key_available"] is True

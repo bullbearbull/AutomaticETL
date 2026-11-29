@@ -239,6 +239,8 @@ export interface MaskingKeyStatus {
   keyId: string | null;
   createdAt: string | null;
   hasPermissionWarning: boolean;
+  /** True when the server refused to report key status (remote-access mode, HTTP 403). */
+  unavailable: boolean;
 }
 
 export function extractEmptyDataFileName(error: AppError): string | null {
@@ -289,13 +291,22 @@ export async function loadDatabase(request: LoadDbRequest, options: RequestOptio
 }
 
 export async function fetchMaskingKeyStatus(options: RequestOptions = {}): Promise<MaskingKeyStatus> {
-  const raw = await getJson<unknown>('/api/etl/masking-key/status', options);
+  let raw: unknown;
+  try {
+    raw = await getJson<unknown>('/api/etl/masking-key/status', options);
+  } catch (error) {
+    if (error instanceof AppError && error.status === 403) {
+      return { exists: false, keyId: null, createdAt: null, hasPermissionWarning: false, unavailable: true };
+    }
+    throw error;
+  }
   const body = rec(raw);
   return {
     exists: body.exists === true,
     keyId: optStr(body.key_id),
     createdAt: optStr(body.created_at),
     hasPermissionWarning: body.has_permission_warning === true,
+    unavailable: false,
   };
 }
 

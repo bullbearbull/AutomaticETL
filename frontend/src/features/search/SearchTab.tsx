@@ -25,6 +25,7 @@ import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
 import {
   canSearch,
+  shouldRerunSearchOnScopeChange,
   initialSearchState,
   isIndexStale,
   searchReducer,
@@ -616,10 +617,7 @@ export default function SearchTab() {
     const cur = stateRef.current;
     if (docId === cur.docFilterId) return;
     docFilterSeq.current += 1;
-    const shouldRerun =
-      (cur.searchResult !== null || cur.searching || cur.noticeError !== null) &&
-      cur.query.trim() !== '' &&
-      canSearch(cur);
+    const shouldRerun = shouldRerunSearchOnScopeChange(cur);
     const rerunQuery = cur.query;
 
     searchSeq.current += 1;
@@ -756,10 +754,7 @@ export default function SearchTab() {
                 const cur = stateRef.current;
                 const target = cur.index?.tables.find((t) => t.tableUid === tableUid);
                 if (cur.docFilterId && target && target.docId !== cur.docFilterId) {
-                  const shouldRerun =
-                    (cur.searchResult !== null || cur.searching || cur.noticeError !== null) &&
-                    cur.query.trim() !== '' &&
-                    canSearch(cur);
+                  const shouldRerun = shouldRerunSearchOnScopeChange(cur);
                   const rerunQuery = cur.query;
                   searchSeq.current += 1;
                   searchController.current?.abort();

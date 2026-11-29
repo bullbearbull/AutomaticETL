@@ -5,6 +5,7 @@ import {
   downloadFileName,
   extractEmptyDataFileName,
   fetchDownloadFile,
+  fetchMaskingKeyStatus,
   normalizeAnalyzeResponse,
   normalizeLoadDbResponse,
 } from '../../src/features/database/api.ts';
@@ -303,4 +304,28 @@ test('analyzeTables maps header-only CSV 422 errors to noDataRows and extracts f
       err.kind === 'unreadable' &&
       err.what === databaseErrorCopy.noDataRows('header_only.csv').what,
   );
+});
+
+function keyStatusResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+test('fetchMaskingKeyStatus marks a 403 (remote-access mode) as unavailable instead of "no key"', async () => {
+  const fetchImpl = (async () =>
+    keyStatusResponse(403, { error: '원격 접속 허용 모드에서는 웹 UI에서 비밀 키 상태를 조회할 수 없습니다.' })) as unknown as typeof fetch;
+  const status = await fetchMaskingKeyStatus({ fetchImpl });
+  assert.equal(status.unavailable, true);
+  assert.equal(status.exists, false);
+});
+
+test('fetchMaskingKeyStatus keeps available status and still throws other errors', async () => {
+  const okFetch = (async () => keyStatusResponse(200, { exists: true, key_id: 'k-1' })) as unknown as typeof fetch;
+  const ok = await fetchMaskingKeyStatus({ fetchImpl: okFetch });
+  assert.equal(ok.exists, true);
+  assert.equal(ok.unavailable, false);
+  const failFetch = (async () => keyStatusResponse(500, { error: 'boom' })) as unknown as typeof fetch;
+  await assert.rejects(fetchMaskingKeyStatus({ fetchImpl: failFetch }), AppError);
 });

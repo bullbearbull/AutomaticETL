@@ -10,6 +10,7 @@ import {
   initialSearchState,
   isIndexStale,
   searchReducer,
+  shouldRerunSearchOnScopeChange,
   statusFor,
   stepFor,
 } from '../../src/features/search/state.ts';
@@ -354,4 +355,37 @@ test('partitionedHits caches search results and clears on searchFailed/mergeFile
     items: [{ id: 'f2', file: fakeFile('b.docx'), name: 'b.docx', size: 100 }],
   });
   assert.equal(state.partitionedHits, null);
+});
+
+test('scope change re-runs the query only after a failed search, not after other notices', () => {
+  let state = searchReducer(initialSearchState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+  });
+  state = searchReducer(state, {
+    type: 'buildSucceeded',
+    result: sampleBuild(),
+    fileRevision: state.fileRevision,
+    now: 50,
+  });
+  state = searchReducer(state, { type: 'setQuery', query: '보관 기간' });
+  assert.equal(shouldRerunSearchOnScopeChange(state), false);
+
+  // A non-search notice (for example a table query error) must not trigger a new search.
+  const tableErr = new AppError({ kind: 'server', what: '표 조회 실패', why: '원인', how: '방법' });
+  state = searchReducer(state, { type: 'setNoticeError', error: tableErr, fileRevision: state.fileRevision, now: 55 });
+  assert.notEqual(state.noticeError, null);
+  assert.equal(state.lastSearchFailed, false);
+  assert.equal(shouldRerunSearchOnScopeChange(state), false);
+
+  // A failed search request does trigger a re-run when the scope changes.
+  state = searchReducer(state, { type: 'startSearch', query: '보관 기간', now: 60 });
+  const searchErr = new AppError({ kind: 'server', what: '검색 실패', why: '원인', how: '방법' });
+  state = searchReducer(state, { type: 'searchFailed', error: searchErr, fileRevision: state.fileRevision, now: 70 });
+  assert.equal(state.lastSearchFailed, true);
+  assert.equal(shouldRerunSearchOnScopeChange(state), true);
+
+  // Dismissing the error or a later success clears it.
+  state = searchReducer(state, { type: 'dismissNoticeError' });
+  assert.equal(shouldRerunSearchOnScopeChange(state), false);
 });

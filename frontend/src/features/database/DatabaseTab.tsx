@@ -658,7 +658,7 @@ export default function DatabaseTab() {
       setKeyBackupFeedback({ text: maskingKeyCopy.backupSaved(dl.fileName), ok: true });
       void fetchMaskingKeyStatus().then((st) => setMaskingKeyStatus(st)).catch(() => {});
     } else if (dl.type === 'missing') {
-      setMaskingKeyStatus({ exists: false, keyId: null, createdAt: null, hasPermissionWarning: false });
+      setMaskingKeyStatus({ exists: false, keyId: null, createdAt: null, hasPermissionWarning: false, unavailable: false });
       setKeyBackupFeedback({ text: maskingKeyCopy.backupMissing, ok: false });
     } else if (dl.type === 'failed') {
       setKeyBackupFeedback({ text: dl.message || maskingKeyCopy.backupFailed, ok: false });
@@ -757,6 +757,7 @@ export default function DatabaseTab() {
           keyId: prev?.keyId ?? null,
           createdAt: prev?.createdAt ?? null,
           hasPermissionWarning: prev?.hasPermissionWarning ?? false,
+          unavailable: false,
         }));
         void fetchMaskingKeyStatus().then((st) => setMaskingKeyStatus(st)).catch(() => {});
       }

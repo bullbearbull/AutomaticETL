@@ -40,6 +40,7 @@ export function SettingsPanel({
   const notesId = useId();
   const notesDisabled = disabled || !settings.includeManagementTables;
   const hasKey = maskingKeyAvailable || maskingKeyStatus?.exists === true;
+  const keyStatusUnavailable = !hasKey && maskingKeyStatus?.unavailable === true;
 
   return (
     <Details
@@ -137,7 +138,9 @@ export function SettingsPanel({
             <span className={styles.description}>
               {hasKey
                 ? maskingKeyCopy.settingsDescriptionAvailable
-                : maskingKeyCopy.settingsDescriptionEmpty}
+                : keyStatusUnavailable
+                  ? maskingKeyCopy.settingsDescriptionUnavailable
+                  : maskingKeyCopy.settingsDescriptionEmpty}
             </span>
             {hasKey ? (
               <div className={styles.backupActions}>
