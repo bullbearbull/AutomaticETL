@@ -42,6 +42,9 @@ class _HSeg:
     x1: float
     # 테두리 사각형의 위/아래 변에서 나온 선분인지(같은 사각형의 두 변 쌍 판정용)
     from_rect: bool = False
+    # 이 선분에 합쳐진 테두리 사각형의 위·아래 변 (위, 아래, x0, x1) 출처 목록.
+    # 병합 뒤에도 어느 사각형의 변인지 남겨, 한 사각형의 두 변 쌍만 예외로 둔다.
+    rect_edges: tuple[tuple[float, float, float, float], ...] = ()
 
     @property
     def length(self) -> float:
@@ -84,9 +87,10 @@ def _cluster_coords(values: list[float], tol: float = 2.5) -> list[float]:
 
 def _rect_edge_segments(rect: RawVectorRect) -> tuple[_HSeg, _HSeg]:
     """테두리 사각형의 위·아래 변을 원점 표시가 붙은 선분 쌍으로 만든다."""
+    origin = (rect.top, rect.bottom, rect.x0, rect.x1)
     return (
-        _HSeg(y=rect.top, x0=rect.x0, x1=rect.x1, from_rect=True),
-        _HSeg(y=rect.bottom, x0=rect.x0, x1=rect.x1, from_rect=True),
+        _HSeg(y=rect.top, x0=rect.x0, x1=rect.x1, from_rect=True, rect_edges=(origin,)),
+        _HSeg(y=rect.bottom, x0=rect.x0, x1=rect.x1, from_rect=True, rect_edges=(origin,)),
     )
 
 
@@ -112,22 +116,41 @@ def _merge_h_segments_pass(
         group.sort(key=lambda s: s.x0)
         cur_x0, cur_x1 = group[0].x0, group[0].x1
         cur_from_rect = group[0].from_rect
+        cur_edges = list(group[0].rect_edges)
         for seg in group[1:]:
             if seg.x0 <= cur_x1 + x_gap:
                 cur_x1 = max(cur_x1, seg.x1)
                 cur_from_rect = cur_from_rect or seg.from_rect
+                cur_edges.extend(e for e in seg.rect_edges if e not in cur_edges)
             else:
                 if cur_x1 - cur_x0 >= 10.0:
                     merged.append(
                         (
-                            _HSeg(y=ys[i], x0=cur_x0, x1=cur_x1, from_rect=cur_from_rect),
+                            _HSeg(
+                                y=ys[i],
+                                x0=cur_x0,
+                                x1=cur_x1,
+                                from_rect=cur_from_rect,
+                                rect_edges=tuple(cur_edges),
+                            ),
                             cur_from_rect,
                         )
                     )
-                cur_x0, cur_x1, cur_from_rect = seg.x0, seg.x1, seg.from_rect
+                cur_x0, cur_x1 = seg.x0, seg.x1
+                cur_from_rect = seg.from_rect
+                cur_edges = list(seg.rect_edges)
         if cur_x1 - cur_x0 >= 10.0:
             merged.append(
-                (_HSeg(y=ys[i], x0=cur_x0, x1=cur_x1, from_rect=cur_from_rect), cur_from_rect)
+                (
+                    _HSeg(
+                        y=ys[i],
+                        x0=cur_x0,
+                        x1=cur_x1,
+                        from_rect=cur_from_rect,
+                        rect_edges=tuple(cur_edges),
+                    ),
+                    cur_from_rect,
+                )
             )
     return merged
 
@@ -340,31 +363,37 @@ def _infer_header_row_count(
     return 1 if first_non_empty else 0
 
 
-def _is_rect_box_pair(a: _HSeg, b: _HSeg, rect_edges: list[_HSeg], v_segs: list[_VSeg]) -> bool:
+def _is_rect_box_pair(a: _HSeg, b: _HSeg, v_segs: list[_VSeg]) -> bool:
     """두 가로선이 한 테두리 사각형의 위·아래 변 쌍인지 판정한다.
 
-    두 선 모두 테두리 사각형의 변이고 x 범위가 같은데, 그 사이 두 끝을 잇는 세로선이
-    있으면 같은 사각형의 위·아래 변이다. 테두리 상자 하나(서명란·체크박스 등)는 다른
-    표의 선 군집이 아니다.
+    두 선이 같은 테두리 사각형의 위·아래 변이면(병합 뒤에도 남긴 출처로 확인) 테두리 상자
+    하나(서명란·체크박스 등)이므로 다른 표의 선 군집이 아니다. 그 사이 두 끝을 잇는
+    세로선이 있을 때만 사각형으로 본다. 서로 다른 사각형의 변끼리는(세로로 맞붙은 안쪽
+    표의 위·아래 변 등) 쌍이 아니다.
     """
-    tol = 4.0
+    tol = 2.5
     if abs(a.x0 - b.x0) > tol or abs(a.x1 - b.x1) > tol:
         return False
     y0, y1 = min(a.y, b.y), max(a.y, b.y)
-    edges = [e for e in rect_edges if abs(e.x0 - a.x0) <= tol and abs(e.x1 - a.x1) <= tol]
-    for edge in (a, b):
-        if not any(edge.y == e.y for e in edges):
-            return False
+    if not any(
+        max(r[0], r[1]) - min(r[0], r[1]) >= 8.0
+        and abs(r[2] - a.x0) <= tol
+        and abs(r[3] - a.x1) <= tol
+        and (
+            (abs(a.y - r[0]) <= tol and abs(b.y - r[1]) <= tol)
+            or (abs(a.y - r[1]) <= tol and abs(b.y - r[0]) <= tol)
+        )
+        for r in (*a.rect_edges, *b.rect_edges)
+    ):
+        return False
     return all(_has_v_border(v_segs, x, y0, y1, x_tol=4.0) for x in (a.x0, a.x1))
 
 
-def _is_other_table_cluster(
-    lines: list[_HSeg], *, rect_edges: list[_HSeg] | None = None, v_segs: list[_VSeg] | None = None
-) -> bool:
+def _is_other_table_cluster(lines: list[_HSeg], *, v_segs: list[_VSeg] | None = None) -> bool:
     """격자 소속이 아닌 가로선 묶음이 다른 표의 선 군집으로 볼 만한지 판정한다.
 
     x 범위가 (짧은 선의 70% 이상) 겹치고 8pt 이상 떨어진 가로선 2개 이상이어야 한다.
-    외톨이 구분선이나 테두리 상자 가장자리 하나(사각형 하나의 위·아래 변 쌍)만으로는 보호
+    외톨이 구분선이나 테두리 상자 가장자리 하나(같은 사각형의 위·아래 변 쌍)만으로는 보호
     영역 좁히기를 촉발하지 않는다(그렇게 하면 가운데 열의 제외 칸이 보호를 잃는다).
     """
     if len(lines) < 2:
@@ -376,7 +405,7 @@ def _is_other_table_cluster(
                 continue
             ov = min(a.x1, b.x1) - max(a.x0, b.x0)
             if ov >= min(a.length, b.length) * 0.7:
-                if _is_rect_box_pair(a, b, rect_edges or [], v_segs or []):
+                if _is_rect_box_pair(a, b, v_segs or []):
                     continue
                 return True
     return False
@@ -609,9 +638,9 @@ def _detect_ruled_grid_tables(
                 # 보호 영역을 좁힌다. 외톨이 구분선·테두리 상자 하나로는 좁히지
                 # 않아, 가운데 열의 제외 칸이 보호를 잃고 삭제되는 일을 막는다.
                 # 테두리 사각형 두 개가 세로로 맞붙은 안쪽 표도 선 군집으로 본다.
-                if _is_other_table_cluster(
-                    other_lines, rect_edges=rect_edges, v_segs=v_segs
-                ) or _has_inner_rectangle_cell(other_lines):
+                if _is_other_table_cluster(other_lines, v_segs=v_segs) or (
+                    _has_inner_rectangle_cell(other_lines)
+                ):
                     wing_guards = [
                         g
                         for g, failed in ((left_guard, left_failed), (right_guard, right_failed))

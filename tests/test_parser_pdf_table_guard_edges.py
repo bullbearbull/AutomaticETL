@@ -888,3 +888,52 @@ def test_wedged_table_still_narrows_open_grid_guard() -> None:
     sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
     assert len(sandwiched) == 1
     assert [cell.text for cell in sandwiched[0].cells] == ["Gamma", "300", "Delta", "400"]
+
+
+# ---------------------------------------------------------------------------
+# 후속: 세로로 맞붙은 테두리 사각형 두 개로 만든 안쪽 표도 다른 표 선 군집이다
+# ---------------------------------------------------------------------------
+
+
+def test_inner_table_of_two_stacked_rectangles_narrows_open_grid_guard() -> None:
+    """세로로 맞붙은 테두리 사각형 두 개(안쪽 표)면 보호 영역을 좁히고 안쪽 표를 탐지한다(2-g).
+
+    테두리 사각형은 위·아래 변이 모두 `from_rect` 선이라, 두 사각형이 만드는 세 가로선의
+    모든 쌍이 `_is_rect_box_pair`의 "테두리 상자 하나" 조건에 걸렸다(수정 전). 그러면 보호
+    영역이 전체 폭으로 남아 안쪽 표 가로선이 후보에서 빠지고, 안쪽 표는 복원되지 않았다.
+    같은 사각형의 두 변 쌍만 예외로 두고, 너비 있는 사각형이 둘 이상이면 좁혀야 한다.
+    """
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
+            _hf_span("33", 400, 202, 411, 212),  # 가운데 열 제외 칸
+            _hf_span("Gamma", 340, 249, 370, 259),
+            _hf_span("300", 420, 249, 438, 259),
+            _hf_span("Delta", 340, 275, 370, 285),
+            _hf_span("400", 420, 275, 438, 285),
+        ],
+        lines=_open_grid_lines((320.0, 530.0)),
+        rects=[
+            RawVectorRect(x0=330.0, top=240.0, x1=520.0, bottom=265.0),  # 안쪽 표 1행
+            RawVectorRect(x0=330.0, top=265.0, x1=520.0, bottom=290.0),  # 안쪽 표 2행
+        ],
+        curves=[],
+        images=[],
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes, (
+        "안쪽 표가 있으면 전체 폭 보호 상자는 남지 않아야 한다"
+    )
+    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes
+    inner = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(inner) == 1, "사각형 두 개로 만든 안쪽 표는 자체 표로 탐지돼야 한다"
+    assert inner[0].bbox.x0 == pytest.approx(330.0)
+    assert inner[0].bbox.top == pytest.approx(240.0)
+    assert inner[0].bbox.x1 == pytest.approx(520.0)
+    assert inner[0].bbox.bottom == pytest.approx(290.0)
+    assert [cell.text for cell in inner[0].cells] == ["Gamma", "300", "Delta", "400"]
