@@ -56,8 +56,6 @@ class TableDetectionResult:
     tables: list[ExtractedTable]
     consumed_span_indices: frozenset[int]
     consumed_table_boxes: tuple[tuple[float, float, float, float], ...]
-    # 교차 격자 선분으로 확인된 표 영역(머리글/바닥글 판정에서 행 수와 무관하게 보호)
-    grid_table_boxes: tuple[tuple[float, float, float, float], ...] = ()
 
 
 def _cluster_coords(values: list[float], tol: float = 2.5) -> list[float]:
@@ -388,6 +386,17 @@ def _detect_ruled_grid_tables(
         n_rows = len(ys) - 1
         n_cols = len(xs) - 1
         if n_rows < 2 or n_cols < 2:
+            # 열린 격자(세로 외곽선 생략)의 좌·우 끝 열 복원이 그 열 스팬 전부의 확실한
+            # 머리글/바닥글(쪽번호성) 제외로 실패하면 영역 자체를 보호에 남긴다. 영역이
+            # 사라지면 그 안의 쪽번호성 숫자 행이 머리글/바닥글 판정에서 삭제된다.
+            # 제외된 스팬이 없는 영역은 기존처럼 건너뛴다.
+            wing_box = (min_hx0, ys[0], max_hx1, ys[-1])
+            if any(
+                idx in excluded_span_indices
+                and rect_contains_center(wing_box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+                for idx, sp in enumerate(page.spans)
+            ):
+                used_boxes.append(wing_box)
             continue
 
         tx0, ttop, tx1, tbot = xs[0], ys[0], xs[-1], ys[-1]
@@ -967,6 +976,50 @@ def _build_table_from_rows_and_cols(
     )
 
 
+def _evaluate_horizontal_ruled_band(
+    page: RawPageData,
+    grp: list[_HSeg],
+    band_indices: list[int],
+    occupied_boxes: list[tuple[float, float, float, float]],
+) -> (
+    tuple[list[list[RawTextSpan]], list[tuple[float, float]], tuple[float, float, float, float]]
+    | None
+):
+    """가로선 그룹 밴드의 텍스트 행·열 구조를 검증해 (행, 열 구간, 영역)을 반환한다."""
+    if len(band_indices) < 4:
+        return None
+    gx0 = min(s.x0 for s in grp)
+    gx1 = max(s.x1 for s in grp)
+    gtop = grp[0].y
+    gbot = grp[-1].y
+    rows = _group_spans_into_rows([page.spans[i] for i in band_indices])
+    if len(rows) < 2:
+        return None
+    col_intervals = _infer_columns_from_rows(rows, gx0 - 4.0, gx1 + 4.0)
+    if len(col_intervals) < 2:
+        return None
+
+    # 최소 행의 절반 이상이 2개 이상의 열에 걸친 스팬을 가져야 표로 인정
+    col_centers = [(a + b) / 2.0 for a, b in col_intervals]
+    multi_col_rows = 0
+    for row in rows:
+        hit_cols = {
+            min(range(len(col_centers)), key=lambda ci: abs(col_centers[ci] - sp.x_center))
+            for sp in row
+        }
+        if len(hit_cols) >= 2:
+            multi_col_rows += 1
+    if multi_col_rows < max(2, int(len(rows) * 0.6)):
+        return None
+
+    actual_top = min(gtop, min(sp.top for sp in rows[0]))
+    actual_bot = max(gbot, max(sp.bottom for sp in rows[-1]))
+    tbox = (gx0, actual_top, gx1, actual_bot)
+    if any(bbox_iou(tbox, b) > 0.3 for b in occupied_boxes):
+        return None
+    return rows, col_intervals, tbox
+
+
 def _detect_horizontal_ruled_tables(
     page: RawPageData,
     h_segs: list[_HSeg],
@@ -1020,43 +1073,31 @@ def _detect_horizontal_ruled_tables(
 
         # 2선(헤더 아래선 + 하단선)만 있는 경우도 위쪽 1행 헤더를 포함해 확인
         search_top = gtop - 24.0 if len(grp) == 2 else gtop - 2.0
-        band_indices = [
-            idx
+        band_spans = [
+            (idx, sp)
             for idx, sp in enumerate(page.spans)
-            if idx not in excluded_span_indices
-            and idx not in used_spans
+            if idx not in used_spans
             and gx0 - 6.0 <= sp.x_center <= gx1 + 6.0
             and search_top <= sp.y_center <= gbot + 2.0
         ]
-        if len(band_indices) < 4:
+        band_indices = [idx for idx, _ in band_spans if idx not in excluded_span_indices]
+        evaluated = _evaluate_horizontal_ruled_band(
+            page, grp, band_indices, existing_boxes + used_boxes
+        )
+        if evaluated is None:
+            # 정수 셀이 확실한 머리글/바닥글(쪽번호성) 스팬으로 제외돼 검증에 실패한 소형
+            # 가로선 표는 제외 스팬을 포함해 재검증하고, 통과하면 보호 영역만 남긴다.
+            # 영역이 사라지면 그 안의 셀이 쪽번호로 삭제된다. 선 밖의 실제 쪽번호는
+            # 밴드(y <= gbot + 2) 밖이라 재검증에 포함되지 않아 그대로 제거된다.
+            if any(idx in excluded_span_indices for idx, _ in band_spans):
+                relaxed = _evaluate_horizontal_ruled_band(
+                    page, grp, [idx for idx, _ in band_spans], existing_boxes + used_boxes
+                )
+                if relaxed is not None:
+                    used_boxes.append(relaxed[2])
             continue
 
-        rows = _group_spans_into_rows([page.spans[i] for i in band_indices])
-        if len(rows) < 2:
-            continue
-        col_intervals = _infer_columns_from_rows(rows, gx0 - 4.0, gx1 + 4.0)
-        if len(col_intervals) < 2:
-            continue
-
-        # 최소 행의 절반 이상이 2개 이상의 열에 걸친 스팬을 가져야 표로 인정
-        col_centers = [(a + b) / 2.0 for a, b in col_intervals]
-        multi_col_rows = 0
-        for row in rows:
-            hit_cols = {
-                min(range(len(col_centers)), key=lambda ci: abs(col_centers[ci] - sp.x_center))
-                for sp in row
-            }
-            if len(hit_cols) >= 2:
-                multi_col_rows += 1
-        if multi_col_rows < max(2, int(len(rows) * 0.6)):
-            continue
-
-        actual_top = min(gtop, min(sp.top for sp in rows[0]))
-        actual_bot = max(gbot, max(sp.bottom for sp in rows[-1]))
-        tbox = (gx0, actual_top, gx1, actual_bot)
-        if any(bbox_iou(tbox, b) > 0.3 for b in existing_boxes + used_boxes):
-            continue
-
+        rows, col_intervals, tbox = evaluated
         table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
         tables.append(
             _build_table_from_rows_and_cols(
@@ -1304,7 +1345,6 @@ def extract_ruled_tables(
         tables=all_tables,
         consumed_span_indices=frozenset(consumed_spans),
         consumed_table_boxes=tuple(consumed_boxes),
-        grid_table_boxes=tuple(ruled_boxes),
     )
 
 
@@ -1352,5 +1392,4 @@ def extract_page_tables(
         tables=combined,
         consumed_span_indices=ruled.consumed_span_indices | borderless.consumed_span_indices,
         consumed_table_boxes=ruled.consumed_table_boxes + borderless.consumed_table_boxes,
-        grid_table_boxes=ruled.grid_table_boxes,
     )

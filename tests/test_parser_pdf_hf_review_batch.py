@@ -112,16 +112,15 @@ def _grid_partial_page() -> RawPageData:
 def test_grid_region_kept_when_partial_exclusion_leaves_one_cell() -> None:
     """격자 스팬 일부만 제외돼 남은 텍스트 셀이 2개 미만이어도 격자 영역은 보호에 남아야 한다.
 
-    수정 전에는 `non_empty_cells < 2`가 무조건 `continue`를 촉발해 영역이 used_boxes /
-    grid_table_boxes에서 빠졌다. 제외된 스팬이 있는 영역은 (전부 제외된 경우의 복원 경로처럼)
-    영역 자체를 남겨 그 안의 숫자 행이 쪽번호로 삭제되지 않게 해야 한다.
+    수정 전에는 `non_empty_cells < 2`가 무조건 `continue`를 촉발해 영역이 used_boxes
+    (consumed_table_boxes)에서 빠졌다. 제외된 스팬이 있는 영역은 (전부 제외된 경우의 복원
+    경로처럼) 영역 자체를 남겨 그 안의 숫자 행이 쪽번호로 삭제되지 않게 해야 한다.
     """
     page = _grid_partial_page()
 
     # "160" 스팬(인덱스 1)만 제외 → 남은 셀 1개(< 2) → 표는 못 만들지만 영역은 남아야 한다
     partial = extract_ruled_tables(page, excluded_span_indices={1})
     assert partial.tables == []
-    assert partial.grid_table_boxes != ()
     assert partial.consumed_table_boxes != ()
 
     # 제외가 없으면 셀 2개(North + 160)로 표가 정상 생성된다
@@ -142,7 +141,7 @@ def test_grid_region_kept_when_partial_exclusion_leaves_one_cell() -> None:
     )
     skipped = extract_ruled_tables(one_cell_page, excluded_span_indices=set())
     assert skipped.tables == []
-    assert skipped.grid_table_boxes == ()
+    assert skipped.consumed_table_boxes == ()
 
 
 def test_grid_partial_exclusion_bottom_digits_row_survives(tmp_path: Path) -> None:

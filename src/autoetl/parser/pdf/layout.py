@@ -531,14 +531,18 @@ def detect_running_headers_footers(
         regions: Sequence[Region] = (table_regions or {}).get(page.page, ())
         ruled_set = set((ruled_regions or {}).get(page.page, ()))
         # 표 영역이 있는 페이지에서만 전체 줄을 다시 만들어 행 수를 센다(메모리). 선 확인
-        # 영역은 무조건 보호하므로 행 수 검사는 무선 표 영역에만 필요하다.
+        # 영역은 무조건 보호하므로 행 수 검사는 무선 표 영역에만 필요하고, 모든 영역이
+        # 선 확인 영역이면 줄 재구성 자체를 생략한다.
         if regions:
-            page_lines = _build_lines_from_spans(page, list(range(len(page.spans))))
-            protective_regions = [
-                region
-                for region in regions
-                if region in ruled_set or _region_has_table_rows(region, page_lines)
-            ]
+            if any(region not in ruled_set for region in regions):
+                page_lines = _build_lines_from_spans(page, list(range(len(page.spans))))
+                protective_regions = [
+                    region
+                    for region in regions
+                    if region in ruled_set or _region_has_table_rows(region, page_lines)
+                ]
+            else:
+                protective_regions = list(regions)
         else:
             protective_regions = []
         marked: set[int] = set()
