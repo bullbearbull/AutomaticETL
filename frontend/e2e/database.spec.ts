@@ -572,3 +572,97 @@ test('keeps valid files in mixed/header-only upload, jumps to invalid column, wa
   expect(exportedKeyText).toContain('k_stub1234');
   await expectNoAxeViolations(page);
 });
+
+test('mask-and-save completes revalidation when notes change during DB download', async ({ page }) => {
+  const panel = await openDatabaseTab(page);
+  await pickDatabaseFiles(panel, page, [CUSTOMERS_CSV]);
+  const saveDbButton = panel.getByRole('button', { name: exportCopy.saveDb });
+  const saveZipButton = panel.getByRole('button', { name: exportCopy.saveZip });
+  await expect(saveDbButton).toBeEnabled({ timeout: 20_000 });
+
+  await panel.getByRole('button', { name: settingsCopy.heading }).click();
+  const gate: { release: (() => void) | null; started: (() => void) | null } = {
+    release: null,
+    started: null,
+  };
+  const downloadStarted = new Promise<void>((resolve) => {
+    gate.started = resolve;
+  });
+  let interceptNextDownload = true;
+
+  await page.route('**/api/download/*', async (route) => {
+    if (!interceptNextDownload) {
+      await route.continue();
+      return;
+    }
+    interceptNextDownload = false;
+    gate.started?.();
+    await new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    await route.continue();
+  });
+
+  await saveDbButton.click();
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: piiDialogCopy.primaryAction }).click();
+
+  await downloadStarted;
+  await panel.getByLabel(settingsCopy.notes.label).fill('다운로드 중 메모 변경');
+  gate.release?.();
+
+  await expect(saveDbButton).toBeEnabled({ timeout: 10_000 });
+  await expect(saveZipButton).toBeEnabled({ timeout: 10_000 });
+});
+
+test('mask-and-save failure followed by expired-session reupload keeps save failure notice', async ({
+  page,
+}) => {
+  const panel = await openDatabaseTab(page);
+  await pickDatabaseFiles(panel, page, [CUSTOMERS_CSV]);
+  const saveDbButton = panel.getByRole('button', { name: exportCopy.saveDb });
+  await expect(saveDbButton).toBeEnabled({ timeout: 20_000 });
+
+  let failLoadOnce = true;
+  await page.route('**/api/etl/load-db', async (route) => {
+    if (failLoadOnce) {
+      failLoadOnce = false;
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: '일시적 DB 저장 실패' }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  let expireRevalidateOnce = true;
+  let uploadAnalyzeCount = 0;
+  await page.route('**/api/analyze-tables', async (route) => {
+    const raw = route.request().postData() ?? '';
+    const parsed = raw ? (JSON.parse(raw) as { session_id?: unknown; files?: unknown }) : {};
+    if (expireRevalidateOnce && typeof parsed.session_id === 'string') {
+      expireRevalidateOnce = false;
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: '분석 세션을 찾을 수 없다.' }),
+      });
+      return;
+    }
+    if (Array.isArray(parsed.files)) {
+      uploadAnalyzeCount += 1;
+    }
+    await route.continue();
+  });
+
+  await saveDbButton.click();
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: piiDialogCopy.primaryAction }).click();
+
+  await expect.poll(() => uploadAnalyzeCount, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
+  await expect(saveDbButton).toBeEnabled({ timeout: 10_000 });
+  const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
+  await expect(result).toContainText(errorCopy.server.what);
+});

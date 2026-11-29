@@ -193,6 +193,7 @@ export default function DatabaseTab() {
     previousAnalysis: AnalyzeResult | null = stateRef.current.analysis,
     initialSkipped: ReadonlyArray<{ name: string; error: AppError }> = [],
     requestAnalysisRevision: number = stateRef.current.analysisRevision,
+    preserveNoticeError = false,
   ): Promise<boolean> => {
     if (items.length === 0) return false;
     window.clearTimeout(debounceTimer.current);
@@ -202,7 +203,7 @@ export default function DatabaseTab() {
     analyzeController.current = controller;
     const seq = ++analyzeSeq.current;
 
-    dispatch({ type: 'startAnalyze', mode, now: Date.now() });
+    dispatch({ type: 'startAnalyze', mode, now: Date.now(), preserveNoticeError });
     try {
       let activeItems = [...items];
       const spec = buildSchemaOverrideSpec(overrides, settings, previousAnalysis);
@@ -240,6 +241,7 @@ export default function DatabaseTab() {
             result,
             fileRevision,
             analysisRevision: requestAnalysisRevision,
+            preserveNoticeError,
             now: Date.now(),
           });
           const latest = stateRef.current;
@@ -254,6 +256,7 @@ export default function DatabaseTab() {
               latest.analysisRevision,
               result,
               fileRevision,
+              preserveNoticeError,
             );
             return false;
           }
@@ -354,6 +357,7 @@ export default function DatabaseTab() {
           latest.analysisRevision,
           result,
           startFileRev,
+          preserveNoticeError,
         );
         return false;
       }
@@ -376,6 +380,7 @@ export default function DatabaseTab() {
           latest.analysis,
           [],
           latest.analysisRevision,
+          preserveNoticeError,
         );
       }
       if (seq !== analyzeSeq.current || latest.fileRevision !== startFileRev) return false;
@@ -700,7 +705,11 @@ export default function DatabaseTab() {
     saveController.current = controller;
     dispatch({ type: 'startSaveDb', now: Date.now() });
 
-    const runSaveWithSession = async (sessionId: string, analysisSnapshot = cur.analysis!) => {
+    const runSaveWithSession = async (
+      sessionId: string,
+      analysisSnapshot = cur.analysis!,
+      skipPostSaveRevalidate = false,
+    ) => {
       const spec = buildSchemaOverrideSpec(overridesToUse, cur.settings, analysisSnapshot);
       const outcome = await loadDatabase(
         {
@@ -723,6 +732,20 @@ export default function DatabaseTab() {
       ) {
         saveSettled = true;
         dispatch({ type: 'cancelSaveDb', now: Date.now() });
+        if (
+          shouldReanalyzeAfter &&
+          !skipPostSaveRevalidate &&
+          afterLoad.fileRevision === startFileRev &&
+          afterLoad.analysisRevision === expectedAnalysisRevision
+        ) {
+          void runSessionRevalidate(
+            overridesToUse,
+            afterLoad.settings,
+            expectedAnalysisRevision,
+            analysisSnapshot,
+            startFileRev,
+          );
+        }
         return;
       }
 
@@ -746,6 +769,21 @@ export default function DatabaseTab() {
         now: Date.now(),
       });
       setActiveTab('saved');
+
+      if (
+        shouldReanalyzeAfter &&
+        !skipPostSaveRevalidate &&
+        afterLoad.fileRevision === startFileRev &&
+        afterLoad.analysisRevision === expectedAnalysisRevision
+      ) {
+        void runSessionRevalidate(
+          overridesToUse,
+          afterLoad.settings,
+          expectedAnalysisRevision,
+          analysisSnapshot,
+          startFileRev,
+        );
+      }
 
       if (outcome.loadResult.status !== 'failed' && outcome.downloadToken) {
         const myDlSeq = ++downloadSeq.current;
@@ -783,16 +821,6 @@ export default function DatabaseTab() {
         }
       } else {
         setDownloadState({ status: 'idle', filename: null });
-      }
-
-      if (shouldReanalyzeAfter) {
-        void runSessionRevalidate(
-          overridesToUse,
-          cur.settings,
-          expectedAnalysisRevision,
-          analysisSnapshot,
-          startFileRev,
-        );
       }
     };
 
@@ -872,7 +900,7 @@ export default function DatabaseTab() {
             dispatch({ type: 'cancelSaveDb', now: Date.now() });
             return;
           }
-          await runSaveWithSession(refreshed.sessionId, refreshed);
+          await runSaveWithSession(refreshed.sessionId, refreshed, true);
           return;
         } catch (retryError) {
           if (controller.signal.aborted || (isAppError(retryError) && retryError.kind === 'aborted')) {
