@@ -617,7 +617,7 @@ export default function SearchTab() {
     if (docId === cur.docFilterId) return;
     docFilterSeq.current += 1;
     const shouldRerun =
-      (cur.searchResult !== null || cur.searching) &&
+      (cur.searchResult !== null || cur.searching || cur.noticeError !== null) &&
       cur.query.trim() !== '' &&
       canSearch(cur);
     const rerunQuery = cur.query;
@@ -658,9 +658,11 @@ export default function SearchTab() {
   const renderFileRevision = state.fileRevision;
   const showWorkspace = state.files.length > 0 || state.index !== null || state.error !== null;
 
-  const { primary: primaryHits } = state.searchResult
-    ? partitionHitsByRelevance(state.searchResult.hits, state.searchResult.query)
-    : { primary: [] };
+  const { primary: primaryHits } =
+    state.partitionedHits ??
+    (state.searchResult
+      ? partitionHitsByRelevance(state.searchResult.hits, state.searchResult.query)
+      : { primary: [] });
   const selectedHit =
     primaryHits.find((h) => h.sectionId === state.selectedHitId) ??
     state.searchResult?.hits.find((h) => h.sectionId === state.selectedHitId) ??
@@ -732,6 +734,7 @@ export default function SearchTab() {
               onSubmitSearch={() => void executeSearch(queryInput)}
               searching={state.searching}
               searchResult={state.searchResult}
+              partitionedHits={state.partitionedHits}
               selectedHitId={state.selectedHitId}
               onSelectHit={(sectionId) => dispatch({ type: 'selectHit', sectionId })}
               activeTab={activeTab}
@@ -754,7 +757,7 @@ export default function SearchTab() {
                 const target = cur.index?.tables.find((t) => t.tableUid === tableUid);
                 if (cur.docFilterId && target && target.docId !== cur.docFilterId) {
                   const shouldRerun =
-                    (cur.searchResult !== null || cur.searching) &&
+                    (cur.searchResult !== null || cur.searching || cur.noticeError !== null) &&
                     cur.query.trim() !== '' &&
                     canSearch(cur);
                   const rerunQuery = cur.query;

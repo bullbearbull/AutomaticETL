@@ -156,6 +156,66 @@ def find_repeating_logo_signatures(pages: list[RawPageData]) -> set[tuple[int, i
     return {sig for sig, cnt in counts.items() if cnt >= threshold}
 
 
+def _collect_meaningful_images(
+    page: RawPageData,
+    text_quality: TextQualityStats,
+    repeating_logo_keys: set[tuple[int, int, int, int]],
+) -> list[tuple[RawImagePlacement, tuple[float, float, float, float]]]:
+    """장식(아이콘·배경·반복 로고)이 아닌 이미지와 페이지 범위로 클립한 박스를 모은다."""
+    meaningful_images: list[tuple[RawImagePlacement, tuple[float, float, float, float]]] = []
+    for img in page.images:
+        is_deco, _ = _is_decorative_image(img, page, text_quality, repeating_logo_keys)
+        if not is_deco:
+            clipped = _clip_to_page((img.x0, img.top, img.x1, img.bottom), page.width, page.height)
+            meaningful_images.append((img, clipped))
+    return meaningful_images
+
+
+def non_decorative_image_coverage(
+    page: RawPageData,
+    *,
+    text_quality: TextQualityStats,
+    repeating_logo_keys: set[tuple[int, int, int, int]] | None = None,
+) -> float:
+    """비장식 이미지가 페이지 면적에서 차지하는 비율(전체 스캔 판정의 이미지 조건)."""
+    meaningful_images = _collect_meaningful_images(page, text_quality, repeating_logo_keys or set())
+    page_area = max(1.0, page.width * page.height)
+    return clamp(union_area([box for _, box in meaningful_images]) / page_area, 0.0, 1.0)
+
+
+# 전체 페이지 스캔 판정의 이미지 점유율 하한(텍스트 조건과 함께 사용)
+_FULL_SCAN_IMAGE_COVERAGE = 0.65
+
+
+def _text_layer_looks_scanned(text_quality: TextQualityStats) -> bool:
+    """텍스트 레이어가 빈약하거나 깨져 스캔 페이지의 텍스트 조건을 만족하는지 판정한다."""
+    return text_quality.usable_chars < 40 or (
+        text_quality.total_chars >= 15 and text_quality.garbage_ratio >= 0.35
+    )
+
+
+def looks_like_full_page_scan(
+    page: RawPageData,
+    *,
+    text_quality: TextQualityStats,
+    repeating_logo_keys: set[tuple[int, int, int, int]] | None = None,
+    image_coverage: float | None = None,
+) -> bool:
+    """전체 페이지 스캔 판정(텍스트 조건 + 비장식 이미지 점유율 65% 이상).
+
+    표 영역 사전 탐지(`adapter`)와 실제 시각 영역 탐지(`detect_page_visuals`)가 공유하는
+    단일 술어다. 텍스트 조건만으로 판정하면 이미지 없는 페이지를 스캔으로 오인하므로
+    이미지 점유율 조건을 함께 본다. `image_coverage`를 넘기면 재계산 없이 그 값을 쓴다.
+    """
+    if not _text_layer_looks_scanned(text_quality):
+        return False
+    if image_coverage is None:
+        image_coverage = non_decorative_image_coverage(
+            page, text_quality=text_quality, repeating_logo_keys=repeating_logo_keys
+        )
+    return image_coverage >= _FULL_SCAN_IMAGE_COVERAGE
+
+
 def _box_near(
     a: tuple[float, float, float, float],
     b: tuple[float, float, float, float],
@@ -279,12 +339,7 @@ def detect_page_visuals(
     logo_keys = repeating_logo_keys or set()
     page_area = max(1.0, page.width * page.height)
 
-    meaningful_images: list[tuple[RawImagePlacement, tuple[float, float, float, float]]] = []
-    for img in page.images:
-        is_deco, _ = _is_decorative_image(img, page, text_quality, logo_keys)
-        if not is_deco:
-            clipped = _clip_to_page((img.x0, img.top, img.x1, img.bottom), page.width, page.height)
-            meaningful_images.append((img, clipped))
+    meaningful_images = _collect_meaningful_images(page, text_quality, logo_keys)
 
     img_coverage = clamp(union_area([box for _, box in meaningful_images]) / page_area, 0.0, 1.0)
 
@@ -292,10 +347,14 @@ def detect_page_visuals(
     region_images: dict[str, RawImagePlacement] = {}
     consumed_spans: set[int] = set()
 
-    # 1. 전체 페이지 스캔 판정
+    # 1. 전체 페이지 스캔 판정(표 영역 사전 탐지와 같은 술어를 공유)
     is_broken_text = text_quality.total_chars >= 15 and text_quality.garbage_ratio >= 0.35
-    is_low_text = text_quality.usable_chars < 40
-    is_full_scan = img_coverage >= 0.65 and (is_low_text or is_broken_text)
+    is_full_scan = looks_like_full_page_scan(
+        page,
+        text_quality=text_quality,
+        repeating_logo_keys=logo_keys,
+        image_coverage=img_coverage,
+    )
 
     if is_full_scan:
         # 가장 큰 이미지 1장이 전체를 덮고 있으면 내장 이미지 직접 OCR 가능

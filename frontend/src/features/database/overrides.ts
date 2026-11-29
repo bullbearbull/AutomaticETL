@@ -133,12 +133,17 @@ export function findDuplicateTargetColumns(
   if (!plan) return [];
   const counts = new Map<string, number>();
   for (const item of classifyTableMappings(plan.columnMappings)) {
-    if (item.kind !== 'editable') continue;
-    const draft = getOverrideDraft(drafts, tableName, item.mapping.sourceColumn);
-    const trimmedDraft = draft.targetColumn?.trim() ?? '';
-    const effective = trimmedDraft !== '' ? trimmedDraft : item.mapping.targetColumn.trim();
-    if (!effective || !isValidTargetColumnName(effective)) continue;
-    counts.set(effective, (counts.get(effective) ?? 0) + 1);
+    if (item.kind === 'editable') {
+      const draft = getOverrideDraft(drafts, tableName, item.mapping.sourceColumn);
+      const trimmedDraft = draft.targetColumn?.trim() ?? '';
+      const effective = trimmedDraft !== '' ? trimmedDraft : item.mapping.targetColumn.trim();
+      if (!effective || !isValidTargetColumnName(effective)) continue;
+      counts.set(effective, (counts.get(effective) ?? 0) + 1);
+    } else {
+      const autoName = item.mapping.targetColumn.trim();
+      if (!autoName || !isValidTargetColumnName(autoName)) continue;
+      counts.set(autoName, (counts.get(autoName) ?? 0) + 1);
+    }
   }
   return [...counts.entries()].filter(([, n]) => n > 1).map(([name]) => name);
 }
@@ -212,16 +217,27 @@ export function applyMaskToUnmaskedColumns(
   return next;
 }
 
+function baseName(value: string): string {
+  const slash = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
+  return slash >= 0 ? value.slice(slash + 1) : value;
+}
+
 /** Returns the set of `source.tableName` values owned by `fileName` in `analysis`. */
 export function tablesOwnedByFile(analysis: AnalyzeResult | null, fileName: string): Set<string> {
   const tables = new Set<string>();
   if (!analysis) return tables;
+  const normalizedTarget = fileName.normalize('NFC');
   for (const t of analysis.tables) {
-    if (
-      t.source.sourcePath === fileName ||
-      t.source.displayName === fileName ||
-      t.source.displayName.startsWith(`${fileName} `)
-    ) {
+    const srcPath = t.source.sourcePath.trim().normalize('NFC');
+    const isMissingSourcePath = !srcPath || srcPath === t.source.tableName.normalize('NFC');
+    if (!isMissingSourcePath) {
+      if (srcPath === normalizedTarget || baseName(srcPath) === normalizedTarget) {
+        tables.add(t.source.tableName);
+      }
+      continue;
+    }
+    const display = t.source.displayName.normalize('NFC');
+    if (display === normalizedTarget || display.startsWith(`${normalizedTarget}::`)) {
       tables.add(t.source.tableName);
     }
   }

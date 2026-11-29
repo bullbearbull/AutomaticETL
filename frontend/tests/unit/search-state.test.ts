@@ -300,12 +300,58 @@ test('setDocFilter clears prior search results and setNoticeError preserves in-f
   state = searchReducer(state, { type: 'markCopied', fileRevision: state.fileRevision });
   assert.equal(stepFor(state), 3);
 
-  // Switching scope resets prior hits, notice, and copy state cleanly.
+  // Switching scope resets prior hits, cached partition, notice, and copy state cleanly.
   state = searchReducer(state, { type: 'setDocFilter', docId: 'd2' });
   assert.equal(state.docFilterId, 'd2');
   assert.equal(state.searchResult, null);
+  assert.equal(state.partitionedHits, null);
   assert.equal(state.selectedHitId, null);
   assert.equal(state.noticeError, null);
   assert.equal(state.copied, false);
   assert.equal(state.searching, false);
+});
+
+test('partitionedHits caches search results and clears on searchFailed/mergeFiles', () => {
+  let state = searchReducer(initialSearchState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+  });
+  state = searchReducer(state, {
+    type: 'buildSucceeded',
+    result: sampleBuild(),
+    fileRevision: state.fileRevision,
+    now: 10,
+  });
+  state = searchReducer(state, { type: 'startSearch', query: '보관 기간', now: 20 });
+  state = searchReducer(state, {
+    type: 'searchSucceeded',
+    result: samplePack(),
+    fileRevision: state.fileRevision,
+    now: 30,
+  });
+  assert.equal(state.partitionedHits?.primary.length, 1);
+  assert.equal(state.partitionedHits?.lowRelevance.length, 0);
+  assert.match(statusFor(state).message, /1곳을 찾았어요/);
+
+  const err = new AppError({ kind: 'request', what: '실패', why: '원인', how: '방법' });
+  state = searchReducer(state, {
+    type: 'searchFailed',
+    error: err,
+    fileRevision: state.fileRevision,
+    now: 40,
+  });
+  assert.equal(state.partitionedHits, null);
+
+  state = searchReducer(state, {
+    type: 'searchSucceeded',
+    result: samplePack(),
+    fileRevision: state.fileRevision,
+    now: 50,
+  });
+  assert.notEqual(state.partitionedHits, null);
+  state = searchReducer(state, {
+    type: 'mergeFiles',
+    items: [{ id: 'f2', file: fakeFile('b.docx'), name: 'b.docx', size: 100 }],
+  });
+  assert.equal(state.partitionedHits, null);
 });

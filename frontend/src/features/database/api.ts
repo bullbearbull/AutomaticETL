@@ -247,10 +247,12 @@ export function extractEmptyDataFileName(error: AppError): string | null {
   const start = error.detail.indexOf(marker);
   if (start >= 0) {
     const afterStart = error.detail.slice(start + marker.length);
-    const suffixIdx = afterStart.search(/\)\.\s*헤더/);
+    const fullSuffix = '). 헤더 외에 최소 1행 이상의 데이터가 필요하다.';
+    const fullIdx = afterStart.lastIndexOf(fullSuffix);
+    const fallbackIdx = fullIdx >= 0 ? fullIdx : afterStart.lastIndexOf('). 헤더');
     const rawName =
-      suffixIdx >= 0
-        ? afterStart.slice(0, suffixIdx)
+      fallbackIdx >= 0
+        ? afterStart.slice(0, fallbackIdx)
         : afterStart.replace(/\)\.?$/, '');
     return rawName.split(/[\\/]/).pop()?.trim() || null;
   }
