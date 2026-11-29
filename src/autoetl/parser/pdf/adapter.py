@@ -55,6 +55,7 @@ from autoetl.parser.pdf.layout import (
     PageLayoutResult,
     Region,
     analyze_page_layout,
+    build_hf_zone_index,
     detect_running_headers_footers,
     estimate_document_body_font_size,
     find_certain_header_footer_spans,
@@ -72,6 +73,7 @@ from autoetl.parser.pdf.visuals import (
     analyze_text_quality,
     detect_page_visuals,
     find_repeating_logo_signatures,
+    looks_like_full_page_scan,
 )
 
 
@@ -96,13 +98,12 @@ class _TableRegionPrecheck:
 
     ruled: TableDetectionResult
     regions: tuple[Region, ...]
-
-
-def _text_layer_looks_scanned(text_quality: TextQualityStats) -> bool:
-    """전체 페이지 스캔 판정(`detect_page_visuals`) 중 텍스트 레이어 조건만 본다."""
-    return text_quality.usable_chars < 40 or (
-        text_quality.total_chars >= 15 and text_quality.garbage_ratio >= 0.35
-    )
+    # 선(격자·가로선)으로 확인된 표 영역 — 행 수·행 간격과 무관하게 항상 보호한다.
+    ruled_regions: tuple[Region, ...]
+    # 실제 탐지와 같은 인자로 계산한 텍스트 품질·시각 영역 결과(재사용 조건 충족 시 재계산 생략).
+    # 무선 표 탐지가 꺼져 있으면 텍스트 품질을, 스캔 페이지면 시각 영역을 계산하지 않아 None이다.
+    text_quality: TextQualityStats | None = None
+    visuals: VisualDetectionResult | None = None
 
 
 def _precheck_table_regions(
@@ -110,27 +111,60 @@ def _precheck_table_regions(
     *,
     certain_spans: dict[int, frozenset[int]],
     detect_borderless: bool,
+    repeating_logo_keys: set[tuple[int, int, int, int]],
 ) -> dict[int, _TableRegionPrecheck]:
     """머리글/바닥글 판정에서 표 행으로 보호할 페이지별 표 영역을 미리 탐지한다.
 
     확실한 머리글/바닥글·쪽번호 스팬(`certain_spans`)만 제외하고 탐지하므로 실제 머리글/
-    바닥글이 표 행으로 흡수되어 보호를 받지 않는다. 격자·가로선 표 결과는 본 탐지에서 같은
-    스팬을 제외할 때 재사용한다.
+    바닥글이 표 행으로 흡수되어 보호를 받지 않는다. 격자·가로선 표 결과와 텍스트 품질·시각
+    영역 결과는 본 탐지에서 같은 스팬을 제외할 때 재사용한다.
+
+    무선 표 탐지는 실제 탐지와 마찬가지로 시각(그림·도식) 영역이 점유한 스팬·상자를 제외하고
+    수행한다. 그렇지 않으면 그림 레이블이 무선 표로 오탐된 영역이 실제 머리글/바닥글을
+    보호(삭제 방지)하는 문제가 생긴다.
     """
     precheck: dict[int, _TableRegionPrecheck] = {}
     for page in pages:
         excluded = set(certain_spans.get(page.page, frozenset()))
         ruled = extract_ruled_tables(page, excluded_span_indices=excluded)
         regions = list(ruled.consumed_table_boxes)
-        if detect_borderless and not _text_layer_looks_scanned(analyze_text_quality(page)):
-            borderless = extract_borderless_tables(
-                page,
-                excluded_span_indices=excluded | set(ruled.consumed_span_indices),
-                existing_boxes=ruled.consumed_table_boxes,
-                next_index=len(ruled.tables) + 1,
-            )
-            regions.extend(borderless.consumed_table_boxes)
-        precheck[page.page] = _TableRegionPrecheck(ruled=ruled, regions=tuple(regions))
+        text_q: TextQualityStats | None = None
+        visuals: VisualDetectionResult | None = None
+        # 무선 표 탐지는 스캔 판정(텍스트 품질 분석 포함)이 필요하므로 옵션이 켜진 때만 수행한다.
+        if detect_borderless:
+            text_q = analyze_text_quality(page)
+            if not looks_like_full_page_scan(
+                page, text_quality=text_q, repeating_logo_keys=repeating_logo_keys
+            ):
+                visuals = detect_page_visuals(
+                    page,
+                    text_quality=text_q,
+                    table_boxes=ruled.consumed_table_boxes,
+                    excluded_span_indices=frozenset(excluded | set(ruled.consumed_span_indices)),
+                    repeating_logo_keys=repeating_logo_keys,
+                )
+                visual_boxes = tuple(
+                    (v.bbox.x0, v.bbox.top, v.bbox.x1, v.bbox.bottom)
+                    for v in visuals.visual_regions
+                )
+                borderless = extract_borderless_tables(
+                    page,
+                    excluded_span_indices=(
+                        excluded
+                        | set(ruled.consumed_span_indices)
+                        | set(visuals.consumed_span_indices)
+                    ),
+                    existing_boxes=ruled.consumed_table_boxes + visual_boxes,
+                    next_index=len(ruled.tables) + 1,
+                )
+                regions.extend(borderless.consumed_table_boxes)
+        precheck[page.page] = _TableRegionPrecheck(
+            ruled=ruled,
+            regions=tuple(regions),
+            ruled_regions=ruled.consumed_table_boxes,
+            text_quality=text_q,
+            visuals=visuals,
+        )
     return precheck
 
 
@@ -828,15 +862,24 @@ class PdfDocumentAdapter:
         table_precheck: dict[int, _TableRegionPrecheck] = {}
         if options.detect_running_headers_footers:
             # 표 영역을 먼저 탐지해 상·하단 영역에 걸친 표 행이 머리글/바닥글로 지워지지 않게 한다.
-            certain_spans = find_certain_header_footer_spans(extracted.pages)
+            # 영역 인덱스는 한 번만 만들어 여러 머리글/바닥글 판정에서 재사용한다.
+            hf_index = build_hf_zone_index(extracted.pages)
+            certain_spans = find_certain_header_footer_spans(extracted.pages, index=hf_index)
+            # 표 행 보호(쪽번호 판정 포함)는 페이지 수와 무관하게 필요하다. 3페이지 기준은
+            # 반복 머리글/바닥글 판정(`_index_hf_zones`)에만 적용된다.
             table_precheck = _precheck_table_regions(
                 extracted.pages,
                 certain_spans=certain_spans,
                 detect_borderless=options.detect_borderless_tables,
+                repeating_logo_keys=repeating_logos,
             )
             hf_map, has_header, has_footer = detect_running_headers_footers(
                 extracted.pages,
                 table_regions={num: precheck.regions for num, precheck in table_precheck.items()},
+                ruled_regions={
+                    num: precheck.ruled_regions for num, precheck in table_precheck.items()
+                },
+                index=hf_index,
             )
         else:
             hf_map = {p.page: frozenset() for p in extracted.pages}
@@ -857,22 +900,39 @@ class PdfDocumentAdapter:
 
         for raw_page in extracted.pages:
             hf_spans = hf_map.get(raw_page.page, frozenset())
-            text_q = analyze_text_quality(raw_page)
 
             precheck = table_precheck.get(raw_page.page)
-            if precheck is not None and hf_spans == certain_spans.get(raw_page.page, frozenset()):
-                ruled_res = precheck.ruled
-            else:
-                ruled_res = extract_ruled_tables(
+            # 사전 탐지 결과 재사용: 제외 스팬이 확실한 머리글/바닥글 스팬과 같을 때만
+            # 같은 인자로 계산된 표·텍스트 품질·시각 영역 결과를 그대로 쓴다.
+            reusable = (
+                precheck
+                if precheck is not None
+                and hf_spans == certain_spans.get(raw_page.page, frozenset())
+                else None
+            )
+            text_q = (
+                reusable.text_quality
+                if reusable is not None and reusable.text_quality is not None
+                else analyze_text_quality(raw_page)
+            )
+            ruled_res = (
+                reusable.ruled
+                if reusable is not None
+                else extract_ruled_tables(
                     raw_page,
                     excluded_span_indices=set(hf_spans),
                 )
-            visuals_res = detect_page_visuals(
-                raw_page,
-                text_quality=text_q,
-                table_boxes=ruled_res.consumed_table_boxes,
-                excluded_span_indices=hf_spans | ruled_res.consumed_span_indices,
-                repeating_logo_keys=repeating_logos,
+            )
+            visuals_res = (
+                reusable.visuals
+                if reusable is not None and reusable.visuals is not None
+                else detect_page_visuals(
+                    raw_page,
+                    text_quality=text_q,
+                    table_boxes=ruled_res.consumed_table_boxes,
+                    excluded_span_indices=hf_spans | ruled_res.consumed_span_indices,
+                    repeating_logo_keys=repeating_logos,
+                )
             )
             if options.detect_borderless_tables and not visuals_res.is_full_page_scan:
                 visual_boxes = tuple(

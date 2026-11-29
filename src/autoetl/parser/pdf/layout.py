@@ -245,6 +245,14 @@ _HF_SAME_POSITION_MIN_PT = 4.0
 _HF_ROW_GAP_PT = 6.0
 # 숫자만 다른 표 행 패턴으로 볼 최소 반복 횟수
 _HF_ROW_PATTERN_MIN_LINES = 2
+# 이 이상의 행이 같은 영역에서 겹치면 본문 재반복 없이도 표 행 패턴으로 인정
+_HF_ROW_PATTERN_STRONG_ROWS = 3
+# 사전 탐지 영역을 표 행 보호 근거로 인정하려면 영역 안에 겹쳐야 하는 최소 행 수
+# (같은 기준선의 줄 조각은 한 행으로 센다)
+_HF_REGION_MIN_OVERLAP_ROWS = 2
+# 표 행으로 인정할 인접 행 사이의 최대 세로 간격. 머리글 한 줄 + 바닥글 한 줄처럼
+# 페이지 양 끝에만 떨어진 줄 쌍은 표 행이 아니므로 보호 근거에서 제외한다.
+_HF_REGION_MAX_ROW_PITCH = 120.0
 
 Region = tuple[float, float, float, float]
 
@@ -264,6 +272,9 @@ class _HfZoneIndex:
     row_pattern_footers: frozenset[str]
     # 페이지별, 상·하단 영역 밖 본문 줄의 서명 빈도
     body_signature_counts: dict[int, Counter[str]]
+    # 상·하단 영역 밖 본문 줄에서 임계 페이지 수 이상에 걸쳐 나타나는 서명
+    # (머리글/바닥글이 아니라 본문에서 반복되는 줄이므로 제거에서 제외)
+    body_repeated_signatures: frozenset[str]
 
     def _positions(self, signature: str, *, top: bool) -> dict[int, set[float]]:
         positions = self.header_positions if top else self.footer_positions
@@ -281,6 +292,15 @@ class _HfZoneIndex:
         if "#" not in signature:
             return False
         return self.body_signature_counts[page_number][signature] >= _HF_ROW_PATTERN_MIN_LINES
+
+    def is_body_repeated(self, signature: str) -> bool:
+        """서명이 상·하단 영역 밖 본문 줄에서 엄격한 임계 페이지 수 이상에 걸쳐 나타나는지 판정한다.
+
+        숫자 유무와 무관하게, 본문에서 여러 페이지에 걸쳐 반복되는 줄은 머리글/바닥글이
+        아니라 본문 내용으로 본다. 단, 진짜 머리글/바닥글이 일부 페이지 본문에 우연히 겹쳐도
+        제거되지 않도록, 본문 반복 임계는 반복 머리글 임계보다 엄격하게(대부분의 페이지) 잡는다.
+        """
+        return signature in self.body_repeated_signatures
 
     def is_at_same_position(
         self, signature: str, page: RawPageData, anchor_y: float, *, top: bool
@@ -322,25 +342,63 @@ def _line_inside_regions(line: TextLine, regions: Iterable[Region]) -> bool:
     return any(rect_contains_center(region, box, margin=2.0) for region in regions)
 
 
-def _collect_row_pattern_signatures(zone_lines: dict[int, list[TextLine]]) -> frozenset[str]:
+def _region_has_table_rows(region: Region, lines: Sequence[TextLine]) -> bool:
+    """영역 전체(상·하단 영역 밖 본문 줄 포함)에서 표 행다운 고유 행이 둘 이상인지 판정한다.
+
+    선(격자·가로선)으로 확인된 표 영역은 호출부에서 무조건 보호하므로, 이 판정은 선이 없는
+    무선 표 영역에만 적용된다. 같은 기준선의 가로 조각은 `_count_distinct_rows`와 같은 y 중심
+    군집으로 한 행으로 센다. 행 수만으로는 머리글 한 줄 + 바닥글 한 줄처럼 페이지 양 끝에만
+    떨어진 줄 쌍도 2행으로 세어지므로, 인접 행(최대 행 간격 이내)이 실제로 존재하는지 함께
+    확인해 표 행 구조를 요구한다.
+    """
+    ys = sorted(
+        ln.y_center
+        for ln in lines
+        if rect_contains_center(region, (ln.x0, ln.top, ln.x1, ln.bottom), margin=2.0)
+    )
+    if not ys:
+        return False
+    centers: list[float] = []
+    run: list[float] = [ys[0]]
+    for y in ys[1:]:
+        if y - run[-1] > _HF_ROW_GAP_PT:
+            centers.append(sum(run) / len(run))
+            run = [y]
+        else:
+            run.append(y)
+    centers.append(sum(run) / len(run))
+    if len(centers) < _HF_REGION_MIN_OVERLAP_ROWS:
+        return False
+    return any(cur - prev <= _HF_REGION_MAX_ROW_PITCH for prev, cur in pairwise(centers))
+
+
+def _collect_row_pattern_signatures(
+    zone_lines: dict[int, list[TextLine]],
+    body_signature_counts: dict[int, Counter[str]],
+) -> frozenset[str]:
     """표 행처럼 반복되는 숫자 포함 서명을 찾는다.
 
-    같은 페이지의 같은 영역에서 서명이 둘 이상의 줄(행)에 걸쳐 나타나면(예: `29 품목 029`,
-    `30 품목 030`) 페이지마다 반복되는 표 행이지 머리글/바닥글이 아니다. 숫자가 없는 서명은
-    장식용 구분선처럼 같은 글자가 위아래로 반복되는 머리글/바닥글일 수 있어 제외하지 않는다.
+    같은 페이지의 같은 영역에서 서명이 셋 이상의 줄(행)에 걸쳐 나타나면(예: `29 품목 029`,
+    `30 품목 030`, `31 품목 031`) 페이지마다 반복되는 표 행이지 머리글/바닥글이 아니다.
+    두 줄만 겹치는 경우는 본문(상·하단 영역 밖)에서 같은 서명이 재반복되는 증거가 있어야
+    표 행으로 본다. 그렇지 않으면 `Revision 1`/`Revision 2`처럼 숫자만 다른 두 머리글 줄이
+    표 행으로 오인되어 제거되지 않는다. 숫자가 없는 서명은 장식용 구분선처럼 같은 글자가
+    위아래로 반복되는 머리글/바닥글일 수 있어 제외하지 않는다.
     """
     patterns: set[str] = set()
-    for lines in zone_lines.values():
+    for page, lines in zone_lines.items():
         anchor_ys: dict[str, list[float]] = {}
         for ln in lines:
             signature = _normalize_hf_text(ln.text)
             if "#" in signature:
                 anchor_ys.setdefault(signature, []).append(ln.y_center)
-        patterns.update(
-            signature
-            for signature, ys in anchor_ys.items()
-            if _count_distinct_rows(ys) >= _HF_ROW_PATTERN_MIN_LINES
-        )
+        for signature, ys in anchor_ys.items():
+            n_rows = _count_distinct_rows(ys)
+            if n_rows >= _HF_ROW_PATTERN_STRONG_ROWS or (
+                n_rows >= _HF_ROW_PATTERN_MIN_LINES
+                and body_signature_counts[page][signature] >= _HF_ROW_PATTERN_MIN_LINES
+            ):
+                patterns.add(signature)
     return frozenset(patterns)
 
 
@@ -354,6 +412,8 @@ def _index_hf_zones(pages: list[RawPageData]) -> _HfZoneIndex:
     body_signature_counts: dict[int, Counter[str]] = {}
 
     for page in pages:
+        # 전체 줄은 상·하단 영역·본문 서명 집계에만 쓰고 보관하지 않는다(메모리). 영역 보호
+        # 판정(`detect_running_headers_footers`)은 표 영역이 있는 페이지에서만 줄을 다시 만든다.
         all_lines = _build_lines_from_spans(page, list(range(len(page.spans))))
         tops = [ln for ln in all_lines if ln.top <= page.height * _HF_TOP_ZONE_RATIO]
         bottoms = [ln for ln in all_lines if ln.bottom >= page.height * _HF_BOTTOM_ZONE_RATIO]
@@ -374,15 +434,28 @@ def _index_hf_zones(pages: list[RawPageData]) -> _HfZoneIndex:
                 _edge_anchor_y(ln, page, top=False)
             )
 
+    # 본문(상·하단 영역 밖)에서 임계 페이지 수 이상에 걸쳐 나타나는 서명은 본문 반복 줄로 본다.
+    # 본문 반복 임계는 반복 머리글 임계(60%)보다 엄격하게 페이지의 80% 이상으로 잡는다. 완화된
+    # 임계를 쓰면 진짜 머리글/바닥글이 일부 페이지 본문에 우연히 겹치는 것만으로 모든 페이지에서
+    # 제거되지 않는다. 대부분의 페이지 본문에 나타나는 줄만 본문 내용으로 예외 처리한다.
+    body_threshold = max(threshold, (len(pages) * 4 + 4) // 5)
+    body_page_counts: Counter[str] = Counter()
+    for counts in body_signature_counts.values():
+        body_page_counts.update(counts.keys())
+    body_repeated_signatures = frozenset(
+        signature for signature, n_pages in body_page_counts.items() if n_pages >= body_threshold
+    )
+
     return _HfZoneIndex(
         threshold=threshold,
         top_lines=top_lines,
         bottom_lines=bottom_lines,
         header_positions=header_positions,
         footer_positions=footer_positions,
-        row_pattern_headers=_collect_row_pattern_signatures(top_lines),
-        row_pattern_footers=_collect_row_pattern_signatures(bottom_lines),
+        row_pattern_headers=_collect_row_pattern_signatures(top_lines, body_signature_counts),
+        row_pattern_footers=_collect_row_pattern_signatures(bottom_lines, body_signature_counts),
         body_signature_counts=body_signature_counts,
+        body_repeated_signatures=body_repeated_signatures,
     )
 
 
@@ -404,6 +477,7 @@ def _certain_header_footer_spans(index: _HfZoneIndex, page: RawPageData) -> set[
                 index.is_repeated(signature, top=top)
                 and not index.is_row_pattern(signature, top=top)
                 and not index.recurs_in_body(page.page, signature)
+                and not index.is_body_repeated(signature)
                 and index.is_at_same_position(
                     signature, page, _edge_anchor_y(ln, page, top=top), top=top
                 )
@@ -412,9 +486,17 @@ def _certain_header_footer_spans(index: _HfZoneIndex, page: RawPageData) -> set[
     return marked
 
 
-def find_certain_header_footer_spans(pages: list[RawPageData]) -> dict[int, frozenset[int]]:
+def build_hf_zone_index(pages: list[RawPageData]) -> _HfZoneIndex:
+    """머리글/바닥글 판정 공용 영역 인덱스를 만든다(여러 판정에서 한 번만 만들어 재사용)."""
+    return _index_hf_zones(pages)
+
+
+def find_certain_header_footer_spans(
+    pages: list[RawPageData], *, index: _HfZoneIndex | None = None
+) -> dict[int, frozenset[int]]:
     """표 영역 사전 탐지에서 제외할 확실한 머리글/바닥글·쪽번호 스팬을 페이지별로 찾는다."""
-    index = _index_hf_zones(pages)
+    if index is None:
+        index = _index_hf_zones(pages)
     return {page.page: frozenset(_certain_header_footer_spans(index, page)) for page in pages}
 
 
@@ -422,6 +504,8 @@ def detect_running_headers_footers(
     pages: list[RawPageData],
     *,
     table_regions: Mapping[int, Sequence[Region]] | None = None,
+    ruled_regions: Mapping[int, Sequence[Region]] | None = None,
+    index: _HfZoneIndex | None = None,
 ) -> tuple[dict[int, frozenset[int]], bool, bool]:
     """문서 전체를 훑어 반복 머리글·바닥글과 쪽번호 스팬 인덱스를 찾아낸다.
 
@@ -429,8 +513,15 @@ def detect_running_headers_footers(
     `30 품목 030 …`)이 페이지마다 같은 서명으로 반복되어 머리글/바닥글로 오판될 수 있다.
     `table_regions`(사전 탐지된 표 영역) 안의 줄과 같은 영역 안에서 여러 줄에 걸쳐 반복되는
     숫자 포함 서명은 머리글/바닥글에서 제외해 표 행이 삭제되지 않게 한다.
+
+    선(격자·가로선)으로 확인된 표 영역(`ruled_regions`)은 행 수·행 간격과 무관하게 항상
+    보호한다. 행 간격 검사(`_region_has_table_rows`)는 선이 없는 무선 표 영역에만 적용한다.
+    무선 표 영역 보호 근거는 영역 전체(상·하단 영역 밖 본문 줄 포함)에서 겹치는 고유 행 수로
+    판단하며, 같은 기준선의 줄 조각은 한 행으로 세므로, 한 행짜리 머리글이 두 조각으로
+    나뉘었다는 이유만으로 그림/도식 오탐 영역이 실제 머리글/바닥글을 가리지 않는다.
     """
-    index = _index_hf_zones(pages)
+    if index is None:
+        index = _index_hf_zones(pages)
 
     result: dict[int, frozenset[int]] = {}
     has_header = False
@@ -438,18 +529,35 @@ def detect_running_headers_footers(
 
     for page in pages:
         regions: Sequence[Region] = (table_regions or {}).get(page.page, ())
+        ruled_set = set((ruled_regions or {}).get(page.page, ()))
+        # 표 영역이 있는 페이지에서만 전체 줄을 다시 만들어 행 수를 센다(메모리). 선 확인
+        # 영역은 무조건 보호하므로 행 수 검사는 무선 표 영역에만 필요하고, 모든 영역이
+        # 선 확인 영역이면 줄 재구성 자체를 생략한다.
+        if regions:
+            if any(region not in ruled_set for region in regions):
+                page_lines = _build_lines_from_spans(page, list(range(len(page.spans))))
+                protective_regions = [
+                    region
+                    for region in regions
+                    if region in ruled_set or _region_has_table_rows(region, page_lines)
+                ]
+            else:
+                protective_regions = list(regions)
+        else:
+            protective_regions = []
         marked: set[int] = set()
         for top, lines in (
             (True, index.top_lines[page.page]),
             (False, index.bottom_lines[page.page]),
         ):
             for ln in lines:
-                if _line_inside_regions(ln, regions):
+                if _line_inside_regions(ln, protective_regions):
                     continue
                 signature = _normalize_hf_text(ln.text)
                 if _is_page_number_line(ln, page, top=top) or (
                     index.is_repeated(signature, top=top)
                     and not index.is_row_pattern(signature, top=top)
+                    and not index.is_body_repeated(signature)
                 ):
                     marked.update(ln.span_indices)
                     if top:

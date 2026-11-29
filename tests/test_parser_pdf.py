@@ -1876,3 +1876,254 @@ def test_header_footer_detector_skips_lines_inside_table_regions() -> None:
     for p in range(1, _HF_TABLE_PAGES + 1):
         # 표 행(숫자·텍스트 셀)은 남고, 영역 밖의 실제 머리글과 쪽번호만 분리된다
         assert marked_texts(hf_map, p) == {"Sample Inventory Report 2026", f"- {p} -"}
+
+
+def test_grid_region_kept_when_all_text_is_certain_header_footer(tmp_path: Path) -> None:
+    """격자 표 안 텍스트가 전부 확실한 머리글/바닥글로 제외돼도 표 영역은 보호에 남아야 한다.
+
+    수정 전에는 표 안 모든 스팬이 제외되면 격자 영역 자체가 사전 탐지에서 빠져, 하단 92%
+    영역의 숫자 전용 행(`160`)이 쪽번호로 삭제됐다. 영역을 돌려주면 해당 행이 표 행으로 남는다.
+    """
+    pages: list[_PdfPageSpec] = []
+    for p_idx in range(_HF_TABLE_PAGES):
+        pg = _PdfPageSpec()
+        _add_running_header_footer(pg, p_idx + 1)
+        # 하단 격자 표: 텍스트는 반복 바닥글 레이블과 쪽번호 영역의 숫자 행뿐(전부 지어낸 값)
+        for y in (750, 770, 790, 810, 830):
+            pg.add_line(60, y, 340, y)
+        for x in (60, 200, 340):
+            pg.add_line(x, 750, x, 830)
+        pg.add_text("Total", 70, 756, size=10.0)
+        pg.add_text("160", 70, 816, size=10.0)
+        pages.append(pg)
+    pdf_path = tmp_path / "grid_all_certain.pdf"
+    pdf_path.write_bytes(_build_pdf_bytes(pages))
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    rows = [row for page in doc.pages for table in page.tables for row in table.rows]
+    assert any("160" in row for row in rows)
+    for page in doc.pages:
+        assert "160" not in [b.text for b in page.header_footer_blocks]
+
+
+def test_two_recurring_revision_lines_are_removed_as_headers(tmp_path: Path) -> None:
+    """숫자만 다른 두 줄(`Revision 1`/`Revision 2`)이 매 페이지 같은 위치에 있으면 머리글이다.
+
+    수정 전에는 같은 영역에서 숫자 포함 서명이 두 줄 겹치기만 해도 표 행 패턴으로 봐서
+    본문에 남았다. 본문 재반복·표 구조 증거가 없는 두 줄 반복은 머리글/바닥글로 제거돼야 한다.
+    """
+    pages: list[_PdfPageSpec] = []
+    for p_idx in range(_HF_TABLE_PAGES):
+        pg = _PdfPageSpec()
+        pg.add_text("Revision 1", 60, 30, size=9.0)
+        pg.add_text("Revision 2", 60, 50, size=9.0)
+        pg.add_text("Quarterly Operations Narrative", 60, 112, font="F2", size=14.0)
+        for i in range(12):
+            pg.add_text(
+                f"Paragraph line {i + 1} explains the operational workflow at site {p_idx + 1}.",
+                60,
+                140 + i * 20,
+                size=10.5,
+            )
+        pages.append(pg)
+    pdf_path = tmp_path / "two_revision_headers.pdf"
+    pdf_path.write_bytes(_build_pdf_bytes(pages))
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    assert doc.routing_plan.summary.running_header_detected is True
+    for page in doc.pages:
+        hf_texts = [b.text for b in page.header_footer_blocks]
+        assert "Revision 1" in hf_texts
+        assert "Revision 2" in hf_texts
+        body_text = "\n".join(b.text for b in page.blocks)
+        assert "Revision 1" not in body_text
+        assert "Revision 2" not in body_text
+
+
+def test_full_page_scan_predicate_requires_image_coverage() -> None:
+    """사전 탐지의 스캔 판정은 실제 판정처럼 비장식 이미지 점유율 65% 이상도 요구해야 한다.
+
+    수정 전에는 텍스트가 적기만 하면 이미지가 없어도 스캔으로 봐서 무선 표 사전 탐지를
+    건너뛰었다. 실제 `detect_page_visuals`는 이미지 점유율 조건이 있어야 스캔으로 판정한다.
+    이제 두 경로가 `visuals.looks_like_full_page_scan` 술어 하나를 공유한다.
+    """
+    from autoetl.parser.pdf.geometry import RawImagePlacement
+    from autoetl.parser.pdf.visuals import analyze_text_quality, looks_like_full_page_scan
+
+    few_text = [_hf_span("12345", 60, 400, 90, 410)]
+    # 텍스트는 적지만 이미지가 없으면(점유율 0) 실제 스캔 판정에서는 스캔이 아니다
+    no_image_page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=few_text,
+        lines=[],
+        rects=[],
+        curves=[],
+        images=[],
+    )
+    tq = analyze_text_quality(no_image_page)
+    assert tq.usable_chars < 40
+    assert (
+        looks_like_full_page_scan(no_image_page, text_quality=tq, repeating_logo_keys=set())
+        is False
+    )
+
+    # 작은 이미지(점유율 < 65%)만 있어도 스캔이 아니다
+    small_img = RawImagePlacement(
+        image_key="im0",
+        x0=0.0,
+        top=0.0,
+        x1=300.0,
+        bottom=300.0,
+        pixel_width=60,
+        pixel_height=60,
+    )
+    small_image_page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=few_text,
+        lines=[],
+        rects=[],
+        curves=[],
+        images=[small_img],
+    )
+    small_tq = analyze_text_quality(small_image_page)
+    assert (
+        looks_like_full_page_scan(
+            small_image_page, text_quality=small_tq, repeating_logo_keys=set()
+        )
+        is False
+    )
+
+    # 전체 페이지 이미지 + 적은 텍스트 → 스캔
+    full_img = RawImagePlacement(
+        image_key="im0",
+        x0=0.0,
+        top=0.0,
+        x1=595.0,
+        bottom=842.0,
+        pixel_width=100,
+        pixel_height=100,
+    )
+    full_image_page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=few_text,
+        lines=[],
+        rects=[],
+        curves=[],
+        images=[full_img],
+    )
+    full_tq = analyze_text_quality(full_image_page)
+    assert (
+        looks_like_full_page_scan(full_image_page, text_quality=full_tq, repeating_logo_keys=set())
+        is True
+    )
+
+    # 사전 탐지 술어와 실제 시각 영역 탐지의 스캔 판정이 항상 일치한다(단일 술어 공유).
+    from autoetl.parser.pdf.visuals import detect_page_visuals
+
+    for pg, quality in (
+        (no_image_page, tq),
+        (small_image_page, small_tq),
+        (full_image_page, full_tq),
+    ):
+        visuals_res = detect_page_visuals(
+            pg,
+            text_quality=quality,
+            table_boxes=(),
+            excluded_span_indices=frozenset(),
+            repeating_logo_keys=set(),
+        )
+        assert visuals_res.is_full_page_scan == looks_like_full_page_scan(
+            pg, text_quality=quality, repeating_logo_keys=set()
+        )
+
+
+def test_single_row_region_does_not_shield_running_header() -> None:
+    """행(줄)이 하나만 겹치는 사전 탐지 영역은 머리글/바닥글 보호 근거로 인정하지 않는다.
+
+    그림/도식이 무선 표로 오인돼 표 영역이 되면 그 안의 실제 머리글/바닥글이 보호되어
+    삭제되지 않는 문제가 있었다. 영역 안에 두 줄 이상이 겹칠 때만 표 행으로 보호한다.
+    """
+    from autoetl.parser.pdf.layout import detect_running_headers_footers
+
+    pages: list[RawPageData] = []
+    for p in range(1, _HF_TABLE_PAGES + 1):
+        pages.append(
+            RawPageData(
+                page=p,
+                width=595.0,
+                height=842.0,
+                rotation=0,
+                spans=[
+                    _hf_span("Confidential Draft", 60, 38, 200, 46),
+                    _hf_span("Body paragraph one.", 60, 200, 250, 210),
+                    _hf_span("Body paragraph two.", 60, 400, 250, 410),
+                ],
+                lines=[],
+                rects=[],
+                curves=[],
+                images=[],
+            )
+        )
+    # 머리글 줄 하나만 덮는 영역(그림/도식 오인 상황) → 보호 근거 부족
+    regions = dict.fromkeys(range(1, _HF_TABLE_PAGES + 1), ((50.0, 30.0, 320.0, 55.0),))
+    hf_map, has_header, _ = detect_running_headers_footers(pages, table_regions=regions)
+    assert has_header is True
+    for p in range(1, _HF_TABLE_PAGES + 1):
+        marked = {pages[p - 1].spans[i].text for i in hf_map[p]}
+        assert "Confidential Draft" in marked
+
+
+def test_nine_page_report_loses_no_body_lines(tmp_path: Path) -> None:
+    """9페이지 보고서에서 반복 머리글·바닥글·쪽번호만 제거되고 본문 줄은 하나도 잃지 않는다.
+
+    BUL-37 검증 예시(9페이지 보고서 줄 손실 0)를 재현한다. 하단 영역에 걸친 본문 줄은
+    숫자만 다른 반복 서명이어도 표 행/본문으로 보호돼야 한다(전부 지어낸 값).
+    """
+    n_pages = 9
+    lines_per_page = 33
+    pages: list[_PdfPageSpec] = []
+    for p_idx in range(n_pages):
+        pg = _PdfPageSpec()
+        pg.add_text("Consolidated Annual Report 2026", 60, 40, size=9.0)
+        pg.add_text("Prepared by Finance Team", 60, 810, size=8.0)
+        pg.add_text(f"- {p_idx + 1} -", 280, 826, size=9.0)
+        pg.add_text("Operating Review", 60, 112, font="F2", size=14.0)
+        for i in range(lines_per_page):
+            n = p_idx * lines_per_page + i + 1
+            pg.add_text(
+                f"Report line {n} summarizes the quarterly performance of division {n}.",
+                60,
+                132 + i * 20,
+                size=10.5,
+            )
+        pages.append(pg)
+    pdf_path = tmp_path / "nine_page_report.pdf"
+    pdf_path.write_bytes(_build_pdf_bytes(pages))
+
+    doc = parse_document(pdf_path, options=ParseOptions(extract_crops=False))
+
+    assert doc.routing_plan.summary.running_header_detected is True
+    assert doc.routing_plan.summary.running_footer_detected is True
+    total_body_lines = 0
+    for page in doc.pages:
+        assert [b.text for b in page.header_footer_blocks] == [
+            "Consolidated Annual Report 2026",
+            "Prepared by Finance Team",
+            f"- {page.page} -",
+        ]
+        body_text = "\n".join(b.text for b in page.blocks)
+        assert "Consolidated Annual Report" not in body_text
+        assert "Prepared by Finance Team" not in body_text
+        total_body_lines += body_text.count("Report line")
+    assert total_body_lines == n_pages * lines_per_page
