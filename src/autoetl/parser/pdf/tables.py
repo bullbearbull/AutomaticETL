@@ -22,6 +22,7 @@ from autoetl.parser.pdf.geometry import (
     make_bbox,
     rect_contains_center,
 )
+from autoetl.parser.pdf.layout import _HF_PAGE_NUM_TOP_RATIO, _PAGE_NUM_ONLY_RE
 
 _NUMERIC_CELL_RE = re.compile(r"^[\s₩$€¥£+\-±~≈(]*\d[\d,./:\-\s%]*[원개명건회배조억만천%)]*$")
 _CODE_CELL_RE = re.compile(r"^[A-Z0-9][A-Z0-9_\-./]{1,15}$")
@@ -387,16 +388,39 @@ def _detect_ruled_grid_tables(
         n_cols = len(xs) - 1
         if n_rows < 2 or n_cols < 2:
             # 열린 격자(세로 외곽선 생략)의 좌·우 끝 열 복원이 그 열 스팬 전부의 확실한
-            # 머리글/바닥글(쪽번호성) 제외로 실패하면 영역 자체를 보호에 남긴다. 영역이
-            # 사라지면 그 안의 쪽번호성 숫자 행이 머리글/바닥글 판정에서 삭제된다.
-            # 제외된 스팬이 없는 영역은 기존처럼 건너뛴다.
-            wing_box = (min_hx0, ys[0], max_hx1, ys[-1])
-            if any(
-                idx in excluded_span_indices
-                and rect_contains_center(wing_box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
-                for idx, sp in enumerate(page.spans)
-            ):
-                used_boxes.append(wing_box)
+            # 머리글/바닥글(쪽번호성) 제외로 실패한 경우에만 영역을 보호에 남긴다. 영역이
+            # 사라지면 그 안의 쪽번호성 숫자 행이 머리글/바닥글 판정에서 삭제된다. 제외된
+            # 스팬이 없는(복원 실패가 아닌) 영역은 기존처럼 건너뛴다.
+            left_guard = (min_hx0, ys[0], xs[0], ys[-1]) if xs[0] - min_hx0 >= 25.0 else None
+            right_guard = (xs[-1], ys[0], max_hx1, ys[-1]) if max_hx1 - xs[-1] >= 25.0 else None
+
+            def wing_excluded(wing: tuple[float, float, float, float] | None) -> bool:
+                return wing is not None and any(
+                    idx in excluded_span_indices
+                    and rect_contains_center(wing, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+                    for idx, sp in enumerate(page.spans)
+                )
+
+            left_failed = wing_excluded(left_guard)
+            right_failed = wing_excluded(right_guard)
+            if left_failed or right_failed:
+                wing_box = (min_hx0, ys[0], max_hx1, ys[-1])
+                # 격자 안에 세로로 끼인 다른 표의 가로선(이 격자 소속이 아닌 선 군집)이 있으면
+                # 전체 폭 보호가 그 표의 탐지를 가로막는다. 이때는 제외 스팬이 든 날개만
+                # 남기고, 그렇지 않으면 영역 전체를 보호에 남긴다.
+                other_lines = any(
+                    h not in hs
+                    and wing_box[0] - 4.0 <= (h.x0 + h.x1) / 2.0 <= wing_box[2] + 4.0
+                    and wing_box[1] - 4.0 <= h.y <= wing_box[3] + 4.0
+                    for h in h_segs
+                )
+                if other_lines:
+                    if left_failed and left_guard is not None:
+                        used_boxes.append(left_guard)
+                    if right_failed and right_guard is not None:
+                        used_boxes.append(right_guard)
+                else:
+                    used_boxes.append(wing_box)
             continue
 
         tx0, ttop, tx1, tbot = xs[0], ys[0], xs[-1], ys[-1]
@@ -1098,6 +1122,17 @@ def _detect_horizontal_ruled_tables(
             continue
 
         rows, col_intervals, tbox = evaluated
+        # 첫 가로선 바로 위(헤더 위치)의 정수 전용 셀이 쪽번호로 제외됐더라도 검증이
+        # 통과했으면 그 스팬을 보호 영역으로 남겨 삭제되지 않게 한다. 선에서 멀리 떨어진
+        # 실제 쪽번호는 밴드(첫 선 위 24pt 안) 밖이라 보호되지 않고 그대로 제거된다.
+        for idx, sp in band_spans:
+            if (
+                idx in excluded_span_indices
+                and sp.y_center < gtop
+                and sp.top <= page.height * _HF_PAGE_NUM_TOP_RATIO
+                and _PAGE_NUM_ONLY_RE.match(sp.text)
+            ):
+                used_boxes.append((sp.x0, sp.top, sp.x1, sp.bottom))
         table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
         tables.append(
             _build_table_from_rows_and_cols(
