@@ -98,7 +98,8 @@ class _TableRegionPrecheck:
 
     ruled: TableDetectionResult
     regions: tuple[Region, ...]
-    grid_regions: tuple[Region, ...]
+    # 선(격자·가로선)으로 확인된 표 영역 — 행 수·행 간격과 무관하게 항상 보호한다.
+    ruled_regions: tuple[Region, ...]
 
 
 def _precheck_table_regions(
@@ -113,6 +114,10 @@ def _precheck_table_regions(
     확실한 머리글/바닥글·쪽번호 스팬(`certain_spans`)만 제외하고 탐지하므로 실제 머리글/
     바닥글이 표 행으로 흡수되어 보호를 받지 않는다. 격자·가로선 표 결과는 본 탐지에서 같은
     스팬을 제외할 때 재사용한다.
+
+    무선 표 탐지는 실제 탐지와 마찬가지로 시각(그림·도식) 영역이 점유한 스팬·상자를 제외하고
+    수행한다. 그렇지 않으면 그림 레이블이 무선 표로 오탐된 영역이 실제 머리글/바닥글을
+    보호(삭제 방지)하는 문제가 생긴다.
     """
     precheck: dict[int, _TableRegionPrecheck] = {}
     for page in pages:
@@ -125,15 +130,30 @@ def _precheck_table_regions(
             if not looks_like_full_page_scan(
                 page, text_quality=text_q, repeating_logo_keys=repeating_logo_keys
             ):
+                visuals = detect_page_visuals(
+                    page,
+                    text_quality=text_q,
+                    table_boxes=ruled.consumed_table_boxes,
+                    excluded_span_indices=frozenset(excluded | set(ruled.consumed_span_indices)),
+                    repeating_logo_keys=repeating_logo_keys,
+                )
+                visual_boxes = tuple(
+                    (v.bbox.x0, v.bbox.top, v.bbox.x1, v.bbox.bottom)
+                    for v in visuals.visual_regions
+                )
                 borderless = extract_borderless_tables(
                     page,
-                    excluded_span_indices=excluded | set(ruled.consumed_span_indices),
-                    existing_boxes=ruled.consumed_table_boxes,
+                    excluded_span_indices=(
+                        excluded
+                        | set(ruled.consumed_span_indices)
+                        | set(visuals.consumed_span_indices)
+                    ),
+                    existing_boxes=ruled.consumed_table_boxes + visual_boxes,
                     next_index=len(ruled.tables) + 1,
                 )
                 regions.extend(borderless.consumed_table_boxes)
         precheck[page.page] = _TableRegionPrecheck(
-            ruled=ruled, regions=tuple(regions), grid_regions=ruled.grid_table_boxes
+            ruled=ruled, regions=tuple(regions), ruled_regions=ruled.consumed_table_boxes
         )
     return precheck
 
@@ -846,8 +866,8 @@ class PdfDocumentAdapter:
             hf_map, has_header, has_footer = detect_running_headers_footers(
                 extracted.pages,
                 table_regions={num: precheck.regions for num, precheck in table_precheck.items()},
-                grid_regions={
-                    num: precheck.grid_regions for num, precheck in table_precheck.items()
+                ruled_regions={
+                    num: precheck.ruled_regions for num, precheck in table_precheck.items()
                 },
                 index=hf_index,
             )
@@ -914,6 +934,7 @@ class PdfDocumentAdapter:
                     consumed_table_boxes=(
                         ruled_res.consumed_table_boxes + borderless_res.consumed_table_boxes
                     ),
+                    grid_table_boxes=ruled_res.grid_table_boxes,
                 )
             else:
                 tables_res = ruled_res

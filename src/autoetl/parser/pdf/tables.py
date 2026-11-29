@@ -676,6 +676,16 @@ def _detect_ruled_grid_tables(
 
         non_empty_cells = sum(1 for cell in expanded_cells if cell.text.strip())
         if non_empty_cells < 2:
+            # 일부 스팬만 확실한 머리글/바닥글로 제외돼 남은 텍스트 셀이 2개 미만이어도 격자
+            # 영역 자체는 보호에 남긴다(전부 제외된 경우의 복원 경로와 같은 이유). 영역이
+            # 사라지면 그 안의 쪽번호성 숫자 행이 머리글/바닥글 판정에서 삭제된다. 제외된
+            # 스팬이 없는 영역은 기존처럼 건너뛴다.
+            if any(
+                idx in excluded_span_indices
+                and rect_contains_center(tbox, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+                for idx, sp in enumerate(page.spans)
+            ):
+                used_boxes.append(tbox)
             continue
 
         out_n_rows = len(expanded_grid)
