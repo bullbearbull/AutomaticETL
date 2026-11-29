@@ -28,6 +28,7 @@ from autoetl.parser.pdf.tables import (
     TableDetectionResult,
     _clipped_cell_guard_box,
     _collect_axis_segments,
+    _header_digit_guard_boxes,
     _HSeg,
     _is_other_table_cluster,
     _is_rect_box_pair,
@@ -686,6 +687,29 @@ def test_clipped_cell_guard_covers_merged_line_center() -> None:
     assert len(ruled.tables) == 1, "안쪽 표(사각형 셀 2개)는 자체 표로 탐지돼야 한다"
 
 
+def test_clipped_cell_widened_guard_compares_vertical_center() -> None:
+    """칸 상자를 넓힐 때 세로 중심을 가로 범위와 비교해 넓히기를 건너뛰면 안 된다(2-h).
+
+    칸(x 400~411, y 260~270)에 오른쪽 레이블(x 418~470)이 한 줄로 붙고, 행 띠를 자르는
+    다른 표 가로선 y=252가 있어 칸 상자 끝이 x=420에서 잘린다. 수정 전에는 칸의 세로 중심
+    cy(=265)를 가로 범위(`widened[0]`~`widened[2]` = 399~471)와 비교해, 265가 그 밖이라
+    넓히기를 건너뛰고 x 400~420 상자를 돌려줬다. 그래서 합쳐진 줄 중심(x~435)이 보호 상자
+    밖으로 나갔다.
+    """
+    cell = _hf_span("7", 400, 260, 411, 270)
+    neighbor = _hf_span("Total", 418, 260, 470, 270)
+    clip_line = _HSeg(y=252.0, x0=330.0, x1=520.0)
+    box = _clipped_cell_guard_box(
+        cell, (400.0, 255.0, 420.0, 280.0), [clip_line], same_row_spans=[cell, neighbor]
+    )
+    merged_line = (cell.x0, cell.top, neighbor.x1, neighbor.bottom)
+    assert (cell.x0 + neighbor.x1) / 2.0 > 420.0, "줄 중심이 잘린 칸 상자 끝을 넘어야 함"
+    assert rect_contains_center(box, merged_line, margin=2.0), (
+        "칸과 이웃이 합쳐진 줄의 중심이 보호 상자 안에 있어야 한다"
+    )
+    assert not rect_contains_center(box, (clip_line.x0, 252.0, clip_line.x1, 252.0), margin=0.0)
+
+
 def _wide_open_grid_page(middle_top: float) -> RawPageData:
     """거절되는 넓은 열린 격자 + 안에 세로로 끼인 가로선 표(전부 지어낸 값).
 
@@ -884,6 +908,28 @@ def test_nearby_same_row_label_keeps_guard_extended() -> None:
     ), "가까운 같은 행 이웃까지 넓힌 헤더 줄은 보호돼야 한다"
 
 
+def test_contiguous_header_labels_are_followed_to_the_tail() -> None:
+    """정수 칸 열 구간에서 이어지는 레이블을 차례로 넓혀 꼬리까지 보호한다(2-i).
+
+    정수 `7`(x 250~255.6)의 열 구간은 오른쪽 끝이 x=269에서 끊기고, 헤더 레이블이
+    x 256~300, 301~390으로 이어진다. 수정 전에는 이웃을 처음 열 구간만으로 한 번 걸러
+    첫 레이블(x 256~300)에서 멈췄고, 보호 상자가 x=300에서 끝나 합쳐진 줄 중심(x~320)이
+    상자 밖으로 나갔다. 넓힌 범위에 닿는 이웃을 차례로 받아들여 꼬리까지 덮어야 한다.
+    """
+    span = _hf_span("7", 250, 52, 255.6, 62)
+    label_a = _hf_span("Total", 256, 52, 300, 62)
+    label_b = _hf_span("amount", 301, 52, 390, 62)
+    merged_line = (span.x0, span.top, label_b.x1, label_b.bottom)
+    line_center = (merged_line[0] + merged_line[2]) / 2.0
+    assert line_center > 300.0, "합쳐진 줄 중심이 첫 레이블 끝을 넘어야 함"
+    boxes = _header_digit_guard_boxes(
+        [span], [(250.0, 269.0)], 70.0, [span, label_a, label_b], page_width=595.0
+    )
+    assert any(rect_contains_center(box, merged_line, margin=2.0) for box in boxes), (
+        "이어지는 레이블의 꼬리까지 넓힌 헤더 줄이 보호돼야 한다"
+    )
+
+
 def test_lone_bordered_rectangle_does_not_narrow_open_grid_guard() -> None:
     """테두리 사각형 하나(위·아래 변 2개)만으로는 보호 영역을 좁히지 않는다(2-e).
 
@@ -949,6 +995,9 @@ def test_wedged_table_still_narrows_open_grid_guard() -> None:
     assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes
     assert (60.0, 200.0, 540.0, 336.0) not in ruled.consumed_table_boxes, (
         "아래 표 선 군집이 보이면 전체 폭 보호 상자는 남지 않아야 한다"
+    )
+    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes, (
+        "좁힌 뒤에도 제외 칸이 든 왼쪽 날개 보호 상자는 남아야 한다"
     )
     sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
     assert len(sandwiched) == 1
@@ -1072,3 +1121,19 @@ def test_rect_box_pair_matches_edges_with_y_tolerance() -> None:
     # 2.5pt를 넘게 어긋나면 같은 사각형 변 쌍으로 보지 않는다
     far_top = _hseg(244.0, x0=330.0, x1=520.0, origin=lone)
     assert _is_rect_box_pair(far_top, bottom, v_segs) is False
+
+
+def test_lines_between_box_edges_only_break_pair_when_they_overlap_x() -> None:
+    """사이에 낀 선이 a·b의 x 범위 밖이면 한 사각형의 위·아래 변 쌍 판정을 깨지 않는다(2-i).
+
+    테두리 상자 사이에 다른 열의 짧은 선이 끼어 있어도, 그 선이 두 변의 x 범위와 겹치지
+    않으면 사각형 사이를 채우지 않으므로 `a`, `b`는 계속 한 사각형의 위·아래 변 쌍이다.
+    """
+    lone = (260.0, 300.0, 330.0, 520.0)
+    top = _hseg(260.0, x0=330.0, x1=520.0, origin=lone)
+    bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lone)
+    v_segs = _box_v_segs(330.0, 520.0, 260.0, 300.0)
+    outside = _HSeg(y=280.0, x0=80.0, x1=140.0)
+    assert _is_other_table_cluster([top, outside, bottom], v_segs=v_segs) is False
+    inside = _HSeg(y=280.0, x0=330.0, x1=520.0)
+    assert _is_other_table_cluster([top, inside, bottom], v_segs=v_segs) is True
