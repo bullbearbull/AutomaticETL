@@ -670,8 +670,11 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             return
         history_handler = _HISTORY_POST_HANDLERS.get(path_only)
         if history_handler is not None:
+            # 원격 접속 허용 모드에서는 본문(최대 70MB)을 읽기 전에 403으로 거절한다.
+            if self._history_blocked_by_non_loopback():
+                return
             req = self._read_json_body()
-            if req is not None and not self._history_blocked_by_non_loopback():
+            if req is not None:
                 getattr(self, history_handler)(req)
             return
         if path_only == "/api/docindex/build":
@@ -1223,7 +1226,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         """
         if not self.server.allow_non_loopback:
             return False
-        self._send_json(
+        # POST는 본문을 읽기 전에 거절하므로 남은 본문을 정리하고 연결을 닫는 헬퍼를 쓴다.
+        reject = self._reject_request if self.command == "POST" else self._send_json
+        reject(
             HTTPStatus.FORBIDDEN,
             {
                 "error": (
@@ -1264,13 +1269,16 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _history_unusable_error(self) -> None:
-        """저장소가 `files` 폴더를 실제 폴더로 확인하지 못했을 때(OSError) 409로 알린다."""
+        """저장소가 이력 폴더를 읽거나 쓰지 못했을 때(OSError) 원인을 단정하지 않고 409로 알린다.
+
+        디스크 공간 부족·권한 문제로도 `OSError`가 나므로 `files` 폴더 문제로만 말하지 않는다.
+        """
         self._send_json(
             HTTPStatus.CONFLICT,
             {
                 "error": (
-                    "파일 이력 폴더의 `files`가 실제 폴더가 아니어서 사용할 수 없어요. "
-                    "심볼릭 링크나 파일을 지우거나, 이력 폴더 위치를 바꾼 뒤 다시 시도해 주세요."
+                    "파일 이력 폴더를 읽거나 쓸 수 없어요. "
+                    "폴더 위치와 권한, 남은 공간을 확인한 뒤 다시 시도해 주세요."
                 )
             },
         )
@@ -1318,6 +1326,14 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "파일명(`filename`)과 파일 내용(`content_base64`)이 필요하다."},
+            )
+            return
+        # 디코딩 전에 알 수 있는 최대 크기(줄바꿈 없는 Base64는 3바이트당 4글자)로 먼저 거절한다.
+        if len(b64_data) > 4 * ((_MAX_UPLOAD_BYTES + 2) // 3):
+            max_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"업로드 파일 크기가 {max_mb}MB 상한을 초과했다."},
             )
             return
         try:

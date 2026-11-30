@@ -16,6 +16,8 @@ from autoetl.ui.server import LocalParserUiServer
 
 _CSV_V1 = b"a,b\n1,2\n"
 _CSV_V2 = b"a,b\n3,4\n"
+# 저장소의 `OSError`를 옮긴 409 응답: 원인을 단정하지 않고 폴더·권한·공간을 함께 안내한다.
+_UNUSABLE_ERROR = "파일 이력 폴더를 읽거나 쓸 수 없어요"
 
 
 @pytest.fixture
@@ -82,6 +84,15 @@ def _add(port: int, name: str, data: bytes) -> dict[str, Any]:
     return version
 
 
+def _json_escaped_path(path: Path) -> str:
+    """JSON 문자열 값 안에 들어가는 경로 문자열(따옴표 제외).
+
+    JSON은 Windows 구분자 `\\`를 `\\\\`로 이스케이프하므로, 원본 경로 문자열로 raw 본문을
+    검색하면 늘 맞지 않는다. 응답 값을 파싱한 뒤 이 문자열로 검색한다.
+    """
+    return json.dumps(str(path))[1:-1]
+
+
 def _stored_files(history_dir: Path) -> list[Path]:
     files = history_dir / "files"
     if not files.is_dir():
@@ -101,7 +112,7 @@ def test_add_list_get_latest_and_by_insert_date(
     assert first["version_id"] != second["version_id"]
     assert first["insert_date_ms"] < second["insert_date_ms"]
 
-    st, listing, raw_list = _get_json(port, "/api/history")
+    st, listing, _ = _get_json(port, "/api/history")
     assert st == 200
     assert listing["policy"] == "latest"
     assert [group["name"] for group in listing["names"]] == ["report.csv"]
@@ -109,7 +120,7 @@ def test_add_list_get_latest_and_by_insert_date(
     assert [v["version_id"] for v in versions] == [second["version_id"], first["version_id"]]
     assert listing["names"][0]["pinned"] is None
     # 보관 경로 전체(폴더)는 어떤 응답에도 노출하지 않는다.
-    assert str(history_dir) not in raw_list.decode("utf-8")
+    assert str(history_dir) not in json.dumps(listing)
     stored_names = {v["stored_file"] for v in versions}
     assert all("/" not in name and "\\" not in name for name in stored_names)
 
@@ -132,7 +143,7 @@ def test_add_list_get_latest_and_by_insert_date(
     st, _missing, _ = _post_json(
         port,
         "/api/history/get",
-        {"name": "report.csv", "insert_date_ms": first["insert_date_ms"] + 1},
+        {"name": "report.csv", "insert_date_ms": second["insert_date_ms"] + 1},
     )
     assert st == 404
     st, _unknown, _ = _post_json(port, "/api/history/get", {"name": "missing.csv"})
@@ -157,9 +168,9 @@ def test_pin_policy_delete_and_usage(
     st, latest, _ = _post_json(port, "/api/history/get", {"name": "표.csv"})
     assert st == 200 and latest["version"]["version_id"] == first["version_id"]
 
-    st, _, raw_list = _get_json(port, "/api/history")
+    st, raw_list, _ = _get_json(port, "/api/history")
     assert st == 200
-    assert json.loads(raw_list.decode("utf-8"))["names"][0]["pinned"] == first["version_id"]
+    assert raw_list["names"][0]["pinned"] == first["version_id"]
 
     st, policy_payload, _ = _post_json(port, "/api/history/policy", {"policy": "oldest"})
     assert st == 200
@@ -173,12 +184,14 @@ def test_pin_policy_delete_and_usage(
     st, picked, _ = _post_json(port, "/api/history/get", {"name": "표.csv"})
     assert st == 200 and picked["version"]["version_id"] == first["version_id"]
 
-    st, usage, raw_usage = _get_json(port, "/api/history/usage")
+    st, usage, _ = _get_json(port, "/api/history/usage")
     assert st == 200
     assert usage["path"] == str(history_dir)
     assert usage["file_count"] == 2
     assert usage["total_bytes"] == len(_CSV_V1) + len(_CSV_V2)
-    assert raw_usage.decode("utf-8").count(str(history_dir)) == 1
+    # 경로는 정확히 `path` 값 한 곳에만 나오고, 다른 필드에 저장 폴더 전체가 새지 않는다.
+    assert json.dumps(usage).count(_json_escaped_path(history_dir)) == 1
+    assert sum(str(history_dir) in str(value) for value in usage.values()) == 1
 
     st, deleted, _ = _post_json(port, "/api/history/delete", {"version_id": second["version_id"]})
     assert st == 200 and deleted == {"deleted": True}
@@ -276,6 +289,25 @@ def test_history_api_rejects_invalid_values(
     )
     assert st == 400
     assert "상한" in payload["error"]
+
+    # 디코딩 전 길이 경계: 줄바꿈 없는 Base64는 4글자당 원본 3바이트다.
+    # 상한 이하(4 * ceil(상한 / 3)글자)는 통과하고, 한 글자만 많아도 400으로 즉시 거절한다.
+    encoded_limit = 4 * ((tiny_limit + 2) // 3)
+    ok_payload = base64.b64encode(b"x" * tiny_limit).decode("ascii")
+    assert len(ok_payload) == encoded_limit
+    version_at_limit = _add(port, "limit.csv", b"x" * tiny_limit)
+    assert version_at_limit["size"] == tiny_limit
+    st, payload, _ = _post_json(
+        port,
+        "/api/history/add",
+        {"filename": "limit-over.csv", "content_base64": ok_payload + "A"},
+    )
+    assert st == 400, payload
+    assert "상한" in payload["error"]
+    # 400으로 거절한 요청은 아무것도 저장하지 않는다.
+    assert {path.name for path in _stored_files(history_dir)} == {version_at_limit["stored_file"]}
+    st, _, _ = _post_json(port, "/api/history/delete-all", {})
+    assert st == 200
     monkeypatch.setattr(ui_server, "_MAX_UPLOAD_BYTES", _real_limit)
 
     version = _add(port, "ok.csv", _CSV_V1)
@@ -419,6 +451,29 @@ def test_history_api_blocked_when_allow_non_loopback_enabled(
             assert marker not in raw.decode("utf-8")
             assert str(history_dir) not in raw.decode("utf-8")
 
+        # 본문을 읽기 전에 거절하므로 잘못된 Content-Type·깨진 JSON도 400/415가 아닌 403이다.
+        for headers, raw_body, case in (
+            ({"Content-Type": "text/plain"}, b"{}", "wrong-content-type"),
+            ({"Content-Type": "application/json"}, b"{not-json", "malformed-json"),
+            ({}, b"", "no-body"),
+        ):
+            status, _, raw = _request(
+                srv.port, "POST", "/api/history/add", headers=headers, body=raw_body
+            )
+            assert status == 403, (case, status, raw)
+            assert "원격 접속" in json.loads(raw.decode("utf-8"))["error"], case
+
+        # 큰 본문도 읽지 않고 403으로 답한다(Content-Length만 보고 거절).
+        status, _, raw = _request(
+            srv.port,
+            "POST",
+            "/api/history/add",
+            headers={"Content-Type": "application/json"},
+            body=b"x" * (256 * 1024),
+        )
+        assert status == 403
+        assert "원격 접속" in json.loads(raw.decode("utf-8"))["error"]
+
     # 차단된 요청은 삭제·정책 변경 같은 부수 효과도 남기지 않는다.
     assert (history_dir / "files" / "v1.csv").is_file()
     index_doc = json.loads((history_dir / "index.json").read_text(encoding="utf-8"))
@@ -429,7 +484,7 @@ def test_history_api_blocked_when_allow_non_loopback_enabled(
 def test_history_api_reports_unusable_files_folder_as_conflict(
     isolated_ui_server: tuple[LocalParserUiServer, Path, Path],
 ) -> None:
-    """`files` 폴더가 실제 폴더가 아니면(심볼릭 링크) 500 대신 409로 안내한다."""
+    """저장소가 `OSError`를 내면 500 대신, 원인을 단정하지 않는 409로 안내한다."""
     srv, history_dir, _ = isolated_ui_server
     version = _add(srv.port, "linked.csv", _CSV_V1)
 
@@ -457,7 +512,7 @@ def test_history_api_reports_unusable_files_folder_as_conflict(
         )
         assert status == 409, (path, status, raw)
         payload = json.loads(raw.decode("utf-8"))
-        assert "실제 폴더" in payload["error"], path
+        assert _UNUSABLE_ERROR in payload["error"], path
         assert str(history_dir) not in raw.decode("utf-8")
         assert "Traceback" not in raw.decode("utf-8")
 
@@ -471,5 +526,5 @@ def test_history_api_reports_unusable_files_folder_as_conflict(
     (history_dir / "files").write_bytes(b"")
     st, payload, raw = _post_json(srv.port, "/api/history/get", {"name": "linked.csv"})
     assert st == 409
-    assert "실제 폴더" in payload["error"]
+    assert _UNUSABLE_ERROR in payload["error"]
     assert str(history_dir) not in raw.decode("utf-8")
