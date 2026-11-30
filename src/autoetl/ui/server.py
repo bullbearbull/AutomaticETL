@@ -26,11 +26,12 @@ import unicodedata
 import webbrowser
 import zipfile
 from collections import OrderedDict
+from collections.abc import Mapping
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from autoetl.doctor import collect_doctor_report
@@ -46,6 +47,9 @@ from autoetl.parser.layout_detector import create_layout_detector
 from autoetl.parser.pipeline import parse_and_export, parse_page_selection, supported_extensions
 from autoetl.ui.static_files import STATIC_RESPONSE_HEADERS, load_static_bundle, lookup_static_file
 
+if TYPE_CHECKING:
+    from autoetl.ui.file_history import FileHistoryStore
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _MAX_REQUEST_BYTES = 70 * 1024 * 1024  # base64 ~50MB 원본 대응
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -58,6 +62,16 @@ _MAX_INLINE_CROP_BYTES = 4 * 1024 * 1024
 _MAX_REJECTED_BODY_DRAIN_BYTES = 64 * 1024
 _UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
 _MASKING_KEY_PATH_WARNING_RE = re.compile(r"(비밀 키를 만들었습니다)\s*\(.+\)(?=\.\s|$)")
+
+# 파일 이력 POST API 경로와 처리 메서드 이름.
+_HISTORY_POST_HANDLERS: dict[str, str] = {
+    "/api/history/add": "_handle_history_add",
+    "/api/history/get": "_handle_history_get",
+    "/api/history/pin": "_handle_history_pin",
+    "/api/history/policy": "_handle_history_policy",
+    "/api/history/delete": "_handle_history_delete",
+    "/api/history/delete-all": "_handle_history_delete_all",
+}
 
 
 def _sanitize_load_warning(warning: str) -> str:
@@ -375,7 +389,28 @@ class _ParserUiHttpServer(ThreadingHTTPServer):
         self.bundle_store = _BundleStore()
         self.docindex_store = _DocIndexStore()
         self.etl_session_store = _EtlSessionStore()
+        self._file_history_store: FileHistoryStore | None = None
+        self._file_history_lock = threading.Lock()
         super().__init__(server_address, handler_cls)
+
+    # 파일 이력 저장소 -----------------------------------------------------
+
+    @property
+    def file_history_store(self) -> FileHistoryStore:
+        """첫 사용 시에만 저장소를 만든다(서버 기동만으로 사용자 폴더를 만들지 않는다)."""
+        from autoetl.ui.file_history import FileHistoryStore
+
+        store = self._file_history_store
+        if store is not None:
+            return store
+        with self._file_history_lock:
+            if self._file_history_store is None:
+                self._file_history_store = FileHistoryStore()
+            return self._file_history_store
+
+    def has_file_history_store(self) -> bool:
+        """저장소가 이미 만들어졌는지 반환한다(폴더를 새로 만들지 않는다)."""
+        return self._file_history_store is not None
 
     def server_close(self) -> None:
         try:
@@ -547,6 +582,16 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             self._handle_masking_key_status()
             return
 
+        if path_only == "/api/history":
+            if not self._history_blocked_by_non_loopback():
+                self._handle_history_list()
+            return
+
+        if path_only == "/api/history/usage":
+            if not self._history_blocked_by_non_loopback():
+                self._handle_history_usage()
+            return
+
         if path_only.startswith("/api/download/"):
             token = path_only[len("/api/download/") :].strip("/")
             found = self.server.bundle_store.get(token)
@@ -622,6 +667,12 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             req = self._read_json_body()
             if req is not None:
                 self._handle_masking_key_export()
+            return
+        history_handler = _HISTORY_POST_HANDLERS.get(path_only)
+        if history_handler is not None:
+            req = self._read_json_body()
+            if req is not None and not self._history_blocked_by_non_loopback():
+                getattr(self, history_handler)(req)
             return
         if path_only == "/api/docindex/build":
             req = self._read_json_body()
@@ -1164,6 +1215,222 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 {"error": "비밀 키 백업 파일을 만드는 중 내부 오류가 발생했다."},
             )
+
+    def _history_blocked_by_non_loopback(self) -> bool:
+        """원격 접속 허용 모드면 파일 이력 API 전체를 403으로 막는다.
+
+        원본 파일이 서버 PC 밖으로 나가지 않도록 한다.
+        """
+        if not self.server.allow_non_loopback:
+            return False
+        self._send_json(
+            HTTPStatus.FORBIDDEN,
+            {
+                "error": (
+                    "원격 접속 허용 모드에서는 웹 UI로 파일 이력을 조회하거나 내보낼 수 없습니다. "
+                    "서버 PC에서 직접 실행해 주세요."
+                )
+            },
+        )
+        return True
+
+    @staticmethod
+    def _history_name(req: dict[str, Any], field: str = "name") -> str | None:
+        """본문의 파일명(`name`/`filename`)을 정규화한다(비었거나 문자열이 아니면 `None`)."""
+        raw_name = req.get(field)
+        if not isinstance(raw_name, str):
+            return None
+        return _normalize_upload_filename(raw_name) or None
+
+    @staticmethod
+    def _history_version_id(value: object) -> str | None:
+        """문자열 버전 id만 인정한다(빈 문자열·다른 형식이면 `None`)."""
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    @staticmethod
+    def _history_public_version(version: Mapping[str, Any]) -> dict[str, Any]:
+        """응답에 저장 폴더 기준 상대 파일 이름만 남기고 보관 경로 전체는 숨긴다."""
+        public = dict(version)
+        stored = public.get("stored_file")
+        public["stored_file"] = Path(stored).name if isinstance(stored, str) else ""
+        return public
+
+    def _history_internal_error(self) -> None:
+        self._send_json(
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            {"error": "파일 이력 저장소를 처리하는 중 내부 오류가 발생했다."},
+        )
+
+    def _handle_history_list(self) -> None:
+        try:
+            listing = self.server.file_history_store.list()
+        except Exception:
+            self._history_internal_error()
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "names": [
+                    {
+                        **group,
+                        "versions": [
+                            self._history_public_version(entry) for entry in group["versions"]
+                        ],
+                    }
+                    for group in listing["names"]
+                ],
+                "policy": listing["policy"],
+            },
+        )
+
+    def _handle_history_usage(self) -> None:
+        try:
+            usage = self.server.file_history_store.usage()
+        except Exception:
+            self._history_internal_error()
+            return
+        self._send_json(HTTPStatus.OK, dict(usage))
+
+    def _handle_history_add(self, req: dict[str, Any]) -> None:
+        filename = self._history_name(req, "filename")
+        b64_data = req.get("content_base64")
+        if filename is None or not isinstance(b64_data, str) or not b64_data:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "파일명(`filename`)과 파일 내용(`content_base64`)이 필요하다."},
+            )
+            return
+        try:
+            data = base64.b64decode(b64_data, validate=True)
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 Base64 디코딩에 실패했다."})
+            return
+        if len(data) > _MAX_UPLOAD_BYTES:
+            max_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"업로드 파일 크기가 {max_mb}MB 상한을 초과했다."},
+            )
+            return
+        try:
+            info = self.server.file_history_store.add(filename, data)
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 이력에 추가할 수 없는 값이다."})
+            return
+        except Exception:
+            self._history_internal_error()
+            return
+        self._send_json(HTTPStatus.OK, {"version": self._history_public_version(dict(info))})
+
+    def _handle_history_get(self, req: dict[str, Any]) -> None:
+        name = self._history_name(req)
+        if name is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일명(`name`)이 필요하다."})
+            return
+        insert_date_ms = req.get("insert_date_ms")
+        # `True`/`False`는 int의 하위형이므로 정수로 받지 않는다.
+        if insert_date_ms is not None and (type(insert_date_ms) is not int or insert_date_ms < 0):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "`insert_date_ms`는 0 이상의 정수여야 한다."},
+            )
+            return
+        try:
+            found = self.server.file_history_store.get(name, insert_date_ms)
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 이력 조회 값이 올바르지 않다."})
+            return
+        except Exception:
+            self._history_internal_error()
+            return
+        if found is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "요청한 파일 이력을 찾을 수 없다."})
+            return
+        version, data = found
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "version": self._history_public_version(dict(version)),
+                "content_base64": base64.b64encode(data).decode("ascii"),
+            },
+        )
+
+    def _handle_history_pin(self, req: dict[str, Any]) -> None:
+        name = self._history_name(req)
+        if name is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일명(`name`)이 필요하다."})
+            return
+        raw_version_id = req.get("version_id")
+        version_id: str | None = None
+        if raw_version_id is not None:
+            version_id = self._history_version_id(raw_version_id)
+            if version_id is None:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "`version_id`는 문자열이거나 null이어야 한다."},
+                )
+                return
+        try:
+            self.server.file_history_store.set_pinned(name, version_id)
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "지정한 파일에 고정할 수 있는 버전이 아니다."},
+            )
+            return
+        except Exception:
+            self._history_internal_error()
+            return
+        self._send_json(HTTPStatus.OK, {"name": name, "pinned": version_id})
+
+    def _handle_history_policy(self, req: dict[str, Any]) -> None:
+        policy = req.get("policy")
+        if policy not in ("latest", "oldest"):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "`policy`는 `latest` 또는 `oldest`여야 한다."},
+            )
+            return
+        try:
+            self.server.file_history_store.set_policy(policy)
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "`policy`는 `latest` 또는 `oldest`여야 한다."},
+            )
+            return
+        except Exception:
+            self._history_internal_error()
+            return
+        self._send_json(HTTPStatus.OK, {"policy": policy})
+
+    def _handle_history_delete(self, req: dict[str, Any]) -> None:
+        version_id = req.get("version_id")
+        if not isinstance(version_id, str) or not version_id.strip():
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "삭제할 버전 id(`version_id`)가 필요하다."},
+            )
+            return
+        try:
+            deleted = self.server.file_history_store.delete(version_id)
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "삭제할 버전 id가 올바르지 않다."})
+            return
+        except Exception:
+            self._history_internal_error()
+            return
+        self._send_json(HTTPStatus.OK, {"deleted": deleted})
+
+    def _handle_history_delete_all(self, _req: dict[str, Any]) -> None:
+        try:
+            self.server.file_history_store.delete_all()
+        except Exception:
+            self._history_internal_error()
+            return
+        self._send_json(HTTPStatus.OK, {})
 
     def _handle_etl_load_db(self, req: dict[str, Any]) -> None:
         from autoetl.contracts import Purpose
