@@ -96,6 +96,15 @@ test('the settings tab shows what this computer can do', async ({ page }) => {
   // The status list replaces the loading line and names at least one action.
   const list = panel.getByRole('list').first();
   await expect(list).toBeVisible();
-  await expect(list.getByRole('listitem').first()).toContainText(/가능|아직 안 돼요|없어도 돼요/);
+  const firstItem = list.getByRole('listitem').first();
+  await expect(firstItem).toContainText(/가능|아직 안 돼요|없어도 돼요/);
+
+  // Every check, known ones included, lists its component name inside 자세히,
+  // next to the easy action name on the top line.
+  await firstItem.getByRole('button', { name: '자세히' }).click();
+  const nameLabel = firstItem.locator('dt', { hasText: settingsCopy.fields.name }).first();
+  await expect(nameLabel).toBeVisible();
+  await expect(nameLabel.locator('xpath=following-sibling::dd[1]')).toHaveText(/\S/);
+
   await expect(panel.getByRole('alert')).toHaveCount(0);
 });

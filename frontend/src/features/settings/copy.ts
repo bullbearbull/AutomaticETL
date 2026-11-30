@@ -44,6 +44,13 @@ export const settingsCopy = {
     coreMissing: '아직 안 돼요',
     optionalMissing: '없어도 돼요',
   },
+  /** Labels of the rows inside 자세히. */
+  fields: {
+    name: '이름',
+    category: '분류',
+    detail: '자세한 내용',
+    installHint: '설치 안내',
+  },
   extras: {
     version: (version: string) => `AutoETL ${version}`,
     python: (version: string) => `파이썬 ${version}`,
@@ -51,6 +58,7 @@ export const settingsCopy = {
     formats: (list: string) => `읽을 수 있는 파일 형식: ${list}`,
     formatsEmpty: '읽을 수 있는 파일 형식을 아직 받지 못했어요.',
     empty: '보여 드릴 점검 결과가 없어요. 프로그램이 켜져 있다면 새로 고침을 눌러 주세요.',
+    unknown: '알 수 없음',
     detailMissing: '자세한 내용을 보내지 않았어요.',
     installHint: (hint: string) => `설치 안내: ${hint}`,
   },

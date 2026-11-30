@@ -71,7 +71,8 @@ function toAppError(error: unknown): AppError {
   return new AppError({ kind: 'server', ...copy, detail: error instanceof Error ? error.message : undefined });
 }
 
-function ReportView({ report, onRefresh }: { report: DoctorReport; onRefresh: () => void }) {
+/** The loaded report, split into actions and others. */
+export function ReportView({ report, onRefresh }: { report: DoctorReport; onRefresh: () => void }) {
   const actions = report.checks.filter((check) => actionCopy[check.name] !== undefined);
   const others = report.checks.filter((check) => actionCopy[check.name] === undefined);
 
@@ -150,23 +151,21 @@ function CheckItem({ check }: { check: DoctorCheck }) {
       </p>
       <Details className={styles.details}>
         <dl className={styles.dl}>
-          {action === undefined ? (
-            <div>
-              <dt>이름</dt>
-              <dd>{check.name}</dd>
-            </div>
-          ) : null}
           <div>
-            <dt>분류</dt>
-            <dd>{check.category || '알 수 없음'}</dd>
+            <dt>{settingsCopy.fields.name}</dt>
+            <dd>{check.name}</dd>
           </div>
           <div>
-            <dt>자세한 내용</dt>
+            <dt>{settingsCopy.fields.category}</dt>
+            <dd>{check.category || settingsCopy.extras.unknown}</dd>
+          </div>
+          <div>
+            <dt>{settingsCopy.fields.detail}</dt>
             <dd>{check.detail || settingsCopy.extras.detailMissing}</dd>
           </div>
           {check.install_hint ? (
             <div>
-              <dt>설치 안내</dt>
+              <dt>{settingsCopy.fields.installHint}</dt>
               <dd>{settingsCopy.extras.installHint(check.install_hint)}</dd>
             </div>
           ) : null}
