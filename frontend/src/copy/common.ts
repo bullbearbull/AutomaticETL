@@ -75,6 +75,7 @@ export const tableCopy = {
 export const comingSoonCopy = {
   body: '이 기능은 새 화면에서 준비 중이에요. 지금은 기존 화면에서 쓸 수 있어요.',
   link: '기존 화면에서 열기',
+  newTab: '(새 탭에서 열려요)',
 } as const;
 
 /** A tab whose screen could not be loaded, or stopped with an error. */

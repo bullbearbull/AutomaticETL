@@ -1,8 +1,9 @@
 import type { Page } from '@playwright/test';
-import { appCopy, comingSoonCopy, tabIds, tabLabels, type TabId } from '../src/copy/common.ts';
+import { appCopy, tabIds, tabLabels, type TabId } from '../src/copy/common.ts';
 import { startCopy as databaseStartCopy } from '../src/features/database/copy.ts';
 import { startCopy } from '../src/features/extract/copy.ts';
 import { startCopy as searchStartCopy } from '../src/features/search/copy.ts';
+import { settingsCopy } from '../src/features/settings/copy.ts';
 import { openApp } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
 
@@ -32,8 +33,7 @@ async function expectSelected(page: Page, selected: TabId) {
     await expect(panel.getByRole('heading', { name: searchStartCopy.title })).toBeVisible();
   } else {
     await expect(startTitle).toBeHidden();
-    await expect(panel.getByRole('heading', { name: tabLabels[selected] })).toBeVisible();
-    await expect(panel.getByText(comingSoonCopy.body)).toBeVisible();
+    await expect(panel.getByRole('heading', { name: settingsCopy.title })).toBeVisible();
   }
 }
 
@@ -84,4 +84,18 @@ test.describe('a browser set to a locale the bundle does not carry', () => {
     await expect(page.getByRole('heading', { name: databaseStartCopy.title })).toBeVisible();
     expect(errors).toEqual([]);
   });
+});
+
+test('the settings tab shows what this computer can do', async ({ page }) => {
+  await openApp(page);
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await tabList.getByRole('tab', { name: tabLabels.settings }).click();
+  const panel = page.getByRole('tabpanel', { name: tabLabels.settings, exact: true });
+  await expect(panel.getByRole('heading', { name: settingsCopy.title })).toBeVisible();
+
+  // The status list replaces the loading line and names at least one action.
+  const list = panel.getByRole('list').first();
+  await expect(list).toBeVisible();
+  await expect(list.getByRole('listitem').first()).toContainText(/가능|아직 안 돼요|없어도 돼요/);
+  await expect(panel.getByRole('alert')).toHaveCount(0);
 });

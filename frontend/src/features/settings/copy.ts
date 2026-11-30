@@ -1,0 +1,66 @@
+/**
+ * Text for the settings tab. Almost every name, version and hint on this
+ * screen comes from the server `GET /api/doctor` as is; only the labels and
+ * the sentences around them live here. 해요체, plain language.
+ */
+
+/** What each component does, in words a person can act on. */
+export interface SettingAction {
+  /** 무엇을: the thing the user wants to do, without punctuation. */
+  label: string;
+  /** Only shown when the check is 상시 (always installed). */
+  done?: string;
+}
+
+/**
+ * Actions keyed by the check `name` the server sends. Names the server adds
+ * later show up under "그 밖의 기능" with their own name and detail.
+ */
+export const actionCopy: Record<string, SettingAction> = {
+  'PDF 파서 (pypdf)': { label: 'PDF 파일 읽기' },
+  '한글 파서·렌더러 (rhwp / rhwp-python)': { label: '한글(HWP) 파일 읽기' },
+  'OOXML 네이티브 파서 (PPTX·DOCX·XLSX)': {
+    label: '워드·파워포인트·엑셀 파일 읽기',
+    done: '기본으로 돼요',
+  },
+  '구형 OLE2 네이티브 파서 (DOC·PPT)': { label: '예전 형식 워드·파워포인트 읽기', done: '기본으로 돼요' },
+  'LibreOffice 헤드리스 (DOC/PPT Tier-1 승격·PPTX 도식 렌더)': { label: '예전 문서를 더 비슷하게 바꾸기' },
+  'PDF 페이지 렌더러 (pypdfium2 / pdftoppm)': { label: 'PDF 쪽을 그림으로 보기' },
+  '스캔 레이아웃 탐지 (Heuristic 내장 / ONNX PP-DocLayout)': { label: '스캔한 문서에서 글이 놓인 자리 찾기' },
+  '로컬 OCR (Tesseract)': { label: '스캔한 문서에서 글자 읽기' },
+  '원문 문서 인덱스 · 리트리벌 (SQLite FTS5 + DuckDB SQL / 선택 ONNX 리랭커)': {
+    label: '문서 내용 검색하기',
+    done: '기본으로 돼요',
+  },
+};
+
+export const settingsCopy = {
+  title: '설정',
+  lead: '이 컴퓨터에서 무엇을 할 수 있는지 확인했어요. 설치할 프로그램이 있는지도 여기서 볼 수 있어요.',
+  actionsHeading: '할 수 있는 일',
+  othersHeading: '그 밖의 기능',
+  state: {
+    available: '가능',
+    coreMissing: '아직 안 돼요',
+    optionalMissing: '없어도 돼요',
+  },
+  extras: {
+    version: (version: string) => `AutoETL ${version}`,
+    python: (version: string) => `파이썬 ${version}`,
+    platform: (platform: string) => platform,
+    formats: (list: string) => `읽을 수 있는 파일 형식: ${list}`,
+    formatsEmpty: '읽을 수 있는 파일 형식을 아직 받지 못했어요.',
+    empty: '보여 드릴 점검 결과가 없어요. 프로그램이 켜져 있다면 새로 고침을 눌러 주세요.',
+    detailMissing: '자세한 내용을 보내지 않았어요.',
+    installHint: (hint: string) => `설치 안내: ${hint}`,
+  },
+  loading: '할 수 있는 일을 확인하는 중이에요',
+  refresh: '새로 고치기',
+  loadingShort: '새로 고치는 중이에요',
+  retry: '다시 불러오기',
+  error: {
+    what: '설정을 확인하지 못했어요',
+    why: 'AutoETL과 연결이 끊겼거나, 이 화면이 점검 결과를 받지 못했어요.',
+    how: 'AutoETL이 켜져 있는지 확인하고 [다시 불러오기]를 눌러 주세요. 다른 탭은 그대로 쓸 수 있어요.',
+  },
+} as const;
