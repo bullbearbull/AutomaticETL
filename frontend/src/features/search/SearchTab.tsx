@@ -813,7 +813,7 @@ export default function SearchTab() {
         />
       )}
 
-      <div ref={(node) => { statusRef.current = node; }} className={styles.status}>
+      <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
         <StatusBar
           message={status.message}
           tone={status.tone}

@@ -1,7 +1,7 @@
 import { tabStatusHeight } from '../src/components/Workspace/statusHeight.ts';
 import { exportCopy } from '../src/features/extract/copy.ts';
 import { appCopy, tabLabels } from '../src/copy/common.ts';
-import { openWithDocx, resultRegion } from './support/app.ts';
+import { openWithDocx, resultRegion, tabPanel } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
 
 /**
@@ -77,8 +77,10 @@ test('the export bar sits above the status row instead of covering it', async ({
 
   const saveZip = page.getByRole('button', { name: exportCopy.saveZip });
   await expect(saveZip).toBeVisible();
-  // The tab's own status row, outside the workspace's sticky block.
-  const status = page.getByRole('status').first();
+  // The tab's own status row, outside the workspace's sticky block. The file
+  // list keeps a hidden <p role="status"> mounted, so take the row by its
+  // wrapper (data-tab-status) instead of the first status element.
+  const status = tabPanel(page, tabLabels.extract).locator('[data-tab-status]');
   await expect(status).toBeVisible();
 
   const saved = await saveZip.boundingBox();
@@ -110,12 +112,15 @@ test('the search tab renders no sticky bottom block', async ({ page }) => {
   const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
   await tabList.getByRole('tab', { name: tabLabels.search }).click();
 
-  // The search tab has neither an export bar nor a workspace status row.
-  await expect(page.locator('[data-sticky-bottom]')).toHaveCount(0);
+  // The search tab has neither an export bar nor a workspace status row. The
+  // earlier tabs keep their panels mounted but hidden, so count only inside
+  // the visible search panel.
+  const panel = tabPanel(page, tabLabels.search);
+  await expect(panel.locator('[data-sticky-bottom]')).toHaveCount(0);
   // Its own status line is still there and sticky.
-  const status = page.getByRole('status').first();
+  const status = panel.locator('[data-tab-status]');
   await expect(status).toBeVisible();
-  expect(await status.evaluate((element) => getComputedStyle(element.parentElement ?? element).position)).toBe('sticky');
+  expect(await status.evaluate((element) => getComputedStyle(element).position)).toBe('sticky');
 });
 
 test('sticky bottom rows give way on very short screens', async ({ page }) => {

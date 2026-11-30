@@ -220,7 +220,7 @@ export default function ExtractTab() {
       )}
 
       {/* One status line for both screens, so its live region stays in place and every change is read out. */}
-      <div ref={(node) => { statusRef.current = node; }} className={styles.status}>
+      <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
         <StatusBar message={status.message} tone={status.tone} startedAt={status.startedAt} endedAt={status.endedAt} />
       </div>
     </div>
