@@ -1,8 +1,13 @@
 """파일 이력을 디스크에 보관하는 저장소 모듈.
 
-같은 이름으로 여러 번 넣은 파일의 원본을 버전별로 남겨 두고, 이름·삽입 시각·고정(pin)·
-정책(latest/oldest)에 따라 하나의 버전을 골라 준다. 웹 화면의 `frontend/src/lib/fileHistory.ts`
-모델과 같은 규칙을 쓰며, 표준 라이브러리만 사용한다.
+같은 이름으로 여러 번 넣은 파일의 원본을 버전별로 남겨 두고, 이름·삽입 시각·기준 날짜(as_of)·
+고정(pin)·정책(latest/oldest)에 따라 하나의 버전을 골라 준다. 웹 화면의
+`frontend/src/lib/fileHistory.ts` 모델과 같은 규칙을 쓰며, 표준 라이브러리만 사용한다.
+
+버전마다 적용 기간(`effective_start_date`~`effective_end_date`, `YYYY-MM-DD`, 끝 날짜 포함)을
+남긴다. 기본 시작 날짜는 그 버전을 넣은 날의 로컬 달력 날짜이고, 끝 날짜는 `2999-12-31`이다.
+사용자가 정하지 않은 끝 날짜는 다음 버전 시작 날짜 하루 전으로 이어 붙인다. 사용자가 정한
+값은 `effective_start_set`·`effective_end_set`으로 표시하고 자동 계산에서 바꾸지 않는다.
 
 저장 위치(기본값)는 마스킹 키와 같은 사용자 설정 폴더 아래 `autoetl/history/`이다.
 `AUTOETL_HISTORY_DIR` 환경 변수를 지정하면 그 폴더를 쓴다.
@@ -26,11 +31,19 @@ import unicodedata
 import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeAlias, TypedDict, cast
 
 HistoryPolicy: TypeAlias = Literal["latest", "oldest"]
 _Entry: TypeAlias = dict[str, Any]
+
+
+class _Unset:
+    """Marker type for an argument that was not given."""
+
+
+_UNSET = _Unset()
 
 
 class VersionInfo(TypedDict):
@@ -42,6 +55,10 @@ class VersionInfo(TypedDict):
     size: int
     sha256: str
     stored_file: str
+    effective_start_date: str
+    effective_end_date: str
+    effective_start_set: bool
+    effective_end_set: bool
 
 
 class NameGroup(TypedDict):
@@ -68,12 +85,19 @@ class HistoryUsage(TypedDict):
     total_bytes: int
 
 
-_INDEX_VERSION = 1
+_INDEX_VERSION = 2
 _INDEX_FILE = "index.json"
 _FILES_DIR = "files"
 _POLICIES: tuple[str, ...] = ("latest", "oldest")
+_OPEN_END_DATE = "2999-12-31"
 # Stored files must be creatable everywhere, so only plain ASCII extensions are kept.
 _EXTENSION_PATTERN = re.compile(r"\.[a-z0-9]{1,16}")
+_EFFECTIVE_FIELDS: tuple[str, ...] = (
+    "effective_start_date",
+    "effective_end_date",
+    "effective_start_set",
+    "effective_end_set",
+)
 _VERSION_FIELDS: tuple[str, ...] = (
     "version_id",
     "name",
@@ -81,7 +105,9 @@ _VERSION_FIELDS: tuple[str, ...] = (
     "size",
     "sha256",
     "stored_file",
+    *_EFFECTIVE_FIELDS,
 )
+_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 # One lock per resolved history folder, shared by every store object in this process.
@@ -128,6 +154,76 @@ def _is_int(value: object) -> bool:
     return type(value) is int
 
 
+def _local_date(insert_date_ms: int) -> date:
+    """Return this PC's local calendar date of an insert timestamp."""
+    return datetime.fromtimestamp(insert_date_ms / 1000).date()
+
+
+def _format_date(value: date) -> str:
+    return value.isoformat()
+
+
+def _parse_date(value: object) -> date:
+    """Parse a `YYYY-MM-DD` string, raising ValueError for anything else."""
+    if not isinstance(value, str) or _DATE_PATTERN.fullmatch(value) is None:
+        raise ValueError(f"invalid date: {value!r}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(f"invalid date: {value!r}") from error
+
+
+def _is_date_text(value: object) -> bool:
+    try:
+        _parse_date(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _effective_chain(versions: list[_Entry]) -> dict[str, tuple[str, str]]:
+    """Return each version's start and end date, chain-adjusted by start then insert.
+
+    The end date of every version the user did not fix becomes the day before the next
+    version's start; the last one keeps the open end. Two versions on the same start day
+    would otherwise overlap, so all but the latest-inserted one get an end date one day
+    before that day: no date matches them.
+    """
+    ordered = sorted(
+        versions, key=lambda entry: (entry["effective_start_date"], entry["insert_date_ms"])
+    )
+    ranges: dict[str, tuple[str, str]] = {}
+    for index, entry in enumerate(ordered):
+        start = entry["effective_start_date"]
+        following = ordered[index + 1 :]
+        if not following:
+            auto_end = _OPEN_END_DATE
+        elif following[0]["effective_start_date"] == start:
+            # An empty range: the end is one day before this version's own start.
+            auto_end = _format_date(_parse_date(start) - timedelta(days=1))
+        else:
+            next_start = _parse_date(following[0]["effective_start_date"])
+            auto_end = _format_date(next_start - timedelta(days=1))
+        # A fixed end stays as the user set it; only the auto end is chained.
+        end = entry["effective_end_date"] if entry["effective_end_set"] else auto_end
+        ranges[entry["version_id"]] = (start, end)
+    return ranges
+
+
+def _recalculate(versions: list[_Entry]) -> None:
+    """Write the auto-computed start and end dates back onto every version.
+
+    An auto start is never recomputed here: it is fixed at insert time (the local date of
+    the insert, or the user's date), so clearing `effective_start_set` only hands the end
+    chaining back the start the version already has.
+    """
+    ranges = _effective_chain(versions)
+    for entry in versions:
+        start, end = ranges[entry["version_id"]]
+        entry["effective_start_date"] = start
+        entry["effective_end_date"] = end
+
+
 def _valid_version(entry: object) -> bool:
     if not isinstance(entry, dict):
         return False
@@ -147,17 +243,39 @@ def _valid_version(entry: object) -> bool:
         and bool(stored_file)
         and "\x00" not in stored_file
         and not Path(stored_file).is_absolute()
+        and _is_date_text(entry["effective_start_date"])
+        and _is_date_text(entry["effective_end_date"])
+        and type(entry["effective_start_set"]) is bool
+        and type(entry["effective_end_set"]) is bool
     )
+
+
+def _with_effective_defaults(entry: _Entry) -> _Entry:
+    """Return a version-1 entry upgraded with the default effective dates."""
+    upgraded = dict(entry)
+    upgraded["effective_start_date"] = _format_date(_local_date(entry["insert_date_ms"]))
+    upgraded["effective_end_date"] = _OPEN_END_DATE
+    upgraded["effective_start_set"] = False
+    upgraded["effective_end_set"] = False
+    return upgraded
 
 
 def _parse_index(
     document: object,
 ) -> tuple[dict[str, list[_Entry]], HistoryPolicy, dict[str, str]]:
-    """Validate an index document, raising ValueError when its shape is wrong."""
+    """Validate an index document, raising ValueError when its shape is wrong.
+
+    A version-1 index is upgraded in place of validation: every version gets the default
+    effective dates, chained automatically. The caller saves the upgraded document, so a
+    version-1 file is migrated instead of quarantined. Only the version-1 shape produced
+    by this store is accepted: all version-1 fields, no effective field.
+    """
     if not isinstance(document, dict):
         raise ValueError("index is not an object")
-    if not _is_int(document.get("version")) or document.get("version") != _INDEX_VERSION:
+    version = document.get("version")
+    if not _is_int(version) or version not in (1, _INDEX_VERSION):
         raise ValueError("unsupported index version")
+    upgrading = version == 1
 
     raw_names = document.get("names")
     if not isinstance(raw_names, dict):
@@ -166,11 +284,25 @@ def _parse_index(
     for key, versions in raw_names.items():
         if not isinstance(key, str) or not isinstance(versions, list):
             raise ValueError("invalid name group")
+        entries: list[_Entry] = []
         for entry in versions:
-            if not _valid_version(entry):
-                raise ValueError("invalid version entry")
+            if upgrading:
+                if not isinstance(entry, dict) or not all(
+                    field in entry for field in _VERSION_FIELDS if field not in _EFFECTIVE_FIELDS
+                ):
+                    raise ValueError("invalid version entry")
+                if any(field in entry for field in _EFFECTIVE_FIELDS):
+                    raise ValueError("invalid version entry")
+                if not _valid_version(_with_effective_defaults(entry)):
+                    raise ValueError("invalid version entry")
+                entries.append(_with_effective_defaults(entry))
+            else:
+                if not _valid_version(entry):
+                    raise ValueError("invalid version entry")
+                entries.append(dict(entry))
+        _recalculate(entries)
         # Dict comprehension keeps the first-inserted order of the file.
-        names[key] = [dict(entry) for entry in versions]
+        names[key] = entries
 
     raw_settings = document.get("settings", {})
     if not isinstance(raw_settings, dict):
@@ -186,6 +318,8 @@ def _parse_index(
     for key, version_id in raw_pinned.items():
         if not isinstance(key, str) or not isinstance(version_id, str):
             raise ValueError("invalid pin")
+        # The loop-local `entries` is renamed, so `group` keeps its list type here.
+        # The loop-local `entries` is renamed, so `group` keeps its list type here.
         group = names.get(key)
         if group is not None and any(entry["version_id"] == version_id for entry in group):
             pinned[key] = version_id
@@ -227,6 +361,8 @@ class FileHistoryStore:
         self._lock = _shared_lock(self._root)
         # Set by `_save` once `os.replace` has put the index in place.
         self._index_saved = False
+        # Set once a version-1 index observed by this object has been rewritten.
+        self._migrated = False
         with self._lock:
             self._prepare()
             self._refresh()
@@ -260,10 +396,33 @@ class FileHistoryStore:
             self._quarantine_index()
             return {}, "latest", {}
         try:
-            return _parse_index(document)
+            loaded = _parse_index(document)
         except (ValueError, TypeError):
             self._quarantine_index()
             return {}, "latest", {}
+        if isinstance(document, dict) and document.get("version") == 1 and not self._migrated:
+            self._migrate_index(loaded)
+        return loaded
+
+    def _migrate_index(
+        self, loaded: tuple[dict[str, list[_Entry]], HistoryPolicy, dict[str, str]]
+    ) -> None:
+        """Rewrite a version-1 index in the current shape, once per store object.
+
+        The upgraded state is what the caller uses either way; a failed write only means
+        the next open migrates the same file again. Only the first observation of a
+        version-1 file writes: `_load` runs on every `_refresh`, so retrying the write on
+        each call would keep touching the index for no gain.
+        """
+        names, policy, pinned = loaded
+        self._names, self._policy, self._pinned = names, policy, pinned
+        try:
+            self._save()
+        except OSError:
+            self._refresh()
+        else:
+            # The file on disk is current now; a later read finds version 2.
+            self._migrated = True
 
     def _quarantine_index(self) -> None:
         """Move a broken index aside so it is kept, raising when it cannot be moved."""
@@ -383,7 +542,9 @@ class FileHistoryStore:
     def _group(self, name: str) -> list[_Entry] | None:
         return self._names.get(name_key(name))
 
-    def _resolve(self, name: str, insert_date_ms: int | None = None) -> _Entry | None:
+    def _resolve(
+        self, name: str, insert_date_ms: int | None = None, as_of: str | None = None
+    ) -> _Entry | None:
         group = self._group(name)
         if not group:
             return None
@@ -392,6 +553,21 @@ class FileHistoryStore:
                 if entry["insert_date_ms"] == insert_date_ms:
                     return entry
             return None
+        if as_of is not None:
+            day = _parse_date(as_of)
+            matching = [
+                entry
+                for entry in group
+                if _parse_date(entry["effective_start_date"])
+                <= day
+                <= _parse_date(entry["effective_end_date"])
+            ]
+            if not matching:
+                return None
+            # The latest start wins; a tie on the start day goes to the latest insert.
+            return max(
+                matching, key=lambda entry: (entry["effective_start_date"], entry["insert_date_ms"])
+            )
         key = name_key(name)
         pinned_id = self._pinned.get(key)
         if pinned_id is not None:
@@ -403,8 +579,14 @@ class FileHistoryStore:
 
     # 공개 메서드 ---------------------------------------------------------
 
-    def add(self, name: str, data: bytes) -> VersionInfo:
-        """Store a new version of `name` without touching earlier versions."""
+    def add(self, name: str, data: bytes, effective_start_date: str | None = None) -> VersionInfo:
+        """Store a new version of `name` without touching earlier versions.
+
+        Without `effective_start_date` the start is the local date of the insert. A given
+        start date is fixed, so the automatic chaining never moves it again.
+        """
+        if effective_start_date is not None:
+            _parse_date(effective_start_date)
         key = name_key(name)
         with self._lock:
             self._refresh()
@@ -425,6 +607,14 @@ class FileHistoryStore:
                 "size": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "stored_file": stored_file,
+                "effective_start_date": (
+                    effective_start_date
+                    if effective_start_date is not None
+                    else _format_date(_local_date(insert_date_ms))
+                ),
+                "effective_end_date": _OPEN_END_DATE,
+                "effective_start_set": effective_start_date is not None,
+                "effective_end_set": False,
             }
             try:
                 # Reset first: a `True` from an earlier call must not mark this original
@@ -432,10 +622,12 @@ class FileHistoryStore:
                 self._index_saved = False
                 self._write_bytes(self._files / stored_file, data)
                 group.append(entry)
+                _recalculate(group)
                 self._save()
             except BaseException:
                 if entry in group:
                     group.remove(entry)
+                _recalculate(group)
                 if not group:
                     self._names.pop(key, None)
                 # Before the index replacement the original is unreferenced, so it is
@@ -466,11 +658,19 @@ class FileHistoryStore:
             ]
             return {"names": names, "policy": self._policy}
 
-    def get(self, name: str, insert_date_ms: int | None = None) -> tuple[VersionInfo, bytes] | None:
-        """Return the chosen version's info and original bytes, or None."""
+    def get(
+        self,
+        name: str,
+        insert_date_ms: int | None = None,
+        as_of: str | None = None,
+    ) -> tuple[VersionInfo, bytes] | None:
+        """Return the chosen version's info and original bytes, or None.
+
+        An insert time wins over `as_of`, which wins over the pin and the policy.
+        """
         with self._lock:
             self._refresh()
-            entry = self._resolve(name, insert_date_ms)
+            entry = self._resolve(name, insert_date_ms, as_of)
             if entry is None:
                 return None
             # A swapped `files` folder would otherwise be read through its link.
@@ -479,6 +679,52 @@ class FileHistoryStore:
             if data is None:
                 return None
             return cast(VersionInfo, dict(entry)), data
+
+    def set_effective(
+        self,
+        version_id: str,
+        *,
+        start: str | _Unset | None = _UNSET,
+        end: str | _Unset | None = _UNSET,
+    ) -> bool:
+        """Fix or clear the effective dates of one version, returning whether it exists.
+
+        An omitted argument keeps the value. A date string fixes that value; `None` clears
+        the fixed flag so the automatic chaining decides it again. A resulting end date
+        before the start date raises ValueError, and an unknown version returns False.
+        """
+        if isinstance(start, str):
+            _parse_date(start)
+        if isinstance(end, str):
+            _parse_date(end)
+        with self._lock:
+            self._refresh()
+            for group in self._names.values():
+                for entry in group:
+                    if entry["version_id"] != version_id:
+                        continue
+                    before = [dict(other) for other in group]
+                    if not isinstance(start, _Unset):
+                        entry["effective_start_date"] = start or entry["effective_start_date"]
+                        entry["effective_start_set"] = start is not None
+                    if not isinstance(end, _Unset):
+                        entry["effective_end_date"] = end or entry["effective_end_date"]
+                        entry["effective_end_set"] = end is not None
+                    _recalculate(group)
+                    updated = next(other for other in group if other["version_id"] == version_id)
+                    # Checked on the dates actually stored, so the auto end (or a start
+                    # cleared to the auto value) takes part in the comparison too.
+                    if _parse_date(updated["effective_end_date"]) < _parse_date(
+                        updated["effective_start_date"]
+                    ):
+                        raise ValueError("effective end date is before the start date")
+                    try:
+                        self._save()
+                    except BaseException:
+                        group[:] = before
+                        raise
+                    return True
+            return False
 
     def set_pinned(self, name: str, version_id: str | None) -> None:
         """Pin one version of `name`, or unpin when `version_id` is None."""
@@ -554,6 +800,8 @@ class FileHistoryStore:
                     }
                     if not remaining:
                         after_names.pop(key, None)
+                    # The remaining versions of this name close the gap the removal left.
+                    _recalculate(remaining)
                     self._names = after_names
                     if pinned_removed:
                         self._pinned.pop(key, None)

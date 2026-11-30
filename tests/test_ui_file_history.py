@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -64,8 +65,12 @@ def test_two_adds_keep_both_originals(tmp_path: Path, fixed_clock: list[int]) ->
         f"{first['version_id']}.csv",
         f"{second['version_id']}.csv",
     }
-    assert store.get("report.csv", first["insert_date_ms"]) == (first, b"a,b\n1,2\n")
-    assert store.get("report.csv", second["insert_date_ms"]) == (second, b"a,b\n3,4\n")
+    assert store.get("report.csv", first["insert_date_ms"]) == _picked(
+        store, "report.csv", first["version_id"], b"a,b\n1,2\n"
+    )
+    assert store.get("report.csv", second["insert_date_ms"]) == _picked(
+        store, "report.csv", second["version_id"], b"a,b\n3,4\n"
+    )
 
 
 def test_add_records_hash_size_and_extension(tmp_path: Path) -> None:
@@ -90,20 +95,20 @@ def test_get_default_latest_policy_oldest_and_pinned(
     fixed_clock[0] += 1_000
     newest = store.add("a.txt", b"new")
 
-    assert store.get("a.txt") == (newest, b"new")
+    assert store.get("a.txt") == _picked(store, "a.txt", newest["version_id"], b"new")
 
     store.set_policy("oldest")
-    assert store.get("a.txt") == (oldest, b"old")
+    assert store.get("a.txt") == _picked(store, "a.txt", oldest["version_id"], b"old")
 
     store.set_pinned("a.txt", newest["version_id"])
-    assert store.get("a.txt") == (newest, b"new")
+    assert store.get("a.txt") == _picked(store, "a.txt", newest["version_id"], b"new")
 
     store.set_pinned("a.txt", oldest["version_id"])
     store.set_policy("latest")
-    assert store.get("a.txt") == (oldest, b"old")
+    assert store.get("a.txt") == _picked(store, "a.txt", oldest["version_id"], b"old")
 
     store.set_pinned("a.txt", None)
-    assert store.get("a.txt") == (newest, b"new")
+    assert store.get("a.txt") == _picked(store, "a.txt", newest["version_id"], b"new")
 
 
 def test_get_unknown_name_or_time_returns_none(tmp_path: Path) -> None:
@@ -144,7 +149,7 @@ def test_delete_then_add_in_same_millisecond_keeps_new_version_newest(
 
     # C is newer than B, so the deleted A's time is not reused.
     assert third["insert_date_ms"] > second["insert_date_ms"]
-    assert store.get("a.txt") == (third, b"C")
+    assert store.get("a.txt") == _picked(store, "a.txt", third["version_id"], b"C")
     assert [index["insert_date_ms"] for index in store.list()["names"][0]["versions"]] == [
         third["insert_date_ms"],
         second["insert_date_ms"],
@@ -200,7 +205,7 @@ def test_delete_unpins_and_removes_last_name(tmp_path: Path, fixed_clock: list[i
 
     assert store.delete(second["version_id"]) is True
     assert store.list()["names"][0]["pinned"] is None
-    assert store.get("a.txt") == (first, b"one")
+    assert store.get("a.txt") == _picked(store, "a.txt", first["version_id"], b"one")
     assert not (root / "files" / second["stored_file"]).exists()
     assert (root / "files" / first["stored_file"]).exists()
 
@@ -368,7 +373,7 @@ def test_failed_original_write_leaves_no_orphan_after_a_successful_add(
     stored = _stored_files(root)
     assert [path.name for path in stored] == [kept["stored_file"]]
     assert [group["name"] for group in store.list()["names"]] == ["a.txt"]
-    assert store.get("a.txt") == (kept, b"one")
+    assert store.get("a.txt") == _picked(store, "a.txt", kept["version_id"], b"one")
     reopened = FileHistoryStore(root)
     assert [path.name for path in _stored_files(root)] == [kept["stored_file"]]
     assert reopened.get("a.txt") == (kept, b"one")
@@ -388,8 +393,10 @@ def test_reopening_same_root_keeps_history(tmp_path: Path, fixed_clock: list[int
     assert reopened.list() == store.list()
     assert reopened.list()["names"][0]["pinned"] == first["version_id"]
     assert reopened.list()["policy"] == "oldest"
-    assert reopened.get("a.txt", second["insert_date_ms"]) == (second, b"two")
-    assert reopened.get("a.txt") == (first, b"one")
+    assert reopened.get("a.txt", second["insert_date_ms"]) == _picked(
+        store, "a.txt", second["version_id"], b"two"
+    )
+    assert reopened.get("a.txt") == _picked(store, "a.txt", first["version_id"], b"one")
 
 
 def test_missing_index_starts_empty(tmp_path: Path) -> None:
@@ -406,7 +413,7 @@ def test_missing_index_starts_empty(tmp_path: Path) -> None:
     [
         b"{not json",
         b"[]",
-        b'{"version": 2, "names": {}, "settings": {}}',
+        b'{"version": 3, "names": {}, "settings": {}}',
         b'{"version": 1, "names": [], "settings": {}}',
         b'{"version": 1, "names": {"k": [{"version_id": 1}]}, "settings": {}}',
         b'{"version": 1, "names": {}, "settings": {"policy": "middle"}}',
@@ -829,7 +836,7 @@ def test_index_is_valid_json_with_documented_shape(tmp_path: Path) -> None:
     document = json.loads((root / "index.json").read_text(encoding="utf-8"))
 
     assert document == {
-        "version": 1,
+        "version": 2,
         "names": {name_key("a.txt"): [info]},
         "settings": {"policy": "latest", "pinned": {}},
     }
@@ -865,7 +872,7 @@ def test_set_pinned_restores_memory_when_pin_save_fails(
     assert store.list()["names"][0]["pinned"] == first["version_id"]
     retried = FileHistoryStore(root)
     assert retried.list()["names"][0]["pinned"] == first["version_id"]
-    assert retried.get("a.txt") == (first, b"one")
+    assert retried.get("a.txt") == _picked(store, "a.txt", first["version_id"], b"one")
 
 
 def test_set_pinned_restores_memory_when_unpin_save_fails(
@@ -892,7 +899,7 @@ def test_set_pinned_restores_memory_when_unpin_save_fails(
 
     reopened = FileHistoryStore(root)
     assert reopened.list() == before
-    assert reopened.get("a.txt") == (first, b"one")
+    assert reopened.get("a.txt") == _picked(store, "a.txt", first["version_id"], b"one")
 
     # A retry after the failure must reach the disk, not silently report success.
     store.set_pinned("a.txt", None)
@@ -1027,7 +1034,7 @@ def test_two_store_objects_share_one_folder(tmp_path: Path, fixed_clock: list[in
     for store in (first_store, second_store):
         names = {group["name"]: group for group in store.list()["names"]}
         assert names["a.txt"]["pinned"] == first["version_id"]
-        assert store.get("a.txt") == (first, b"one")
+        assert store.get("a.txt") == _picked(store, "a.txt", first["version_id"], b"one")
 
     assert first_store.delete(second["version_id"]) is True
     for store in (first_store, second_store):
@@ -1062,7 +1069,7 @@ def test_other_store_policy_change_is_seen_with_the_same_index_size(
     assert restored.st_mtime_ns == before.st_mtime_ns
 
     assert first_store.list()["policy"] == "oldest"
-    assert first_store.get("a.txt") == (oldest, b"old")
+    assert first_store.get("a.txt") == _picked(first_store, "a.txt", oldest["version_id"], b"old")
 
 
 def test_concurrent_adds_through_two_store_objects_keep_every_entry(tmp_path: Path) -> None:
@@ -1090,3 +1097,430 @@ def test_concurrent_adds_through_two_store_objects_keep_every_entry(tmp_path: Pa
         assert len(listed) == expected
         assert sum(len(group["versions"]) for group in listed) == expected
     assert len(_stored_files(root)) == expected
+
+
+# 적용 기간(effective dates) ------------------------------------------------
+
+
+def _at(start: str) -> int:
+    """A local noon of `YYYY-MM-DD` in milliseconds, far from any day boundary."""
+    return int(datetime.fromisoformat(f"{start}T12:00:00").timestamp() * 1000)
+
+
+@pytest.fixture
+def set_clock(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A millisecond clock the test moves between inserts."""
+    current = [_at("2024-01-10")]
+
+    def time_ns() -> int:
+        return current[0] * 1_000_000
+
+    monkeypatch.setattr(time, "time_ns", time_ns)
+    return current
+
+
+def _versions(store: FileHistoryStore, name: str = "a.txt") -> list[dict[str, Any]]:
+    groups = {group["name"]: group for group in store.list()["names"]}
+    return [dict(version) for version in groups[name]["versions"]]
+
+
+def _by_id(versions: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {entry["version_id"]: entry for entry in versions}
+
+
+def _saved(store: FileHistoryStore, name: str, version_id: str) -> dict[str, Any]:
+    """The full stored entry, including the dates recalculated since `add`."""
+    return _by_id(_versions(store, name))[version_id]
+
+
+def _picked(store: FileHistoryStore, name: str, version_id: str, data: bytes) -> tuple[Any, bytes]:
+    return _saved(store, name, version_id), data
+
+
+def test_effective_defaults_are_local_insert_day_and_open_end(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    set_clock[0] = _at("2024-03-05")
+    store = FileHistoryStore(tmp_path / "history")
+
+    info = store.add("a.txt", b"one")
+
+    assert info["effective_start_date"] == "2024-03-05"
+    assert info["effective_end_date"] == "2999-12-31"
+    assert info["effective_start_set"] is False
+    assert info["effective_end_set"] is False
+    listed = _versions(store)[0]
+    for field in (
+        "effective_start_date",
+        "effective_end_date",
+        "effective_start_set",
+        "effective_end_set",
+    ):
+        assert listed[field] == info[field]
+    # The same fields come back through `get`.
+    found = store.get("a.txt")
+    assert found is not None and found[0] == info
+
+
+def test_three_versions_chain_end_to_one_day_before_next_start(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1")
+    set_clock[0] = _at("2024-02-01")
+    second = store.add("a.txt", b"2")
+    set_clock[0] = _at("2024-02-20")
+    third = store.add("a.txt", b"3")
+
+    versions = _by_id(_versions(store))
+    assert [
+        (versions[version_id]["effective_start_date"], versions[version_id]["effective_end_date"])
+        for version_id in (first["version_id"], second["version_id"], third["version_id"])
+    ] == [
+        ("2024-01-10", "2024-01-31"),
+        ("2024-02-01", "2024-02-19"),
+        ("2024-02-20", "2999-12-31"),
+    ]
+    # Automatic values keep their fixed flags clear.
+    assert all(
+        not entry["effective_start_set"] and not entry["effective_end_set"]
+        for entry in versions.values()
+    )
+    assert FileHistoryStore(tmp_path / "history").list() == store.list()
+
+
+def test_same_day_starts_give_the_earlier_version_an_empty_range(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    earlier = store.add("a.txt", b"1")
+    set_clock[0] += 1_000
+    later = store.add("a.txt", b"2")
+
+    earlier_info, later_info = (
+        _by_id(_versions(store))[earlier["version_id"]],
+        _by_id(_versions(store))[later["version_id"]],
+    )
+    assert (
+        earlier_info["effective_start_date"] == later_info["effective_start_date"] == "2024-01-10"
+    )
+    # The earlier one's end is one day before its own start: no date matches it.
+    assert earlier_info["effective_end_date"] == "2024-01-09"
+    assert later_info["effective_end_date"] == "2999-12-31"
+    assert store.get("a.txt", as_of="2024-01-10") == _picked(
+        store, "a.txt", later["version_id"], b"2"
+    )
+    assert store.get("a.txt", as_of="2024-01-09") is None
+
+
+def test_three_same_day_starts_leave_only_the_latest_selectable(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    ids = [store.add("a.txt", bytes([index + 1]))["version_id"] for index in range(3)]
+
+    versions = _by_id(_versions(store))
+    assert [versions[version_id]["effective_end_date"] for version_id in ids] == [
+        "2024-01-09",
+        "2024-01-09",
+        "2999-12-31",
+    ]
+    assert store.get("a.txt", as_of="2024-01-10") == _picked(store, "a.txt", ids[2], b"\x03")
+
+
+def test_add_accepts_an_effective_start_date_and_fixes_it(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1", "2023-01-01")
+    set_clock[0] = _at("2024-06-01")
+    second = store.add("a.txt", b"2")
+
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_start_date"] == "2023-01-01"
+    assert versions[first["version_id"]]["effective_start_set"] is True
+    assert versions[first["version_id"]]["effective_end_date"] == "2024-05-31"
+    assert versions[second["version_id"]]["effective_start_date"] == "2024-06-01"
+    assert versions[second["version_id"]]["effective_start_set"] is False
+
+    with pytest.raises(ValueError):
+        store.add("a.txt", b"3", "2024-13-01")
+    with pytest.raises(ValueError):
+        store.add("b.txt", b"x", "01/02/2024")
+    assert store.get("b.txt") is None
+
+
+def test_set_effective_fixes_values_and_none_reverts_to_auto(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1")
+    set_clock[0] = _at("2024-02-01")
+    second = store.add("a.txt", b"2")
+
+    assert store.set_effective(first["version_id"], start="2024-01-05") is True
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_start_date"] == "2024-01-05"
+    assert versions[first["version_id"]]["effective_start_set"] is True
+    # The ungiven end is untouched.
+    assert versions[first["version_id"]]["effective_end_date"] == "2024-01-31"
+    assert versions[first["version_id"]]["effective_end_set"] is False
+
+    # A fixed end survives further chaining.
+    assert store.set_effective(first["version_id"], end="2024-01-20") is True
+    set_clock[0] = _at("2024-03-01")
+    store.add("a.txt", b"3")
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_end_date"] == "2024-01-20"
+    assert versions[first["version_id"]]["effective_end_set"] is True
+
+    # `None` clears both fixed flags; the start keeps the last stored value, which only a
+    # value set while the flag was still fixed can differ from, and the end goes back to
+    # one day before the next version's start.
+    assert store.set_effective(first["version_id"], start=None, end=None) is True
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_start_date"] == "2024-01-05"
+    assert versions[first["version_id"]]["effective_start_set"] is False
+    assert versions[first["version_id"]]["effective_end_date"] == "2024-01-31"
+    assert versions[first["version_id"]]["effective_end_set"] is False
+    assert second["version_id"] in versions
+
+    assert store.set_effective("does-not-exist", start="2024-01-01") is False
+
+
+def test_set_effective_none_reverts_an_auto_version_to_the_chain(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1")
+    set_clock[0] = _at("2024-02-01")
+    store.add("a.txt", b"2")
+
+    # An automatic end becomes the day before the next start, as if never touched.
+    assert store.set_effective(first["version_id"], end=None) is True
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_end_date"] == "2024-01-31"
+    assert versions[first["version_id"]]["effective_end_set"] is False
+
+
+def test_set_effective_rejects_end_before_start_and_bad_dates(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1")
+    set_clock[0] = _at("2024-02-10")
+    store.add("a.txt", b"2")
+    before = store.list()
+
+    with pytest.raises(ValueError):
+        store.set_effective(first["version_id"], start="2024-01-20", end="2024-01-19")
+    with pytest.raises(ValueError):
+        store.set_effective(first["version_id"], start="2024-02-10", end="2024-02-09")
+    with pytest.raises(ValueError):
+        store.set_effective(first["version_id"], end="2024-02-30")
+    with pytest.raises(ValueError):
+        store.set_effective(first["version_id"], start="2024/01/01")
+    with pytest.raises(TypeError):
+        # `start` and `end` are keyword-only.
+        store.set_effective(first["version_id"], "2024-01-01")  # type: ignore[call-arg]
+
+    # A refused change leaves the stored dates exactly as they were.
+    assert store.list() == before
+    assert FileHistoryStore(tmp_path / "history").list() == before
+
+
+def test_as_of_selection_is_inclusive_and_prefers_the_latest_start(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    january = store.add("a.txt", b"jan", "2024-01-01")
+    set_clock[0] = _at("2024-02-01")
+    march = store.add("a.txt", b"mar")
+    assert store.set_effective(march["version_id"], start="2024-03-01") is True
+    versions = _by_id(_versions(store))
+    # January was fixed at 2024-01-01 and ends the day before March starts.
+    assert versions[january["version_id"]]["effective_end_date"] == "2024-02-29"
+
+    assert store.get("a.txt", as_of="2024-01-01") == _picked(
+        store, "a.txt", january["version_id"], b"jan"
+    )
+    assert store.get("a.txt", as_of="2024-02-29") == _picked(
+        store, "a.txt", january["version_id"], b"jan"
+    )
+    assert store.get("a.txt", as_of="2024-03-01") == _picked(
+        store, "a.txt", march["version_id"], b"mar"
+    )
+    assert store.get("a.txt", as_of="2999-12-31") == _picked(
+        store, "a.txt", march["version_id"], b"mar"
+    )
+    assert store.get("a.txt", as_of="2023-12-31") is None
+    assert store.get("a.txt", as_of="3000-01-01") is None
+    with pytest.raises(ValueError):
+        store.get("a.txt", as_of="2024-1-1")
+
+
+def test_as_of_overlap_prefers_the_latest_start_then_latest_insert(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1")
+    set_clock[0] += 1_000
+    second = store.add("a.txt", b"2")
+    # Both ends are fixed, so the whole of 2024-01-10 is covered by both versions.
+    assert store.set_effective(first["version_id"], end="2024-12-31") is True
+    assert store.set_effective(second["version_id"], end="2024-12-31") is True
+
+    assert store.get("a.txt", as_of="2024-01-10") == _picked(
+        store, "a.txt", second["version_id"], b"2"
+    )
+    assert store.get("a.txt", as_of="2024-12-31") == _picked(
+        store, "a.txt", second["version_id"], b"2"
+    )
+
+
+def test_selection_priority_is_insert_then_as_of_then_pin_then_policy(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1", "2024-01-01")
+    set_clock[0] = _at("2024-02-01")
+    second = store.add("a.txt", b"2")
+    store.set_pinned("a.txt", first["version_id"])
+
+    # The pin wins over the policy.
+    assert store.get("a.txt") == _picked(store, "a.txt", first["version_id"], b"1")
+    # `as_of` wins over the pin.
+    assert store.get("a.txt", as_of="2024-02-01") == _picked(
+        store, "a.txt", second["version_id"], b"2"
+    )
+    # An insert date wins over `as_of`.
+    assert store.get(
+        "a.txt", as_of="2024-02-01", insert_date_ms=first["insert_date_ms"]
+    ) == _picked(store, "a.txt", first["version_id"], b"1")
+
+    store.set_pinned("a.txt", None)
+    store.set_policy("oldest")
+    assert store.get("a.txt") == _picked(store, "a.txt", first["version_id"], b"1")
+    assert store.get("a.txt", as_of="2024-02-01") == _picked(
+        store, "a.txt", second["version_id"], b"2"
+    )
+
+
+def test_delete_recalculates_the_surviving_ranges(tmp_path: Path, set_clock: list[int]) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1")
+    set_clock[0] = _at("2024-02-01")
+    second = store.add("a.txt", b"2")
+    set_clock[0] = _at("2024-03-01")
+    third = store.add("a.txt", b"3")
+
+    assert store.delete(second["version_id"]) is True
+
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_end_date"] == "2024-02-29"
+    assert versions[third["version_id"]]["effective_start_date"] == "2024-03-01"
+    assert versions[third["version_id"]]["effective_end_date"] == "2999-12-31"
+    assert store.get("a.txt", as_of="2024-02-15") == _picked(
+        store, "a.txt", first["version_id"], b"1"
+    )
+
+    # Deleting the last version re-opens the previous one's end.
+    assert store.delete(third["version_id"]) is True
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_end_date"] == "2999-12-31"
+
+
+def test_version_1_index_is_migrated_not_quarantined(tmp_path: Path, set_clock: list[int]) -> None:
+    root = tmp_path / "history"
+    (root / "files").mkdir(parents=True)
+    legacy = [
+        {
+            "version_id": "b" * 32,
+            "name": "a.txt",
+            "insert_date_ms": _at("2024-01-10"),
+            "size": 1,
+            "sha256": "0" * 64,
+            "stored_file": "b" * 32 + ".txt",
+        },
+        {
+            "version_id": "c" * 32,
+            "name": "a.txt",
+            "insert_date_ms": _at("2024-02-01"),
+            "size": 1,
+            "sha256": "1" * 64,
+            "stored_file": "c" * 32 + ".txt",
+        },
+    ]
+    (root / "files" / ("b" * 32 + ".txt")).write_bytes(b"1")
+    (root / "files" / ("c" * 32 + ".txt")).write_bytes(b"2")
+    (root / "index.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "names": {name_key("a.txt"): legacy},
+                "settings": {"policy": "latest", "pinned": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    store = FileHistoryStore(root)
+
+    assert list(root.glob("index.json.broken-*")) == []
+    versions = _by_id(_versions(store))
+    assert versions["b" * 32]["effective_start_date"] == "2024-01-10"
+    assert versions["b" * 32]["effective_end_date"] == "2024-01-31"
+    assert versions["c" * 32]["effective_start_date"] == "2024-02-01"
+    assert versions["c" * 32]["effective_end_date"] == "2999-12-31"
+    assert all(
+        entry["effective_start_set"] is False and entry["effective_end_set"] is False
+        for entry in versions.values()
+    )
+    assert store.get("a.txt", as_of="2024-01-20") is not None
+
+    # The migrated document is written in the new shape and stays readable.
+    document = json.loads((root / "index.json").read_text(encoding="utf-8"))
+    assert document["version"] == 2
+    assert set(document["names"][name_key("a.txt")][0]) == {
+        "version_id",
+        "name",
+        "insert_date_ms",
+        "size",
+        "sha256",
+        "stored_file",
+        "effective_start_date",
+        "effective_end_date",
+        "effective_start_set",
+        "effective_end_set",
+    }
+    reopened = FileHistoryStore(root)
+    assert reopened.list() == store.list()
+    assert list(root.glob("index.json.broken-*")) == []
+
+
+def test_version_2_index_with_invalid_effective_fields_is_quarantined(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"one")
+    document = json.loads((root / "index.json").read_text(encoding="utf-8"))
+    entry = document["names"][name_key("a.txt")][0]
+
+    for field, bad in (
+        ("effective_start_date", 20240110),
+        ("effective_end_date", "someday"),
+        ("effective_start_set", "yes"),
+        ("effective_end_set", 1),
+    ):
+        tampered = dict(entry)
+        tampered[field] = bad
+        document["names"][name_key("a.txt")] = [tampered]
+        payload = json.dumps(document).encode("utf-8")
+        (root / "index.json").write_bytes(payload)
+        for broken in root.glob("index.json.broken-*"):
+            broken.unlink()
+
+        assert FileHistoryStore(root).list()["names"] == [], field
+        kept = list(root.glob("index.json.broken-*"))
+        assert len(kept) == 1 and kept[0].read_bytes() == payload, field
