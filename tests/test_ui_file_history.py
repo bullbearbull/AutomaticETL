@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -281,6 +282,96 @@ def test_delete_all_refuses_a_symlinked_files_folder(tmp_path: Path) -> None:
     assert (root / "index.json").read_bytes() == index_before
     assert store.list()["names"] != []
     assert (root / "files-kept" / info["stored_file"]).exists()
+
+
+def test_delete_all_refuses_a_regular_file_at_files(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"one")
+    index_before = (root / "index.json").read_bytes()
+    kept = {path.name: path.read_bytes() for path in (root / "files").iterdir()}
+
+    # `files` becomes a regular file in place of the folder.
+    shutil.rmtree(root / "files")
+    (root / "files").write_bytes(b"not a folder")
+
+    with pytest.raises(OSError):
+        store.delete_all()
+
+    # The index is untouched, so restoring the folder shows the same versions.
+    assert (root / "index.json").read_bytes() == index_before
+    (root / "files").unlink()
+    (root / "files").mkdir()
+    for stored_name, data in kept.items():
+        (root / "files" / stored_name).write_bytes(data)
+    reopened = FileHistoryStore(root)
+    assert [group["name"] for group in reopened.list()["names"]] == ["a.txt"]
+    versions = reopened.list()["names"][0]["versions"]
+    assert [entry["stored_file"] for entry in versions] == list(kept)
+    assert reopened.get("a.txt") == (versions[0], b"one")
+
+
+def test_linked_files_folder_is_refused_by_get_delete_and_add(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    info = store.add("a.txt", b"inside")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "keep.txt"
+    victim.write_bytes(b"must survive")
+
+    (root / "files").rename(root / "files-kept")
+    assert not os.path.lexists(root / "files")
+    try:
+        os.symlink(outside, root / "files", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this environment cannot create symlinks")
+
+    # `get` never reads through the link.
+    with pytest.raises(OSError):
+        store.get("a.txt")
+    # `delete` aborts before rewriting the index, so the version stays.
+    with pytest.raises(OSError):
+        store.delete(info["version_id"])
+    # `add` refuses before writing its original into the linked folder.
+    with pytest.raises(OSError):
+        store.add("b.txt", b"new")
+
+    assert victim.read_bytes() == b"must survive"
+    assert sorted(path.name for path in outside.iterdir()) == ["keep.txt"]
+    assert store.list()["names"][0]["versions"][0]["version_id"] == info["version_id"]
+    assert (root / "files-kept" / info["stored_file"]).read_bytes() == b"inside"
+
+
+def test_failed_original_write_leaves_no_orphan_after_a_successful_add(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    kept = store.add("a.txt", b"one")
+    original_write = store._write_bytes
+    refusals = [False]
+
+    def refuse_next(path: Path, data: bytes) -> None:
+        # The original is written first; staging the index still succeeds.
+        if not refusals[0]:
+            refusals[0] = True
+            raise OSError("disk full")
+        original_write(path, data)
+
+    monkeypatch.setattr(store, "_write_bytes", refuse_next)
+
+    with pytest.raises(OSError):
+        store.add("a.txt", b"two")
+
+    # The failed version is not recorded, so its original must not be left behind.
+    stored = _stored_files(root)
+    assert [path.name for path in stored] == [kept["stored_file"]]
+    assert [group["name"] for group in store.list()["names"]] == ["a.txt"]
+    assert store.get("a.txt") == (kept, b"one")
+    reopened = FileHistoryStore(root)
+    assert [path.name for path in _stored_files(root)] == [kept["stored_file"]]
+    assert reopened.get("a.txt") == (kept, b"one")
 
 
 def test_reopening_same_root_keeps_history(tmp_path: Path, fixed_clock: list[int]) -> None:

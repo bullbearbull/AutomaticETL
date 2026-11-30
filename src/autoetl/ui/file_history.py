@@ -324,21 +324,20 @@ class FileHistoryStore:
         self._index_saved = True
 
     def _verified_files_folder(self) -> None:
-        """Raise OSError unless `files` is a real folder inside the resolved root.
+        """Raise OSError unless `files` is a real folder at the resolved root.
 
-        A symlinked or swapped `files` folder would make the cleanup walk delete
-        whatever it points at, so it is checked before anything is removed.
+        A symlinked, junctioned, or file-swapped `files` folder would make a write,
+        read, or cleanup walk act outside the history folder, so it is checked before
+        any original is touched. A missing folder passes: `_prepare` creates it.
         """
         try:
-            if self._files.is_symlink():
-                raise OSError(f"history files folder is a symlink: {self._files}")
             if not self._files.exists():
                 return
             resolved = self._files.resolve(strict=True)
         except OSError as error:
             raise OSError(f"cannot verify the history files folder: {self._files}") from error
-        if not resolved.is_relative_to(self._root):
-            raise OSError(f"history files folder is outside the root: {resolved}")
+        if resolved != self._files or not resolved.is_dir():
+            raise OSError(f"history files folder is not a real folder: {self._files}")
 
     # 원본 파일 확인 -----------------------------------------------------
 
@@ -409,6 +408,7 @@ class FileHistoryStore:
         key = name_key(name)
         with self._lock:
             self._refresh()
+            self._verified_files_folder()
             group = self._names.setdefault(key, [])
             # Above every kept version of this name, so a deleted version's time is
             # never reused and the new version stays the newest.
@@ -427,6 +427,9 @@ class FileHistoryStore:
                 "stored_file": stored_file,
             }
             try:
+                # Reset first: a `True` from an earlier call must not mark this original
+                # as recorded in the index if the write fails below.
+                self._index_saved = False
                 self._write_bytes(self._files / stored_file, data)
                 group.append(entry)
                 self._save()
@@ -440,7 +443,8 @@ class FileHistoryStore:
                 # original must stay. The progress flag restores the older memory state
                 # either way, so a retry cannot reuse an unsaved version id.
                 if not self._index_saved and self._stored_path(stored_file) is not None:
-                    (self._files / stored_file).unlink(missing_ok=True)
+                    with suppress(OSError):
+                        (self._files / stored_file).unlink(missing_ok=True)
                 raise
             return cast(VersionInfo, dict(entry))
 
@@ -469,6 +473,8 @@ class FileHistoryStore:
             entry = self._resolve(name, insert_date_ms)
             if entry is None:
                 return None
+            # A swapped `files` folder would otherwise be read through its link.
+            self._verified_files_folder()
             data = self._read_original(entry)
             if data is None:
                 return None
@@ -535,6 +541,8 @@ class FileHistoryStore:
                 for entry in versions:
                     if entry["version_id"] != version_id:
                         continue
+                    # Before the index is rewritten, so a swapped folder aborts cleanly.
+                    self._verified_files_folder()
                     pinned_removed = self._pinned.get(key) == version_id
                     # A new mapping keeps the name order, which a re-insert would not.
                     before_names = dict(self._names)
