@@ -205,33 +205,36 @@ def test_analysis_plans_text_keys_and_preserves_relationship_without_creating_se
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
 @pytest.mark.parametrize(
-    ("parent_keys", "child_keys", "canonical_values"),
+    ("parent_keys", "child_keys", "canonical_values", "orphans"),
     [
         (
             ("123", "124", "125"),
             ("00123", "123", "123", "124", "125"),
             ("123", "123", "123", "124", "125"),
+            0,
         ),
         (
             ("key-alpha", "key-beta", "key-gamma"),
             (" key-alpha ",) + ("key-alpha",) * 19 + ("key-beta", "key-gamma"),
-            ("key-alpha",) * 20 + ("key-beta", "key-gamma"),
+            ("key-alpha",) * 19 + ("key-beta", "key-gamma"),
+            1,
         ),
     ],
-    ids=["integer-equivalence", "text-trim"],
+    ids=["integer-equivalence", "whitespace-distinguishes-text-keys"],
 )
-def test_canonical_key_variants_share_one_digest_and_join(
+def test_canonical_key_values_agree_in_trial_and_load(
     tmp_path: Path,
     key_file: Path,
     engine: str,
     parent_keys: tuple[str, ...],
     child_keys: tuple[str, ...],
     canonical_values: tuple[str, ...],
+    orphans: int,
 ) -> None:
     sources = _members_and_entries(parent_keys, child_keys)
     db_path = tmp_path / f"canonical.{engine}"
 
-    _, result = load_tables(
+    bundle, result = load_tables(
         extra_tables=sources,
         db_path=db_path,
         engine=engine,
@@ -239,7 +242,14 @@ def test_canonical_key_variants_share_one_digest_and_join(
         decompose_strings=False,
     )
 
-    assert result.status == "succeeded"
+    assert result.status == ("partial" if orphans else "succeeded")
+    assert result.total_rows_quarantined == orphans
+    validation = next(
+        s.validation
+        for s in bundle.load_plan.scorecards
+        if s.candidate_id == bundle.load_plan.selected_candidate_id
+    )
+    assert validation.fk_violation_count == orphans
     key = read_masking_key(key_file)
     assert key is not None
     assert _fetch_rows(

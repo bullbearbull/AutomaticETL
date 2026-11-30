@@ -189,12 +189,9 @@ def test_legacy_registry_blocks_hash_only_before_key_creation(tmp_path: Path, en
         )
     assert not (tmp_path / "masking_key.json").exists()
     assert database.read_bytes() == before
-    assert (
-        load_tables(extra_tables=[_MEMBERS], db_path=database, engine=engine, force_reload=True)[
-            1
-        ].status
-        == "succeeded"
-    )
+    with pytest.raises(InputError, match=r"members\.member_no.*hash를 다시 지정"):
+        load_tables(extra_tables=[_MEMBERS], db_path=database, engine=engine, force_reload=True)
+    assert database.read_bytes() == before
     assert not (tmp_path / "masking_key.json").exists()
 
 
