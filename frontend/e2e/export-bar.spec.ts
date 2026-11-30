@@ -96,13 +96,17 @@ test('the export bar sits above the status row instead of covering it', async ({
   expect(saved.y + saved.height).toBeLessThanOrEqual(windowHeight + 1);
   expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(windowHeight + 1);
 
-  // The workspace publishes the measured row heights on its root; the sticky
-  // offset reads the status row height from there.
-  const measured = await page.evaluate((name) => {
-    const root = document.querySelector('[data-sticky-bottom]')?.parentElement;
-    return root instanceof HTMLElement ? root.style.getPropertyValue(name).trim() : '';
+  // The tab sets --tab-status-height on its own root, and the sticky container
+  // inherits it to lift itself above the status row. Read the inherited value
+  // from the sticky block in the visible panel, as the CSS does.
+  const sticky = tabPanel(page, tabLabels.extract).locator('[data-sticky-bottom]');
+  const measured = await sticky.evaluate((element, name) => {
+    return parseFloat(getComputedStyle(element).getPropertyValue(name));
   }, tabStatusHeight);
-  expect(measured).toBe(`${statusBox.height}px`);
+  expect(Number.isNaN(measured)).toBe(false);
+  // Zoom and device scale can round a pixel; the point is that the lift
+  // matches the row the sticky bar has to clear.
+  expect(Math.abs(measured - statusBox.height)).toBeLessThanOrEqual(1);
 });
 
 test('the search tab renders no sticky bottom block', async ({ page }) => {
