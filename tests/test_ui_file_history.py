@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import threading
 import time
 import unicodedata
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -289,20 +291,48 @@ def test_corrupt_index_is_not_overwritten_when_quarantine_fails(
     store = FileHistoryStore(root)
     payload = b"{not json"
     (root / "index.json").write_bytes(payload)
+    index = root / "index.json"
+    os_replace = os.replace
 
-    def failing_quarantine() -> None:
-        raise OSError("locked")
+    def failing_replace(src: str | Path, dst: str | Path) -> None:
+        # Only the move into the quarantine name fails; temp-file swaps still work.
+        if Path(dst).name.startswith("index.json.broken-"):
+            raise OSError("locked")
+        os_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", failing_replace)
 
     # A failure on the next re-read must not fall back to an empty state.
-    monkeypatch.setattr(store, "_quarantine_index", failing_quarantine)
-    store._stamp = None
-
     with pytest.raises(OSError):
         store.add("a.txt", b"one")
 
     # The only index is left in place instead of being replaced with an empty state.
-    assert (root / "index.json").read_bytes() == payload
+    assert index.read_bytes() == payload
     assert list(root.glob("index.json.broken-*")) == []
+
+
+def test_two_quarantines_in_the_same_millisecond_keep_both_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    root.mkdir()
+    monkeypatch.setattr(time, "time_ns", lambda: 1_700_000_000_000_000_000)
+    first_payload = b"{first"
+    second_payload = b"{second"
+    (root / "index.json").write_bytes(first_payload)
+
+    store = FileHistoryStore(root)
+    assert store.list()["names"] == []
+    (root / "index.json").write_bytes(second_payload)
+    assert store.list()["names"] == []
+
+    broken = sorted(root.glob("index.json.broken-*"))
+    assert len(broken) == 2
+    assert {path.read_bytes() for path in broken} == {first_payload, second_payload}
+    assert [path.name for path in broken] == [
+        "index.json.broken-1700000000000",
+        "index.json.broken-1700000000000-1",
+    ]
 
 
 def test_tampered_stored_file_is_not_read(tmp_path: Path) -> None:
@@ -497,6 +527,43 @@ def test_delete_restores_memory_when_save_fails(
     assert reopened.get("a.txt") == (second, b"two")
 
 
+def test_delete_rollback_keeps_name_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_clock: list[int]
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"a-one")
+    fixed_clock[0] += 1_000
+    store.add("b.txt", b"b-one")
+    fixed_clock[0] += 1_000
+    target = store.add("a.txt", b"a-two")
+    before = store.list()
+    assert [group["name"] for group in before["names"]] == ["a.txt", "b.txt"]
+
+    def failing_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", failing_save)
+    with pytest.raises(OSError):
+        store.delete(target["version_id"])
+    monkeypatch.undo()
+
+    assert store.list() == before
+    assert [group["name"] for group in store.list()["names"]] == ["a.txt", "b.txt"]
+    assert [group["name"] for group in FileHistoryStore(root).list()["names"]] == [
+        "a.txt",
+        "b.txt",
+    ]
+
+    # Deleting the only version of a name and restoring it keeps the order too.
+    assert store.delete(target["version_id"]) is True
+    monkeypatch.setattr(store, "_save", failing_save)
+    with pytest.raises(OSError):
+        store.delete(store.list()["names"][0]["versions"][0]["version_id"])
+    monkeypatch.undo()
+    assert [group["name"] for group in store.list()["names"]] == ["a.txt", "b.txt"]
+
+
 def test_delete_all_keeps_memory_when_save_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -586,7 +653,9 @@ def test_set_pinned_restores_memory_when_pin_save_fails(
     # The retry actually persists instead of only changing memory.
     store.set_pinned("a.txt", first["version_id"])
     assert store.list()["names"][0]["pinned"] == first["version_id"]
-    assert FileHistoryStore(root).list()["names"][0]["pinned"] == first["version_id"]
+    retried = FileHistoryStore(root)
+    assert retried.list()["names"][0]["pinned"] == first["version_id"]
+    assert retried.get("a.txt") == (first, b"one")
 
 
 def test_set_pinned_restores_memory_when_unpin_save_fails(
@@ -676,16 +745,35 @@ def test_nul_stored_file_reaches_neither_get_nor_delete(
 ) -> None:
     root = tmp_path / "history"
     store = FileHistoryStore(root)
-    info = store.add("a.txt", b"inside")
+    info: dict[str, object] = {
+        "version_id": "0" * 32,
+        "name": "a.txt",
+        "insert_date_ms": 1_700_000_000_000,
+        "size": 6,
+        "sha256": "0" * 64,
+        "stored_file": "0" * 32 + ".txt",
+    }
+    stored_file = str(info["stored_file"])
+    (root / "files" / stored_file).write_bytes(b"inside")
 
-    # Inject the entry straight into memory, bypassing the index validation that would
-    # otherwise quarantine it, and keep the save from rewriting it.
-    store._names[name_key("a.txt")] = [dict(info, stored_file="bad\u0000.csv")]
+    # The entry is injected into memory on every read so `get` and `delete` see it;
+    # the index on disk always holds it and is never rewritten.
+    document = {
+        "version": 1,
+        "names": {name_key("a.txt"): [dict(info, stored_file="bad\u0000.csv")]},
+        "settings": {"policy": "latest", "pinned": {}},
+    }
+    (root / "index.json").write_text(json.dumps(document), encoding="utf-8")
+    injected: dict[str, list[Any]] = json.loads(json.dumps(document["names"]))
+    monkeypatch.setattr(store, "_load", lambda: (injected, "latest", {}))
     monkeypatch.setattr(store, "_save", lambda: None)
 
     assert store.get("a.txt") is None
-    assert store.delete(info["version_id"]) is True
-    assert store.list()["names"] == []
+    monkeypatch.undo()
+    # The index on disk is rejected as a whole, so its NUL entry is never resolved,
+    # listed, or unlinked.
+    assert store.delete(str(info["version_id"])) is False
+    assert [group["name"] for group in store.list()["names"]] == []
 
 
 def test_two_store_objects_share_one_folder(tmp_path: Path, fixed_clock: list[int]) -> None:
@@ -719,6 +807,28 @@ def test_two_store_objects_share_one_folder(tmp_path: Path, fixed_clock: list[in
         assert store.get("b.txt") is None
 
     assert FileHistoryStore(root).list() == first_store.list() == second_store.list()
+
+
+def test_other_store_policy_change_is_seen_with_the_same_index_size(
+    tmp_path: Path, fixed_clock: list[int]
+) -> None:
+    root = tmp_path / "history"
+    first_store = FileHistoryStore(root)
+    oldest = first_store.add("a.txt", b"old")
+    fixed_clock[0] += 1_000
+    newest = first_store.add("a.txt", b"new")
+    assert first_store.get("a.txt") == (newest, b"new")
+    assert first_store.list()["policy"] == "latest"
+
+    # "latest" and "oldest" are the same length, so only the content of the index changes.
+    before = (root / "index.json").stat().st_size
+    second_store = FileHistoryStore(root)
+    second_store.set_policy("oldest")
+    after = (root / "index.json").stat().st_size
+    assert before == after
+
+    assert first_store.list()["policy"] == "oldest"
+    assert first_store.get("a.txt") == (oldest, b"old")
 
 
 def test_concurrent_adds_through_two_store_objects_keep_every_entry(tmp_path: Path) -> None:

@@ -6,6 +6,9 @@
 
 저장 위치(기본값)는 마스킹 키와 같은 사용자 설정 폴더 아래 `autoetl/history/`이다.
 `AUTOETL_HISTORY_DIR` 환경 변수를 지정하면 그 폴더를 쓴다.
+
+One history folder is assumed to be used by a single app process; multiple store objects
+in the same process share the lock.
 """
 
 from __future__ import annotations
@@ -189,15 +192,6 @@ def _parse_index(
     return names, policy, pinned
 
 
-def _index_stamp(index: Path) -> tuple[int, int] | None:
-    """Return the modification time and size of the index, or None when it is absent."""
-    try:
-        status = index.stat()
-    except OSError:
-        return None
-    return status.st_mtime_ns, status.st_size
-
-
 def _unique(values: Iterable[str]) -> list[str]:
     seen: set[str] = set()
     ordered: list[str] = []
@@ -226,12 +220,11 @@ class FileHistoryStore:
     """Versioned original files kept under `<root>/files` with a JSON index."""
 
     def __init__(self, root: Path | None = None) -> None:
-        self._root = Path(root) if root is not None else history_dir()
+        # Resolved once so every path and the lock key refer to the same folder.
+        self._root = (Path(root) if root is not None else history_dir()).resolve()
         self._files = self._root / _FILES_DIR
         self._index = self._root / _INDEX_FILE
         self._lock = _shared_lock(self._root)
-        # Modification time and size of the index last read into memory.
-        self._stamp: tuple[int, int] | None = None
         with self._lock:
             self._prepare()
             self._refresh()
@@ -248,16 +241,12 @@ class FileHistoryStore:
                     os.chmod(folder, 0o700)
 
     def _refresh(self) -> None:
-        """Re-read the index from disk unless it is unchanged since the last read.
+        """Re-read the index from disk on every call; the index is small.
 
         Called while holding `self._lock`, so the other store objects on the same folder
         cannot write between the read and the following mutation.
         """
-        stamp = _index_stamp(self._index)
-        if stamp is not None and stamp == self._stamp:
-            return
         self._names, self._policy, self._pinned = self._load()
-        self._stamp = _index_stamp(self._index)
 
     def _load(self) -> tuple[dict[str, list[_Entry]], HistoryPolicy, dict[str, str]]:
         try:
@@ -276,7 +265,13 @@ class FileHistoryStore:
 
     def _quarantine_index(self) -> None:
         """Move a broken index aside so it is kept, raising when it cannot be moved."""
-        broken = self._root / f"{_INDEX_FILE}.broken-{time.time_ns() // 1_000_000}"
+        stamp = time.time_ns() // 1_000_000
+        broken = self._root / f"{_INDEX_FILE}.broken-{stamp}"
+        # Two quarantines in the same millisecond must not overwrite the earlier copy.
+        suffix = 1
+        while broken.exists():
+            broken = self._root / f"{_INDEX_FILE}.broken-{stamp}-{suffix}"
+            suffix += 1
         try:
             os.replace(self._index, broken)
         except FileNotFoundError:
@@ -321,8 +316,6 @@ class FileHistoryStore:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        # Our own write is now the state on disk, so no re-read is needed next time.
-        self._stamp = _index_stamp(self._index)
 
     # 원본 파일 확인 -----------------------------------------------------
 
@@ -511,24 +504,24 @@ class FileHistoryStore:
         with self._lock:
             self._refresh()
             for key, versions in self._names.items():
-                for position, entry in enumerate(versions):
+                for entry in versions:
                     if entry["version_id"] != version_id:
                         continue
-                    group_removed = len(versions) == 1
                     pinned_removed = self._pinned.get(key) == version_id
-                    versions.remove(entry)
-                    if group_removed:
+                    # A copy keeps the name order, which a re-insert would not.
+                    before_names = dict(self._names)
+                    before_pinned = dict(self._pinned)
+                    if len(versions) == 1:
                         self._names.pop(key, None)
+                    else:
+                        versions.remove(entry)
                     if pinned_removed:
                         self._pinned.pop(key, None)
                     try:
                         self._save()
                     except BaseException:
-                        if group_removed:
-                            self._names[key] = versions
-                        versions.insert(position, entry)
-                        if pinned_removed:
-                            self._pinned[key] = version_id
+                        self._names = before_names
+                        self._pinned = before_pinned
                         raise
                     # A failed removal leaves an orphan that `delete_all` cleans up.
                     self._remove_original(entry)
@@ -562,7 +555,6 @@ class FileHistoryStore:
     def usage(self) -> HistoryUsage:
         """Report the storage folder, stored file count, and total size in bytes."""
         with self._lock:
-            self._refresh()
             file_count = 0
             total_bytes = 0
             if self._files.exists():
