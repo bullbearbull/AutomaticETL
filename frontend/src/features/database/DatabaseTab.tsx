@@ -8,6 +8,7 @@ import {
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
+import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
   analyzeTables,
   exportMaskingKeyFile,
@@ -64,6 +65,11 @@ import styles from './DatabaseTab.module.css';
 
 type FocusTarget = 'result' | 'start';
 
+export interface DatabaseTabProps {
+  /** Told whether this tab holds something a refresh or a closed tab would discard. */
+  onHoldsChange?: (holds: boolean) => void;
+}
+
 const REVALIDATE_DEBOUNCE_MS = 400;
 
 /**
@@ -79,7 +85,7 @@ const REVALIDATE_DEBOUNCE_MS = 400;
  *   column is still `"none"` (unless purpose is `"archive"`), then builds and
  *   downloads the DB file in one step.
  */
-export default function DatabaseTab() {
+export default function DatabaseTab({ onHoldsChange }: DatabaseTabProps = {}) {
   const [state, dispatch] = useReducer(databaseReducer, initialDatabaseState);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
@@ -121,6 +127,11 @@ export default function DatabaseTab() {
 
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  // App asks for the leave confirmation while this tab holds a file or a result.
+  useEffect(() => {
+    onHoldsChange?.(databaseHolds(state));
+  }, [onHoldsChange, state.files.length, state.analysis]);
 
   const status = statusFor(state);
   const stale = isAnalysisStale(state);
