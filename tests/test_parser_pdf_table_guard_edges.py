@@ -27,6 +27,7 @@ from autoetl.parser.pdf.geometry import (
 from autoetl.parser.pdf.tables import (
     TableDetectionResult,
     _clipped_cell_guard_box,
+    _same_row_extent,
     _collect_axis_segments,
     _header_digit_guard_boxes,
     _HSeg,
@@ -1137,3 +1138,31 @@ def test_lines_between_box_edges_only_break_pair_when_they_overlap_x() -> None:
     assert _is_other_table_cluster([top, outside, bottom], v_segs=v_segs) is False
     inside = _HSeg(y=280.0, x0=330.0, x1=520.0)
     assert _is_other_table_cluster([top, inside, bottom], v_segs=v_segs) is True
+
+
+# ---------------------------------------------------------------------------
+# 후속: 같은 행 이웃 확장은 이웃 순서와 무관하게 범위가 더 넓어지지 않을 때까지 반복한다
+# ---------------------------------------------------------------------------
+
+
+def test_same_row_extent_is_independent_of_neighbor_order() -> None:
+    """같은 행 이웃 확장 결과는 이웃 목록 순서와 무관해야 한다(3-a).
+
+    칸(x 400~411)과 가까운 이웃 A(x 425~450, 간격 14pt), 그 너머의 이웃 B(x 460~700,
+    A와 간격 10pt)가 있다. 수정 전에는 이웃을 한 번만 훑어, 먼저 만난 B가 30pt보다 멀어
+    범위에 들어오지 못하면 `[B, A]` 순서에서 A에서 멈췄다(400~450). 순서를 바꾸면
+    `[A, B]`에서 400~700까지 넓혀져 결과가 순서에 따라 달라졌다. 범위가 더 넓어지지
+    않을 때까지 반복해 두 순서 모두 400~700이어야 한다.
+    """
+    cell = _hf_span("7", 400, 60, 411, 70)
+    near = _hf_span("North", 425, 60, 450, 70)
+    far = _hf_span("Region", 460, 60, 700, 70)
+    far_first = _same_row_extent(cell, cell.x0, cell.x1, [far, near])
+    near_first = _same_row_extent(cell, cell.x0, cell.x1, [near, far])
+    assert far_first == near_first, "이웃 순서에 따라 확장 범위가 달라지면 안 된다"
+    assert far_first == pytest.approx((400.0, 700.0))
+    # 다른 행(세로 중심 6pt 차이) 이웃은 순서와 무관하게 제외된다
+    other_row = _hf_span("Below", 420, 66, 700, 76)
+    assert _same_row_extent(cell, cell.x0, cell.x1, [other_row, near]) == pytest.approx(
+        (400.0, 450.0)
+    )

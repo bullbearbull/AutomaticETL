@@ -1417,13 +1417,26 @@ def _same_row_extent(
     x1: float,
     neighbors: list[RawTextSpan] | None,
 ) -> tuple[float, float]:
-    """칸과 한 줄로 합쳐지는 같은 행 이웃까지 가로 범위를 넓힌다(멀리 떨어진 이웃 제외)."""
+    """칸과 한 줄로 합쳐지는 같은 행 이웃까지 가로 범위를 넓힌다(멀리 떨어진 이웃 제외).
+
+    이웃은 넓힌 범위에 닿는 간격(30pt 안)일 때 하나씩 받아들여, 범위가 더 넓어지지 않을
+    때까지 반복한다. 한 번만 훑으면 먼저 만난 먼 이웃이 걸러지고 그 뒤 가까운 이웃이 범위를
+    넓혀 결과가 이웃 순서에 따라 달라진다(예: x 400~411 → 400~450 또는 400~700). 같은 행은
+    세로 중심 ±3pt로 판정한다.
+    """
     line_x0, line_x1 = x0, x1
-    for nb in neighbors or []:
-        if nb is sp or abs(nb.y_center - sp.y_center) > 3.0:
-            continue
-        if _line_merge_gap(nb, line_x0, line_x1) <= 30.0:
+    pending = [
+        nb for nb in (neighbors or []) if nb is not sp and abs(nb.y_center - sp.y_center) <= 3.0
+    ]
+    widened = True
+    while widened:
+        widened = False
+        for nb in list(pending):
+            if _line_merge_gap(nb, line_x0, line_x1) > 30.0:
+                continue
+            pending.remove(nb)
             line_x0, line_x1 = min(line_x0, nb.x0), max(line_x1, nb.x1)
+            widened = True
     return line_x0, line_x1
 
 
