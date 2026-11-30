@@ -36,7 +36,27 @@ test('[ZIP으로 저장하기] stays in the first screen with long results', asy
   expect(bottom).not.toBeNull();
   if (!bottom) return;
   expect(bottom.y + bottom.height).toBeLessThanOrEqual(windowHeight + 1);
-  expect(bottom.y).toBeGreaterThan(box.y);
+  // The sticky container holds the export row and wraps the button.
+  expect(bottom.y).toBeLessThanOrEqual(box.y);
+  expect(box.y + box.height).toBeLessThanOrEqual(bottom.y + bottom.height + 1);
+
+  // The status row is below the export row, as it was before the rows were
+  // wrapped in one container.
+  const sticky = page.locator('[data-sticky-bottom]');
+  const status = await sticky.locator('[role="status"]').first().boundingBox();
+  expect(status).not.toBeNull();
+  if (!status) return;
+  expect(status.y).toBeGreaterThanOrEqual(box.y + box.height);
+
+  // Sticky is the point: the button stays in the first screen after scrolling
+  // through the long result.
+  await page.evaluate(() => window.scrollTo(0, 1500));
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  const scrolled = await saveZip.boundingBox();
+  expect(scrolled).not.toBeNull();
+  if (!scrolled) return;
+  expect(scrolled.y).toBeGreaterThanOrEqual(0);
+  expect(scrolled.y + scrolled.height).toBeLessThanOrEqual(windowHeight);
 });
 
 test('sticky bottom rows give way on very short screens', async ({ page }) => {
@@ -52,7 +72,13 @@ test('sticky bottom rows give way on very short screens', async ({ page }) => {
   const box = await bottom.boundingBox();
   expect(box).not.toBeNull();
   if (!box) return;
-  // Not sticky, so it shrinks with the content and leaves the screen room to
-  // scroll instead of covering it.
-  expect(box.height).toBeLessThan(windowHeight / 2);
+  expect(box.height).toBeLessThanOrEqual(windowHeight);
+
+  // Not sticky: the rows sit at the end of the content, so they leave the
+  // first screen while the result scrolls, instead of covering it.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const atTop = await bottom.boundingBox();
+  expect(atTop).not.toBeNull();
+  if (!atTop) return;
+  expect(atTop.y).toBeGreaterThanOrEqual(windowHeight);
 });
