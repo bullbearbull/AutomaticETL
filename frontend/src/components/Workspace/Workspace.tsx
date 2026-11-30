@@ -13,8 +13,12 @@ export interface WorkspaceProps {
   evidence?: ReactNode;
   /** Under the result: what will be exported and the save buttons. Optional. */
   exportBar?: ReactNode;
-  /** The bottom line, normally a StatusBar. */
-  status: ReactNode;
+  /**
+   * The bottom line, normally a StatusBar. Optional: when neither this nor
+   * `exportBar` is given, the workspace renders no sticky bottom row and a
+   * tab can keep its own status line below it.
+   */
+  status?: ReactNode;
   /** Accessible names of the three regions. Default 목록 · 결과 · 근거. */
   labels?: { list?: string; result?: string; evidence?: string };
   /** Toggle text for the evidence panel on medium screens. Default "근거 보기". */
@@ -49,23 +53,31 @@ export function Workspace({
   const medium = useMediaQuery('(min-width: 48em)') && !wide;
   const layout = wide ? 'wide' : medium ? 'medium' : 'narrow';
   const hasEvidence = evidence !== undefined && evidence !== null && evidence !== false;
+  const hasExportBar = Boolean(exportBar);
+  const hasStatus = status !== undefined && status !== null && status !== false;
+  const hasBottom = hasExportBar || hasStatus;
 
   // The tabs keep focus help in step: --workspace-bottom-height is the sticky
   // bottom rows' measured height, so each root's scroll-margin-bottom clears
   // them (WCAG 2.4.11). Measured on the container, which grows when the
-  // export bar wraps to more lines.
+  // export bar wraps to more lines. Without a bottom row the property is
+  // removed, so the tab's own status line height stays in charge.
   const bottomRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const bottom = bottomRef.current;
     const root = rootRef.current;
-    if (!bottom || !root) return undefined;
+    if (!root) return undefined;
+    if (!bottom) {
+      root.style.removeProperty('--workspace-bottom-height');
+      return undefined;
+    }
     const measure = () => root.style.setProperty('--workspace-bottom-height', `${bottom.offsetHeight}px`);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(bottom);
     return () => observer.disconnect();
-  }, [layout]);
+  }, [layout, hasBottom]);
 
   const evidenceSection = hasEvidence ? (
     <section className={styles.evidence} aria-label={labels.evidence ?? workspaceCopy.evidence}>
@@ -89,10 +101,12 @@ export function Workspace({
         {result}
       </section>
       {layout !== 'medium' ? evidenceSection : null}
-      <div ref={bottomRef} className={styles.bottom} data-sticky-bottom>
-        {exportBar ? <div className={styles.exportBar}>{exportBar}</div> : null}
-        <div className={styles.status}>{status}</div>
-      </div>
+      {hasBottom ? (
+        <div ref={bottomRef} className={styles.bottom} data-sticky-bottom>
+          {hasExportBar ? <div className={styles.exportBar}>{exportBar}</div> : null}
+          {hasStatus ? <div className={styles.status}>{status}</div> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1,4 +1,6 @@
+import { tabStatusHeight } from '../src/components/Workspace/statusHeight.ts';
 import { exportCopy } from '../src/features/extract/copy.ts';
+import { appCopy, tabLabels } from '../src/copy/common.ts';
 import { openWithDocx, resultRegion } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
 
@@ -57,6 +59,63 @@ test('[ZIP으로 저장하기] stays in the first screen with long results', asy
   if (!scrolled) return;
   expect(scrolled.y).toBeGreaterThanOrEqual(0);
   expect(scrolled.y + scrolled.height).toBeLessThanOrEqual(windowHeight);
+});
+
+test('the export bar sits above the status row instead of covering it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWithDocx(page);
+
+  // A result several screens tall, as a long document gives, then scroll to
+  // the end, where the sticky rows are pinned together.
+  await resultRegion(page).evaluate((region) => {
+    const filler = document.createElement('div');
+    filler.style.height = '3000px';
+    filler.setAttribute('data-test-filler', '');
+    region.append(filler);
+  });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+
+  const saveZip = page.getByRole('button', { name: exportCopy.saveZip });
+  await expect(saveZip).toBeVisible();
+  // The tab's own status row, outside the workspace's sticky block.
+  const status = page.getByRole('status').first();
+  await expect(status).toBeVisible();
+
+  const saved = await saveZip.boundingBox();
+  const statusBox = await status.boundingBox();
+  expect(saved).not.toBeNull();
+  expect(statusBox).not.toBeNull();
+  if (!saved || !statusBox) return;
+  // No overlap: the button ends before the status text starts.
+  expect(saved.y + saved.height).toBeLessThanOrEqual(statusBox.y);
+
+  // The rows are still inside the screen, not pushed off by the lift.
+  const windowHeight = await page.evaluate(() => window.innerHeight);
+  expect(saved.y + saved.height).toBeLessThanOrEqual(windowHeight + 1);
+  expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(windowHeight + 1);
+
+  // The workspace publishes the measured row heights on its root; the sticky
+  // offset reads the status row height from there.
+  const measured = await page.evaluate((name) => {
+    const root = document.querySelector('[data-sticky-bottom]')?.parentElement;
+    return root instanceof HTMLElement ? root.style.getPropertyValue(name).trim() : '';
+  }, tabStatusHeight);
+  expect(measured).toBe(`${statusBox.height}px`);
+});
+
+test('the search tab renders no sticky bottom block', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWithDocx(page);
+
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await tabList.getByRole('tab', { name: tabLabels.search }).click();
+
+  // The search tab has neither an export bar nor a workspace status row.
+  await expect(page.locator('[data-sticky-bottom]')).toHaveCount(0);
+  // Its own status line is still there and sticky.
+  const status = page.getByRole('status').first();
+  await expect(status).toBeVisible();
+  expect(await status.evaluate((element) => getComputedStyle(element.parentElement ?? element).position)).toBe('sticky');
 });
 
 test('sticky bottom rows give way on very short screens', async ({ page }) => {
