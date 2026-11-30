@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -281,6 +282,29 @@ def test_corrupt_index_starts_empty_and_is_preserved(tmp_path: Path, payload: by
     int(broken[0].name.rsplit("-", 1)[1])
 
 
+def test_corrupt_index_is_not_overwritten_when_quarantine_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    payload = b"{not json"
+    (root / "index.json").write_bytes(payload)
+
+    def failing_quarantine() -> None:
+        raise OSError("locked")
+
+    # A failure on the next re-read must not fall back to an empty state.
+    monkeypatch.setattr(store, "_quarantine_index", failing_quarantine)
+    store._stamp = None
+
+    with pytest.raises(OSError):
+        store.add("a.txt", b"one")
+
+    # The only index is left in place instead of being replaced with an empty state.
+    assert (root / "index.json").read_bytes() == payload
+    assert list(root.glob("index.json.broken-*")) == []
+
+
 def test_tampered_stored_file_is_not_read(tmp_path: Path) -> None:
     root = tmp_path / "history"
     store = FileHistoryStore(root)
@@ -532,3 +556,193 @@ def test_index_is_valid_json_with_documented_shape(tmp_path: Path) -> None:
         "names": {name_key("a.txt"): [info]},
         "settings": {"policy": "latest", "pinned": {}},
     }
+
+
+def test_set_pinned_restores_memory_when_pin_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_clock: list[int]
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    first = store.add("a.txt", b"one")
+    fixed_clock[0] += 1_000
+    second = store.add("a.txt", b"two")
+    before = store.list()
+
+    def failing_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", failing_save)
+    with pytest.raises(OSError):
+        store.set_pinned("a.txt", second["version_id"])
+
+    assert store.list() == before
+    assert store.list()["names"][0]["pinned"] is None
+    monkeypatch.undo()
+
+    reopened = FileHistoryStore(root)
+    assert reopened.list()["names"][0]["pinned"] is None
+    assert reopened.get("a.txt") == (second, b"two")
+
+    # The retry actually persists instead of only changing memory.
+    store.set_pinned("a.txt", first["version_id"])
+    assert store.list()["names"][0]["pinned"] == first["version_id"]
+    assert FileHistoryStore(root).list()["names"][0]["pinned"] == first["version_id"]
+
+
+def test_set_pinned_restores_memory_when_unpin_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_clock: list[int]
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    first = store.add("a.txt", b"one")
+    fixed_clock[0] += 1_000
+    second = store.add("a.txt", b"two")
+    store.set_pinned("a.txt", first["version_id"])
+    before = store.list()
+
+    def failing_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", failing_save)
+    with pytest.raises(OSError):
+        store.set_pinned("a.txt", None)
+
+    assert store.list() == before
+    assert store.list()["names"][0]["pinned"] == first["version_id"]
+    monkeypatch.undo()
+
+    reopened = FileHistoryStore(root)
+    assert reopened.list() == before
+    assert reopened.get("a.txt") == (first, b"one")
+
+    # A retry after the failure must reach the disk, not silently report success.
+    store.set_pinned("a.txt", None)
+    assert store.list()["names"][0]["pinned"] is None
+    after = FileHistoryStore(root)
+    assert after.list()["names"][0]["pinned"] is None
+    assert after.get("a.txt") == (second, b"two")
+
+
+def test_set_policy_restores_memory_when_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"one")
+
+    def failing_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", failing_save)
+    with pytest.raises(OSError):
+        store.set_policy("oldest")
+
+    assert store.list()["policy"] == "latest"
+    monkeypatch.undo()
+
+    assert FileHistoryStore(root).list()["policy"] == "latest"
+
+    store.set_policy("oldest")
+    assert store.list()["policy"] == "oldest"
+    assert FileHistoryStore(root).list()["policy"] == "oldest"
+
+
+def test_nul_stored_file_is_quarantined_and_is_not_read_or_deleted(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"inside")
+
+    document = json.loads((root / "index.json").read_text(encoding="utf-8"))
+    entry = document["names"][name_key("a.txt")][0]
+    entry["stored_file"] = "bad\u0000.csv"
+    (root / "index.json").write_text(json.dumps(document), encoding="utf-8")
+    payload = (root / "index.json").read_bytes()
+
+    reopened = FileHistoryStore(root)
+
+    # The entry is rejected as a format error, so the index is kept aside.
+    assert reopened.list()["names"] == []
+    assert reopened.get("a.txt") is None
+    broken = list(root.glob("index.json.broken-*"))
+    assert len(broken) == 1
+    assert broken[0].read_bytes() == payload
+
+    # Deleting an unknown version completes without raising.
+    assert reopened.delete(entry["version_id"]) is False
+
+
+def test_nul_stored_file_reaches_neither_get_nor_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    info = store.add("a.txt", b"inside")
+
+    # Inject the entry straight into memory, bypassing the index validation that would
+    # otherwise quarantine it, and keep the save from rewriting it.
+    store._names[name_key("a.txt")] = [dict(info, stored_file="bad\u0000.csv")]
+    monkeypatch.setattr(store, "_save", lambda: None)
+
+    assert store.get("a.txt") is None
+    assert store.delete(info["version_id"]) is True
+    assert store.list()["names"] == []
+
+
+def test_two_store_objects_share_one_folder(tmp_path: Path, fixed_clock: list[int]) -> None:
+    root = tmp_path / "history"
+    first_store = FileHistoryStore(root)
+    second_store = FileHistoryStore(root)
+
+    first = first_store.add("a.txt", b"one")
+    fixed_clock[0] += 1_000
+    second = second_store.add("b.txt", b"two")
+    fixed_clock[0] += 1_000
+    third = second_store.add("a.txt", b"three")
+
+    for store in (first_store, second_store):
+        names = {group["name"]: group for group in store.list()["names"]}
+        assert set(names) == {"a.txt", "b.txt"}
+        assert [entry["version_id"] for entry in names["a.txt"]["versions"]] == [
+            third["version_id"],
+            first["version_id"],
+        ]
+
+    second_store.set_pinned("a.txt", first["version_id"])
+    for store in (first_store, second_store):
+        names = {group["name"]: group for group in store.list()["names"]}
+        assert names["a.txt"]["pinned"] == first["version_id"]
+        assert store.get("a.txt") == (first, b"one")
+
+    assert first_store.delete(second["version_id"]) is True
+    for store in (first_store, second_store):
+        assert [group["name"] for group in store.list()["names"]] == ["a.txt"]
+        assert store.get("b.txt") is None
+
+    assert FileHistoryStore(root).list() == first_store.list() == second_store.list()
+
+
+def test_concurrent_adds_through_two_store_objects_keep_every_entry(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    first_store = FileHistoryStore(root)
+    second_store = FileHistoryStore(root)
+    per_store = 15
+
+    def worker(store: FileHistoryStore, prefix: str) -> None:
+        for index in range(per_store):
+            store.add(f"{prefix}-{index}.txt", b"data")
+
+    threads = [
+        threading.Thread(target=worker, args=(first_store, "first")),
+        threading.Thread(target=worker, args=(second_store, "second")),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    expected = per_store * 2
+    for store in (first_store, second_store, FileHistoryStore(root)):
+        listed = store.list()["names"]
+        assert len(listed) == expected
+        assert sum(len(group["versions"]) for group in listed) == expected
+    assert len(_stored_files(root)) == expected

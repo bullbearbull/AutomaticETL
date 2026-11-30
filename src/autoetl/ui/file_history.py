@@ -81,6 +81,11 @@ _VERSION_FIELDS: tuple[str, ...] = (
 )
 
 
+# One lock per resolved history folder, shared by every store object in this process.
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
 def _platform_config_dir() -> Path:
     """Return the per-user configuration folder, following the platform convention."""
     if sys.platform == "darwin":
@@ -137,6 +142,7 @@ def _valid_version(entry: object) -> bool:
         and isinstance(entry["sha256"], str)
         and isinstance(stored_file, str)
         and bool(stored_file)
+        and "\x00" not in stored_file
         and not Path(stored_file).is_absolute()
     )
 
@@ -183,6 +189,15 @@ def _parse_index(
     return names, policy, pinned
 
 
+def _index_stamp(index: Path) -> tuple[int, int] | None:
+    """Return the modification time and size of the index, or None when it is absent."""
+    try:
+        status = index.stat()
+    except OSError:
+        return None
+    return status.st_mtime_ns, status.st_size
+
+
 def _unique(values: Iterable[str]) -> list[str]:
     seen: set[str] = set()
     ordered: list[str] = []
@@ -193,6 +208,20 @@ def _unique(values: Iterable[str]) -> list[str]:
     return ordered
 
 
+def _shared_lock(root: Path) -> threading.Lock:
+    """Return the one lock every store object for `root` shares.
+
+    Without it, two objects opened on the same folder would each write the whole index
+    from their own memory and drop the other's entries.
+    """
+    key = str(root.resolve())
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = _LOCKS[key] = threading.Lock()
+        return lock
+
+
 class FileHistoryStore:
     """Versioned original files kept under `<root>/files` with a JSON index."""
 
@@ -200,10 +229,12 @@ class FileHistoryStore:
         self._root = Path(root) if root is not None else history_dir()
         self._files = self._root / _FILES_DIR
         self._index = self._root / _INDEX_FILE
-        self._lock = threading.Lock()
+        self._lock = _shared_lock(self._root)
+        # Modification time and size of the index last read into memory.
+        self._stamp: tuple[int, int] | None = None
         with self._lock:
             self._prepare()
-            self._names, self._policy, self._pinned = self._load()
+            self._refresh()
 
     # 저장 위치 -----------------------------------------------------------
 
@@ -215,6 +246,18 @@ class FileHistoryStore:
                 # 마운트 설정으로 권한이 고정된 저장 장치에서는 그대로 둔다.
                 with suppress(OSError):
                     os.chmod(folder, 0o700)
+
+    def _refresh(self) -> None:
+        """Re-read the index from disk unless it is unchanged since the last read.
+
+        Called while holding `self._lock`, so the other store objects on the same folder
+        cannot write between the read and the following mutation.
+        """
+        stamp = _index_stamp(self._index)
+        if stamp is not None and stamp == self._stamp:
+            return
+        self._names, self._policy, self._pinned = self._load()
+        self._stamp = _index_stamp(self._index)
 
     def _load(self) -> tuple[dict[str, list[_Entry]], HistoryPolicy, dict[str, str]]:
         try:
@@ -232,9 +275,15 @@ class FileHistoryStore:
             return {}, "latest", {}
 
     def _quarantine_index(self) -> None:
+        """Move a broken index aside so it is kept, raising when it cannot be moved."""
         broken = self._root / f"{_INDEX_FILE}.broken-{time.time_ns() // 1_000_000}"
-        with suppress(OSError):
+        try:
             os.replace(self._index, broken)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            # Overwriting the only copy with an empty state would lose the history.
+            raise OSError(f"cannot move the corrupt history index aside: {self._index}") from error
 
     @contextmanager
     def _atomic_path(self, destination: Path) -> Iterator[Path]:
@@ -272,6 +321,8 @@ class FileHistoryStore:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
+        # Our own write is now the state on disk, so no re-read is needed next time.
+        self._stamp = _index_stamp(self._index)
 
     # 원본 파일 확인 -----------------------------------------------------
 
@@ -279,13 +330,16 @@ class FileHistoryStore:
         """Map a stored file name to a path inside `<root>/files`, else None."""
         if not isinstance(stored_file, str) or not stored_file:
             return None
+        # A NUL byte cannot appear in a path; Path.resolve() rejects it with ValueError.
+        if "\x00" in stored_file:
+            return None
         if Path(stored_file).name != stored_file or stored_file in {".", ".."}:
             return None
         candidate = self._files / stored_file
         try:
             if candidate.resolve().parent != self._files.resolve():
                 return None
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             return None
         return candidate
 
@@ -338,6 +392,7 @@ class FileHistoryStore:
         """Store a new version of `name` without touching earlier versions."""
         key = name_key(name)
         with self._lock:
+            self._refresh()
             group = self._names.setdefault(key, [])
             used = {entry["insert_date_ms"] for entry in group}
             insert_date_ms = time.time_ns() // 1_000_000
@@ -372,6 +427,7 @@ class FileHistoryStore:
     def list(self) -> HistoryListing:
         """Return every name in first-inserted order with its newest-first versions."""
         with self._lock:
+            self._refresh()
             names: list[NameGroup] = [
                 {
                     "name": versions[0]["name"],
@@ -389,6 +445,7 @@ class FileHistoryStore:
     def get(self, name: str, insert_date_ms: int | None = None) -> tuple[VersionInfo, bytes] | None:
         """Return the chosen version's info and original bytes, or None."""
         with self._lock:
+            self._refresh()
             entry = self._resolve(name, insert_date_ms)
             if entry is None:
                 return None
@@ -401,9 +458,18 @@ class FileHistoryStore:
         """Pin one version of `name`, or unpin when `version_id` is None."""
         key = name_key(name)
         with self._lock:
+            self._refresh()
+            previous_pinned = dict(self._pinned)
             if version_id is None:
-                if self._pinned.pop(key, None) is not None:
+                if key not in self._pinned:
+                    return
+                self._pinned.pop(key)
+                try:
                     self._save()
+                except BaseException:
+                    # Restore the pin, or a retry would skip the save and report success.
+                    self._pinned = previous_pinned
+                    raise
                 return
             for other_key, entries in self._names.items():
                 if other_key == key:
@@ -413,16 +479,28 @@ class FileHistoryStore:
             group = self._group(name)
             if group is None or not any(entry["version_id"] == version_id for entry in group):
                 raise ValueError("unknown version")
+            if self._pinned.get(key) == version_id:
+                return
             self._pinned[key] = version_id
-            self._save()
+            try:
+                self._save()
+            except BaseException:
+                self._pinned = previous_pinned
+                raise
 
     def set_policy(self, policy: str) -> None:
         """Switch the default lookup policy between latest and oldest."""
         if policy not in _POLICIES:
             raise ValueError(f"unsupported policy: {policy!r}")
         with self._lock:
+            self._refresh()
+            previous = self._policy
             self._policy = "oldest" if policy == "oldest" else "latest"
-            self._save()
+            try:
+                self._save()
+            except BaseException:
+                self._policy = previous
+                raise
 
     def delete(self, version_id: str) -> bool:
         """Remove one version's entry, returning whether it existed.
@@ -431,6 +509,7 @@ class FileHistoryStore:
         previous state. A leftover original after a successful save is only an orphan.
         """
         with self._lock:
+            self._refresh()
             for key, versions in self._names.items():
                 for position, entry in enumerate(versions):
                     if entry["version_id"] != version_id:
@@ -463,6 +542,7 @@ class FileHistoryStore:
         removal leaves an orphan instead of an index entry without an original.
         """
         with self._lock:
+            self._refresh()
             names, pinned = self._names, self._pinned
             self._names = {}
             self._pinned = {}
@@ -482,6 +562,7 @@ class FileHistoryStore:
     def usage(self) -> HistoryUsage:
         """Report the storage folder, stored file count, and total size in bytes."""
         with self._lock:
+            self._refresh()
             file_count = 0
             total_bytes = 0
             if self._files.exists():
