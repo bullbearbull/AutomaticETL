@@ -1263,9 +1263,24 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             {"error": "파일 이력 저장소를 처리하는 중 내부 오류가 발생했다."},
         )
 
+    def _history_unusable_error(self) -> None:
+        """저장소가 `files` 폴더를 실제 폴더로 확인하지 못했을 때(OSError) 409로 알린다."""
+        self._send_json(
+            HTTPStatus.CONFLICT,
+            {
+                "error": (
+                    "파일 이력 폴더의 `files`가 실제 폴더가 아니어서 사용할 수 없어요. "
+                    "심볼릭 링크나 파일을 지우거나, 이력 폴더 위치를 바꾼 뒤 다시 시도해 주세요."
+                )
+            },
+        )
+
     def _handle_history_list(self) -> None:
         try:
             listing = self.server.file_history_store.list()
+        except OSError:
+            self._history_unusable_error()
+            return
         except Exception:
             self._history_internal_error()
             return
@@ -1288,6 +1303,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
     def _handle_history_usage(self) -> None:
         try:
             usage = self.server.file_history_store.usage()
+        except OSError:
+            self._history_unusable_error()
+            return
         except Exception:
             self._history_internal_error()
             return
@@ -1319,6 +1337,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 이력에 추가할 수 없는 값이다."})
             return
+        except OSError:
+            self._history_unusable_error()
+            return
         except Exception:
             self._history_internal_error()
             return
@@ -1341,6 +1362,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             found = self.server.file_history_store.get(name, insert_date_ms)
         except ValueError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 이력 조회 값이 올바르지 않다."})
+            return
+        except OSError:
+            self._history_unusable_error()
             return
         except Exception:
             self._history_internal_error()
@@ -1380,6 +1404,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 {"error": "지정한 파일에 고정할 수 있는 버전이 아니다."},
             )
             return
+        except OSError:
+            self._history_unusable_error()
+            return
         except Exception:
             self._history_internal_error()
             return
@@ -1401,6 +1428,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 {"error": "`policy`는 `latest` 또는 `oldest`여야 한다."},
             )
             return
+        except OSError:
+            self._history_unusable_error()
+            return
         except Exception:
             self._history_internal_error()
             return
@@ -1419,6 +1449,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "삭제할 버전 id가 올바르지 않다."})
             return
+        except OSError:
+            self._history_unusable_error()
+            return
         except Exception:
             self._history_internal_error()
             return
@@ -1427,6 +1460,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
     def _handle_history_delete_all(self, _req: dict[str, Any]) -> None:
         try:
             self.server.file_history_store.delete_all()
+        except OSError:
+            self._history_unusable_error()
+            return
         except Exception:
             self._history_internal_error()
             return

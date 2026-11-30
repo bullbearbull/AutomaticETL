@@ -424,3 +424,52 @@ def test_history_api_blocked_when_allow_non_loopback_enabled(
     index_doc = json.loads((history_dir / "index.json").read_text(encoding="utf-8"))
     assert index_doc["settings"]["policy"] == "latest"
     assert "secret.csv" in index_doc["names"]
+
+
+def test_history_api_reports_unusable_files_folder_as_conflict(
+    isolated_ui_server: tuple[LocalParserUiServer, Path, Path],
+) -> None:
+    """`files` 폴더가 실제 폴더가 아니면(심볼릭 링크) 500 대신 409로 안내한다."""
+    srv, history_dir, _ = isolated_ui_server
+    version = _add(srv.port, "linked.csv", _CSV_V1)
+
+    # 실제 폴더를 밖으로 옮기고 그 자리에 심볼릭 링크를 둔다.
+    outside = history_dir.parent / "outside_files"
+    (history_dir / "files").rename(outside)
+    (history_dir / "files").symlink_to(outside, target_is_directory=True)
+
+    assert outside.is_dir()
+    marker = base64.b64encode(_CSV_V2).decode("ascii")
+    # 원본을 읽거나 쓰는 엔드포인트는 저장소의 OSError를 409로 옮긴다.
+    for method, path, body in (
+        ("GET", "/api/history/usage", None),
+        ("POST", "/api/history/add", {"filename": "linked.csv", "content_base64": marker}),
+        ("POST", "/api/history/get", {"name": "linked.csv"}),
+        ("POST", "/api/history/delete", {"version_id": version["version_id"]}),
+        ("POST", "/api/history/delete-all", {}),
+    ):
+        status, _, raw = _request(
+            srv.port,
+            method,
+            path,
+            headers={"Content-Type": "application/json"} if body is not None else None,
+            body=json.dumps(body).encode("utf-8") if body is not None else None,
+        )
+        assert status == 409, (path, status, raw)
+        payload = json.loads(raw.decode("utf-8"))
+        assert "실제 폴더" in payload["error"], path
+        assert str(history_dir) not in raw.decode("utf-8")
+        assert "Traceback" not in raw.decode("utf-8")
+
+    # 거절된 요청은 링크 너머의 원본·색인을 건드리지 않는다.
+    assert sorted(p.name for p in outside.iterdir()) == [version["stored_file"]]
+    index_doc = json.loads((history_dir / "index.json").read_text(encoding="utf-8"))
+    assert "linked.csv" in index_doc["names"]
+
+    # `files`가 보통 파일이어도 같은 409로 안내한다.
+    (history_dir / "files").unlink()
+    (history_dir / "files").write_bytes(b"")
+    st, payload, raw = _post_json(srv.port, "/api/history/get", {"name": "linked.csv"})
+    assert st == 409
+    assert "실제 폴더" in payload["error"]
+    assert str(history_dir) not in raw.decode("utf-8")
