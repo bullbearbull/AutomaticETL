@@ -1,0 +1,397 @@
+"""파일 이력 저장소(`autoetl.ui.file_history`)의 보관·선택·정리 동작을 확인한다."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+from autoetl.ui.file_history import FileHistoryStore, history_dir, name_key
+
+
+@pytest.fixture(autouse=True)
+def _isolated_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never let a test read or write the real user configuration folder."""
+    monkeypatch.setenv("AUTOETL_HISTORY_DIR", str(tmp_path / "history"))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    for name in ("XDG_CONFIG_HOME", "APPDATA"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def fixed_clock(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Return the millisecond clock handed to the store; tests may advance it."""
+    current = [1_700_000_000_000]
+
+    def time_ns() -> int:
+        return current[0] * 1_000_000
+
+    monkeypatch.setattr(time, "time_ns", time_ns)
+    return current
+
+
+def _stored_files(root: Path) -> list[Path]:
+    files = root / "files"
+    if not files.is_dir():
+        return []
+    return sorted(path for path in files.iterdir() if path.is_file())
+
+
+def test_two_adds_keep_both_originals(tmp_path: Path, fixed_clock: list[int]) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+
+    first = store.add("report.csv", b"a,b\n1,2\n")
+    fixed_clock[0] += 1_000
+    second = store.add("report.csv", b"a,b\n3,4\n")
+
+    assert first["version_id"] != second["version_id"]
+    assert first["insert_date_ms"] < second["insert_date_ms"]
+    stored = _stored_files(root)
+    assert len(stored) == 2
+    assert {path.name for path in stored} == {
+        f"{first['version_id']}.csv",
+        f"{second['version_id']}.csv",
+    }
+    assert store.get("report.csv", first["insert_date_ms"]) == (first, b"a,b\n1,2\n")
+    assert store.get("report.csv", second["insert_date_ms"]) == (second, b"a,b\n3,4\n")
+
+
+def test_add_records_hash_size_and_extension(tmp_path: Path) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+
+    info = store.add("DATA.CSV", b"abcdef")
+
+    assert info["name"] == "DATA.CSV"
+    assert info["size"] == 6
+    assert info["sha256"] == "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721"
+    assert info["stored_file"] == f"{info['version_id']}.csv"
+
+    plain = store.add("README", b"x")
+    assert plain["stored_file"] == plain["version_id"]
+
+
+def test_get_default_latest_policy_oldest_and_pinned(
+    tmp_path: Path, fixed_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    oldest = store.add("a.txt", b"old")
+    fixed_clock[0] += 1_000
+    newest = store.add("a.txt", b"new")
+
+    assert store.get("a.txt") == (newest, b"new")
+
+    store.set_policy("oldest")
+    assert store.get("a.txt") == (oldest, b"old")
+
+    store.set_pinned("a.txt", newest["version_id"])
+    assert store.get("a.txt") == (newest, b"new")
+
+    store.set_pinned("a.txt", oldest["version_id"])
+    store.set_policy("latest")
+    assert store.get("a.txt") == (oldest, b"old")
+
+    store.set_pinned("a.txt", None)
+    assert store.get("a.txt") == (newest, b"new")
+
+
+def test_get_unknown_name_or_time_returns_none(tmp_path: Path) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    info = store.add("a.txt", b"old")
+
+    assert store.get("missing.txt") is None
+    assert store.get("a.txt", info["insert_date_ms"] + 1) is None
+
+
+def test_same_millisecond_collision_bumps_by_one_ms(tmp_path: Path, fixed_clock: list[int]) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+
+    first = store.add("a.txt", b"one")
+    second = store.add("a.txt", b"two")
+    third = store.add("a.txt", b"three")
+    other = store.add("b.txt", b"other")
+
+    assert first["insert_date_ms"] == fixed_clock[0]
+    assert second["insert_date_ms"] == fixed_clock[0] + 1
+    assert third["insert_date_ms"] == fixed_clock[0] + 2
+    # Uniqueness is required only within one name.
+    assert other["insert_date_ms"] == fixed_clock[0]
+
+
+def test_nfc_and_whitespace_names_share_one_key(tmp_path: Path) -> None:
+    decomposed = unicodedata.normalize("NFD", "보고서.txt")
+    store = FileHistoryStore(tmp_path / "history")
+
+    store.add(decomposed, b"one")
+    store.add("  \t보고서.txt \n", b"two")
+
+    listed = store.list()
+    assert name_key(decomposed) == name_key("  보고서.txt ")
+    assert len(listed["names"]) == 1
+    group = listed["names"][0]
+    assert group["name_key"] == "보고서.txt"
+    assert len(group["versions"]) == 2
+    assert store.get(decomposed) is not None
+
+
+def test_list_orders_names_by_first_insert_and_versions_newest_first(
+    tmp_path: Path, fixed_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1")
+    fixed_clock[0] += 1_000
+    store.add("b.txt", b"2")
+    fixed_clock[0] += 1_000
+    second = store.add("a.txt", b"3")
+
+    listed = store.list()
+
+    assert [group["name"] for group in listed["names"]] == ["a.txt", "b.txt"]
+    versions = listed["names"][0]["versions"]
+    assert [entry["version_id"] for entry in versions] == [
+        second["version_id"],
+        first["version_id"],
+    ]
+    assert listed["names"][0]["pinned"] is None
+    assert listed["policy"] == "latest"
+
+
+def test_delete_unpins_and_removes_last_name(tmp_path: Path, fixed_clock: list[int]) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    first = store.add("a.txt", b"one")
+    fixed_clock[0] += 1_000
+    second = store.add("a.txt", b"two")
+    store.set_pinned("a.txt", second["version_id"])
+
+    assert store.delete(second["version_id"]) is True
+    assert store.list()["names"][0]["pinned"] is None
+    assert store.get("a.txt") == (first, b"one")
+    assert not (root / "files" / second["stored_file"]).exists()
+    assert (root / "files" / first["stored_file"]).exists()
+
+    assert store.delete(first["version_id"]) is True
+    assert store.list()["names"] == []
+    assert not (root / "files" / first["stored_file"]).exists()
+    assert _stored_files(root) == []
+
+    assert store.delete(first["version_id"]) is False
+
+
+def test_set_pinned_rejects_other_names_and_unknown_versions(tmp_path: Path) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    store.add("a.txt", b"one")
+    foreign = store.add("b.txt", b"two")
+
+    with pytest.raises(ValueError):
+        store.set_pinned("a.txt", foreign["version_id"])
+    with pytest.raises(ValueError):
+        store.set_pinned("a.txt", "does-not-exist")
+
+
+def test_set_policy_rejects_unknown_policy(tmp_path: Path) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+
+    for invalid in ("newest", "", "LATEST"):
+        with pytest.raises(ValueError):
+            store.set_policy(invalid)
+
+    store.set_policy("oldest")
+    assert store.list()["policy"] == "oldest"
+
+
+def test_delete_all_keeps_policy(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"one")
+    store.add("b.txt", b"two")
+    store.set_policy("oldest")
+
+    store.delete_all()
+
+    listing = store.list()
+    assert listing["names"] == []
+    assert listing["policy"] == "oldest"
+    assert store.get("a.txt") is None
+    assert _stored_files(root) == []
+    document = json.loads((root / "index.json").read_text(encoding="utf-8"))
+    assert document["names"] == {}
+    assert document["settings"]["policy"] == "oldest"
+
+
+def test_reopening_same_root_keeps_history(tmp_path: Path, fixed_clock: list[int]) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    first = store.add("a.txt", b"one")
+    fixed_clock[0] += 1_000
+    second = store.add("a.txt", b"two")
+    store.set_pinned("a.txt", first["version_id"])
+    store.set_policy("oldest")
+
+    reopened = FileHistoryStore(root)
+
+    assert reopened.list() == store.list()
+    assert reopened.list()["names"][0]["pinned"] == first["version_id"]
+    assert reopened.list()["policy"] == "oldest"
+    assert reopened.get("a.txt", second["insert_date_ms"]) == (second, b"two")
+    assert reopened.get("a.txt") == (first, b"one")
+
+
+def test_missing_index_starts_empty(tmp_path: Path) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+
+    listing = store.list()
+    assert listing["names"] == []
+    assert listing["policy"] == "latest"
+    assert store.get("a.txt") is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{not json",
+        b"[]",
+        b'{"version": 2, "names": {}, "settings": {}}',
+        b'{"version": 1, "names": [], "settings": {}}',
+        b'{"version": 1, "names": {"k": [{"version_id": 1}]}, "settings": {}}',
+        b'{"version": 1, "names": {}, "settings": {"policy": "middle"}}',
+    ],
+)
+def test_corrupt_index_starts_empty_and_is_preserved(tmp_path: Path, payload: bytes) -> None:
+    root = tmp_path / "history"
+    root.mkdir()
+    (root / "index.json").write_bytes(payload)
+
+    store = FileHistoryStore(root)
+
+    listing = store.list()
+    assert listing["names"] == []
+    assert listing["policy"] == "latest"
+    assert not (root / "index.json").exists()
+    broken = list(root.glob("index.json.broken-*"))
+    assert len(broken) == 1
+    assert broken[0].read_bytes() == payload
+    int(broken[0].name.rsplit("-", 1)[1])
+
+
+def test_tampered_stored_file_is_not_read(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    info = store.add("a.txt", b"inside")
+    (root / "x.bin").write_bytes(b"outside")
+
+    document = json.loads((root / "index.json").read_text(encoding="utf-8"))
+    document["names"][name_key("a.txt")][0]["stored_file"] = "../x.bin"
+    (root / "index.json").write_text(json.dumps(document), encoding="utf-8")
+
+    reopened = FileHistoryStore(root)
+
+    # The entry is still listed, but its original is never read from outside `files/`.
+    assert reopened.get("a.txt") is None
+    assert (root / "x.bin").read_bytes() == b"outside"
+
+    # An absolute path and a nested path are refused as well.
+    for tampered in ("/etc/passwd", "sub/a.txt"):
+        document["names"][name_key("a.txt")][0]["stored_file"] = tampered
+        (root / "index.json").write_text(json.dumps(document), encoding="utf-8")
+        assert FileHistoryStore(root).get("a.txt") is None
+
+    # The untouched version still resolves through its own file.
+    document["names"][name_key("a.txt")][0]["stored_file"] = info["stored_file"]
+    (root / "index.json").write_text(json.dumps(document), encoding="utf-8")
+    assert FileHistoryStore(root).get("a.txt") == (info, b"inside")
+
+
+def test_history_dir_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    custom = tmp_path / "custom" / "dir"
+    monkeypatch.setenv("AUTOETL_HISTORY_DIR", f"  {custom}  ".strip())
+
+    assert history_dir() == custom
+    store = FileHistoryStore()
+    assert store.usage()["path"] == str(custom)
+    store.add("a.txt", b"one")
+    assert (custom / "files").is_dir()
+    assert (custom / "index.json").is_file()
+
+
+def test_history_dir_defaults_to_platform_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AUTOETL_HISTORY_DIR", raising=False)
+    home = tmp_path / "home"
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert history_dir() == home / "Library" / "Application Support" / "autoetl" / "history"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert history_dir() == tmp_path / "appdata" / "autoetl" / "history"
+    monkeypatch.delenv("APPDATA")
+    assert history_dir() == home / "AppData" / "Roaming" / "autoetl" / "history"
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert history_dir() == tmp_path / "xdg" / "autoetl" / "history"
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert history_dir() == home / ".config" / "autoetl" / "history"
+
+
+def test_usage_counts_stored_files(tmp_path: Path) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+
+    assert store.usage() == {
+        "path": str(tmp_path / "history"),
+        "file_count": 0,
+        "total_bytes": 0,
+    }
+
+    store.add("a.txt", b"12345")
+    store.add("a.txt", b"123")
+    store.add("b.bin", b"12")
+
+    usage = store.usage()
+    assert usage["path"] == str(tmp_path / "history")
+    assert usage["file_count"] == 3
+    assert usage["total_bytes"] == 10
+
+
+def test_files_folder_is_private_on_posix(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX folder permissions only")
+
+    root = tmp_path / "history"
+    FileHistoryStore(root)
+
+    assert (root.stat().st_mode & 0o777) == 0o700
+    assert ((root / "files").stat().st_mode & 0o777) == 0o700
+
+
+def test_original_file_is_named_by_version_id_only(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+
+    info = store.add("../../evil name.PDF", b"x")
+
+    assert info["stored_file"] == f"{info['version_id']}.pdf"
+    assert [path.name for path in _stored_files(root)] == [f"{info['version_id']}.pdf"]
+    assert not (tmp_path / "evil name.PDF").exists()
+
+
+def test_index_is_valid_json_with_documented_shape(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    info = store.add("a.txt", b"one")
+
+    document = json.loads((root / "index.json").read_text(encoding="utf-8"))
+
+    assert document == {
+        "version": 1,
+        "names": {name_key("a.txt"): [info]},
+        "settings": {"policy": "latest", "pinned": {}},
+    }
