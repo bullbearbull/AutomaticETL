@@ -18,13 +18,21 @@ from autoetl.parser.contracts import ExtractedTable, ParseStrategy, TableCell
 from autoetl.parser.pdf.geometry import (
     RawPageData,
     RawTextSpan,
+    RawVectorRect,
     bbox_iou,
     make_bbox,
     rect_contains_center,
 )
+from autoetl.parser.pdf.layout import in_top_page_number_zone
 
 _NUMERIC_CELL_RE = re.compile(r"^[\s₩$€¥£+\-±~≈(]*\d[\d,./:\-\s%]*[원개명건회배조억만천%)]*$")
 _CODE_CELL_RE = re.compile(r"^[A-Z0-9][A-Z0-9_\-./]{1,15}$")
+# 첫 가로선 위 헤더 위치에서 쪽번호 후보로 제외된 칸 중 보호할 대상은 맨숫자(정수)뿐이다.
+# `Page 1`·`- 1 -`·`1/5` 같은 꾸민 쪽번호 표기는 보호하지 않는다.
+_HEADER_DIGIT_RE = re.compile(r"^\s*[0-9]+\s*$")
+# 다른 표 가로선을 표 영역으로 소비했다고 보는 여유(pt). 보호 상자는 선 중심에서 이만큼
+# 떨어진 경계까지만 덮어, 선 중심을 덮는 상자로 끼인 표의 줄이 사라지지 않게 한다.
+_CONSUMED_LINE_MARGIN = 4.0
 
 
 @dataclass(frozen=True)
@@ -32,6 +40,11 @@ class _HSeg:
     y: float
     x0: float
     x1: float
+    # 테두리 사각형의 위/아래 변에서 나온 선분인지(같은 사각형의 두 변 쌍 판정용)
+    from_rect: bool = False
+    # 이 선분에 합쳐진 테두리 사각형의 위·아래 변 (위, 아래, x0, x1) 출처 목록.
+    # 병합 뒤에도 어느 사각형의 변인지 남겨, 한 사각형의 두 변 쌍만 예외로 둔다.
+    rect_edges: tuple[tuple[float, float, float, float], ...] = ()
 
     @property
     def length(self) -> float:
@@ -72,7 +85,22 @@ def _cluster_coords(values: list[float], tol: float = 2.5) -> list[float]:
     return [sum(c) / len(c) for c in clusters]
 
 
-def _merge_h_segments(raw_segs: list[_HSeg], y_tol: float = 2.5, x_gap: float = 3.0) -> list[_HSeg]:
+def _rect_edge_segments(rect: RawVectorRect) -> tuple[_HSeg, _HSeg]:
+    """테두리 사각형의 위·아래 변을 원점 표시가 붙은 선분 쌍으로 만든다."""
+    origin = (rect.top, rect.bottom, rect.x0, rect.x1)
+    return (
+        _HSeg(y=rect.top, x0=rect.x0, x1=rect.x1, from_rect=True, rect_edges=(origin,)),
+        _HSeg(y=rect.bottom, x0=rect.x0, x1=rect.x1, from_rect=True, rect_edges=(origin,)),
+    )
+
+
+def _merge_h_segments_pass(
+    raw_segs: list[_HSeg], y_tol: float, x_gap: float
+) -> list[tuple[_HSeg, bool]]:
+    """허용 오차로 y 군집을 만들고 같은 군집 안에서 x 간격으로 선분을 이어 붙인다.
+
+    반환값의 불리언은 나온 선분이 테두리 사각형의 변을 포함하는지(사각형 출처 구분용)다.
+    """
     if not raw_segs:
         return []
     ys = _cluster_coords([s.y for s in raw_segs], tol=y_tol)
@@ -81,22 +109,54 @@ def _merge_h_segments(raw_segs: list[_HSeg], y_tol: float = 2.5, x_gap: float = 
         best_i = min(range(len(ys)), key=lambda i: abs(ys[i] - seg.y))
         buckets[best_i].append(seg)
 
-    merged: list[_HSeg] = []
+    merged: list[tuple[_HSeg, bool]] = []
     for i, group in buckets.items():
         if not group:
             continue
         group.sort(key=lambda s: s.x0)
         cur_x0, cur_x1 = group[0].x0, group[0].x1
+        cur_from_rect = group[0].from_rect
+        cur_edges = list(group[0].rect_edges)
         for seg in group[1:]:
             if seg.x0 <= cur_x1 + x_gap:
                 cur_x1 = max(cur_x1, seg.x1)
+                cur_from_rect = cur_from_rect or seg.from_rect
+                cur_edges.extend(e for e in seg.rect_edges if e not in cur_edges)
             else:
                 if cur_x1 - cur_x0 >= 10.0:
-                    merged.append(_HSeg(y=ys[i], x0=cur_x0, x1=cur_x1))
+                    merged.append(
+                        (
+                            _HSeg(
+                                y=ys[i],
+                                x0=cur_x0,
+                                x1=cur_x1,
+                                from_rect=cur_from_rect,
+                                rect_edges=tuple(cur_edges),
+                            ),
+                            cur_from_rect,
+                        )
+                    )
                 cur_x0, cur_x1 = seg.x0, seg.x1
+                cur_from_rect = seg.from_rect
+                cur_edges = list(seg.rect_edges)
         if cur_x1 - cur_x0 >= 10.0:
-            merged.append(_HSeg(y=ys[i], x0=cur_x0, x1=cur_x1))
+            merged.append(
+                (
+                    _HSeg(
+                        y=ys[i],
+                        x0=cur_x0,
+                        x1=cur_x1,
+                        from_rect=cur_from_rect,
+                        rect_edges=tuple(cur_edges),
+                    ),
+                    cur_from_rect,
+                )
+            )
     return merged
+
+
+def _merge_h_segments(raw_segs: list[_HSeg], y_tol: float = 2.5, x_gap: float = 3.0) -> list[_HSeg]:
+    return [seg for seg, _ in _merge_h_segments_pass(raw_segs, y_tol, x_gap)]
 
 
 def _merge_v_segments(raw_segs: list[_VSeg], x_tol: float = 2.5, y_gap: float = 3.0) -> list[_VSeg]:
@@ -126,10 +186,17 @@ def _merge_v_segments(raw_segs: list[_VSeg], x_tol: float = 2.5, y_gap: float = 
     return merged
 
 
-def _collect_axis_segments(page: RawPageData) -> tuple[list[_HSeg], list[_VSeg]]:
-    """페이지의 직선·사각형(얇은 채움 선 포함)에서 수평·수직 선분을 수집한다."""
+def _collect_axis_segments(
+    page: RawPageData,
+) -> tuple[list[_HSeg], list[_VSeg], list[_HSeg]]:
+    """페이지의 직선·사각형(얇은 채움 선 포함)에서 수평·수직 선분을 수집한다.
+
+    세 번째 반환값은 테두리 사각형의 위·아래 변 전체를 합친 `from_rect` 선분으로, 사각형
+    하나가 만든 가로선 쌍을 다른 표의 선 군집과 구분하는 데 쓴다.
+    """
     h_raw: list[_HSeg] = []
     v_raw: list[_VSeg] = []
+    rect_edges_raw: list[_HSeg] = []
 
     for ln in page.lines:
         if ln.is_horizontal:
@@ -152,12 +219,14 @@ def _collect_axis_segments(page: RawPageData) -> tuple[list[_HSeg], list[_VSeg]]
             v_raw.append(_VSeg(x=(rect.x0 + rect.x1) / 2.0, y0=rect.top, y1=rect.bottom))
             continue
         if rect.is_stroked and rect.width >= 8.0 and rect.height >= 8.0:
-            h_raw.append(_HSeg(y=rect.top, x0=rect.x0, x1=rect.x1))
-            h_raw.append(_HSeg(y=rect.bottom, x0=rect.x0, x1=rect.x1))
+            top_edge, bottom_edge = _rect_edge_segments(rect)
+            h_raw.extend((top_edge, bottom_edge))
+            rect_edges_raw.extend((top_edge, bottom_edge))
             v_raw.append(_VSeg(x=rect.x0, y0=rect.top, y1=rect.bottom))
             v_raw.append(_VSeg(x=rect.x1, y0=rect.top, y1=rect.bottom))
 
-    return _merge_h_segments(h_raw), _merge_v_segments(v_raw)
+    rect_edges = _merge_h_segments(rect_edges_raw)
+    return _merge_h_segments(h_raw), _merge_v_segments(v_raw), rect_edges
 
 
 def _segments_intersect(h: _HSeg, v: _VSeg, tol: float = 3.5) -> bool:
@@ -294,16 +363,165 @@ def _infer_header_row_count(
     return 1 if first_non_empty else 0
 
 
+def _is_rect_box_pair(a: _HSeg, b: _HSeg, v_segs: list[_VSeg]) -> bool:
+    """두 가로선이 한 테두리 사각형의 위·아래 변 쌍인지 판정한다.
+
+    두 선이 같은 테두리 사각형의 위·아래 변이고 x 범위가 같은데, 그 사이 두 끝을 잇는
+    세로선이 있으면 같은 사각형의 위·아래 변이다. 테두리 상자 하나(서명란·체크박스 등)는
+    다른 표의 선 군집이 아니다. 서로 다른 사각형의 변끼리 짝지어지면(세로로 맞붙은 안쪽
+    표의 위·아래 변 등) 사각형으로 보지 않는다.
+
+    같은 사각형인지는 병합 y 값이 아니라 두 선이 공유하는 사각형 출처(`rect_edges`)로
+    판정한다. 선 병합이 y 군집의 평균을 쓰면 사각형 위 변(예: 260)이 다른 선(262·264 등)과
+    합쳐져 264가 될 수 있어, y 허용 오차(2.5pt)로만 보면 한 사각형의 두 변 쌍을 놓친다.
+    """
+    tol = 2.5
+    if abs(a.x0 - b.x0) > tol or abs(a.x1 - b.x1) > tol:
+        return False
+    y0, y1 = min(a.y, b.y), max(a.y, b.y)
+    origins = {
+        r
+        for r in a.rect_edges
+        if max(r[0], r[1]) - min(r[0], r[1]) >= 8.0
+        and abs(r[2] - a.x0) <= tol
+        and abs(r[3] - a.x1) <= tol
+    } & set(b.rect_edges)
+    if not origins:
+        return False
+    return all(_has_v_border(v_segs, x, y0, y1, x_tol=4.0) for x in (a.x0, a.x1))
+
+
+def _is_other_table_cluster(lines: list[_HSeg], *, v_segs: list[_VSeg] | None = None) -> bool:
+    """격자 소속이 아닌 가로선 묶음이 다른 표의 선 군집으로 볼 만한지 판정한다.
+
+    x 범위가 (짧은 선의 70% 이상) 겹치고 8pt 이상 떨어진 가로선 2개 이상이어야 한다.
+    외톨이 구분선이나 테두리 상자 가장자리 하나(같은 사각형의 위·아래 변 쌍)만으로는 보호
+    영역 좁히기를 촉발하지 않는다(그렇게 하면 가운데 열의 제외 칸이 보호를 잃는다). 맞붙은
+    사각형의 경계선이 하나로 합쳐진 경우처럼 한 사각형이 두 선의 사이를 채우면 두 선은
+    그 사각형 하나로 묶이지 않는다.
+    """
+    if len(lines) < 2:
+        return False
+    ordered = sorted(lines, key=lambda h: h.y)
+    for i, a in enumerate(ordered):
+        for j in range(i + 1, len(ordered)):
+            b = ordered[j]
+            if b.y - a.y < 8.0:
+                continue
+            ov = min(a.x1, b.x1) - max(a.x0, b.x0)
+            if ov < min(a.length, b.length) * 0.7:
+                continue
+            if not _is_rect_box_pair(a, b, v_segs or []):
+                return True
+            # 사이에 끼었으면서 a·b의 x 범위와 겹치는 선이 있으면 a·b가 인접하지 않아
+            # 한 사각형의 위·아래 변 쌍이 아니다. x 범위 밖의 선은 사각형 사이를 채우지
+            # 않으므로 두 변의 인접성은 유지된다.
+            ov_x0 = max(a.x0, b.x0)
+            ov_x1 = min(a.x1, b.x1)
+            if ov_x1 > ov_x0 and any(
+                a.y < m.y < b.y and min(m.x1, ov_x1) - max(m.x0, ov_x0) > 0.0
+                for m in ordered[i + 1 : j]
+            ):
+                return True
+    return False
+
+
+def _grid_cell_box_for_span(
+    sp: RawTextSpan,
+    boundaries_x: list[float],
+    ys: list[float],
+) -> tuple[float, float, float, float] | None:
+    """스팬이 속한 격자 행 띠x열 구간 상자를 찾는다(좁은 날개·가운데 열 제외 칸 보호용)."""
+    cx = sp.x_center
+    col: tuple[float, float] | None = None
+    for x0, x1 in pairwise(boundaries_x):
+        if x1 > x0 and x0 - 2.0 <= cx <= x1 + 2.0:
+            col = (x0, x1)
+            break
+    if col is None:
+        return None
+    cy = sp.y_center
+    for y0, y1 in pairwise(ys):
+        if y0 - 2.0 <= cy <= y1 + 2.0:
+            return (col[0], y0, col[1], y1)
+    return None
+
+
+def _clipped_cell_guard_box(
+    sp: RawTextSpan,
+    cell_box: tuple[float, float, float, float],
+    other_lines: list[_HSeg],
+    same_row_spans: list[RawTextSpan] | None = None,
+) -> tuple[float, float, float, float]:
+    """칸 상자 안의 다른 표 가로선을 피해 칸 중심만 덮는 작은 보호 상자를 만든다.
+
+    칸 중심 아래·위에서 가장 가까운 가로선(칸을 가로지르는 선은 제외) 사이로 행 띠를
+    자른다. 띠의 위·아래 경계는 가로선 중심에서 소비 판정 여유(_CONSUMED_LINE_MARGIN)만큼
+    안쪽으로 두어, 경계가 선 y와 같아 `covers_line_center`가 늘 참이 되는 일을 없앤다.
+    `same_row_spans`가 있으면 칸과 한 줄로 합쳐지는 이웃까지 상자를 가로로 넓혀, 합쳐진
+    줄 중심이 칸 밖에 있어도 보호를 잃지 않게 한다. 자를 가로선이 없으면 칸 자기 영역만
+    보호한다.
+    """
+    cy = sp.y_center
+    spans_line = [
+        h.x0 - 2.0 <= sp.x_center <= h.x1 + 2.0 and sp.top - 2.0 <= h.y <= sp.bottom + 2.0
+        for h in other_lines
+    ]
+    crossing = [h for h, hit in zip(other_lines, spans_line, strict=True) if hit]
+    above = [h.y for h in other_lines if h.y <= cy and h not in crossing]
+    below = [h.y for h in other_lines if h.y >= cy and h not in crossing]
+    top_limit = max(above) + _CONSUMED_LINE_MARGIN if above else sp.top
+    bottom_limit = min(below) - _CONSUMED_LINE_MARGIN if below else sp.bottom
+    inset = (cell_box[0], top_limit, cell_box[2], bottom_limit)
+    fits_band = (
+        inset[1] <= inset[3]
+        and inset[1] - 1.0 <= cy <= inset[3] + 1.0
+        and not any(inset[1] - 1.0 <= h.y <= inset[3] + 1.0 for h in other_lines)
+    )
+    if fits_band:
+        # 띠가 너무 낮아 칸이 한 줄로 합쳐진 이웃까지 덮지 못하면, 칸과 같은 줄 이웃의 가로
+        # 범위로 상자를 넓혀 합쳐진 줄 중심을 덮되 세로로는 다른 표 가로선을 피한다.
+        line_x0, line_x1 = _same_row_extent(sp, sp.x0, sp.x1, same_row_spans)
+        widened = (line_x0, inset[1], line_x1, inset[3])
+        line_center = (line_x0 + line_x1) / 2.0
+        # 세로 중심(cy)은 `fits_band`에서 이미 띠 안(`inset[1]-1.0 <= cy <= inset[3]+1.0`)으로
+        # 확인했고 띠 위·아래 경계는 넓히기 전후가 같으므로 다시 비교하지 않는다.
+        if widened[0] - 1.0 <= line_center <= widened[2] + 1.0:
+            return widened
+        return inset
+    # 띠를 자를 수 없으면 칸 상자 그대로 다른 표 가로선의 중심을 덮지 않을 때만 칸 상자를 쓴다.
+    if not any(
+        cell_box[0] <= (h.x0 + h.x1) / 2.0 <= cell_box[2]
+        and cell_box[1] - 1.0 <= h.y <= cell_box[3] + 1.0
+        for h in other_lines
+    ):
+        return cell_box
+    return (sp.x0, sp.top, sp.x1, sp.bottom)
+
+
 def _detect_ruled_grid_tables(
     page: RawPageData,
     h_segs: list[_HSeg],
     v_segs: list[_VSeg],
     excluded_span_indices: set[int],
     next_index: int,
-) -> tuple[list[ExtractedTable], set[int], list[tuple[float, float, float, float]]]:
-    """교차하는 가로·세로 선분 연결 요소에서 격자형 표(병합 셀 포함)를 추출한다."""
+) -> tuple[
+    list[ExtractedTable],
+    set[int],
+    list[tuple[float, float, float, float]],
+    set[_HSeg],
+    list[tuple[float, float, float, float]],
+]:
+    """교차하는 가로·세로 선분 연결 요소에서 격자형 표(병합 셀 포함)를 추출한다.
+
+    세 번째 반환값은 글자 보호 상자, 다섯 번째는 그중 실제 표 영역만 모은 목록이다.
+    가로선 표 탐지는 표 영역만 점유 영역으로 보고, 보호 상자는 자기 표 선 중심을 덮지
+    않아 안쪽 표 선 후보를 걸러내지 않는다. 네 번째 반환값은 보호 영역으로 남긴 거절된
+    열린 격자 자신의 가로선 집합으로, 가로선 표 탐지에서 이 선들이 안쪽 표 선과 묶이지
+    않도록 후보에서 제외하는 데 쓴다.
+    """
     if len(h_segs) < 2 or len(v_segs) < 2:
-        return [], set(), []
+        return [], set(), [], set(), []
 
     n_h = len(h_segs)
     n_total = n_h + len(v_segs)
@@ -335,6 +553,8 @@ def _detect_ruled_grid_tables(
     tables: list[ExtractedTable] = []
     used_spans: set[int] = set()
     used_boxes: list[tuple[float, float, float, float]] = []
+    rejected_h_lines: set[_HSeg] = set()
+    occupied_table_boxes: list[tuple[float, float, float, float]] = []
 
     components: list[tuple[float, float, list[_HSeg], list[_VSeg]]] = []
     for root, hs in comp_h.items():
@@ -343,9 +563,8 @@ def _detect_ruled_grid_tables(
             continue
         ys = _cluster_coords([s.y for s in hs], tol=3.0)
         xs = _cluster_coords([s.x for s in vs], tol=3.0)
-        if len(ys) < 3 or len(xs) < 1:
-            # 2행 미만이면 단순 테두리 상자일 가능성이 높다
-            continue
+        # 2행 미만이면 표로 만들지 않지만, 격자 소속이 아닌 선이 들어 있을 수 있어 보호
+        # 영역 좁히기 판정을 위해 컴포넌트는 남긴다.
         components.append((ys[0], xs[0], hs, vs))
 
     components.sort(key=lambda c: (c[0], c[1]))
@@ -358,8 +577,6 @@ def _detect_ruled_grid_tables(
     for _, _, hs, vs in components:
         ys = _cluster_coords([s.y for s in hs], tol=3.0)
         xs = _cluster_coords([s.x for s in vs], tol=3.0)
-        if len(ys) < 3 or len(xs) < 1:
-            continue
 
         # 세로 외곽선이 생략된 좌·우 끝 열(열린 표: 가로선이 세로선 바깥까지 뻗음) 복원
         min_hx0 = min(h.x0 for h in hs)
@@ -387,16 +604,72 @@ def _detect_ruled_grid_tables(
         n_cols = len(xs) - 1
         if n_rows < 2 or n_cols < 2:
             # 열린 격자(세로 외곽선 생략)의 좌·우 끝 열 복원이 그 열 스팬 전부의 확실한
-            # 머리글/바닥글(쪽번호성) 제외로 실패하면 영역 자체를 보호에 남긴다. 영역이
-            # 사라지면 그 안의 쪽번호성 숫자 행이 머리글/바닥글 판정에서 삭제된다.
-            # 제외된 스팬이 없는 영역은 기존처럼 건너뛴다.
-            wing_box = (min_hx0, ys[0], max_hx1, ys[-1])
-            if any(
-                idx in excluded_span_indices
-                and rect_contains_center(wing_box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
-                for idx, sp in enumerate(page.spans)
-            ):
-                used_boxes.append(wing_box)
+            # 머리글/바닥글(쪽번호성) 제외로 실패한 경우에만 영역을 보호에 남긴다. 영역이
+            # 사라지면 그 안의 쪽번호성 숫자 행이 머리글/바닥글 판정에서 삭제된다. 제외된
+            # 스팬이 없는(복원 실패가 아닌) 영역은 기존처럼 건너뛴다.
+            left_guard = (min_hx0, ys[0], xs[0], ys[-1]) if xs[0] - min_hx0 >= 25.0 else None
+            right_guard = (xs[-1], ys[0], max_hx1, ys[-1]) if max_hx1 - xs[-1] >= 25.0 else None
+
+            def wing_excluded(wing: tuple[float, float, float, float] | None) -> bool:
+                return wing is not None and any(
+                    idx in excluded_span_indices
+                    and rect_contains_center(wing, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+                    for idx, sp in enumerate(page.spans)
+                )
+
+            left_failed = wing_excluded(left_guard)
+            right_failed = wing_excluded(right_guard)
+            if left_failed or right_failed:
+                wing_box = (min_hx0, ys[0], max_hx1, ys[-1])
+                # 이 격자 소속이 아닌 가로선 중 격자 영역 안에 세로로 끼인 것들.
+                other_lines = [
+                    h
+                    for h in h_segs
+                    if h not in hs
+                    and wing_box[0] - 4.0 <= (h.x0 + h.x1) / 2.0 <= wing_box[2] + 4.0
+                    and wing_box[1] - 4.0 <= h.y <= wing_box[3] + 4.0
+                ]
+                # 다른 표의 선 묶음으로 볼 만할 때만(겹치는 x 범위의 2개 이상 가로선)
+                # 보호 영역을 좁힌다. 외톨이 구분선·테두리 상자 하나로는 좁히지
+                # 않아, 가운데 열의 제외 칸이 보호를 잃고 삭제되는 일을 막는다.
+                # 세로로 맞붙은 테두리 사각형 두 개(안쪽 표)는 사각형 출처가 달라 한 사각형의
+                # 변 쌍으로 걸러지지 않으므로 선 군집으로 판정된다.
+                if _is_other_table_cluster(other_lines, v_segs=v_segs):
+                    wing_guards = [
+                        g
+                        for g, failed in ((left_guard, left_failed), (right_guard, right_failed))
+                        if failed and g is not None
+                    ]
+                    used_boxes.extend(wing_guards)
+                    # 날개 보호 상자로 덮이지 않는 제외 칸(가운데 열·25pt 미만 좁은 날개)도
+                    # 행 띠x열 구간 상자로 보호한다. 칸 상자가 끼인 표 가로선의 중심을
+                    # 덮으면 끼인 표 탐지를 가로막으므로, 그 경우 상자를 가로선 사이로 잘라
+                    # 칸 중심을 덮게 한다(칸이 지워지는 일을 막는다).
+                    boundaries_x = sorted({min_hx0, *xs, max_hx1})
+                    for idx, sp in enumerate(page.spans):
+                        if idx not in excluded_span_indices:
+                            continue
+                        sp_box = (sp.x0, sp.top, sp.x1, sp.bottom)
+                        if not rect_contains_center(wing_box, sp_box, margin=2.0):
+                            continue
+                        if any(rect_contains_center(g, sp_box, margin=2.0) for g in wing_guards):
+                            continue
+                        cell_box = _grid_cell_box_for_span(sp, boundaries_x, ys)
+                        if cell_box is None:
+                            continue
+                        if any(
+                            rect_contains_center(cell_box, (h.x0, h.y, h.x1, h.y), margin=2.0)
+                            for h in other_lines
+                        ):
+                            cell_box = _clipped_cell_guard_box(
+                                sp, cell_box, other_lines, same_row_spans=page.spans
+                            )
+                        used_boxes.append(cell_box)
+                else:
+                    used_boxes.append(wing_box)
+                # 거절된 격자 자신의 가로선은 보호 영역을 좁혔는지와 무관하게 가로선 표
+                # 후보에서 제외해, 안쪽 표 선과 묶여 안쪽 표 영역이 너무 넓어지지 않게 한다.
+                rejected_h_lines.update(hs)
             continue
 
         tx0, ttop, tx1, tbot = xs[0], ys[0], xs[-1], ys[-1]
@@ -732,8 +1005,12 @@ def _detect_ruled_grid_tables(
         )
         used_spans.update(in_table_indices)
         used_boxes.append(tbox)
+        occupied_table_boxes.append(tbox)
 
-    return tables, used_spans, used_boxes
+    # 가로선 표 후보 검사에서 걸러내는 점유 영역은 표 영역만 쓴다. 글자 보호 상자는 다른
+    # 표 선의 중심을 덮지 않아 안쪽 표 탐지를 막지 않으므로, 그 상자로 안쪽 표 선 후보를
+    # 걸러내지 않도록 표 영역과 분리해 돌려준다.
+    return tables, used_spans, used_boxes, rejected_h_lines, occupied_table_boxes
 
 
 def _group_spans_into_rows(spans: list[RawTextSpan]) -> list[list[RawTextSpan]]:
@@ -1020,18 +1297,173 @@ def _evaluate_horizontal_ruled_band(
     return rows, col_intervals, tbox
 
 
+def _aligned_column_interval(
+    sp: RawTextSpan, col_intervals: list[tuple[float, float]], *, tol: float = 6.0
+) -> tuple[float, float] | None:
+    """스팬의 가로 중심이 맞는 표 열 구간을 찾는다(쪽번호와 헤더 셀 구분용)."""
+    for cx0, cx1 in col_intervals:
+        if cx0 - tol <= sp.x_center <= cx1 + tol:
+            return (cx0, cx1)
+    return None
+
+
+def _header_digit_guard_boxes(
+    guarded: list[RawTextSpan],
+    col_intervals: list[tuple[float, float]],
+    gtop: float,
+    row_spans: list[RawTextSpan] | None = None,
+    *,
+    page_width: float = 0.0,
+) -> list[tuple[float, float, float, float]]:
+    """첫 가로선 위 보호할 맨숫자 헤더 칸들의 보호 상자를 행 띠 단위로 만든다.
+
+    상자를 칸 하나 크기가 아니라 그 칸이 정렬된 열 구간 전체(세로는 첫 가로선까지)로
+    넓혀, 이웃 칸과 한 줄로 합쳐져 줄 중심이 칸 밖으로 나가도 보호되게 한다. 같은 행의
+    가까운 보호 칸들은 하나의 행 띠 상자로 합친다. `row_spans`(같은 행의 모든 스팬)가
+    있으면 한 줄로 합쳐질 수 있는 이웃 칸의 가로 범위까지 상자를 넓힌다. 이웃 확장은
+    쪽번호 고유 위치(가운데 정렬 부근)나 보호 칸과 30pt 넘게 떨어진 이웃까지 닿지 않아,
+    표 열과 무관한 실제 쪽번호는 계속 보호 밖에 남는다.
+    """
+    if not guarded:
+        return []
+    neighbors = row_spans or []
+    widened: list[tuple[float, float, float, float]] = []
+    for sp in guarded:
+        col = _aligned_column_interval(sp, col_intervals)
+        x0 = min(sp.x0, col[0]) if col is not None else sp.x0
+        x1 = max(sp.x1, col[1]) if col is not None else sp.x1
+        x0, x1 = _merged_line_extent(sp, x0, x1, neighbors, page_width)
+        widened.append((x0, sp.top, x1, gtop))
+    boxes: list[tuple[float, float, float, float]] = []
+    for box in sorted(widened, key=lambda b: ((b[1] + b[3]) / 2.0, b[0])):
+        cy = (box[1] + box[3]) / 2.0
+        if boxes:
+            prev = boxes[-1]
+            prev_cy = (prev[1] + prev[3]) / 2.0
+            if abs(cy - prev_cy) <= 6.0 and box[0] <= prev[2] + 30.0:
+                boxes[-1] = (
+                    min(prev[0], box[0]),
+                    min(prev[1], box[1]),
+                    max(prev[2], box[2]),
+                    max(prev[3], box[3]),
+                )
+                continue
+        boxes.append(box)
+    return boxes
+
+
+def _merged_line_extent(
+    sp: RawTextSpan,
+    x0: float,
+    x1: float,
+    neighbors: list[RawTextSpan],
+    page_width: float,
+) -> tuple[float, float]:
+    """보호 칸과 한 줄로 합쳐질 수 있는 같은 행 이웃 칸까지 가로 범위를 넓힌다.
+
+    이웃은 보호 칸과 같은 행(y 중심 ±3pt)이면서 한 줄로 합쳐질 수 있는 가로 간격(넓힌
+    범위 기준 30pt 안)이어야 하고, 한 줄로 합쳐진 줄의 중심이 넓힌 범위 안에 들어오도록
+    이웃의 반대쪽 끝까지 덮는다. 이웃은 넓힌 범위에 닿는 간격(30pt 안)일 때 하나씩
+    차례로 넓혀 가며 받아들여, 이어지는 여러 레이블로 이루어진 넓은 헤더 줄도 꼬리까지
+    포함한다. 멀리 떨어진 같은 행 스팬(한 줄로 합쳐질 수 있는 간격 `max(16pt, 글꼴*1.45)`를
+    넘는 위치의 꾸민 쪽번호 등)은 차례로 넓혀도 간격이 30pt를 넘어 줄 범위·줄 중심 계산에
+    들어오지 않아, 보호 상자가 그 스팬까지 늘어나지 않는다. 넓힌 범위에 정수 전용
+    이웃(쪽번호성)이 들어오면 넓히지 않아, 가운데 정렬 쪽번호가 표 머리글 보호에 섞여
+    표로 새어 들어오는 일을 막는다. `page_width`는 호출부와 맞춘 인자다.
+    """
+    line_cy = sp.y_center
+    same_row = [n for n in neighbors if abs(n.y_center - line_cy) <= 3.0 and n is not sp]
+    # 이웃은 넓힌 범위에 닿는 간격(30pt 안)일 때 하나씩 차례로 넓혀, 이어지는 넓은
+    # 레이블의 꼬리(예: 256~300, 301~390)도 다음 차례에 포함한다. 처음 범위만으로 한 번
+    # 거르면 첫 레이블 뒤쪽 레이블이 빠져 합쳐진 줄 중심이 상자 밖으로 나간다. 줄 범위와
+    # 줄 중심도 같은 이웃 집합으로 계산해 상자와 일치시킨다.
+    chosen: list[RawTextSpan] = []
+    line_x0, line_x1 = x0, x1
+    pending = list(same_row)
+    while True:
+        next_nb = next((n for n in pending if _line_merge_gap(n, line_x0, line_x1) <= 30.0), None)
+        if next_nb is None:
+            break
+        pending.remove(next_nb)
+        chosen.append(next_nb)
+        line_x0 = min(line_x0, next_nb.x0)
+        line_x1 = max(line_x1, next_nb.x1)
+    line_center = (line_x0 + line_x1) / 2.0
+    out_x0, out_x1 = x0, x1
+    for n in chosen:
+        if out_x0 <= n.x_center <= out_x1:
+            continue
+        cand = (min(out_x0, n.x0), max(out_x1, n.x1))
+        if not (cand[0] <= line_center <= cand[1]):
+            continue
+        if any(_digit_like_span_near_center(nb, cand) for nb in chosen):
+            continue
+        out_x0, out_x1 = cand
+    return out_x0, out_x1
+
+
+def _line_merge_gap(nb: RawTextSpan, x0: float, x1: float) -> float:
+    """보호 칸(넓힌 범위 포함)과 이웃 스팬 사이의, 겹치면 0인 가로 간격."""
+    if nb.x0 >= x1:
+        return nb.x0 - x1
+    if nb.x1 <= x0:
+        return x0 - nb.x1
+    return 0.0
+
+
+def _same_row_extent(
+    sp: RawTextSpan,
+    x0: float,
+    x1: float,
+    neighbors: list[RawTextSpan] | None,
+) -> tuple[float, float]:
+    """칸과 한 줄로 합쳐지는 같은 행 이웃까지 가로 범위를 넓힌다(멀리 떨어진 이웃 제외).
+
+    이웃은 넓힌 범위에 닿는 간격(30pt 안)일 때 하나씩 받아들여, 범위가 더 넓어지지 않을
+    때까지 반복한다. 한 번만 훑으면 먼저 만난 먼 이웃이 걸러지고 그 뒤 가까운 이웃이 범위를
+    넓혀 결과가 이웃 순서에 따라 달라진다(예: x 400~411 → 400~450 또는 400~700). 같은 행은
+    세로 중심 ±3pt로 판정한다.
+    """
+    line_x0, line_x1 = x0, x1
+    pending = [
+        nb for nb in (neighbors or []) if nb is not sp and abs(nb.y_center - sp.y_center) <= 3.0
+    ]
+    widened = True
+    while widened:
+        widened = False
+        for nb in list(pending):
+            if _line_merge_gap(nb, line_x0, line_x1) > 30.0:
+                continue
+            pending.remove(nb)
+            line_x0, line_x1 = min(line_x0, nb.x0), max(line_x1, nb.x1)
+            widened = True
+    return line_x0, line_x1
+
+
+def _digit_like_span_near_center(nb: RawTextSpan, box: tuple[float, float]) -> bool:
+    """넓힌 범위 안에 들어오는 정수 전용 이웃(쪽번호성)이 있는지 판정한다."""
+    return box[0] <= nb.x_center <= box[1] and bool(_HEADER_DIGIT_RE.match(nb.text))
+
+
 def _detect_horizontal_ruled_tables(
     page: RawPageData,
     h_segs: list[_HSeg],
     excluded_span_indices: set[int],
     existing_boxes: list[tuple[float, float, float, float]],
     next_index: int,
+    rejected_h_lines: set[_HSeg] | None = None,
 ) -> tuple[list[ExtractedTable], set[int], list[tuple[float, float, float, float]]]:
-    """세로선 없는 가로선 표(재무제표·보고서·booktabs)를 탐지한다."""
+    """세로선 없는 가로선 표(재무제표·보고서·booktabs)를 탐지한다.
+
+    `rejected_h_lines`(거절된 열린 격자 자신의 가로선)는 보호 영역과 별개로 후보에서
+    제외해, 그 선들이 안쪽 표 선과 묶여 안쪽 표 영역이 너무 넓어지는 것을 막는다.
+    """
+    rejected = rejected_h_lines or set()
     cand_lines = [
         h
         for h in h_segs
         if h.length >= max(100.0, page.width * 0.25)
+        and h not in rejected
         and not any(
             box[0] - 4.0 <= (h.x0 + h.x1) / 2.0 <= box[2] + 4.0
             and box[1] - 4.0 <= h.y <= box[3] + 4.0
@@ -1098,6 +1530,29 @@ def _detect_horizontal_ruled_tables(
             continue
 
         rows, col_intervals, tbox = evaluated
+        # 첫 가로선 바로 위(헤더 위치)의 맨숫자 전용 셀이 쪽번호로 제외됐더라도, 표 열
+        # 위치와 정렬된 칸은 보호 영역으로 남겨 삭제되지 않게 한다. 꾸민 쪽번호 표기
+        # (`Page 1` 등)는 맨숫자가 아니라 보호하지 않고, 표 열과 무관한(가운데 정렬)
+        # 실제 쪽번호도 열 정렬 조건에서 걸러져 그대로 제거된다. 선에서 멀리 떨어진
+        # 쪽번호는 밴드(첫 선 위 24pt 안) 밖이라 애초에 보호되지 않는다.
+        guarded = [
+            sp
+            for idx, sp in band_spans
+            if idx in excluded_span_indices
+            and sp.y_center < gtop
+            and in_top_page_number_zone(sp.top, page.height)
+            and _HEADER_DIGIT_RE.match(sp.text)
+            and _aligned_column_interval(sp, col_intervals) is not None
+        ]
+        used_boxes.extend(
+            _header_digit_guard_boxes(
+                guarded,
+                col_intervals,
+                gtop,
+                row_spans=[sp for _, sp in band_spans],
+                page_width=page.width,
+            )
+        )
         table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
         tables.append(
             _build_table_from_rows_and_cols(
@@ -1316,14 +1771,18 @@ def extract_ruled_tables(
 ) -> TableDetectionResult:
     """한 페이지에서 명시적 선 기반 표(격자형 + 가로선형)만 우선 추출한다."""
     excluded = set(excluded_span_indices or set())
-    h_segs, v_segs = _collect_axis_segments(page)
+    h_segs, v_segs, _ = _collect_axis_segments(page)
 
     all_tables: list[ExtractedTable] = []
     consumed_spans: set[int] = set()
     consumed_boxes: list[tuple[float, float, float, float]] = []
+    # 가로선 표 탐지에는 표 영역만 점유 영역으로 넘긴다. 격자가 넘긴 글자 보호 상자는
+    # 표 영역이 아니므로 뺀다(보호 상자는 자기 표 선 중심을 덮지 않아 안쪽 표 선 후보를
+    # 막지 않는다). 거절된 열린 격자의 날개 보호 상자 등은 후보 선 자체를
+    # rejected_h_lines로 걸러 처리한다.
 
-    ruled_tables, ruled_spans, ruled_boxes = _detect_ruled_grid_tables(
-        page, h_segs, v_segs, excluded, next_index=1
+    ruled_tables, ruled_spans, ruled_boxes, rejected_h_lines, occupied_boxes = (
+        _detect_ruled_grid_tables(page, h_segs, v_segs, excluded, next_index=1)
     )
     all_tables.extend(ruled_tables)
     consumed_spans.update(ruled_spans)
@@ -1333,8 +1792,9 @@ def extract_ruled_tables(
         page,
         h_segs,
         excluded | consumed_spans,
-        consumed_boxes,
+        occupied_boxes,
         next_index=len(all_tables) + 1,
+        rejected_h_lines=rejected_h_lines,
     )
     all_tables.extend(h_tables)
     consumed_spans.update(h_spans)

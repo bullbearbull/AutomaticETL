@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { StatusBar, StepIndicator, Workspace } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
+import { searchHolds } from '../../lib/leaveGuard.ts';
 import {
   buildDocIndex,
   queryDocIndex,
@@ -37,6 +38,11 @@ import styles from './SearchTab.module.css';
 
 type FocusTarget = 'result' | 'start';
 
+export interface SearchTabProps {
+  /** Told whether this tab holds something a refresh or a closed tab would discard. */
+  onHoldsChange?: (holds: boolean) => void;
+}
+
 const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
 
 /**
@@ -50,7 +56,7 @@ const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
  * - No bottom export bar: results have nothing to download as a file; copy lives
  *   in the 근거 panel and tables.
  */
-export default function SearchTab() {
+export default function SearchTab({ onHoldsChange }: SearchTabProps = {}) {
   const [state, dispatch] = useReducer(searchReducer, initialSearchState);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [queryInput, setQueryInput] = useState('');
@@ -81,7 +87,7 @@ export default function SearchTab() {
   } | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement | null>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const startHeading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<FocusTarget | null>(null);
@@ -89,6 +95,11 @@ export default function SearchTab() {
 
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  // App asks for the leave confirmation while this tab holds a file or a result.
+  useEffect(() => {
+    onHoldsChange?.(searchHolds(state));
+  }, [onHoldsChange, state.files.length, state.index]);
 
   useEffect(
     () => () => {
@@ -100,6 +111,8 @@ export default function SearchTab() {
     [],
   );
 
+  // Keeps focused controls clear of the status line. The line wraps, so it is
+  // measured; the start screen has it too, so the effect runs when it mounts.
   useLayoutEffect(() => {
     const root = rootRef.current;
     const statusEl = statusRef.current;
@@ -110,7 +123,7 @@ export default function SearchTab() {
     const observer = new ResizeObserver(measure);
     observer.observe(statusEl);
     return () => observer.disconnect();
-  }, []);
+  }, [state.files.length, state.index, state.error]);
 
   useLayoutEffect(() => {
     const target = pendingFocus.current;
@@ -801,7 +814,7 @@ export default function SearchTab() {
             ) : null
           }
           exportBar={undefined}
-          status={null}
+          status={undefined}
         />
       ) : (
         <StartScreen
@@ -811,7 +824,7 @@ export default function SearchTab() {
         />
       )}
 
-      <div ref={statusRef} className={styles.status}>
+      <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
         <StatusBar
           message={status.message}
           tone={status.tone}

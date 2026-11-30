@@ -3,10 +3,12 @@ import {
   ConfirmDialog,
   StatusBar,
   StepIndicator,
+  tabStatusHeight,
   Workspace,
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
+import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
   analyzeTables,
   exportMaskingKeyFile,
@@ -63,6 +65,11 @@ import styles from './DatabaseTab.module.css';
 
 type FocusTarget = 'result' | 'start';
 
+export interface DatabaseTabProps {
+  /** Told whether this tab holds something a refresh or a closed tab would discard. */
+  onHoldsChange?: (holds: boolean) => void;
+}
+
 const REVALIDATE_DEBOUNCE_MS = 400;
 
 /**
@@ -78,7 +85,7 @@ const REVALIDATE_DEBOUNCE_MS = 400;
  *   column is still `"none"` (unless purpose is `"archive"`), then builds and
  *   downloads the DB file in one step.
  */
-export default function DatabaseTab() {
+export default function DatabaseTab({ onHoldsChange }: DatabaseTabProps = {}) {
   const [state, dispatch] = useReducer(databaseReducer, initialDatabaseState);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
@@ -112,7 +119,7 @@ export default function DatabaseTab() {
   const pendingNameEditRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement | null>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const startHeading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<FocusTarget | null>(null);
@@ -120,6 +127,11 @@ export default function DatabaseTab() {
 
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  // App asks for the leave confirmation while this tab holds a file or a result.
+  useEffect(() => {
+    onHoldsChange?.(databaseHolds(state));
+  }, [onHoldsChange, state.files.length, state.analysis]);
 
   const status = statusFor(state);
   const stale = isAnalysisStale(state);
@@ -153,17 +165,23 @@ export default function DatabaseTab() {
     };
   }, []);
 
+  // Keeps focused controls clear of the status line, and lifts the
+  // workspace's sticky export bar above it (Workspace.module.css reads
+  // --tab-status-height). The line wraps, so it is measured.
   useLayoutEffect(() => {
     const root = rootRef.current;
     const statusEl = statusRef.current;
     if (!root || !statusEl) return undefined;
-    const measure = () =>
-      root.style.setProperty('--database-status-height', `${statusEl.offsetHeight}px`);
+    const measure = () => {
+      const height = `${statusEl.offsetHeight}px`;
+      root.style.setProperty('--database-status-height', height);
+      root.style.setProperty(tabStatusHeight, height);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(statusEl);
     return () => observer.disconnect();
-  }, []);
+  }, [status]);
 
   useLayoutEffect(() => {
     const target = pendingFocus.current;
@@ -1168,7 +1186,7 @@ export default function DatabaseTab() {
         </div>
       </ConfirmDialog>
 
-      <div ref={statusRef} className={styles.status}>
+      <div ref={(node) => { statusRef.current = node; }} className={styles.status}>
         <StatusBar
           message={status.message}
           tone={status.tone}

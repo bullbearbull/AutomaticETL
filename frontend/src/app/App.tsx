@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { appCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
+import { confirmLeaving } from '../lib/leaveGuard.ts';
 import { AppTabs, StatusBar, TrustBadge, type AppTabItem } from '../components/index.ts';
 import styles from './App.module.css';
 import { TabContent, type TabSource } from './TabContent.tsx';
+import { hashForTab, tabFromHash, titleForTab } from './tabAddress.ts';
 
 /**
  * Each tab is a lazy entry with a unique file name, so the build writes its
@@ -33,18 +35,34 @@ function blockStrayFileDrop(event: DragEvent) {
   if (event.type === 'dragover') event.dataTransfer.dropEffect = 'none';
 }
 
-/**
- * The server sends the old per-tab addresses (/next/database and the like) to
- * /next/#<tab>, so the first tab comes from that fragment. Anything else opens
- * the extract tab.
- */
-function tabFromHash(hash: string): TabId {
-  const slug = hash.replace(/^#/, '');
-  return (tabIds as readonly string[]).includes(slug) ? (slug as TabId) : 'extract';
-}
-
 export function App() {
+  // The fragment names the tab. The server sends the old per-tab addresses
+  // (/next/database) to /next/#<tab>; a missing or unknown fragment opens the
+  // extract tab.
   const [selected, setSelected] = useState<TabId>(() => tabFromHash(window.location.hash));
+  // Set while the tab is about to change because the address did (back, forward
+  // or the address bar). The effect then leaves the address alone: that address
+  // already brought the user here, so writing a new entry would make one back
+  // press land on the same tab again.
+  const fromAddress = useRef(false);
+  // The tabs that hold a result or a file. While any does, a reload or close
+  // asks the browser's own leave confirmation first.
+  const [holding, setHolding] = useState<ReadonlySet<TabId>>(() => new Set());
+  const reportHolds = useCallback((id: TabId, holds: boolean) => {
+    setHolding((current) => {
+      if (current.has(id) === holds) return current;
+      const next = new Set(current);
+      if (holds) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (holding.size === 0) return undefined;
+    window.addEventListener('beforeunload', confirmLeaving);
+    return () => window.removeEventListener('beforeunload', confirmLeaving);
+  }, [holding]);
 
   useEffect(() => {
     window.addEventListener('dragover', blockStrayFileDrop);
@@ -55,11 +73,68 @@ export function App() {
     };
   }, []);
 
+  // Keep the address and the window title in step with the tab, once the first
+  // load has settled the address to the tab it opens.
+  const addressSettled = useRef(false);
+  useEffect(() => {
+    document.title = titleForTab(selected);
+  }, [selected]);
+
+  // A click on a tab adds one history entry, so the back button returns to the
+  // previous tab. An address change that already selected the tab only needs
+  // the address repaired: it must not add an entry on top of the one the
+  // browser is restoring.
+  useEffect(() => {
+    const wanted = hashForTab(selected);
+    if (!addressSettled.current) {
+      addressSettled.current = true;
+      if (window.location.hash !== wanted) history.replaceState(history.state, '', wanted);
+      return;
+    }
+    if (fromAddress.current) {
+      fromAddress.current = false;
+      if (window.location.hash !== wanted) history.replaceState(history.state, '', wanted);
+      return;
+    }
+    if (window.location.hash !== wanted) history.pushState(null, '', wanted);
+  }, [selected]);
+
+  const selectTab = (id: TabId) => {
+    // A click is not an address change, even if an earlier one left the flag on.
+    fromAddress.current = false;
+    setSelected(id);
+  };
+
+  useEffect(() => {
+    const followAddress = () => {
+      const id = tabFromHash(window.location.hash);
+      setSelected((current) => {
+        if (current === id) {
+          // The address names the tab already open, so the effect does not run;
+          // repair the address here and leave no flag for the next click.
+          const wanted = hashForTab(id);
+          if (window.location.hash !== wanted) history.replaceState(history.state, '', wanted);
+          return current;
+        }
+        fromAddress.current = true;
+        return id;
+      });
+    };
+    window.addEventListener('popstate', followAddress);
+    window.addEventListener('hashchange', followAddress);
+    return () => {
+      window.removeEventListener('popstate', followAddress);
+      window.removeEventListener('hashchange', followAddress);
+    };
+  }, []);
+
   const items: AppTabItem<TabId>[] = tabIds.map((id) => ({
     id,
     label: tabLabels[id],
     placement: id === 'settings' ? 'end' : 'start',
-    panel: <TabContent source={tabSources[id]} fallback={<TabLoading />} />,
+    panel: (
+      <TabContent source={tabSources[id]} fallback={<TabLoading />} onHoldsChange={(holds) => reportHolds(id, holds)} />
+    ),
   }));
 
   return (
@@ -69,7 +144,7 @@ export function App() {
         <TrustBadge />
       </header>
       <main className={styles.main}>
-        <AppTabs label={appCopy.tabListLabel} items={items} selectedId={selected} onSelectionChange={setSelected} />
+        <AppTabs label={appCopy.tabListLabel} items={items} selectedId={selected} onSelectionChange={selectTab} />
       </main>
     </div>
   );

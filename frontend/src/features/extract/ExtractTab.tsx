@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { StatusBar, StepIndicator, Workspace } from '../../components/index.ts';
+import { StatusBar, StepIndicator, tabStatusHeight, Workspace } from '../../components/index.ts';
+import { extractHolds } from '../../lib/leaveGuard.ts';
 import { buildBody } from './body.ts';
 import { EvidencePanel, hasEvidence } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
@@ -23,6 +24,11 @@ import styles from './ExtractTab.module.css';
 
 type FocusTarget = 'result' | 'start';
 
+export interface ExtractTabProps {
+  /** Told whether this tab holds something a refresh or a closed tab would discard. */
+  onHoldsChange?: (holds: boolean) => void;
+}
+
 /**
  * Entry of the "문서 글·표 추출" tab (App.tsx loads it lazily, so this folder
  * builds into assets/ExtractTab.js and .css).
@@ -32,16 +38,21 @@ type FocusTarget = 'result' | 'start';
  * shown file again; files added later use the settings of the moment they
  * start.
  */
-export default function ExtractTab() {
+export default function ExtractTab({ onHoldsChange }: ExtractTabProps = {}) {
   const [state, dispatch] = useReducer(extractReducer, initialState);
   const [settings, setSettings] = useState<ExtractSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<ResultViewId>('body');
 
+  // App asks for the leave confirmation while this tab holds a file or a result.
+  useEffect(() => {
+    onHoldsChange?.(extractHolds(state));
+  }, [onHoldsChange, state.entries.length]);
+
   const nextId = useRef(0);
   const running = useRef<{ id: string; controller: AbortController } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement | null>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const startHeading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<FocusTarget | null>(null);
@@ -75,16 +86,22 @@ export default function ExtractTab() {
 
   // A control scrolled into view by focus stays clear of the sticky status
   // line, whose height changes as its text wraps (see ExtractTab.module.css).
+  // The same value moves the workspace's sticky bottom row up
+  // (Workspace.module.css reads --tab-status-height).
   useLayoutEffect(() => {
     const root = rootRef.current;
     const status = statusRef.current;
     if (!root || !status) return undefined;
-    const measure = () => root.style.setProperty('--extract-status-height', `${status.offsetHeight}px`);
+    const measure = () => {
+      const height = `${status.offsetHeight}px`;
+      root.style.setProperty('--extract-status-height', height);
+      root.style.setProperty(tabStatusHeight, height);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(status);
     return () => observer.disconnect();
-  }, []);
+  }, [selected]);
 
   // Move focus where the user expects it after a change that removed the
   // focused control; and never leave focus on <body>.
@@ -214,7 +231,7 @@ export default function ExtractTab() {
       )}
 
       {/* One status line for both screens, so its live region stays in place and every change is read out. */}
-      <div ref={statusRef} className={styles.status}>
+      <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
         <StatusBar message={status.message} tone={status.tone} startedAt={status.startedAt} endedAt={status.endedAt} />
       </div>
     </div>

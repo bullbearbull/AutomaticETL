@@ -30,6 +30,15 @@ export function resultRegion(page: Page): Locator {
   return page.getByRole('region', { name: workspaceCopy.result, exact: true });
 }
 
+/**
+ * The visible panel of one app tab. Tabs that were opened before keep their
+ * panels mounted but hidden, so selectors that carry data attributes such as
+ * [data-sticky-bottom] must be scoped here to skip those hidden panels.
+ */
+export function tabPanel(page: Page, label: string): Locator {
+  return page.getByRole('tabpanel', { name: label });
+}
+
 /** Picks a file with [파일 고르기] through the browser's file chooser. */
 export async function pickFile(page: Page, file: FilePayload): Promise<void> {
   const chooser = page.waitForEvent('filechooser');

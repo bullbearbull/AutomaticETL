@@ -9,6 +9,8 @@ import { withParticle } from '../lib/korean.ts';
 export const appCopy = {
   name: 'AutoETL',
   documentTitle: 'AutoETL',
+  /** Window title: the tab's label first, so the tab is readable in a crowded taskbar. */
+  tabTitle: (label: string) => `${label} · AutoETL`,
   trust: '내 PC에서만 실행 · 외부 전송 없음',
   tabListLabel: '기능',
   loadingTab: '화면을 불러오는 중이에요',
@@ -75,6 +77,7 @@ export const tableCopy = {
 export const comingSoonCopy = {
   body: '이 기능은 새 화면에서 준비 중이에요. 지금은 기존 화면에서 쓸 수 있어요.',
   link: '기존 화면에서 열기',
+  newTab: '(새 탭에서 열려요)',
 } as const;
 
 /** A tab whose screen could not be loaded, or stopped with an error. */
@@ -107,7 +110,7 @@ export const errorCopy = {
   network: {
     what: 'AutoETL과 연결이 끊겼어요',
     why: '이 화면과 AutoETL 사이의 연결이 닫혔어요.',
-    how: 'AutoETL을 실행한 창이 닫혔다면 다시 실행하고, 이 화면을 새로 고쳐 주세요.',
+    how: 'AutoETL을 실행한 창이 닫혔다면 다시 실행한 뒤, 방금 누른 버튼을 다시 눌러 주세요.',
   },
   forbidden: {
     what: 'AutoETL이 이 요청을 막았어요',
@@ -132,7 +135,7 @@ export const errorCopy = {
   request: {
     what: '요청을 처리하지 못했어요',
     why: 'AutoETL이 이 화면에서 보낸 요청을 받아들이지 않았어요.',
-    how: '화면을 새로 고친 뒤 다시 해 주세요. 계속되면 자세히에 있는 원래 글을 함께 알려 주세요.',
+    how: '방금 누른 버튼을 다시 눌러 주세요. 계속되면 자세히에 있는 원래 글을 함께 알려 주세요.',
   },
   server: {
     what: '처리하는 중에 문제가 생겼어요',
