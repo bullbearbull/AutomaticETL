@@ -1224,3 +1224,26 @@ def test_rect_box_pair_ignores_same_position_edges_from_other_rectangles() -> No
     assert _is_other_table_cluster(
         [upper_top, upper_bottom, lower_top, lower_bottom], v_segs=v_segs
     )
+
+
+def test_short_line_slightly_overlapping_box_edges_breaks_pair() -> None:
+    """두 변의 x 범위와 조금만 겹치는 짧은 끼인 선도 한 사각형 변 쌍을 깨뜨린다(3-d).
+
+    기존 사례의 끼인 선은 위 변과 같은 폭(x 330~520)이라, 끼인 선 검사가 없어도 다른 조건에
+    걸리지 않으면 테스트가 통과해 버린다. x 510~550짜리 짧은 선은 아래 변의 오른쪽 끝(x 520)
+    과 10pt만 겹치고 위 변 범위 밖으로도 뻗는다. 겹치는 구간이 있으면 사각형 사이를 채우므로
+    같은 사각형의 위·아래 변 쌍으로 보지 않아야 한다.
+    """
+    lone = (260.0, 300.0, 330.0, 520.0)
+    top = _hseg(260.0, x0=330.0, x1=520.0, origin=lone)
+    bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lone)
+    v_segs = _box_v_segs(330.0, 520.0, 260.0, 300.0)
+    assert _is_rect_box_pair(top, bottom, v_segs) is True
+    short = _HSeg(y=280.0, x0=510.0, x1=550.0)
+    assert min(short.x1, top.x1) - max(short.x0, top.x0) == pytest.approx(10.0), (
+        "끼인 선은 변과 10pt만 겹쳐야 함"
+    )
+    assert _is_other_table_cluster([top, short, bottom], v_segs=v_segs) is True
+    # x 범위 밖(위 변 왼쪽)의 짧은 선은 사각형 사이를 채우지 않는다
+    outside = _HSeg(y=280.0, x0=200.0, x1=240.0)
+    assert _is_other_table_cluster([top, outside, bottom], v_segs=v_segs) is False
