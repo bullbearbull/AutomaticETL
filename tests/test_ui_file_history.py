@@ -436,6 +436,41 @@ def test_corrupt_index_starts_empty_and_is_preserved(tmp_path: Path, payload: by
     int(broken[0].name.rsplit("-", 1)[1])
 
 
+@pytest.mark.parametrize("insert_date_ms", [1e100, 10**20])
+def test_version_1_index_with_an_unusable_insert_date_is_quarantined(
+    tmp_path: Path, insert_date_ms: int | float
+) -> None:
+    root = tmp_path / "history"
+    root.mkdir()
+    legacy = {
+        "version_id": "b" * 32,
+        "name": "a.txt",
+        "insert_date_ms": insert_date_ms,
+        "size": 1,
+        "sha256": "0" * 64,
+        "stored_file": "b" * 32 + ".txt",
+    }
+    payload = json.dumps(
+        {
+            "version": 1,
+            "names": {name_key("a.txt"): [legacy]},
+            "settings": {"policy": "latest", "pinned": {}},
+        }
+    ).encode("utf-8")
+    (root / "index.json").write_bytes(payload)
+
+    # The store must open instead of raising OverflowError or OSError.
+    store = FileHistoryStore(root)
+
+    listing = store.list()
+    assert listing["names"] == []
+    assert listing["policy"] == "latest"
+    assert not (root / "index.json").exists()
+    broken = list(root.glob("index.json.broken-*"))
+    assert len(broken) == 1
+    assert broken[0].read_bytes() == payload
+
+
 def test_corrupt_index_is_not_overwritten_when_quarantine_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -155,8 +155,16 @@ def _is_int(value: object) -> bool:
 
 
 def _local_date(insert_date_ms: int) -> date:
-    """Return this PC's local calendar date of an insert timestamp."""
-    return datetime.fromtimestamp(insert_date_ms / 1000).date()
+    """Return this PC's local calendar date of an insert timestamp.
+
+    A timestamp the platform cannot convert (too large for the year range, or rejected
+    by the C library) is reported as ValueError, so a corrupt timestamp read from the
+    index follows the same quarantine path as any other invalid value.
+    """
+    try:
+        return datetime.fromtimestamp(insert_date_ms / 1000).date()
+    except (OverflowError, OSError, ValueError) as error:
+        raise ValueError(f"invalid insert date: {insert_date_ms!r}") from error
 
 
 def _format_date(value: date) -> str:
@@ -251,6 +259,24 @@ def _valid_version(entry: object) -> bool:
     )
 
 
+def _valid_legacy_version(entry: object) -> bool:
+    """Check a version-1 entry, which has no effective fields yet.
+
+    The effective dates are filled with values `_valid_version` accepts, so only the
+    version-1 fields decide the result: a bad timestamp is refused here, before any
+    default date is derived from it.
+    """
+    if not isinstance(entry, dict):
+        return False
+    placeholders = {
+        "effective_start_date": "0001-01-01",
+        "effective_end_date": _OPEN_END_DATE,
+        "effective_start_set": False,
+        "effective_end_set": False,
+    }
+    return _valid_version({**entry, **placeholders})
+
+
 def _with_effective_defaults(entry: _Entry) -> _Entry:
     """Return a version-1 entry upgraded with the default effective dates."""
     upgraded = dict(entry)
@@ -294,7 +320,8 @@ def _parse_index(
                     raise ValueError("invalid version entry")
                 if any(field in entry for field in _EFFECTIVE_FIELDS):
                     raise ValueError("invalid version entry")
-                if not _valid_version(_with_effective_defaults(entry)):
+                # Check what version 1 holds before deriving any default from the insert.
+                if not _valid_legacy_version(entry):
                     raise ValueError("invalid version entry")
                 entries.append(_with_effective_defaults(entry))
             else:
