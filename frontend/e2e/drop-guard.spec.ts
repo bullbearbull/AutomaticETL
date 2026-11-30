@@ -37,7 +37,7 @@ test('a file dropped outside a drop zone leaves the screen as it was', async ({ 
   await dropFiles(page, banner, [docxFile(STRAY_NAME)], testInfo);
 
   expect(navigations).toEqual([]);
-  expect(page.url()).toBe(`${ORIGIN}${APP_PATH}`);
+  expect(page.url()).toBe(`${ORIGIN}${APP_PATH}#extract`);
   await expectDocxRead(page, DOCX_NAME);
   await expect(resultRegion(page).getByRole('heading', { level: 2, name: DOCX_NAME })).toBeVisible();
   await expect(list).not.toContainText(STRAY_NAME);
