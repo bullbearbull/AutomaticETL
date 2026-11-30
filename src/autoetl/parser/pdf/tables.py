@@ -370,23 +370,23 @@ def _is_rect_box_pair(a: _HSeg, b: _HSeg, v_segs: list[_VSeg]) -> bool:
     세로선이 있으면 같은 사각형의 위·아래 변이다. 테두리 상자 하나(서명란·체크박스 등)는
     다른 표의 선 군집이 아니다. 서로 다른 사각형의 변끼리 짝지어지면(세로로 맞붙은 안쪽
     표의 위·아래 변 등) 사각형으로 보지 않는다.
+
+    같은 사각형인지는 병합 y 값이 아니라 두 선이 공유하는 사각형 출처(`rect_edges`)로
+    판정한다. 선 병합이 y 군집의 평균을 쓰면 사각형 위 변(예: 260)이 다른 선(262·264 등)과
+    합쳐져 264가 될 수 있어, y 허용 오차(2.5pt)로만 보면 한 사각형의 두 변 쌍을 놓친다.
     """
     tol = 2.5
     if abs(a.x0 - b.x0) > tol or abs(a.x1 - b.x1) > tol:
         return False
     y0, y1 = min(a.y, b.y), max(a.y, b.y)
-    edges = tuple(
+    origins = {
         r
-        for r in (*a.rect_edges, *b.rect_edges)
+        for r in a.rect_edges
         if max(r[0], r[1]) - min(r[0], r[1]) >= 8.0
         and abs(r[2] - a.x0) <= tol
         and abs(r[3] - a.x1) <= tol
-    )
-    if not any(
-        (abs(a.y - r[0]) <= tol and abs(b.y - r[1]) <= tol)
-        or (abs(a.y - r[1]) <= tol and abs(b.y - r[0]) <= tol)
-        for r in edges
-    ):
+    } & set(b.rect_edges)
+    if not origins:
         return False
     return all(_has_v_border(v_segs, x, y0, y1, x_tol=4.0) for x in (a.x0, a.x1))
 

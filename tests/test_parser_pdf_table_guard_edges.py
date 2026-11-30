@@ -1119,9 +1119,12 @@ def test_rect_box_pair_matches_edges_with_y_tolerance() -> None:
     top = _hseg(241.2, x0=330.0, x1=520.0, origin=lone)
     bottom = _hseg(291.8, x0=330.0, x1=520.0, origin=lone)
     assert _is_rect_box_pair(top, bottom, v_segs) is True
-    # 2.5pt를 넘게 어긋나면 같은 사각형 변 쌍으로 보지 않는다
-    far_top = _hseg(244.0, x0=330.0, x1=520.0, origin=lone)
+    # 다른 사각형의 변과 2.5pt 넘게 어긋나면 같은 사각형 변 쌍으로 보지 않는다
+    far_top = _hseg(244.0, x0=330.0, x1=520.0, origin=(244.0, 289.0, 330.0, 520.0))
     assert _is_rect_box_pair(far_top, bottom, v_segs) is False
+    # x 범위가 다른 사각형의 위·아래 변은 같은 사각형 변 쌍이 아니다
+    narrow_top = _hseg(241.2, x0=330.0, x1=430.0, origin=lone)
+    assert _is_rect_box_pair(narrow_top, bottom, v_segs) is False
 
 
 def test_lines_between_box_edges_only_break_pair_when_they_overlap_x() -> None:
@@ -1181,3 +1184,43 @@ def test_clipped_cell_guard_vertically_covers_cell_center() -> None:
     )
     assert box[2] > 420.0, "같은 행 이웃까지 가로로 넓혀야 함"
     assert box[1] - 1.0 <= cell.y_center <= box[3] + 1.0, "넓힌 상자가 칸 중심을 덮어야 함"
+
+
+def test_rect_box_pair_survives_y_shift_beyond_cluster_tolerance() -> None:
+    """병합 y가 2.5pt 넘게 밀려도 같은 사각형의 두 변이면 한 사각형 변 쌍이다(3-c).
+
+    사각형 위 변 y=260이 같은 y 군집의 다른 선(262·264·266·268)과 합쳐져 y=264가 되면
+    사각형 출처 y와 4pt 어긋난다. 수정 전에는 y 허용 오차(2.5pt)로만 판정해 이 사각형의
+    위·아래 변 쌍을 인정하지 않았고, 테두리 상자 하나가 다른 표 선 군집으로 오인됐다.
+    두 변이 같은 사각형 출처(`rect_edges`)를 공유하면 한 사각형 변 쌍이어야 한다.
+    """
+    lone = (260.0, 300.0, 330.0, 520.0)
+    v_segs = _box_v_segs(330.0, 520.0, 264.0, 300.0)
+    shifted_top = _hseg(264.0, x0=330.0, x1=520.0, origin=lone)
+    bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lone)
+    assert _is_rect_box_pair(shifted_top, bottom, v_segs) is True
+    assert _is_other_table_cluster([shifted_top, bottom], v_segs=v_segs) is False
+
+
+def test_rect_box_pair_ignores_same_position_edges_from_other_rectangles() -> None:
+    """출처가 다른 사각형의 변끼리는 y 지터가 2.5pt 안이어도 한 사각형 변 쌍이 아니다(3-c).
+
+    위 사각형의 아래 변(y=280)과 아래 사각형의 위 변(y=280.8)이 서로 다른 선으로 남아 있는
+    경우, 두 선은 y로는 1pt 안이지만 출처가 다른 사각형이다. y 허용 오차로만 판정하면 한
+    사각형의 변 쌍으로 오인되므로, 출처가 다른 변끼리는 쌍으로 보지 않아야 한다. 세로로
+    맞붙은 사각형 두 개는 계속 다른 표 선 군집으로 판정된다.
+    """
+    upper = (240.0, 280.0, 330.0, 520.0)
+    lower = (280.8, 320.0, 330.0, 520.0)
+    v_segs = _box_v_segs(330.0, 520.0, 240.0, 320.0)
+    upper_top = _hseg(240.0, x0=330.0, x1=520.0, origin=upper)
+    upper_bottom = _hseg(280.0, x0=330.0, x1=520.0, origin=upper)
+    lower_top = _hseg(280.8, x0=330.0, x1=520.0, origin=lower)
+    lower_bottom = _hseg(320.0, x0=330.0, x1=520.0, origin=lower)
+    assert _is_rect_box_pair(upper_bottom, lower_top, v_segs) is False, (
+        "출처가 다른 사각형의 변끼리는 한 사각형 변 쌍으로 보면 안 된다"
+    )
+    assert _is_rect_box_pair(upper_top, lower_bottom, v_segs) is False
+    assert _is_other_table_cluster(
+        [upper_top, upper_bottom, lower_top, lower_bottom], v_segs=v_segs
+    )
