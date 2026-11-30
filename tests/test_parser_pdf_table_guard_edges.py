@@ -289,6 +289,9 @@ def test_rejected_open_grid_keeps_only_wings_with_excluded_spans() -> None:
         "아래 표 선 군집이 보이면 전체 폭 보호 상자는 남지 않아야 한다"
     )
     assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes
+    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes, (
+        "제외 스팬이 든 좁힌 왼쪽 날개 보호 상자가 실제로 있어야 한다"
+    )
     for idx in (0, 1):
         sp = page.spans[idx]
         assert any(
