@@ -213,9 +213,10 @@ def _effective_chain(versions: list[_Entry]) -> dict[str, tuple[str, str]]:
 def _recalculate(versions: list[_Entry]) -> None:
     """Write the auto-computed start and end dates back onto every version.
 
-    An auto start is never recomputed here: it is fixed at insert time (the local date of
-    the insert, or the user's date), so clearing `effective_start_set` only hands the end
-    chaining back the start the version already has.
+    An auto start is never recomputed here: clearing `effective_start_set` restores the
+    local date of the version's insert before this runs, which is the same automatic
+    start `add` records. Only a fixed start (`effective_start_set`) keeps a user's date,
+    and the end chaining always uses the start each version holds.
     """
     ranges = _effective_chain(versions)
     for entry in versions:
@@ -318,8 +319,6 @@ def _parse_index(
     for key, version_id in raw_pinned.items():
         if not isinstance(key, str) or not isinstance(version_id, str):
             raise ValueError("invalid pin")
-        # The loop-local `entries` is renamed, so `group` keeps its list type here.
-        # The loop-local `entries` is renamed, so `group` keeps its list type here.
         group = names.get(key)
         if group is not None and any(entry["version_id"] == version_id for entry in group):
             pinned[key] = version_id
@@ -419,10 +418,12 @@ class FileHistoryStore:
         try:
             self._save()
         except OSError:
-            self._refresh()
-        else:
-            # The file on disk is current now; a later read finds version 2.
-            self._migrated = True
+            # The in-memory upgraded state is still usable, so nothing is re-read here:
+            # `_refresh` would `_load` and migrate again, retrying the failing save in a
+            # loop. The file stays at version 1 and the next open migrates it.
+            return
+        # The file on disk is current now; a later read finds version 2.
+        self._migrated = True
 
     def _quarantine_index(self) -> None:
         """Move a broken index aside so it is kept, raising when it cannot be moved."""
@@ -690,8 +691,10 @@ class FileHistoryStore:
         """Fix or clear the effective dates of one version, returning whether it exists.
 
         An omitted argument keeps the value. A date string fixes that value; `None` clears
-        the fixed flag so the automatic chaining decides it again. A resulting end date
-        before the start date raises ValueError, and an unknown version returns False.
+        the fixed flag and restores the automatic value: the start goes back to the local
+        date of the version's insert and the end back to one day before the next start.
+        A fixed end before the start raises ValueError; an automatic end may be empty when
+        another version starts on the same day. An unknown version returns False.
         """
         if isinstance(start, str):
             _parse_date(start)
@@ -705,18 +708,26 @@ class FileHistoryStore:
                         continue
                     before = [dict(other) for other in group]
                     if not isinstance(start, _Unset):
-                        entry["effective_start_date"] = start or entry["effective_start_date"]
+                        # `None` drops the pin and restores the automatic start, so the
+                        # stored date is always the value the flags say it is.
+                        entry["effective_start_date"] = (
+                            _format_date(_local_date(entry["insert_date_ms"]))
+                            if start is None
+                            else start
+                        )
                         entry["effective_start_set"] = start is not None
                     if not isinstance(end, _Unset):
                         entry["effective_end_date"] = end or entry["effective_end_date"]
                         entry["effective_end_set"] = end is not None
                     _recalculate(group)
                     updated = next(other for other in group if other["version_id"] == version_id)
-                    # Checked on the dates actually stored, so the auto end (or a start
-                    # cleared to the auto value) takes part in the comparison too.
-                    if _parse_date(updated["effective_end_date"]) < _parse_date(
-                        updated["effective_start_date"]
-                    ):
+                    # Only a fixed end can contradict the start. Two versions may start on
+                    # the same day, and the earlier one's automatic end then falls one day
+                    # before its start: that empty range is the expected outcome.
+                    if updated["effective_end_set"] and _parse_date(
+                        updated["effective_end_date"]
+                    ) < _parse_date(updated["effective_start_date"]):
+                        group[:] = before
                         raise ValueError("effective end date is before the start date")
                     try:
                         self._save()

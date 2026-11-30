@@ -1274,12 +1274,11 @@ def test_set_effective_fixes_values_and_none_reverts_to_auto(
     assert versions[first["version_id"]]["effective_end_date"] == "2024-01-20"
     assert versions[first["version_id"]]["effective_end_set"] is True
 
-    # `None` clears both fixed flags; the start keeps the last stored value, which only a
-    # value set while the flag was still fixed can differ from, and the end goes back to
-    # one day before the next version's start.
+    # `None` clears both fixed flags and restores the automatic values: the start goes
+    # back to the insert's local date and the end to one day before the next start.
     assert store.set_effective(first["version_id"], start=None, end=None) is True
     versions = _by_id(_versions(store))
-    assert versions[first["version_id"]]["effective_start_date"] == "2024-01-05"
+    assert versions[first["version_id"]]["effective_start_date"] == "2024-01-10"
     assert versions[first["version_id"]]["effective_start_set"] is False
     assert versions[first["version_id"]]["effective_end_date"] == "2024-01-31"
     assert versions[first["version_id"]]["effective_end_set"] is False
@@ -1301,6 +1300,108 @@ def test_set_effective_none_reverts_an_auto_version_to_the_chain(
     versions = _by_id(_versions(store))
     assert versions[first["version_id"]]["effective_end_date"] == "2024-01-31"
     assert versions[first["version_id"]]["effective_end_set"] is False
+
+
+def test_set_effective_start_none_restores_the_automatic_insert_day(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1")
+    set_clock[0] = _at("2024-06-01")
+    second = store.add("a.txt", b"2")
+
+    # A pinned start moves the version and its predecessor's automatic end.
+    assert store.set_effective(first["version_id"], start="2020-01-01") is True
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_start_date"] == "2020-01-01"
+    assert versions[first["version_id"]]["effective_start_set"] is True
+    assert versions[first["version_id"]]["effective_end_date"] == "2024-05-31"
+
+    # `None` clears the pin and puts the automatic start back: the local insert date.
+    assert store.set_effective(first["version_id"], start=None) is True
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_start_date"] == "2024-01-10"
+    assert versions[first["version_id"]]["effective_start_set"] is False
+    assert versions[first["version_id"]]["effective_end_date"] == "2024-05-31"
+    assert versions[second["version_id"]]["effective_start_date"] == "2024-06-01"
+    assert FileHistoryStore(tmp_path / "history").list() == store.list()
+
+
+def test_set_effective_allows_a_pin_that_produces_an_empty_automatic_range(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    earlier = store.add("a.txt", b"1", "2024-01-01")
+    set_clock[0] = _at("2024-06-01")
+    later = store.add("a.txt", b"2", "2024-06-01")
+
+    # Both versions now start on 2024-06-01, so the earlier one's automatic end is the
+    # day before: an empty range is allowed.
+    assert store.set_effective(earlier["version_id"], start="2024-06-01") is True
+    versions = _by_id(_versions(store))
+    assert versions[earlier["version_id"]]["effective_start_date"] == "2024-06-01"
+    assert versions[earlier["version_id"]]["effective_start_set"] is True
+    assert versions[earlier["version_id"]]["effective_end_date"] == "2024-05-31"
+    assert versions[earlier["version_id"]]["effective_end_set"] is False
+    # The later insert still owns the day.
+    assert store.get("a.txt", as_of="2024-06-01") == _picked(
+        store, "a.txt", later["version_id"], b"2"
+    )
+    assert store.get("a.txt", as_of="2024-05-31") is None
+    assert FileHistoryStore(tmp_path / "history").list() == store.list()
+
+    # A fixed end before the start is still refused and the pin is not kept.
+    with pytest.raises(ValueError):
+        store.set_effective(earlier["version_id"], end="2024-05-30")
+    versions = _by_id(_versions(store))
+    assert versions[earlier["version_id"]]["effective_end_date"] == "2024-05-31"
+    assert versions[earlier["version_id"]]["effective_end_set"] is False
+
+
+def test_version_1_index_save_failure_keeps_the_migrated_state_in_memory(
+    tmp_path: Path, set_clock: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    (root / "files").mkdir(parents=True)
+    legacy = {
+        "version_id": "b" * 32,
+        "name": "a.txt",
+        "insert_date_ms": _at("2024-01-10"),
+        "size": 1,
+        "sha256": "0" * 64,
+        "stored_file": "b" * 32 + ".txt",
+    }
+    (root / "files" / ("b" * 32 + ".txt")).write_bytes(b"1")
+    payload = json.dumps(
+        {
+            "version": 1,
+            "names": {name_key("a.txt"): [legacy]},
+            "settings": {"policy": "latest", "pinned": {}},
+        }
+    ).encode("utf-8")
+    (root / "index.json").write_bytes(payload)
+
+    def failing_save(self: FileHistoryStore) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(FileHistoryStore, "_save", failing_save)
+
+    # Opening must not loop through `_refresh` -> `_load` -> `_migrate_index`.
+    store = FileHistoryStore(root)
+    versions = _by_id(_versions(store))
+    assert versions["b" * 32]["effective_start_date"] == "2024-01-10"
+    assert versions["b" * 32]["effective_end_date"] == "2999-12-31"
+    assert versions["b" * 32]["effective_start_set"] is False
+    assert versions["b" * 32]["effective_end_set"] is False
+    assert store.get("a.txt", as_of="2024-01-20") is not None
+
+    # The file on disk is untouched, so the next open migrates it.
+    assert (root / "index.json").read_bytes() == payload
+    monkeypatch.undo()
+
+    migrated = FileHistoryStore(root)
+    assert migrated.list() == store.list()
+    assert json.loads((root / "index.json").read_text(encoding="utf-8"))["version"] == 2
 
 
 def test_set_effective_rejects_end_before_start_and_bad_dates(
