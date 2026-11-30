@@ -422,3 +422,170 @@ def test_sanitize_load_warning_removes_parenthesized_local_paths() -> None:
     assert sanitized == (
         "새 가리기 비밀 키를 만들었습니다. `autoetl key export <파일>`로 백업해 두세요."
     )
+
+
+def test_next_spa_tab_subpaths_redirect_to_hash(
+    isolated_ui_server: tuple[LocalParserUiServer, Path],
+) -> None:
+    """`/next/<tab>` 하위 경로는 해시 탭으로 리다이렉트하고 없는 에셋은 404를 유지한다."""
+    srv, _ = isolated_ui_server
+    for slug in ("extract", "database", "search", "settings"):
+        st, headers, _ = _request(srv.port, "GET", f"/next/{slug}")
+        assert st == 307
+        assert headers.get("location") == f"/next/#{slug}"
+
+    st_missing, _, _ = _request(srv.port, "GET", "/next/assets/missing.js")
+    assert st_missing == 404
+
+
+def test_load_db_hides_masking_key_flags_in_remote_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`allow_non_loopback=True`일 때는 `/api/etl/load-db`도 로컬 키 존재/생성 여부를 숨긴다."""
+    key_path = tmp_path / "isolated_masking_key.json"
+    monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
+    get_or_create_masking_key(key_path)
+
+    csv_b64 = base64.b64encode("customer_id,customer_name\n1,김민수\n".encode()).decode("ascii")
+    with create_ui_server(host="127.0.0.1", port=0, allow_non_loopback=True) as srv:
+        st_a, _, raw_a = _request(
+            srv.port,
+            "POST",
+            "/api/analyze-tables",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "files": [{"filename": "customers.csv", "content_base64": csv_b64}],
+                    "options": {"purpose": "oltp", "decompose_strings": False},
+                }
+            ).encode("utf-8"),
+        )
+        assert st_a == 200
+        session_id = json.loads(raw_a.decode("utf-8"))["session_id"]
+
+        st_l, _, raw_l = _request(
+            srv.port,
+            "POST",
+            "/api/etl/load-db",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "session_id": session_id,
+                    "db_engine": "sqlite",
+                    "options": {"purpose": "oltp", "decompose_strings": False},
+                    "overrides": {
+                        "columns": [
+                            {
+                                "table": "customers",
+                                "source_column": "customer_name",
+                                "masking": "hash",
+                            }
+                        ]
+                    },
+                    "notes": "",
+                }
+            ).encode("utf-8"),
+        )
+        assert st_l == 200
+        payload = json.loads(raw_l.decode("utf-8"))
+        assert payload["masking_key_created"] is False
+        assert payload["masking_key_available"] is False
+
+
+def test_load_db_masking_key_created_requires_both_file_transition_and_warning(
+    isolated_ui_server: tuple[LocalParserUiServer, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """동시 키 생성(경고 없음)과 기존 키 존재(경고 있음) 모두 `masking_key_created=False`다."""
+    from typing import Any
+
+    import autoetl.core.db_loader as db_loader
+    import autoetl.ui.server as ui_server
+
+    srv, _ = isolated_ui_server
+    csv_b64 = base64.b64encode("customer_id,customer_name\n1,김민수\n".encode()).decode("ascii")
+    st_a, _, raw_a = _request(
+        srv.port,
+        "POST",
+        "/api/analyze-tables",
+        headers={"Content-Type": "application/json"},
+        body=json.dumps(
+            {
+                "files": [{"filename": "customers.csv", "content_base64": csv_b64}],
+                "options": {"purpose": "oltp", "decompose_strings": False},
+            }
+        ).encode("utf-8"),
+    )
+    assert st_a == 200
+    session_id = json.loads(raw_a.decode("utf-8"))["session_id"]
+
+    orig_load = db_loader.load_tables
+
+    # 1) 동시 요청이 키를 만들어 파일은 생겼지만 현재 요청 경고에는 생성 문구가 없는 경우 -> False
+    states_1 = iter([False, True])
+    monkeypatch.setattr(
+        ui_server._ParserUiRequestHandler, "_has_local_masking_key", lambda self: next(states_1)
+    )
+
+    def _load_no_warning(*args: Any, **kwargs: Any) -> Any:
+        bundle, res = orig_load(*args, **kwargs)
+        res.warnings = [w for w in res.warnings if "비밀 키를 만들었습니다" not in w]
+        return bundle, res
+
+    monkeypatch.setattr(db_loader, "load_tables", _load_no_warning)
+    req_body = json.dumps(
+        {
+            "session_id": session_id,
+            "db_engine": "sqlite",
+            "options": {"purpose": "oltp", "decompose_strings": False},
+            "overrides": {"columns": []},
+            "notes": "",
+        }
+    ).encode("utf-8")
+    st_1, _, raw_1 = _request(
+        srv.port,
+        "POST",
+        "/api/etl/load-db",
+        headers={"Content-Type": "application/json"},
+        body=req_body,
+    )
+    assert st_1 == 200
+    assert json.loads(raw_1.decode("utf-8"))["masking_key_created"] is False
+
+    # 2) 경고는 있지만 요청 시작 시 이미 키 파일이 존재했던 경우 -> False
+    monkeypatch.setattr(
+        ui_server._ParserUiRequestHandler, "_has_local_masking_key", lambda self: True
+    )
+
+    def _load_with_warning(*args: Any, **kwargs: Any) -> Any:
+        bundle, res = orig_load(*args, **kwargs)
+        res.warnings = ["새 가리기 비밀 키를 만들었습니다."]
+        return bundle, res
+
+    monkeypatch.setattr(db_loader, "load_tables", _load_with_warning)
+    st_2, _, raw_2 = _request(
+        srv.port,
+        "POST",
+        "/api/etl/load-db",
+        headers={"Content-Type": "application/json"},
+        body=req_body,
+    )
+    assert st_2 == 200
+    assert json.loads(raw_2.decode("utf-8"))["masking_key_created"] is False
+
+    # 3) 요청 전에는 키가 없고 뒤에는 있으며 생성 경고도 있으면 -> True
+    states_3 = iter([False, True])
+    monkeypatch.setattr(
+        ui_server._ParserUiRequestHandler, "_has_local_masking_key", lambda self: next(states_3)
+    )
+    st_3, _, raw_3 = _request(
+        srv.port,
+        "POST",
+        "/api/etl/load-db",
+        headers={"Content-Type": "application/json"},
+        body=req_body,
+    )
+    assert st_3 == 200
+    payload_3 = json.loads(raw_3.decode("utf-8"))
+    assert payload_3["masking_key_created"] is True
+    assert payload_3["masking_key_available"] is True

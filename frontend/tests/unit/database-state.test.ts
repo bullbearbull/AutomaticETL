@@ -223,6 +223,30 @@ test('canSaveDatabase stays blocked when override or purpose changes during in-f
   assert.equal(canSaveDatabase(state), true);
 });
 
+test('changing purpose after a synced analysis blocks saving until re-analysis', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+  });
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 90 });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  // Precondition: synced and savable, so the purpose change below is what blocks saving.
+  assert.equal(isAnalysisOutOfSync(state), false);
+  assert.equal(canSaveDatabase(state), true);
+  state = databaseReducer(state, {
+    type: 'setSettings',
+    patch: { purpose: 'archive' },
+  });
+  assert.equal(isAnalysisOutOfSync(state), true);
+  assert.equal(canSaveDatabase(state), false);
+});
+
 test('replacing a file with the same name updates it in place instead of duplicating', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',

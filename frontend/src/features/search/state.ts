@@ -47,6 +47,8 @@ export interface SearchState {
   error: AppError | null;
   /** Non-blocking banner shown while keeping the previous index visible. */
   noticeError: AppError | null;
+  /** True when the latest search request itself failed (not a build, table or validation notice). */
+  lastSearchFailed: boolean;
   /** Non-blocking banner for files skipped out of a mixed upload; persists across build. */
   skippedFilesNotice: AppError | null;
   /** Empty string searches all indexed documents; otherwise restricts to one `docId`. */
@@ -71,6 +73,7 @@ export const initialSearchState: SearchState = {
   indexedFileRevision: null,
   error: null,
   noticeError: null,
+  lastSearchFailed: false,
   skippedFilesNotice: null,
   docFilterId: '',
   query: '',
@@ -99,7 +102,14 @@ export type SearchAction =
   | { type: 'buildFailed'; error: AppError; fileRevision: number; now: number }
   | { type: 'startSearch'; query: string; now: number }
   | { type: 'searchSucceeded'; result: SearchEvidencePack; fileRevision: number; now: number }
-  | { type: 'searchFailed'; error: AppError; fileRevision: number; now: number }
+  | {
+      type: 'searchFailed';
+      error: AppError;
+      fileRevision: number;
+      now: number;
+      /** The check before the request failed (no request was sent), so a scope change does not rerun it. */
+      beforeRequest?: boolean;
+    }
   | { type: 'cancelSearch'; now: number }
   | { type: 'selectHit'; sectionId: string }
   | { type: 'markCopied'; fileRevision: number };
@@ -127,6 +137,19 @@ export function canSearch(state: SearchState): boolean {
   return state.index !== null && !isIndexStale(state) && state.buildPhase === 'ready';
 }
 
+/**
+ * True when changing the document scope should re-run the current query: there is a result,
+ * a search in flight, or the last search request failed. Other notices (table query, build,
+ * validation) do not trigger a new search.
+ */
+export function shouldRerunSearchOnScopeChange(state: SearchState): boolean {
+  return (
+    (state.searchResult !== null || state.searching || state.lastSearchFailed) &&
+    state.query.trim() !== '' &&
+    canSearch(state)
+  );
+}
+
 export function searchReducer(state: SearchState, action: SearchAction): SearchState {
   switch (action.type) {
     case 'mergeFiles':
@@ -136,6 +159,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         fileRevision: state.fileRevision + 1,
         error: null,
         noticeError: null,
+        lastSearchFailed: false,
         skippedFilesNotice: action.skippedNotice ?? null,
         searching: false,
         docFilterId: '',
@@ -160,6 +184,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         fileRevision: state.fileRevision + 1,
         error: null,
         noticeError: null,
+        lastSearchFailed: false,
         skippedFilesNotice: null,
         searching: false,
         docFilterId: '',
@@ -180,7 +205,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         ? { ...state, noticeError: action.error, endedAt: Date.now() }
         : { ...state, buildPhase: 'error', error: action.error, startedAt: null, endedAt: null };
     case 'dismissNoticeError':
-      return { ...state, noticeError: null };
+      return { ...state, noticeError: null, lastSearchFailed: false };
     case 'dismissSkippedNotice':
       return { ...state, skippedFilesNotice: null };
     case 'setSettings':
@@ -198,6 +223,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         partitionedHits: null,
         selectedHitId: null,
         noticeError: null,
+        lastSearchFailed: false,
         copied: false,
       };
     case 'setQuery':
@@ -255,6 +281,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         query: action.query,
         searching: true,
         noticeError: null,
+        lastSearchFailed: false,
         copied: false,
         startedAt: action.now,
         endedAt: null,
@@ -269,6 +296,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         partitionedHits: partitioned,
         selectedHitId: partitioned.primary[0]?.sectionId ?? null,
         noticeError: null,
+        lastSearchFailed: false,
         endedAt: action.now,
       };
     }
@@ -283,6 +311,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         partitionedHits: null,
         selectedHitId: null,
         noticeError: action.error,
+        lastSearchFailed: action.beforeRequest !== true,
         endedAt: action.now,
       };
     case 'cancelSearch':
