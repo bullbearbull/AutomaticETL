@@ -9,6 +9,8 @@ import { withParticle } from '../lib/korean.ts';
 export const appCopy = {
   name: 'AutoETL',
   documentTitle: 'AutoETL',
+  /** Window title: the tab's label first, so the tab is readable in a crowded taskbar. */
+  tabTitle: (label: string) => `${label} · AutoETL`,
   trust: '내 PC에서만 실행 · 외부 전송 없음',
   tabListLabel: '기능',
   loadingTab: '화면을 불러오는 중이에요',
