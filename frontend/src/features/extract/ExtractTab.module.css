@@ -12,8 +12,12 @@
   min-width: 0;
 }
 
-/* Focus never lands under the sticky status line (WCAG 2.4.11). The tab
-   sets --extract-status-height to the line's measured height. */
+/* Focus never lands under the sticky bottom rows (WCAG 2.4.11): the status
+   line and the export bar above it. The export bar sticks at
+   bottom: var(--tab-status-height) (Workspace.module.css), so the space to
+   clear is the row height plus the status line height. */
 .root * {
-  scroll-margin-bottom: calc(var(--extract-status-height, 0px) + var(--space-2));
+  scroll-margin-bottom: calc(
+    var(--workspace-bottom-height, 0px) + var(--extract-status-height, 0px) + var(--space-2)
+  );
 }

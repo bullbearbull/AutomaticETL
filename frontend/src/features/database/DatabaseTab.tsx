@@ -3,6 +3,7 @@ import {
   ConfirmDialog,
   StatusBar,
   StepIndicator,
+  tabStatusHeight,
   Workspace,
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
@@ -112,7 +113,7 @@ export default function DatabaseTab() {
   const pendingNameEditRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement | null>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const startHeading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<FocusTarget | null>(null);
@@ -153,17 +154,23 @@ export default function DatabaseTab() {
     };
   }, []);
 
+  // Keeps focused controls clear of the status line, and lifts the
+  // workspace's sticky export bar above it (Workspace.module.css reads
+  // --tab-status-height). The line wraps, so it is measured.
   useLayoutEffect(() => {
     const root = rootRef.current;
     const statusEl = statusRef.current;
     if (!root || !statusEl) return undefined;
-    const measure = () =>
-      root.style.setProperty('--database-status-height', `${statusEl.offsetHeight}px`);
+    const measure = () => {
+      const height = `${statusEl.offsetHeight}px`;
+      root.style.setProperty('--database-status-height', height);
+      root.style.setProperty(tabStatusHeight, height);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(statusEl);
     return () => observer.disconnect();
-  }, []);
+  }, [status]);
 
   useLayoutEffect(() => {
     const target = pendingFocus.current;
@@ -658,7 +665,7 @@ export default function DatabaseTab() {
       setKeyBackupFeedback({ text: maskingKeyCopy.backupSaved(dl.fileName), ok: true });
       void fetchMaskingKeyStatus().then((st) => setMaskingKeyStatus(st)).catch(() => {});
     } else if (dl.type === 'missing') {
-      setMaskingKeyStatus({ exists: false, keyId: null, createdAt: null, hasPermissionWarning: false });
+      setMaskingKeyStatus({ exists: false, keyId: null, createdAt: null, hasPermissionWarning: false, unavailable: false });
       setKeyBackupFeedback({ text: maskingKeyCopy.backupMissing, ok: false });
     } else if (dl.type === 'failed') {
       setKeyBackupFeedback({ text: dl.message || maskingKeyCopy.backupFailed, ok: false });
@@ -757,6 +764,7 @@ export default function DatabaseTab() {
           keyId: prev?.keyId ?? null,
           createdAt: prev?.createdAt ?? null,
           hasPermissionWarning: prev?.hasPermissionWarning ?? false,
+          unavailable: false,
         }));
         void fetchMaskingKeyStatus().then((st) => setMaskingKeyStatus(st)).catch(() => {});
       }
@@ -1167,7 +1175,7 @@ export default function DatabaseTab() {
         </div>
       </ConfirmDialog>
 
-      <div ref={statusRef} className={styles.status}>
+      <div ref={(node) => { statusRef.current = node; }} className={styles.status}>
         <StatusBar
           message={status.message}
           tone={status.tone}

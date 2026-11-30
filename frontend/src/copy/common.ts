@@ -75,6 +75,7 @@ export const tableCopy = {
 export const comingSoonCopy = {
   body: '이 기능은 새 화면에서 준비 중이에요. 지금은 기존 화면에서 쓸 수 있어요.',
   link: '기존 화면에서 열기',
+  newTab: '(새 탭에서 열려요)',
 } as const;
 
 /** A tab whose screen could not be loaded, or stopped with an error. */
@@ -107,7 +108,7 @@ export const errorCopy = {
   network: {
     what: 'AutoETL과 연결이 끊겼어요',
     why: '이 화면과 AutoETL 사이의 연결이 닫혔어요.',
-    how: 'AutoETL을 실행한 창이 닫혔다면 다시 실행하고, 이 화면을 새로 고쳐 주세요.',
+    how: 'AutoETL을 실행한 창이 닫혔다면 다시 실행한 뒤, 방금 누른 버튼을 다시 눌러 주세요.',
   },
   forbidden: {
     what: 'AutoETL이 이 요청을 막았어요',

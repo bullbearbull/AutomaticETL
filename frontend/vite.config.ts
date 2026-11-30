@@ -1,10 +1,35 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 
 /** The local AutoETL UI server (`autoetl ui`, default port 8765). */
 const API_TARGET = 'http://127.0.0.1:8765';
+
+const NON_KOREAN_ARIA_LOCALE_RE =
+  /\/node_modules\/(?:react-aria-components|react-aria|react-stately|@react-aria\/[^/]+|@react-stately\/[^/]+|@internationalized\/[^/]+)\/(?:.*\/)?(?:i18n|intl)\/(?:.+\/)?(?!index\.|ko-KR\.|en-US\.)[a-z]{2}(?:-[A-Z]{2})?\.(?:mjs|js)$/;
+
+/**
+ * Drops non-Korean/English React Aria locale dictionaries from the client bundle.
+ *
+ * Each dropped dictionary re-exports the sibling en-US one instead of an empty object: React Aria
+ * keeps the locale key registered, so an empty dictionary would make it throw
+ * "Could not find intl message" for browsers set to that locale (for example de-DE).
+ */
+function trimReactAriaLocales(): Plugin {
+  return {
+    name: 'trim-react-aria-locales',
+    enforce: 'pre',
+    load(id) {
+      const normalized = id.split('?')[0]?.replace(/\\/g, '/') ?? '';
+      if (NON_KOREAN_ARIA_LOCALE_RE.test(normalized)) {
+        const ext = normalized.endsWith('.mjs') ? 'mjs' : 'js';
+        return `export { default } from './en-US.${ext}';`;
+      }
+      return null;
+    },
+  };
+}
 
 const srcRoot = fileURLToPath(new URL('./src', import.meta.url));
 
@@ -25,7 +50,7 @@ function scopedClassName(local: string, filename: string): string {
 
 export default defineConfig({
   base: '/next/',
-  plugins: [react()],
+  plugins: [trimReactAriaLocales(), react()],
   css: {
     modules: { generateScopedName: scopedClassName },
   },

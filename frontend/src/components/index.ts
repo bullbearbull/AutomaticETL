@@ -17,3 +17,4 @@ export { StepIndicator, type StepIndicatorProps, type StepNumber } from './StepI
 export { TrustBadge } from './TrustBadge/TrustBadge.tsx';
 export { VisuallyHidden, type VisuallyHiddenProps } from './VisuallyHidden/VisuallyHidden.tsx';
 export { Workspace, type WorkspaceProps } from './Workspace/Workspace.tsx';
+export { tabStatusHeight } from './Workspace/statusHeight.ts';

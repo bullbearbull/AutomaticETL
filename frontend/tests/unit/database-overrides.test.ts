@@ -214,4 +214,7 @@ test('tablesOwnedByFile prefers sourcePath over prefix matching on displayName',
 
   assert.deepEqual([...tablesOwnedByFile(analysis, 'customers.csv')], ['customers']);
   assert.deepEqual([...tablesOwnedByFile(analysis, 'sales.xlsx')], ['sales_q1', 'legacy_sheet']);
+  // Surrounding whitespace on the target file name is ignored, like on the analysis side.
+  assert.deepEqual([...tablesOwnedByFile(analysis, '  customers.csv ')], ['customers']);
+  assert.deepEqual([...tablesOwnedByFile(analysis, ' sales.xlsx\t')], ['sales_q1', 'legacy_sheet']);
 });

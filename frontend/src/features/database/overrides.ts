@@ -226,7 +226,7 @@ function baseName(value: string): string {
 export function tablesOwnedByFile(analysis: AnalyzeResult | null, fileName: string): Set<string> {
   const tables = new Set<string>();
   if (!analysis) return tables;
-  const normalizedTarget = fileName.normalize('NFC');
+  const normalizedTarget = fileName.trim().normalize('NFC');
   for (const t of analysis.tables) {
     const srcPath = t.source.sourcePath.trim().normalize('NFC');
     const isMissingSourcePath = !srcPath || srcPath === t.source.tableName.normalize('NFC');

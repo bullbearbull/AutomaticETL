@@ -1,5 +1,6 @@
 import { comingSoonCopy } from '../../copy/common.ts';
 import { Icon } from '../Icon/Icon.tsx';
+import { VisuallyHidden } from '../VisuallyHidden/VisuallyHidden.tsx';
 import styles from './ComingSoon.module.css';
 
 export interface ComingSoonProps {
@@ -22,8 +23,9 @@ export function ComingSoon({ title, description, href = '/' }: ComingSoonProps) 
         <span>{comingSoonCopy.body}</span>
       </p>
       <p>
-        <a href={href} className={styles.link}>
+        <a href={href} className={styles.link} target="_blank" rel="noopener noreferrer">
           {comingSoonCopy.link}
+          <VisuallyHidden>{comingSoonCopy.newTab}</VisuallyHidden>
         </a>
       </p>
     </div>

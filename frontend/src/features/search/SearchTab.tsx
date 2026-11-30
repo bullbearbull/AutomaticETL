@@ -25,6 +25,7 @@ import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
 import {
   canSearch,
+  shouldRerunSearchOnScopeChange,
   initialSearchState,
   isIndexStale,
   searchReducer,
@@ -80,7 +81,7 @@ export default function SearchTab() {
   } | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement | null>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const startHeading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<FocusTarget | null>(null);
@@ -99,6 +100,8 @@ export default function SearchTab() {
     [],
   );
 
+  // Keeps focused controls clear of the status line. The line wraps, so it is
+  // measured; the start screen has it too, so the effect runs when it mounts.
   useLayoutEffect(() => {
     const root = rootRef.current;
     const statusEl = statusRef.current;
@@ -109,7 +112,7 @@ export default function SearchTab() {
     const observer = new ResizeObserver(measure);
     observer.observe(statusEl);
     return () => observer.disconnect();
-  }, []);
+  }, [state.files.length, state.index, state.error]);
 
   useLayoutEffect(() => {
     const target = pendingFocus.current;
@@ -349,6 +352,7 @@ export default function SearchTab() {
         }),
         fileRevision: activeFileRev,
         now: Date.now(),
+        beforeRequest: true,
       });
       return;
     }
@@ -616,10 +620,7 @@ export default function SearchTab() {
     const cur = stateRef.current;
     if (docId === cur.docFilterId) return;
     docFilterSeq.current += 1;
-    const shouldRerun =
-      (cur.searchResult !== null || cur.searching || cur.noticeError !== null) &&
-      cur.query.trim() !== '' &&
-      canSearch(cur);
+    const shouldRerun = shouldRerunSearchOnScopeChange(cur);
     const rerunQuery = cur.query;
 
     searchSeq.current += 1;
@@ -756,10 +757,7 @@ export default function SearchTab() {
                 const cur = stateRef.current;
                 const target = cur.index?.tables.find((t) => t.tableUid === tableUid);
                 if (cur.docFilterId && target && target.docId !== cur.docFilterId) {
-                  const shouldRerun =
-                    (cur.searchResult !== null || cur.searching || cur.noticeError !== null) &&
-                    cur.query.trim() !== '' &&
-                    canSearch(cur);
+                  const shouldRerun = shouldRerunSearchOnScopeChange(cur);
                   const rerunQuery = cur.query;
                   searchSeq.current += 1;
                   searchController.current?.abort();
@@ -805,7 +803,7 @@ export default function SearchTab() {
             ) : null
           }
           exportBar={undefined}
-          status={null}
+          status={undefined}
         />
       ) : (
         <StartScreen
@@ -815,7 +813,7 @@ export default function SearchTab() {
         />
       )}
 
-      <div ref={statusRef} className={styles.status}>
+      <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
         <StatusBar
           message={status.message}
           tone={status.tone}

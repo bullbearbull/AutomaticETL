@@ -510,6 +510,15 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         if path_only.startswith("/next/"):
             found_static = lookup_static_file(self.server.static_bundle, path_only[len("/next/") :])
             if found_static is None:
+                tab_slug = path_only[len("/next/") :].strip("/")
+                if tab_slug in {"extract", "database", "search", "settings"}:
+                    self._send_bytes(
+                        HTTPStatus.TEMPORARY_REDIRECT,
+                        b"",
+                        content_type="text/plain; charset=utf-8",
+                        extra_headers={"Location": f"/next/#{tab_slug}"},
+                    )
+                    return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "알 수 없는 경로다."})
                 return
             body, content_type = found_static
@@ -1230,9 +1239,21 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     else None
                 )
             has_key_after = self._has_local_masking_key()
-            masking_key_created = (not had_key_before and has_key_after) or any(
-                "비밀 키를 만들었습니다" in w for w in load_res.warnings
-            )
+            if self.server.allow_non_loopback:
+                masking_key_created = False
+                masking_key_available = False
+            else:
+                explicit_created = getattr(load_res, "masking_key_created", None)
+                if isinstance(explicit_created, bool):
+                    masking_key_created = explicit_created
+                else:
+                    has_created_warning = any(
+                        "비밀 키를 만들었습니다" in w for w in load_res.warnings
+                    )
+                    masking_key_created = (
+                        (not had_key_before) and has_key_after and has_created_warning
+                    )
+                masking_key_available = has_key_after
             load_payload = load_res.model_dump(mode="json", exclude={"db_target"})
             raw_warnings = load_payload.get("warnings")
             if isinstance(raw_warnings, list):
@@ -1247,7 +1268,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     "catalog": catalog_payload,
                     "management_ddl_sql": render_management_tables_ddl(db_engine),
                     "masking_key_created": masking_key_created,
-                    "masking_key_available": has_key_after,
+                    "masking_key_available": masking_key_available,
                 },
             )
         except (InputError, ValueError) as exc:

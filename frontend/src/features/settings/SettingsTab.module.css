@@ -1,8 +1,159 @@
-/* The tab's root. Keeping a CSS file here from the start means later style
-   changes in this tab only touch this tab's own output files. */
+/* The settings tab: one plain list of what this computer can do. */
 .root {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-width: 0;
+  overflow: auto;
+}
+
+.inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-4);
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-title);
+}
+
+.lead,
+.summary,
+.footnote,
+.empty,
+.loading {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.loading {
+  padding: var(--space-4) 0;
+}
+
+.report {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  font-weight: var(--font-weight-strong);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) 0;
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+
+.actionName {
+  font-weight: var(--font-weight-strong);
+}
+
+.separator {
+  color: var(--color-text-secondary);
+}
+
+.available {
+  color: var(--color-text);
+}
+
+/* Not an error: a missing feature is stated like any other state. */
+.coreMissing,
+.optionalMissing {
+  color: var(--color-text-secondary);
+}
+
+.details {
+  min-width: 0;
+}
+
+.dl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+}
+
+.dl div {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.dl dt {
+  flex: none;
+  min-width: 5.5em;
+  color: var(--color-text-secondary);
+}
+
+.dl dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.footnote {
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+  overflow-wrap: anywhere;
 }
