@@ -24,7 +24,17 @@ from autoetl.parser.pdf.geometry import (
     estimate_text_width,
     rect_contains_center,
 )
-from autoetl.parser.pdf.tables import extract_ruled_tables
+from autoetl.parser.pdf.tables import (
+    TableDetectionResult,
+    _clipped_cell_guard_box,
+    _collect_axis_segments,
+    _header_digit_guard_boxes,
+    _HSeg,
+    _is_other_table_cluster,
+    _is_rect_box_pair,
+    _VSeg,
+    extract_ruled_tables,
+)
 from tests.test_parser_pdf import (
     _HF_TABLE_PAGES,
     _add_running_header_footer,
@@ -274,7 +284,9 @@ def test_rejected_open_grid_keeps_only_wings_with_excluded_spans() -> None:
 
     ruled = extract_ruled_tables(page, excluded_span_indices={0, 1})
     # 거부된 격자의 보호 영역은 전체 폭(x 60~540)이 아니라 제외 스팬이 든 왼쪽 날개만 남는다
-    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes
+    assert (60.0, 200.0, 540.0, 336.0) not in ruled.consumed_table_boxes, (
+        "아래 표 선 군집이 보이면 전체 폭 보호 상자는 남지 않아야 한다"
+    )
     assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes
     for idx in (0, 1):
         sp = page.spans[idx]
@@ -468,7 +480,9 @@ def test_single_stray_line_does_not_narrow_open_grid_guard() -> None:
     )
     ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
     # 외톨이 선만으로는 좁히지 않으므로 전체 폭 보호가 유지되고 가운데 열 칸도 보호된다
-    assert (60.0, 200.0, 540.0, 320.0) in ruled.consumed_table_boxes
+    assert (60.0, 200.0, 540.0, 320.0) in ruled.consumed_table_boxes, (
+        "외톨이 선 하나로는 보호 영역을 좁히지 않아야 한다"
+    )
     sp = page.spans[2]
     assert any(
         rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
@@ -591,12 +605,109 @@ def test_rejected_grid_outer_lines_not_reused_by_inner_table() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 후속: 보호 상자가 다른 표 가로선과 같은 행 띠에 걸리는 경우
+# 후속: 잘린 칸 보호 상자는 칸이 이웃과 한 줄로 합쳐져도 줄 중심을 덮는다
 # ---------------------------------------------------------------------------
 
-# ---------------------------------------------------------------------------
-# 후속: 보호 상자가 다른 표 가로선과 같은 행 띠에 걸리는 경우
-# ---------------------------------------------------------------------------
+
+def _clipped_cell_page() -> RawPageData:
+    """거부된 열린 격자 + 세로로 맞붙은 테두리 사각형 셀로 만든 다른 표 페이지.
+
+    격자: 가로선 y 200·260·336(x 60~540), 세로선 x 200·528. 왼쪽 날개(x 60~200)에 제외
+    칸이 있고 가운데 열 `33`이 제외돼 격자가 거부된다. 다른 표는 테두리 사각형 셀 2개를
+    세로로 맞붙여 만든 안쪽 표(y 290~330)로, 격자 세로선과 교차하지 않는 별도
+    컴포넌트다. 가운데 열 제외 칸 `33`(x 400~411)의 행 띠 아래에 안쪽 표의 위 변(y=290)이
+    걸리고, 칸 바로 오른쪽의 넓은 레이블 `North`(같은 행)와 한 줄로 합쳐져 줄 중심이 칸
+    오른쪽 끝을 넘는다(전부 지어낸 값).
+    """
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
+            _hf_span("33", 400, 260, 411, 270),  # 가운데 열 제외 칸
+            _hf_span("North", 430, 260, 465, 270),  # 같은 줄 이웃 레이블(보호 대상 아님)
+            _hf_span("Gamma", 340, 292, 375, 302),
+            _hf_span("Delta", 340, 316, 373, 326),
+        ],
+        lines=[
+            *(RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (200, 260, 336)),
+            RawVectorLine(x0=200.0, top=200.0, x1=200.0, bottom=336.0),
+            RawVectorLine(x0=528.0, top=200.0, x1=528.0, bottom=336.0),
+        ],
+        rects=[
+            RawVectorRect(x0=330.0, top=290.0, x1=390.0, bottom=304.0),  # 안쪽 표 1행 셀
+            RawVectorRect(x0=390.0, top=290.0, x1=460.0, bottom=304.0),  # 안쪽 표 1행 셀
+            RawVectorRect(x0=330.0, top=306.0, x1=460.0, bottom=328.0),  # 안쪽 표 2행 셀
+        ],
+        curves=[],
+        images=[],
+    )
+
+
+def test_clipped_cell_guard_covers_merged_line_center() -> None:
+    """잘린 칸 보호 상자는 칸이 이웃과 한 줄로 합쳐져도 합쳐진 줄 중심을 덮는다(2-f).
+
+    수정 전에는 상자의 위·아래가 다른 표 가로선의 y와 같아 `covers_line_center`가 늘 참이었고,
+    상자를 칸 하나 크기로 되돌렸다. 칸이 넓은 이웃 레이블과 한 줄로 합쳐지면 줄 중심이 칸
+    밖으로 나가 보호를 잃고 칸이 삭제됐다. 가로선 사이 띠는 안쪽으로 줄여 유지하되 칸과
+    같은 줄 이웃까지 가로로 넓혀 줄 중심을 덮어야 한다.
+    """
+    page = _clipped_cell_page()
+    # 실제 수집 결과에서 안쪽 표(테두리 사각형 셀 2개)의 가로선 3개를 쓴다
+    h_segs, _, _ = _collect_axis_segments(page)
+    lines = [h for h in h_segs if h.length < 200.0 and 280.0 <= h.y <= 330.0]
+    assert len(lines) == 3, f"안쪽 표 가로선 3개가 필요: {lines}"
+    cell = page.spans[2]
+    neighbor = page.spans[3]
+    cell_box = (400.0, 260.0, 528.0, 336.0)
+    box = _clipped_cell_guard_box(cell, cell_box, lines, same_row_spans=page.spans)
+    merged_line = (cell.x0, cell.top, neighbor.x1, neighbor.bottom)
+    assert (cell.x0 + neighbor.x1) / 2.0 > cell.x1, "줄 중심이 칸 오른쪽 끝을 넘어야 함"
+    assert rect_contains_center(box, merged_line, margin=2.0), (
+        "칸과 이웃이 합쳐진 줄의 중심이 보호 상자 안에 있어야 한다"
+    )
+    for h in lines:
+        assert not rect_contains_center(box, (h.x0, h.y, h.x1, h.y), margin=0.0), (
+            "다른 표 가로선의 중심은 덮지 않아야 한다"
+        )
+    # 띠는 선 사이로 잘려 칸 원래 상자보다 낮고, 아래 경계는 선 y가 아니라 그 안쪽이다
+    assert box[3] < cell_box[3]
+    assert all(box[3] < h.y for h in lines if h.y >= cell.y_center)
+
+    # 추출 경로에서도 안쪽 표 선 군집 때문에 전체 폭 보호 상자가 남지 않고, 칸 중심은 보호된다
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert (60.0, 200.0, 540.0, 336.0) not in ruled.consumed_table_boxes
+    assert any(
+        rect_contains_center(b, (cell.x0, cell.top, cell.x1, cell.bottom), margin=2.0)
+        for b in ruled.consumed_table_boxes
+    ), "가운데 열 제외 칸의 중심은 보호돼야 한다"
+    assert len(ruled.tables) == 1, "안쪽 표(사각형 셀 2개)는 자체 표로 탐지돼야 한다"
+
+
+def test_clipped_cell_widened_guard_compares_vertical_center() -> None:
+    """칸 상자를 넓힐 때 세로 중심을 가로 범위와 비교해 넓히기를 건너뛰면 안 된다(2-h).
+
+    칸(x 400~411, y 260~270)에 오른쪽 레이블(x 418~470)이 한 줄로 붙고, 행 띠를 자르는
+    다른 표 가로선 y=252가 있어 칸 상자 끝이 x=420에서 잘린다. 수정 전에는 칸의 세로 중심
+    cy(=265)를 가로 범위(`widened[0]`~`widened[2]` = 399~471)와 비교해, 265가 그 밖이라
+    넓히기를 건너뛰고 x 400~420 상자를 돌려줬다. 그래서 합쳐진 줄 중심(x~435)이 보호 상자
+    밖으로 나갔다.
+    """
+    cell = _hf_span("7", 400, 260, 411, 270)
+    neighbor = _hf_span("Total", 418, 260, 470, 270)
+    clip_line = _HSeg(y=252.0, x0=330.0, x1=520.0)
+    box = _clipped_cell_guard_box(
+        cell, (400.0, 255.0, 420.0, 280.0), [clip_line], same_row_spans=[cell, neighbor]
+    )
+    merged_line = (cell.x0, cell.top, neighbor.x1, neighbor.bottom)
+    assert (cell.x0 + neighbor.x1) / 2.0 > 420.0, "줄 중심이 잘린 칸 상자 끝을 넘어야 함"
+    assert rect_contains_center(box, merged_line, margin=2.0), (
+        "칸과 이웃이 합쳐진 줄의 중심이 보호 상자 안에 있어야 한다"
+    )
+    assert not rect_contains_center(box, (clip_line.x0, 252.0, clip_line.x1, 252.0), margin=0.0)
 
 
 def _wide_open_grid_page(middle_top: float) -> RawPageData:
@@ -618,10 +729,10 @@ def _wide_open_grid_page(middle_top: float) -> RawPageData:
             _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
             _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
             _hf_span("33", 400, middle_top, 411, middle_top + 10),  # 가운데 열 제외 칸
-            _hf_span("Gamma", 335, 250, 370, 260),
-            _hf_span("300", 480, 250, 498, 260),
-            _hf_span("Delta", 335, 270, 367, 280),
-            _hf_span("400", 480, 270, 498, 280),
+            _hf_span("Gamma", 340, 252, 380, 262),
+            _hf_span("300", 425, 252, 443, 262),
+            _hf_span("Delta", 340, 270, 380, 280),
+            _hf_span("400", 425, 270, 443, 280),
         ],
         lines=lines,
         rects=[],
@@ -737,6 +848,88 @@ def test_wide_header_label_does_not_protect_centered_page_number(pn_center: floa
     ), "가운데 정렬 쪽번호는 보호되면 안 된다"
 
 
+# ---------------------------------------------------------------------------
+# 후속: 멀리 떨어진 꾸민 쪽번호는 헤더 칸과 한 줄로 합쳐지지 않는다
+# ---------------------------------------------------------------------------
+
+# 같은 행이지만 넓은 헤더 레이블과 30pt 넘게 떨어져 한 줄로 합쳐질 수 없는 꾸민 쪽번호 표기
+_FAR_DECORATED_PAGE_NUMBERS = ("Page 1", "- 1 -", "1/5")
+
+
+def _far_page_number_page(decorated: str, pn_x1: float) -> tuple[RawPageData, RawTextSpan]:
+    """넓은 헤더 레이블 + 오른쪽 멀리 꾸민 쪽번호를 가진 2선 가로선 표(전부 지어낸 값).
+
+    `7` 칸(열 구간 x 250~269)의 헤더 레이블 `Total amount`가 x=330 근처에서 끝나므로, 그보다
+    오른쪽(`pn_x1` >= 330)의 쪽번호는 한 줄 병합 간격(30pt) 밖이다. `pn_x1` < 330이면 이웃과
+    한 줄로 합쳐질 수 있어 보호 범위에 들어가야 한다.
+    """
+    pn = _hf_span(decorated, pn_x1 - 26.0, 52, pn_x1, 62)
+    page = _wide_merged_header_page(pn)
+    return page, pn
+
+
+def _covered(ruled: TableDetectionResult, sp: RawTextSpan) -> bool:
+    return any(
+        rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=2.0)
+        for box in ruled.consumed_table_boxes
+    )
+
+
+@pytest.mark.parametrize("decorated", _FAR_DECORATED_PAGE_NUMBERS)
+def test_far_decorated_page_number_is_not_pulled_into_header_guard(decorated: str) -> None:
+    """같은 행이지만 한 줄로 합쳐질 수 없는 꾸민 쪽번호는 헤더 보호 상자에 끌려오지 않는다(1-e).
+
+    수정 전에는 같은 행 이웃을 세로 거리만으로 골라, 헤더 레이블에서 70pt 넘게 떨어진
+    `Page 1`·`- 1 -`·`1/5`까지 보호 범위에 넣어 보호 상자가 x~426까지 늘어났다. 한 줄로
+    합쳐질 수 없는 이웃은 줄 범위·줄 중심 계산에서 빼야 한다.
+    """
+    page, pn = _far_page_number_page(decorated, pn_x1=400.0)
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert len(ruled.tables) == 1
+    header_boxes = [box for box in ruled.consumed_table_boxes if box[1] < 70.0]
+    assert any(
+        box[0] <= page.spans[0].x0 and box[2] <= _WIDE_LABEL_X1 + 2.0 for box in header_boxes
+    ), "헤더 보호 상자는 한 줄로 합쳐지는 넓은 레이블까지만 넓혀야 한다"
+    assert not _covered(ruled, pn), "한 줄로 합쳐질 수 없는 쪽번호는 보호되면 안 된다"
+
+
+def test_nearby_same_row_label_keeps_guard_extended() -> None:
+    """한 줄로 합쳐질 수 있는(간격 30pt 이내) 같은 행 이웃은 계속 보호 범위에 넣는다(1-e 회귀 방지).
+
+    멀리 떨어진 이웃을 빼면서 가까운 넓은 레이블(`_wide_merged_header_page`) 보호가
+    약해지면 안 된다.
+    """
+    page, _ = _far_page_number_page("Page 1", pn_x1=310.0)
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert len(ruled.tables) == 1
+    merged_line = (250.0, 52.0, 310.0, 62.0)
+    assert any(
+        rect_contains_center(box, merged_line, margin=2.0) for box in ruled.consumed_table_boxes
+    ), "가까운 같은 행 이웃까지 넓힌 헤더 줄은 보호돼야 한다"
+
+
+def test_contiguous_header_labels_are_followed_to_the_tail() -> None:
+    """정수 칸 열 구간에서 이어지는 레이블을 차례로 넓혀 꼬리까지 보호한다(2-i).
+
+    정수 `7`(x 250~255.6)의 열 구간은 오른쪽 끝이 x=269에서 끊기고, 헤더 레이블이
+    x 256~300, 301~390으로 이어진다. 수정 전에는 이웃을 처음 열 구간만으로 한 번 걸러
+    첫 레이블(x 256~300)에서 멈췄고, 보호 상자가 x=300에서 끝나 합쳐진 줄 중심(x~320)이
+    상자 밖으로 나갔다. 넓힌 범위에 닿는 이웃을 차례로 받아들여 꼬리까지 덮어야 한다.
+    """
+    span = _hf_span("7", 250, 52, 255.6, 62)
+    label_a = _hf_span("Total", 256, 52, 300, 62)
+    label_b = _hf_span("amount", 301, 52, 390, 62)
+    merged_line = (span.x0, span.top, label_b.x1, label_b.bottom)
+    line_center = (merged_line[0] + merged_line[2]) / 2.0
+    assert line_center > 300.0, "합쳐진 줄 중심이 첫 레이블 끝을 넘어야 함"
+    boxes = _header_digit_guard_boxes(
+        [span], [(250.0, 269.0)], 70.0, [span, label_a, label_b], page_width=595.0
+    )
+    assert any(rect_contains_center(box, merged_line, margin=2.0) for box in boxes), (
+        "이어지는 레이블의 꼬리까지 넓힌 헤더 줄이 보호돼야 한다"
+    )
+
+
 def test_lone_bordered_rectangle_does_not_narrow_open_grid_guard() -> None:
     """테두리 사각형 하나(위·아래 변 2개)만으로는 보호 영역을 좁히지 않는다(2-e).
 
@@ -753,15 +946,22 @@ def test_lone_bordered_rectangle_does_not_narrow_open_grid_guard() -> None:
         spans=[
             _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
             _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
-            _hf_span("33", 400, 202, 411, 212),  # 가운데 열 제외 칸
+            _hf_span("33", 300, 202, 311, 212),  # 가운데 열 제외 칸(날개 밖)
         ],
-        lines=_open_grid_lines((320.0, 530.0)),
+        lines=[
+            *_open_grid_lines((250.0, 530.0)),
+            # 테두리 사각형의 위·아래 변(y=240·290, x 330~520)만 있는 경우
+            RawVectorLine(x0=330.0, top=240.0, x1=520.0, bottom=240.0),
+            RawVectorLine(x0=330.0, top=290.0, x1=520.0, bottom=290.0),
+        ],
         rects=[RawVectorRect(x0=330.0, top=240.0, x1=520.0, bottom=290.0)],  # 서명란 사각형
         curves=[],
         images=[],
     )
     ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
-    assert (60.0, 200.0, 540.0, 320.0) in ruled.consumed_table_boxes
+    assert (60.0, 200.0, 540.0, 320.0) in ruled.consumed_table_boxes, (
+        "한 사각형의 두 변 쌍은 다른 표 선 군집이 아니므로 전체 폭 보호를 유지해야 한다"
+    )
     for idx in (0, 1, 2):
         sp = page.spans[idx]
         assert any(
@@ -793,7 +993,147 @@ def test_wedged_table_still_narrows_open_grid_guard() -> None:
     )
     ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
     assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes
-    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes
+    assert (60.0, 200.0, 540.0, 336.0) not in ruled.consumed_table_boxes, (
+        "아래 표 선 군집이 보이면 전체 폭 보호 상자는 남지 않아야 한다"
+    )
+    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes, (
+        "좁힌 뒤에도 제외 칸이 든 왼쪽 날개 보호 상자는 남아야 한다"
+    )
     sandwiched = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
     assert len(sandwiched) == 1
     assert [cell.text for cell in sandwiched[0].cells] == ["Gamma", "300", "Delta", "400"]
+
+
+# ---------------------------------------------------------------------------
+# 후속: 세로로 맞붙은 테두리 사각형 두 개로 만든 안쪽 표도 다른 표 선 군집이다
+# ---------------------------------------------------------------------------
+
+
+def test_inner_table_of_two_stacked_rectangles_narrows_open_grid_guard() -> None:
+    """세로로 맞붙은 테두리 사각형 두 개(안쪽 표)면 보호 영역을 좁히고 안쪽 표를 탐지한다(2-g).
+
+    테두리 사각형은 위·아래 변이 모두 `from_rect` 선이라, 두 사각형이 만드는 세 가로선의
+    모든 쌍이 `_is_rect_box_pair`의 "테두리 상자 하나" 조건에 걸렸다(수정 전). 그러면 보호
+    영역이 전체 폭으로 남아 안쪽 표 가로선이 후보에서 빠지고, 안쪽 표는 복원되지 않았다.
+    같은 사각형의 두 변 쌍만 예외로 두고, 너비 있는 사각형이 둘 이상이면 좁혀야 한다.
+    """
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 202, 81, 212),  # 왼쪽 날개 제외 칸
+            _hf_span("22", 70, 240, 81, 250),  # 왼쪽 날개 제외 칸
+            _hf_span("33", 400, 202, 411, 212),  # 가운데 열 제외 칸
+            _hf_span("Gamma", 340, 249, 370, 259),
+            _hf_span("300", 420, 249, 438, 259),
+            _hf_span("Delta", 340, 275, 370, 285),
+            _hf_span("400", 420, 275, 438, 285),
+        ],
+        lines=_open_grid_lines((320.0, 530.0)),
+        rects=[
+            RawVectorRect(x0=330.0, top=240.0, x1=520.0, bottom=265.0),  # 안쪽 표 1행
+            RawVectorRect(x0=330.0, top=265.0, x1=520.0, bottom=290.0),  # 안쪽 표 2행
+        ],
+        curves=[],
+        images=[],
+    )
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes, (
+        "안쪽 표가 있으면 전체 폭 보호 상자는 남지 않아야 한다"
+    )
+    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes
+    inner = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(inner) == 1, "사각형 두 개로 만든 안쪽 표는 자체 표로 탐지돼야 한다"
+    assert inner[0].bbox.x0 == pytest.approx(330.0)
+    assert inner[0].bbox.top == pytest.approx(240.0)
+    assert inner[0].bbox.x1 == pytest.approx(520.0)
+    assert inner[0].bbox.bottom == pytest.approx(290.0)
+    assert [cell.text for cell in inner[0].cells] == ["Gamma", "300", "Delta", "400"]
+
+
+def _hseg(y: float, *, x0: float, x1: float, origin: tuple[float, float, float, float]) -> _HSeg:
+    return _HSeg(y=y, x0=x0, x1=x1, from_rect=True, rect_edges=(origin,))
+
+
+def _box_v_segs(x0: float, x1: float, top: float, bottom: float) -> list[_VSeg]:
+    return [_VSeg(x=x0, y0=top, y1=bottom), _VSeg(x=x1, y0=top, y1=bottom)]
+
+
+def test_rect_box_pair_needs_both_edges_from_the_same_rectangle() -> None:
+    """세로로 맞붙은 사각형 두 개는 한 사각형의 위·아래 변 쌍으로 보지 않는다(2-g).
+
+    두 사각형이 세로로 맞붙으면 위 사각형의 아래 변과 아래 사각형의 위 변이 같은 자리의
+    하나의 가로선으로 합쳐지고, 그 선에는 두 사각형의 출처가 모두 남는다. 사각형 출처를
+    x 범위로만 대조하거나(수정 전 `70fcace`) 쌍을 이루는 변 자리를 사각형 하나에서만
+    찾으면, 합쳐진 경계선과 바깥 변의 쌍이 "한 사각형의 위·아래 변"으로 판정돼 다른 표 선
+    군집이 사라진다. 세로선·x 범위·세로 간격(8pt)은 모두 같고 오직 두 변의 출처만 다르다.
+    """
+    upper = (260.0, 280.0, 330.0, 520.0)  # 위 사각형 (위, 아래, x0, x1)
+    lower = (280.0, 300.0, 330.0, 520.0)  # 아래 사각형 (위, 아래, x0, x1), 위 사각형과 겹침
+    v_segs = _box_v_segs(330.0, 520.0, 260.0, 300.0)
+
+    upper_top = _hseg(260.0, x0=330.0, x1=520.0, origin=upper)
+    middle = _HSeg(
+        y=280.0, x0=330.0, x1=520.0, from_rect=True, rect_edges=(upper, lower)
+    )  # 합쳐진 경계선
+    lower_bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lower)
+
+    assert _is_rect_box_pair(upper_top, lower_bottom, v_segs) is False, (
+        "서로 다른 사각형의 변끼리는 테두리 상자 하나로 보면 안 된다"
+    )
+    assert _is_other_table_cluster([upper_top, middle, lower_bottom], v_segs=v_segs) is True, (
+        "합쳐진 경계선과 바깥 변이 한 사각형의 위·아래 변 쌍으로 보이면 안 된다"
+    )
+
+    # 같은 사각형의 위·아래 변 쌍(서명란·체크박스 하나)은 계속 예외로 둔다
+    lone = (260.0, 300.0, 330.0, 520.0)
+    lone_top = _hseg(260.0, x0=330.0, x1=520.0, origin=lone)
+    lone_bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lone)
+    lone_v = _box_v_segs(330.0, 520.0, 260.0, 300.0)
+    assert _is_rect_box_pair(lone_top, lone_bottom, lone_v) is True
+    assert _is_other_table_cluster([lone_top, lone_bottom], v_segs=lone_v) is False
+
+    # 두 선 사이에 낀 선이 있으면(인접하지 않으면) 한 사각형의 위·아래 변 쌍이 아니다
+    assert (
+        _is_other_table_cluster(
+            [lone_top, _hseg(280.0, x0=330.0, x1=520.0, origin=lone), lone_bottom], v_segs=lone_v
+        )
+        is True
+    )
+
+
+def test_rect_box_pair_matches_edges_with_y_tolerance() -> None:
+    """한 사각형의 위·아래 변은 병합 y 값이 2.5pt 안에서 어긋나도 같은 사각형 변 쌍이다(2-g).
+
+    선분 병합은 같은 y 군집의 평균을 쓰므로 사각형 변과 결과 y가 정확히 같지 않을 수 있다.
+    수정 전에는 사각형 변 y를 `==`로 비교해, 같은 사각형의 변인데 y가 조금 어긋나면 쌍으로
+    인정하지 않아 테두리 상자 하나가 다른 표 선 군집으로 오인됐다. 허용 오차 2.5pt 안이면
+    같은 사각형의 변 쌍이고, 그보다 크게 벗어나면 쌍이 아니다.
+    """
+    lone = (240.0, 290.0, 330.0, 520.0)
+    v_segs = _box_v_segs(330.0, 520.0, 240.0, 290.0)
+    # 병합 결과 y가 사각형 변에서 1.2pt / 1.8pt 어긋난 경우(둘 다 2.5pt 안)
+    top = _hseg(241.2, x0=330.0, x1=520.0, origin=lone)
+    bottom = _hseg(291.8, x0=330.0, x1=520.0, origin=lone)
+    assert _is_rect_box_pair(top, bottom, v_segs) is True
+    # 2.5pt를 넘게 어긋나면 같은 사각형 변 쌍으로 보지 않는다
+    far_top = _hseg(244.0, x0=330.0, x1=520.0, origin=lone)
+    assert _is_rect_box_pair(far_top, bottom, v_segs) is False
+
+
+def test_lines_between_box_edges_only_break_pair_when_they_overlap_x() -> None:
+    """사이에 낀 선이 a·b의 x 범위 밖이면 한 사각형의 위·아래 변 쌍 판정을 깨지 않는다(2-i).
+
+    테두리 상자 사이에 다른 열의 짧은 선이 끼어 있어도, 그 선이 두 변의 x 범위와 겹치지
+    않으면 사각형 사이를 채우지 않으므로 `a`, `b`는 계속 한 사각형의 위·아래 변 쌍이다.
+    """
+    lone = (260.0, 300.0, 330.0, 520.0)
+    top = _hseg(260.0, x0=330.0, x1=520.0, origin=lone)
+    bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lone)
+    v_segs = _box_v_segs(330.0, 520.0, 260.0, 300.0)
+    outside = _HSeg(y=280.0, x0=80.0, x1=140.0)
+    assert _is_other_table_cluster([top, outside, bottom], v_segs=v_segs) is False
+    inside = _HSeg(y=280.0, x0=330.0, x1=520.0)
+    assert _is_other_table_cluster([top, inside, bottom], v_segs=v_segs) is True
