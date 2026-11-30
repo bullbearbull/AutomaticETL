@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useState, type ComponentType, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { tabErrorCopy } from '../copy/common.ts';
 import { Button, ErrorNotice } from '../components/index.ts';
 
@@ -19,6 +19,12 @@ export interface TabSource {
 
 interface TabErrorBoundaryProps {
   onRetry: () => void;
+  /**
+   * Called when this boundary swaps the tab for the error notice. The tab
+   * then unmounts, so whatever it last reported no longer describes the
+   * screen and its leave confirmation must go.
+   */
+  onError: () => void;
   children: ReactNode;
 }
 
@@ -36,6 +42,10 @@ class TabErrorBoundary extends Component<TabErrorBoundaryProps, TabErrorBoundary
 
   static getDerivedStateFromError(error: unknown): TabErrorBoundaryState {
     return { error: error instanceof Error ? error : new Error(String(error)) };
+  }
+
+  override componentDidCatch(): void {
+    this.props.onError();
   }
 
   override render() {
@@ -126,6 +136,31 @@ export interface TabContentProps {
 }
 
 /**
+ * The tab's screen, numbered by `generation`. A tab stays mounted while
+ * another tab is selected, so when it unmounts, it failed or [다시 불러오기]
+ * replaced it, and its last report no longer describes the screen. Then it
+ * reports that it holds nothing. Only a screen that rendered once reports:
+ * one that suspends on its way in unmounts too, and the tab above it reports
+ * again once it renders.
+ */
+function ReportingScreen({
+  Screen,
+  onHoldsChange,
+}: {
+  Screen: ComponentType<TabProps>;
+  onHoldsChange: TabContentProps['onHoldsChange'];
+}) {
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      if (shown.current) onHoldsChange?.(false);
+    };
+  }, [onHoldsChange]);
+  return <Screen onHoldsChange={onHoldsChange} />;
+}
+
+/**
  * One tab's screen, loaded the first time the tab opens. A lazy component
  * that failed stays failed in React, so [다시 불러오기] makes a new one, which
  * asks for the files again, inside a new boundary.
@@ -133,17 +168,24 @@ export interface TabContentProps {
 export function TabContent({ source, fallback, onHoldsChange }: TabContentProps) {
   const [attempt, setAttempt] = useState(0);
   const [Screen, setScreen] = useState(() => lazy(source.load));
+  // Numbers the tab components. A tab stays mounted while the tab moves to
+  // the background, so a screen that unmounts does so because it failed or
+  // because [다시 불러오기] replaced it: either way its report is stale.
+  const [generation, setGeneration] = useState(0);
+  // The tab reported what it holds, and a screen that unmounts clears it.
+  const reportNoHolds = () => onHoldsChange?.(false);
 
   const retry = () => {
     const next = attempt + 1;
     setScreen(() => lazy(() => loadAgain(source, next)));
     setAttempt(next);
+    setGeneration((current) => current + 1);
   };
 
   return (
-    <TabErrorBoundary key={attempt} onRetry={retry}>
+    <TabErrorBoundary key={attempt} onRetry={retry} onError={reportNoHolds}>
       <Suspense fallback={fallback}>
-        <Screen onHoldsChange={onHoldsChange} />
+        <ReportingScreen key={generation} Screen={Screen} onHoldsChange={onHoldsChange} />
       </Suspense>
     </TabErrorBoundary>
   );
