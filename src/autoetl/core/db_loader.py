@@ -93,6 +93,7 @@ DEFAULT_MANAGEMENT_TABLES: tuple[str, ...] = (
 )
 _MASKING_KEY_TABLE = "_etl_masking_keys"
 _KEY_HASH_COLUMNS_TABLE = "_etl_key_hash_columns"
+_TEXT_KEY_HASH_NORMALIZATION = "string-preserve-whitespace-v2"
 _HASH_HEX_DIGITS = 24
 _LEGACY_HASH_HEX_DIGITS = 16
 _HASH_PREFIX = "h_"
@@ -831,7 +832,17 @@ def _matching_key_hash_columns(
         for column, source_type, currency in rows:
             if column not in hashed:
                 continue
-            if (source_type, currency) != planned.get(column):
+            expected = planned.get(column)
+            if (source_type, currency) != expected:
+                if (
+                    source_type == PhysicalType.STRING.value
+                    and expected is not None
+                    and expected[0] == _TEXT_KEY_HASH_NORMALIZATION
+                ):
+                    raise InputError(
+                        f"`{table}.{column}`의 기존 글자 키 해시 정규화 방식은 이전 버전입니다. "
+                        "새 DB에 다시 적재해 주세요."
+                    )
                 raise InputError(
                     f"`{table}.{column}`의 기존 키 해시 정규화 타입 또는 방식이 "
                     "이번 적재 계획과 다릅니다. 기존 키와 같은 타입으로 입력을 정리하거나 "
@@ -2501,9 +2512,14 @@ def load_tables(
             for col in target.columns:
                 if column_policies[target.name][col.name] is MaskingPolicy.HASH:
                     hash_columns.setdefault(target.name, []).append(col.name)
-                if col.key_hash_source_type is not None:
+                if (key_type := col.key_hash_source_type) is not None:
+                    normalization = (
+                        _TEXT_KEY_HASH_NORMALIZATION
+                        if key_type is PhysicalType.STRING
+                        else key_type.value
+                    )
                     key_hash_columns.setdefault(target.name, {})[col.name] = (
-                        col.key_hash_source_type.value,
+                        normalization,
                         int(col.key_hash_currency),
                     )
         duplicate_sources = (
