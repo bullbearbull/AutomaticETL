@@ -39,10 +39,11 @@ export function App() {
   // (/next/database) to /next/#<tab>; a missing or unknown fragment opens the
   // extract tab.
   const [selected, setSelected] = useState<TabId>(() => tabFromHash(window.location.hash));
-  // The fragment this app last wrote or read, or null before the first load is
-  // settled. The first run repairs a missing or unknown fragment in place;
-  // later runs only add an entry when the address names another tab.
-  const lastHash = useRef<string | null>(null);
+  // Set while the tab is about to change because the address did (back, forward
+  // or the address bar). The effect then leaves the address alone: that address
+  // already brought the user here, so writing a new entry would make one back
+  // press land on the same tab again.
+  const fromAddress = useRef(false);
 
   useEffect(() => {
     window.addEventListener('dragover', blockStrayFileDrop);
@@ -53,34 +54,52 @@ export function App() {
     };
   }, []);
 
-  // Keep the address and the window title in step with the tab. A first load
-  // that arrived without a usable fragment adopts the extract tab's fragment
-  // without adding a history entry; a tab picked later gets an entry of its own,
-  // so the back button returns to the previous tab. Fragment changes that come
-  // from back/forward or from the address bar only select the tab; they never
-  // write the address again, or one back press could add a new entry.
+  // Keep the address and the window title in step with the tab, once the first
+  // load has settled the address to the tab it opens.
+  const addressSettled = useRef(false);
   useEffect(() => {
-    if (lastHash.current === null) {
-      lastHash.current = window.location.hash;
-      if (window.location.hash !== hashForTab(selected)) {
-        history.replaceState(history.state, '', hashForTab(selected));
-      }
-    } else if (window.location.hash !== hashForTab(selected)) {
-      history.pushState(null, '', hashForTab(selected));
-    }
-    lastHash.current = window.location.hash;
     document.title = titleForTab(selected);
   }, [selected]);
+
+  // A click on a tab adds one history entry, so the back button returns to the
+  // previous tab. An address change that already selected the tab only needs
+  // the address repaired: it must not add an entry on top of the one the
+  // browser is restoring.
+  useEffect(() => {
+    const wanted = hashForTab(selected);
+    if (!addressSettled.current) {
+      addressSettled.current = true;
+      if (window.location.hash !== wanted) history.replaceState(history.state, '', wanted);
+      return;
+    }
+    if (fromAddress.current) {
+      fromAddress.current = false;
+      if (window.location.hash !== wanted) history.replaceState(history.state, '', wanted);
+      return;
+    }
+    if (window.location.hash !== wanted) history.pushState(null, '', wanted);
+  }, [selected]);
+
+  const selectTab = (id: TabId) => {
+    // A click is not an address change, even if an earlier one left the flag on.
+    fromAddress.current = false;
+    setSelected(id);
+  };
 
   useEffect(() => {
     const followAddress = () => {
       const id = tabFromHash(window.location.hash);
-      // Set before the state change so the effect above leaves the address alone.
-      lastHash.current = window.location.hash;
-      setSelected(id);
-      // A history change that points at the tab already open changes no state,
-      // so set the title here too.
-      document.title = titleForTab(id);
+      setSelected((current) => {
+        if (current === id) {
+          // The address names the tab already open, so the effect does not run;
+          // repair the address here and leave no flag for the next click.
+          const wanted = hashForTab(id);
+          if (window.location.hash !== wanted) history.replaceState(history.state, '', wanted);
+          return current;
+        }
+        fromAddress.current = true;
+        return id;
+      });
     };
     window.addEventListener('popstate', followAddress);
     window.addEventListener('hashchange', followAddress);
@@ -104,7 +123,7 @@ export function App() {
         <TrustBadge />
       </header>
       <main className={styles.main}>
-        <AppTabs label={appCopy.tabListLabel} items={items} selectedId={selected} onSelectionChange={setSelected} />
+        <AppTabs label={appCopy.tabListLabel} items={items} selectedId={selected} onSelectionChange={selectTab} />
       </main>
     </div>
   );

@@ -61,6 +61,49 @@ test('an unknown fragment opens the extract tab and is rewritten in place', asyn
   await expectTitle(page, 'extract');
 });
 
+test('an address typed on the open tab is repaired without adding an entry', async ({ page }) => {
+  await openApp(page);
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  await expectTab(page, 'database');
+
+  // An unknown fragment falls back to the extract tab, which is open already.
+  await page.evaluate(() => {
+    location.hash = 'nope';
+  });
+  await expect(page).toHaveURL(/#extract$/);
+  await expectTab(page, 'extract');
+  await expectTitle(page, 'extract');
+
+  // The address change took the place of the earlier change, so one back press
+  // returns to the database tab instead of staying on the extract screen.
+  await page.goBack();
+  await expect(page).toHaveURL(/#database$/);
+  await expectTab(page, 'database');
+  await expectTitle(page, 'database');
+});
+
+test('back and forward step through each tab that was picked', async ({ page }) => {
+  await openApp(page);
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  await expectTab(page, 'database');
+  await tabList.getByRole('tab', { name: tabLabels.search }).click();
+  await expectTab(page, 'search');
+
+  await page.goBack();
+  await expect(page).toHaveURL(/#database$/);
+  await expectTab(page, 'database');
+  await page.goBack();
+  await expect(page).toHaveURL(/#extract$/);
+  await expectTab(page, 'extract');
+
+  // The forward entries survive the two back presses.
+  await page.goForward();
+  await expect(page).toHaveURL(/#database$/);
+  await expectTab(page, 'database');
+});
+
 test('every tab shows its own label in the title', async ({ page }) => {
   await openApp(page);
   const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
