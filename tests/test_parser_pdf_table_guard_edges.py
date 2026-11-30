@@ -27,12 +27,12 @@ from autoetl.parser.pdf.geometry import (
 from autoetl.parser.pdf.tables import (
     TableDetectionResult,
     _clipped_cell_guard_box,
-    _same_row_extent,
     _collect_axis_segments,
     _header_digit_guard_boxes,
     _HSeg,
     _is_other_table_cluster,
     _is_rect_box_pair,
+    _same_row_extent,
     _VSeg,
     extract_ruled_tables,
 )
@@ -1250,3 +1250,67 @@ def test_short_line_slightly_overlapping_box_edges_breaks_pair() -> None:
     # x 범위 밖(위 변 왼쪽)의 짧은 선은 사각형 사이를 채우지 않는다
     outside = _HSeg(y=280.0, x0=200.0, x1=240.0)
     assert _is_other_table_cluster([top, outside, bottom], v_segs=v_segs) is False
+
+
+# ---------------------------------------------------------------------------
+# 후속: 가로선 2개뿐인 열린 격자도 가로선 표로 복원된다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_open_grid_page() -> RawPageData:
+    """가로선 2개(y 200·260)와 좌우 날개 세로선만 있는 열린 격자 + 가운데 제외 칸.
+
+    왼쪽 날개(x 60~320)·가운데 열(x 320~530)·오른쪽 날개(x 530~540)로 이루어진 2행 격자다.
+    왼쪽 날개와 가운데 열의 정수 칸이 쪽번호 후보로 제외돼 열 복원이 실패하고(n_rows=1),
+    격자는 거부된다. 그 자신의 가로선 2개가 그대로 가로선 표 후보에서 빠지면 두 본문 행이
+    사라진다(전부 지어낸 값).
+    """
+    lines = [RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (200, 260)]
+    lines += [RawVectorLine(x0=x, top=200.0, x1=x, bottom=260.0) for x in (320, 530)]
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 205, 81, 215),  # 왼쪽 날개 제외 칸(1행)
+            _hf_span("22", 70, 245, 81, 255),  # 왼쪽 날개 제외 칸(2행)
+            _hf_span("33", 400, 205, 411, 215),  # 가운데 열 제외 칸(1행)
+            _hf_span("Alpha", 330, 245, 380, 255),  # 2행 본문
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+@pytest.mark.xfail(
+    reason=(
+        "확인된 결함(미수정): 거절된 격자 자신의 가로선 2개가 rejected_h_lines로 빠지고, "
+        "전체 폭 날개 보호 상자가 occupied_table_boxes로 넘어가 같은 폭의 가로선 표 후보를 "
+        "IoU로 막는다. 두 선만 남기고 보호 상자를 스팬이 든 영역으로 좁히면 복원된다"
+    ),
+    strict=True,
+)
+def test_two_rule_open_grid_keeps_horizontal_lines_for_body_rows() -> None:
+    """가로선 2개뿐인 열린 격자도 두 본문 행을 잃지 않는다(3-e).
+
+    `n_rows != 2` 분기에서 거절된 격자의 가로선을 `rejected_h_lines`로 빼면 이 격자의 두
+    가로선이 가로선 표 후보에서 사라져 2행이 복원되지 않는다. 날개 보호 상자는 유지하되,
+    격자 자신의 가로선만으로 이루어진 영역(다른 표 선이 없음)에서는 그 가로선을 계속
+    가로선 표 후보로 남겨, 두 본문 행이 표로 복원돼야 한다.
+    """
+    page = _two_rule_open_grid_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(h_tables) == 1, "2선 열린 격자의 두 본문 행은 가로선 표로 복원돼야 한다"
+    table = h_tables[0]
+    assert table.bbox.top == pytest.approx(200.0)
+    assert table.bbox.bottom == pytest.approx(260.0)
+    texts = [cell.text for cell in table.cells]
+    assert "Alpha" in texts
+    # 제외된 날개·가운데 열 칸은 계속 보호된다
+    assert (60.0, 200.0, 540.0, 260.0) in ruled.consumed_table_boxes or all(
+        _covered(ruled, page.spans[idx]) for idx in (0, 1, 2)
+    )
