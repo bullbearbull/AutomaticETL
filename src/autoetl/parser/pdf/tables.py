@@ -370,23 +370,23 @@ def _is_rect_box_pair(a: _HSeg, b: _HSeg, v_segs: list[_VSeg]) -> bool:
     세로선이 있으면 같은 사각형의 위·아래 변이다. 테두리 상자 하나(서명란·체크박스 등)는
     다른 표의 선 군집이 아니다. 서로 다른 사각형의 변끼리 짝지어지면(세로로 맞붙은 안쪽
     표의 위·아래 변 등) 사각형으로 보지 않는다.
+
+    같은 사각형인지는 병합 y 값이 아니라 두 선이 공유하는 사각형 출처(`rect_edges`)로
+    판정한다. 선 병합이 y 군집의 평균을 쓰면 사각형 위 변(예: 260)이 다른 선(262·264 등)과
+    합쳐져 264가 될 수 있어, y 허용 오차(2.5pt)로만 보면 한 사각형의 두 변 쌍을 놓친다.
     """
     tol = 2.5
     if abs(a.x0 - b.x0) > tol or abs(a.x1 - b.x1) > tol:
         return False
     y0, y1 = min(a.y, b.y), max(a.y, b.y)
-    edges = tuple(
+    origins = {
         r
-        for r in (*a.rect_edges, *b.rect_edges)
+        for r in a.rect_edges
         if max(r[0], r[1]) - min(r[0], r[1]) >= 8.0
         and abs(r[2] - a.x0) <= tol
         and abs(r[3] - a.x1) <= tol
-    )
-    if not any(
-        (abs(a.y - r[0]) <= tol and abs(b.y - r[1]) <= tol)
-        or (abs(a.y - r[1]) <= tol and abs(b.y - r[0]) <= tol)
-        for r in edges
-    ):
+    } & set(b.rect_edges)
+    if not origins:
         return False
     return all(_has_v_border(v_segs, x, y0, y1, x_tol=4.0) for x in (a.x0, a.x1))
 
@@ -484,9 +484,9 @@ def _clipped_cell_guard_box(
         line_x0, line_x1 = _same_row_extent(sp, sp.x0, sp.x1, same_row_spans)
         widened = (line_x0, inset[1], line_x1, inset[3])
         line_center = (line_x0 + line_x1) / 2.0
-        if widened[0] - 1.0 <= line_center <= widened[2] + 1.0 and (
-            widened[1] - 1.0 <= cy <= widened[3] + 1.0
-        ):
+        # 세로 중심(cy)은 `fits_band`에서 이미 띠 안(`inset[1]-1.0 <= cy <= inset[3]+1.0`)으로
+        # 확인했고 띠 위·아래 경계는 넓히기 전후가 같으므로 다시 비교하지 않는다.
+        if widened[0] - 1.0 <= line_center <= widened[2] + 1.0:
             return widened
         return inset
     # 띠를 자를 수 없으면 칸 상자 그대로 다른 표 가로선의 중심을 덮지 않을 때만 칸 상자를 쓴다.
@@ -1417,13 +1417,26 @@ def _same_row_extent(
     x1: float,
     neighbors: list[RawTextSpan] | None,
 ) -> tuple[float, float]:
-    """칸과 한 줄로 합쳐지는 같은 행 이웃까지 가로 범위를 넓힌다(멀리 떨어진 이웃 제외)."""
+    """칸과 한 줄로 합쳐지는 같은 행 이웃까지 가로 범위를 넓힌다(멀리 떨어진 이웃 제외).
+
+    이웃은 넓힌 범위에 닿는 간격(30pt 안)일 때 하나씩 받아들여, 범위가 더 넓어지지 않을
+    때까지 반복한다. 한 번만 훑으면 먼저 만난 먼 이웃이 걸러지고 그 뒤 가까운 이웃이 범위를
+    넓혀 결과가 이웃 순서에 따라 달라진다(예: x 400~411 → 400~450 또는 400~700). 같은 행은
+    세로 중심 ±3pt로 판정한다.
+    """
     line_x0, line_x1 = x0, x1
-    for nb in neighbors or []:
-        if nb is sp or abs(nb.y_center - sp.y_center) > 3.0:
-            continue
-        if _line_merge_gap(nb, line_x0, line_x1) <= 30.0:
+    pending = [
+        nb for nb in (neighbors or []) if nb is not sp and abs(nb.y_center - sp.y_center) <= 3.0
+    ]
+    widened = True
+    while widened:
+        widened = False
+        for nb in list(pending):
+            if _line_merge_gap(nb, line_x0, line_x1) > 30.0:
+                continue
+            pending.remove(nb)
             line_x0, line_x1 = min(line_x0, nb.x0), max(line_x1, nb.x1)
+            widened = True
     return line_x0, line_x1
 
 

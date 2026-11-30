@@ -32,6 +32,7 @@ from autoetl.parser.pdf.tables import (
     _HSeg,
     _is_other_table_cluster,
     _is_rect_box_pair,
+    _same_row_extent,
     _VSeg,
     extract_ruled_tables,
 )
@@ -288,6 +289,9 @@ def test_rejected_open_grid_keeps_only_wings_with_excluded_spans() -> None:
         "아래 표 선 군집이 보이면 전체 폭 보호 상자는 남지 않아야 한다"
     )
     assert (60.0, 200.0, 540.0, 320.0) not in ruled.consumed_table_boxes
+    assert (60.0, 200.0, 320.0, 320.0) in ruled.consumed_table_boxes, (
+        "제외 스팬이 든 좁힌 왼쪽 날개 보호 상자가 실제로 있어야 한다"
+    )
     for idx in (0, 1):
         sp = page.spans[idx]
         assert any(
@@ -1118,9 +1122,12 @@ def test_rect_box_pair_matches_edges_with_y_tolerance() -> None:
     top = _hseg(241.2, x0=330.0, x1=520.0, origin=lone)
     bottom = _hseg(291.8, x0=330.0, x1=520.0, origin=lone)
     assert _is_rect_box_pair(top, bottom, v_segs) is True
-    # 2.5pt를 넘게 어긋나면 같은 사각형 변 쌍으로 보지 않는다
-    far_top = _hseg(244.0, x0=330.0, x1=520.0, origin=lone)
+    # 다른 사각형의 변과 2.5pt 넘게 어긋나면 같은 사각형 변 쌍으로 보지 않는다
+    far_top = _hseg(244.0, x0=330.0, x1=520.0, origin=(244.0, 289.0, 330.0, 520.0))
     assert _is_rect_box_pair(far_top, bottom, v_segs) is False
+    # x 범위가 다른 사각형의 위·아래 변은 같은 사각형 변 쌍이 아니다
+    narrow_top = _hseg(241.2, x0=330.0, x1=430.0, origin=lone)
+    assert _is_rect_box_pair(narrow_top, bottom, v_segs) is False
 
 
 def test_lines_between_box_edges_only_break_pair_when_they_overlap_x() -> None:
@@ -1137,3 +1144,173 @@ def test_lines_between_box_edges_only_break_pair_when_they_overlap_x() -> None:
     assert _is_other_table_cluster([top, outside, bottom], v_segs=v_segs) is False
     inside = _HSeg(y=280.0, x0=330.0, x1=520.0)
     assert _is_other_table_cluster([top, inside, bottom], v_segs=v_segs) is True
+
+
+# ---------------------------------------------------------------------------
+# 후속: 같은 행 이웃 확장은 이웃 순서와 무관하게 범위가 더 넓어지지 않을 때까지 반복한다
+# ---------------------------------------------------------------------------
+
+
+def test_same_row_extent_is_independent_of_neighbor_order() -> None:
+    """같은 행 이웃 확장 결과는 이웃 목록 순서와 무관해야 한다(3-a).
+
+    칸(x 400~411)과 가까운 이웃 A(x 425~450, 간격 14pt), 그 너머의 이웃 B(x 460~700,
+    A와 간격 10pt)가 있다. 수정 전에는 이웃을 한 번만 훑어, 먼저 만난 B가 30pt보다 멀어
+    범위에 들어오지 못하면 `[B, A]` 순서에서 A에서 멈췄다(400~450). 순서를 바꾸면
+    `[A, B]`에서 400~700까지 넓혀져 결과가 순서에 따라 달라졌다. 범위가 더 넓어지지
+    않을 때까지 반복해 두 순서 모두 400~700이어야 한다.
+    """
+    cell = _hf_span("7", 400, 60, 411, 70)
+    near = _hf_span("North", 425, 60, 450, 70)
+    far = _hf_span("Region", 460, 60, 700, 70)
+    far_first = _same_row_extent(cell, cell.x0, cell.x1, [far, near])
+    near_first = _same_row_extent(cell, cell.x0, cell.x1, [near, far])
+    assert far_first == near_first, "이웃 순서에 따라 확장 범위가 달라지면 안 된다"
+    assert far_first == pytest.approx((400.0, 700.0))
+    # 다른 행(세로 중심 6pt 차이) 이웃은 순서와 무관하게 제외된다
+    other_row = _hf_span("Below", 420, 66, 700, 76)
+    assert _same_row_extent(cell, cell.x0, cell.x1, [other_row, near]) == pytest.approx(
+        (400.0, 450.0)
+    )
+
+
+def test_clipped_cell_guard_vertically_covers_cell_center() -> None:
+    """넓힌 보호 상자는 칸 중심을 세로로 계속 덮는다(3-b).
+
+    넓히기 여부는 합쳐진 줄 중심(가로 범위)만으로 정해진다. 띠의 세로 경계는 넓히기 전후가
+    같으므로, 넓힌 상자도 `fits_band`에서 이미 확인한 칸 중심(cy)을 세로로 덮어야 한다.
+    """
+    cell = _hf_span("7", 400, 260, 411, 270)
+    neighbor = _hf_span("Total", 418, 260, 470, 270)
+    box = _clipped_cell_guard_box(
+        cell, (400.0, 255.0, 420.0, 280.0), [], same_row_spans=[cell, neighbor]
+    )
+    assert box[2] > 420.0, "같은 행 이웃까지 가로로 넓혀야 함"
+    assert box[1] - 1.0 <= cell.y_center <= box[3] + 1.0, "넓힌 상자가 칸 중심을 덮어야 함"
+
+
+def test_rect_box_pair_survives_y_shift_beyond_cluster_tolerance() -> None:
+    """병합 y가 2.5pt 넘게 밀려도 같은 사각형의 두 변이면 한 사각형 변 쌍이다(3-c).
+
+    사각형 위 변 y=260이 같은 y 군집의 다른 선(262·264·266·268)과 합쳐져 y=264가 되면
+    사각형 출처 y와 4pt 어긋난다. 수정 전에는 y 허용 오차(2.5pt)로만 판정해 이 사각형의
+    위·아래 변 쌍을 인정하지 않았고, 테두리 상자 하나가 다른 표 선 군집으로 오인됐다.
+    두 변이 같은 사각형 출처(`rect_edges`)를 공유하면 한 사각형 변 쌍이어야 한다.
+    """
+    lone = (260.0, 300.0, 330.0, 520.0)
+    v_segs = _box_v_segs(330.0, 520.0, 264.0, 300.0)
+    shifted_top = _hseg(264.0, x0=330.0, x1=520.0, origin=lone)
+    bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lone)
+    assert _is_rect_box_pair(shifted_top, bottom, v_segs) is True
+    assert _is_other_table_cluster([shifted_top, bottom], v_segs=v_segs) is False
+
+
+def test_rect_box_pair_ignores_same_position_edges_from_other_rectangles() -> None:
+    """출처가 다른 사각형의 변끼리는 y 지터가 2.5pt 안이어도 한 사각형 변 쌍이 아니다(3-c).
+
+    위 사각형의 아래 변(y=280)과 아래 사각형의 위 변(y=280.8)이 서로 다른 선으로 남아 있는
+    경우, 두 선은 y로는 1pt 안이지만 출처가 다른 사각형이다. y 허용 오차로만 판정하면 한
+    사각형의 변 쌍으로 오인되므로, 출처가 다른 변끼리는 쌍으로 보지 않아야 한다. 세로로
+    맞붙은 사각형 두 개는 계속 다른 표 선 군집으로 판정된다.
+    """
+    upper = (240.0, 280.0, 330.0, 520.0)
+    lower = (280.8, 320.0, 330.0, 520.0)
+    v_segs = _box_v_segs(330.0, 520.0, 240.0, 320.0)
+    upper_top = _hseg(240.0, x0=330.0, x1=520.0, origin=upper)
+    upper_bottom = _hseg(280.0, x0=330.0, x1=520.0, origin=upper)
+    lower_top = _hseg(280.8, x0=330.0, x1=520.0, origin=lower)
+    lower_bottom = _hseg(320.0, x0=330.0, x1=520.0, origin=lower)
+    assert _is_rect_box_pair(upper_bottom, lower_top, v_segs) is False, (
+        "출처가 다른 사각형의 변끼리는 한 사각형 변 쌍으로 보면 안 된다"
+    )
+    assert _is_rect_box_pair(upper_top, lower_bottom, v_segs) is False
+    assert _is_other_table_cluster(
+        [upper_top, upper_bottom, lower_top, lower_bottom], v_segs=v_segs
+    )
+
+
+def test_short_line_slightly_overlapping_box_edges_breaks_pair() -> None:
+    """두 변의 x 범위와 조금만 겹치는 짧은 끼인 선도 한 사각형 변 쌍을 깨뜨린다(3-d).
+
+    기존 사례의 끼인 선은 위 변과 같은 폭(x 330~520)이라, 끼인 선 검사가 없어도 다른 조건에
+    걸리지 않으면 테스트가 통과해 버린다. x 510~550짜리 짧은 선은 아래 변의 오른쪽 끝(x 520)
+    과 10pt만 겹치고 위 변 범위 밖으로도 뻗는다. 겹치는 구간이 있으면 사각형 사이를 채우므로
+    같은 사각형의 위·아래 변 쌍으로 보지 않아야 한다.
+    """
+    lone = (260.0, 300.0, 330.0, 520.0)
+    top = _hseg(260.0, x0=330.0, x1=520.0, origin=lone)
+    bottom = _hseg(300.0, x0=330.0, x1=520.0, origin=lone)
+    v_segs = _box_v_segs(330.0, 520.0, 260.0, 300.0)
+    assert _is_rect_box_pair(top, bottom, v_segs) is True
+    short = _HSeg(y=280.0, x0=510.0, x1=550.0)
+    assert min(short.x1, top.x1) - max(short.x0, top.x0) == pytest.approx(10.0), (
+        "끼인 선은 변과 10pt만 겹쳐야 함"
+    )
+    assert _is_other_table_cluster([top, short, bottom], v_segs=v_segs) is True
+    # x 범위 밖(위 변 왼쪽)의 짧은 선은 사각형 사이를 채우지 않는다
+    outside = _HSeg(y=280.0, x0=200.0, x1=240.0)
+    assert _is_other_table_cluster([top, outside, bottom], v_segs=v_segs) is False
+
+
+# ---------------------------------------------------------------------------
+# 후속: 가로선 2개뿐인 열린 격자도 가로선 표로 복원된다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_open_grid_page() -> RawPageData:
+    """가로선 2개(y 200·260)와 좌우 날개 세로선만 있는 열린 격자 + 가운데 제외 칸.
+
+    왼쪽 날개(x 60~320)·가운데 열(x 320~530)·오른쪽 날개(x 530~540)로 이루어진 2행 격자다.
+    왼쪽 날개와 가운데 열의 정수 칸이 쪽번호 후보로 제외돼 열 복원이 실패하고(n_rows=1),
+    격자는 거부된다. 그 자신의 가로선 2개가 그대로 가로선 표 후보에서 빠지면 두 본문 행이
+    사라진다(전부 지어낸 값).
+    """
+    lines = [RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (200, 260)]
+    lines += [RawVectorLine(x0=x, top=200.0, x1=x, bottom=260.0) for x in (320, 530)]
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("11", 70, 205, 81, 215),  # 왼쪽 날개 제외 칸(1행)
+            _hf_span("22", 70, 245, 81, 255),  # 왼쪽 날개 제외 칸(2행)
+            _hf_span("33", 400, 205, 411, 215),  # 가운데 열 제외 칸(1행)
+            _hf_span("Alpha", 330, 245, 380, 255),  # 2행 본문
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+@pytest.mark.xfail(
+    reason=(
+        "확인된 결함(미수정): 거절된 격자 자신의 가로선 2개가 rejected_h_lines로 빠지고, "
+        "전체 폭 날개 보호 상자가 occupied_table_boxes로 넘어가 같은 폭의 가로선 표 후보를 "
+        "IoU로 막는다. 두 선만 남기고 보호 상자를 스팬이 든 영역으로 좁히면 복원된다"
+    ),
+    strict=True,
+)
+def test_two_rule_open_grid_keeps_horizontal_lines_for_body_rows() -> None:
+    """가로선 2개뿐인 열린 격자도 두 본문 행을 잃지 않는다(3-e).
+
+    `n_rows != 2` 분기에서 거절된 격자의 가로선을 `rejected_h_lines`로 빼면 이 격자의 두
+    가로선이 가로선 표 후보에서 사라져 2행이 복원되지 않는다. 날개 보호 상자는 유지하되,
+    격자 자신의 가로선만으로 이루어진 영역(다른 표 선이 없음)에서는 그 가로선을 계속
+    가로선 표 후보로 남겨, 두 본문 행이 표로 복원돼야 한다.
+    """
+    page = _two_rule_open_grid_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(h_tables) == 1, "2선 열린 격자의 두 본문 행은 가로선 표로 복원돼야 한다"
+    table = h_tables[0]
+    assert table.bbox.top == pytest.approx(200.0)
+    assert table.bbox.bottom == pytest.approx(260.0)
+    texts = [cell.text for cell in table.cells]
+    assert "Alpha" in texts
+    # 제외된 날개·가운데 열 칸은 계속 보호된다
+    assert (60.0, 200.0, 540.0, 260.0) in ruled.consumed_table_boxes or all(
+        _covered(ruled, page.spans[idx]) for idx in (0, 1, 2)
+    )
