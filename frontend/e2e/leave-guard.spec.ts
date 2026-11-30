@@ -1,5 +1,6 @@
 import type { Dialog, Page } from '@playwright/test';
-import { appCopy, tabLabels } from '../src/copy/common.ts';
+import { appCopy, tabErrorCopy, tabLabels } from '../src/copy/common.ts';
+import { startCopy as databaseStartCopy } from '../src/features/database/copy.ts';
 import { startCopy } from '../src/features/extract/copy.ts';
 import { expectDocxRead, pickFile } from './support/app.ts';
 import { DOCX_NAME, docxFile } from './support/docx.ts';
@@ -33,6 +34,12 @@ test('nothing was read yet: reloading asks nothing', async ({ browser }) => {
     // tab and come back first; neither adds a file.
     const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
     await tabList.getByRole('tab', { name: tabLabels.database }).click();
+    // The database tab must really open. A tab that failed to load reports
+    // `false`, so an implementation that always attaches the `beforeunload`
+    // listener would still pass the reload check below.
+    const databasePanel = page.getByRole('tabpanel', { name: tabLabels.database, exact: true });
+    await expect(databasePanel.getByRole('heading', { level: 2, name: databaseStartCopy.title })).toBeVisible();
+    await expect(page.getByText(tabErrorCopy.notice.what)).toHaveCount(0);
     await tabList.getByRole('tab', { name: tabLabels.extract }).click();
     await expect(page.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
     expect(await reloadAndCountDialogs(page)).toEqual([]);
