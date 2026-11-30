@@ -62,11 +62,14 @@ _MAX_INLINE_CROP_BYTES = 4 * 1024 * 1024
 _MAX_REJECTED_BODY_DRAIN_BYTES = 64 * 1024
 _UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
 _MASKING_KEY_PATH_WARNING_RE = re.compile(r"(비밀 키를 만들었습니다)\s*\(.+\)(?=\.\s|$)")
+# 파일 이력 적용 기간 날짜 형식(`YYYY-MM-DD`). 달력상 유효성은 `date.fromisoformat`으로 따로 본다.
+_HISTORY_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # 파일 이력 POST API 경로와 처리 메서드 이름.
 _HISTORY_POST_HANDLERS: dict[str, str] = {
     "/api/history/add": "_handle_history_add",
     "/api/history/get": "_handle_history_get",
+    "/api/history/effective": "_handle_history_effective",
     "/api/history/pin": "_handle_history_pin",
     "/api/history/policy": "_handle_history_policy",
     "/api/history/delete": "_handle_history_delete",
@@ -1255,12 +1258,50 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         return None
 
     @staticmethod
+    def _history_date(value: object) -> str | None:
+        """`YYYY-MM-DD` 문자열이고 달력상 유효한 날짜면 그대로, 아니면 `None`.
+
+        `date.fromisoformat`은 `YYYYMMDD` 같은 형식도 받으므로 먼저 모양을 확인한다.
+        """
+        from datetime import date
+
+        if not isinstance(value, str) or _HISTORY_DATE_RE.fullmatch(value) is None:
+            return None
+        try:
+            date.fromisoformat(value)
+        except ValueError:
+            return None
+        return value
+
+    @staticmethod
     def _history_public_version(version: Mapping[str, Any]) -> dict[str, Any]:
-        """응답에 저장 폴더 기준 상대 파일 이름만 남기고 보관 경로 전체는 숨긴다."""
+        """응답에 저장 폴더 기준 상대 파일 이름만 남기고 보관 경로 전체는 숨긴다.
+
+        적용 기간(`effective_start_date`~`effective_end_date`)과 사용자가 정한 값인지
+        나타내는 `effective_start_set`·`effective_end_set`은 그대로 실어 보낸다.
+        """
         public = dict(version)
         stored = public.get("stored_file")
         public["stored_file"] = Path(stored).name if isinstance(stored, str) else ""
         return public
+
+    def _history_versions_for(self, version_id: str) -> list[dict[str, Any]]:
+        """`version_id`가 속한 이름의 버전 목록을 최신순 공개 형식으로 읽는다.
+
+        저장소가 그 사이에 바뀌어 버전이 사라졌으면 빈 목록을 돌려준다.
+        """
+        for group in self.server.file_history_store.list()["names"]:
+            if any(entry["version_id"] == version_id for entry in group["versions"]):
+                return [self._history_public_version(entry) for entry in group["versions"]]
+        return []
+
+    def _history_stored_start(self, version_id: str) -> str | None:
+        """저장된 버전의 적용 시작 날짜(없는 버전이면 `None`, `OSError`는 전달)."""
+        for group in self.server.file_history_store.list()["names"]:
+            for entry in group["versions"]:
+                if entry["version_id"] == version_id:
+                    return str(entry["effective_start_date"])
+        return None
 
     def _history_internal_error(self) -> None:
         self._send_json(
@@ -1328,6 +1369,17 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 {"error": "파일명(`filename`)과 파일 내용(`content_base64`)이 필요하다."},
             )
             return
+        # 본문을 디코딩하기 전에 적용 시작 날짜를 먼저 확인한다.
+        raw_start = req.get("effective_start_date")
+        effective_start_date: str | None = None
+        if raw_start is not None:
+            effective_start_date = self._history_date(raw_start)
+            if effective_start_date is None:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "`effective_start_date`는 `YYYY-MM-DD` 날짜 문자열이어야 한다."},
+                )
+                return
         # 디코딩 전에 알 수 있는 최대 크기(줄바꿈 없는 Base64는 3바이트당 4글자)로 먼저 거절한다.
         if len(b64_data) > 4 * ((_MAX_UPLOAD_BYTES + 2) // 3):
             max_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
@@ -1349,7 +1401,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
         try:
-            info = self.server.file_history_store.add(filename, data)
+            info = self.server.file_history_store.add(
+                filename, data, effective_start_date=effective_start_date
+            )
         except ValueError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 이력에 추가할 수 없는 값이다."})
             return
@@ -1374,8 +1428,18 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 {"error": "`insert_date_ms`는 0 이상의 정수여야 한다."},
             )
             return
+        raw_as_of = req.get("as_of")
+        as_of: str | None = None
+        if raw_as_of is not None:
+            as_of = self._history_date(raw_as_of)
+            if as_of is None:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "`as_of`는 `YYYY-MM-DD` 날짜 문자열이어야 한다."},
+                )
+                return
         try:
-            found = self.server.file_history_store.get(name, insert_date_ms)
+            found = self.server.file_history_store.get(name, insert_date_ms, as_of)
         except ValueError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 이력 조회 값이 올바르지 않다."})
             return
@@ -1396,6 +1460,76 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 "content_base64": base64.b64encode(data).decode("ascii"),
             },
         )
+
+    def _handle_history_effective(self, req: dict[str, Any]) -> None:
+        """버전의 적용 시작·끝 날짜를 고정하거나(`null`이면) 자동 계산으로 되돌린다.
+
+        키가 없는 값은 그대로 두고, 문자열은 그 날짜로 고정한다. 성공하면 바뀐 버전이 속한
+        이름의 버전 목록 전체를 돌려줘 다른 버전의 자동 끝 날짜 변화까지 한 번에 보낸다.
+        """
+        from autoetl.ui.file_history import _UNSET, _Unset
+
+        version_id = self._history_version_id(req.get("version_id"))
+        if version_id is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "버전 id(`version_id`)가 필요하다."})
+            return
+        start: str | _Unset | None = _UNSET
+        end: str | _Unset | None = _UNSET
+        for field in ("start", "end"):
+            if field not in req:
+                continue
+            raw = req[field]
+            value: str | None = None
+            if raw is not None:
+                # `null`은 자동 계산으로 되돌린다는 뜻이므로 그대로 `None`을 넘긴다.
+                value = self._history_date(raw)
+                if value is None:
+                    label = "시작" if field == "start" else "끝"
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": f"적용 {label} 날짜는 `YYYY-MM-DD` 형식이어야 한다."},
+                    )
+                    return
+            if field == "start":
+                start = value
+            else:
+                end = value
+        if isinstance(end, str):
+            # 고정한 끝 날짜는 시작 날짜로 끝나거나 그보다 뒤여야 한다. 시작 날짜가 함께
+            # 주어지지 않으면 저장된 값을 불러와 비교한다.
+            start_text = start if isinstance(start, str) else self._history_stored_start(version_id)
+            if start_text is not None and end < start_text:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "적용 끝 날짜가 시작 날짜보다 빠를 수 없다."},
+                )
+                return
+        try:
+            changed = self.server.file_history_store.set_effective(version_id, start=start, end=end)
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "적용 기간을 고정할 수 없는 날짜이다."},
+            )
+            return
+        except OSError:
+            self._history_unusable_error()
+            return
+        except Exception:
+            self._history_internal_error()
+            return
+        if not changed:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "요청한 파일 이력을 찾을 수 없다."})
+            return
+        try:
+            versions = self._history_versions_for(version_id)
+        except OSError:
+            self._history_unusable_error()
+            return
+        except Exception:
+            self._history_internal_error()
+            return
+        self._send_json(HTTPStatus.OK, {"versions": versions})
 
     def _handle_history_pin(self, req: dict[str, Any]) -> None:
         name = self._history_name(req)
