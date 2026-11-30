@@ -12,9 +12,13 @@
   min-width: 0;
 }
 
-/* Keep focused controls clear of the sticky status bar (WCAG 2.4.11 Focus Not Obscured). */
+/* Keep focused controls clear of the sticky bottom rows (WCAG 2.4.11). The
+   export bar sticks above the status line, so the space to clear is the
+   workspace's measured bottom row plus the status line height. */
 .root * {
-  scroll-margin-bottom: calc(var(--database-status-height, 0px) + var(--space-2));
+  scroll-margin-bottom: calc(
+    var(--workspace-bottom-height, 0px) + var(--database-status-height, 0px) + var(--space-2)
+  );
 }
 
 .dialogBody {

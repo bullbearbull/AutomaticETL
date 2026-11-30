@@ -3,6 +3,7 @@ import {
   ConfirmDialog,
   StatusBar,
   StepIndicator,
+  tabStatusHeight,
   Workspace,
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
@@ -112,7 +113,7 @@ export default function DatabaseTab() {
   const pendingNameEditRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement | null>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const startHeading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<FocusTarget | null>(null);
@@ -153,17 +154,23 @@ export default function DatabaseTab() {
     };
   }, []);
 
+  // Keeps focused controls clear of the status line, and lifts the
+  // workspace's sticky export bar above it (Workspace.module.css reads
+  // --tab-status-height). The line wraps, so it is measured.
   useLayoutEffect(() => {
     const root = rootRef.current;
     const statusEl = statusRef.current;
     if (!root || !statusEl) return undefined;
-    const measure = () =>
-      root.style.setProperty('--database-status-height', `${statusEl.offsetHeight}px`);
+    const measure = () => {
+      const height = `${statusEl.offsetHeight}px`;
+      root.style.setProperty('--database-status-height', height);
+      root.style.setProperty(tabStatusHeight, height);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(statusEl);
     return () => observer.disconnect();
-  }, []);
+  }, [status]);
 
   useLayoutEffect(() => {
     const target = pendingFocus.current;
@@ -1168,7 +1175,7 @@ export default function DatabaseTab() {
         </div>
       </ConfirmDialog>
 
-      <div ref={statusRef} className={styles.status}>
+      <div ref={(node) => { statusRef.current = node; }} className={styles.status}>
         <StatusBar
           message={status.message}
           tone={status.tone}
