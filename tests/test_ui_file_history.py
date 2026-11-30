@@ -128,6 +128,29 @@ def test_same_millisecond_collision_bumps_by_one_ms(tmp_path: Path, fixed_clock:
     assert other["insert_date_ms"] == fixed_clock[0]
 
 
+def test_delete_then_add_in_same_millisecond_keeps_new_version_newest(
+    tmp_path: Path, fixed_clock: list[int]
+) -> None:
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"A")
+    second = store.add("a.txt", b"B")
+    # The clock never moves: A and B share the millisecond under the old bumping rule too.
+    assert first["insert_date_ms"] == fixed_clock[0]
+    assert second["insert_date_ms"] == fixed_clock[0] + 1
+
+    assert store.delete(first["version_id"]) is True
+    third = store.add("a.txt", b"C")
+
+    # C is newer than B, so the deleted A's time is not reused.
+    assert third["insert_date_ms"] > second["insert_date_ms"]
+    assert store.get("a.txt") == (third, b"C")
+    assert [index["insert_date_ms"] for index in store.list()["names"][0]["versions"]] == [
+        third["insert_date_ms"],
+        second["insert_date_ms"],
+    ]
+    assert FileHistoryStore(tmp_path / "history").get("a.txt") == (third, b"C")
+
+
 def test_nfc_and_whitespace_names_share_one_key(tmp_path: Path) -> None:
     decomposed = unicodedata.normalize("NFD", "보고서.txt")
     store = FileHistoryStore(tmp_path / "history")
@@ -227,6 +250,37 @@ def test_delete_all_keeps_policy(tmp_path: Path) -> None:
     document = json.loads((root / "index.json").read_text(encoding="utf-8"))
     assert document["names"] == {}
     assert document["settings"]["policy"] == "oldest"
+
+
+def test_delete_all_refuses_a_symlinked_files_folder(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    info = store.add("a.txt", b"one")
+    index_before = (root / "index.json").read_bytes()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "keep.txt"
+    victim.write_bytes(b"must survive")
+
+    # `files` is replaced by a link; the same store object is reused.
+    (root / "files").rename(root / "files-kept")
+    assert not os.path.lexists(root / "files")
+
+    try:
+        os.symlink(outside, root / "files", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this environment cannot create symlinks")
+
+    with pytest.raises(OSError):
+        store.delete_all()
+    with pytest.raises(OSError):
+        store.usage()
+
+    # Nothing was deleted and the index still lists the version.
+    assert victim.read_bytes() == b"must survive"
+    assert (root / "index.json").read_bytes() == index_before
+    assert store.list()["names"] != []
+    assert (root / "files-kept" / info["stored_file"]).exists()
 
 
 def test_reopening_same_root_keeps_history(tmp_path: Path, fixed_clock: list[int]) -> None:
@@ -539,6 +593,12 @@ def test_delete_rollback_keeps_name_order(
     target = store.add("a.txt", b"a-two")
     before = store.list()
     assert [group["name"] for group in before["names"]] == ["a.txt", "b.txt"]
+    # The store's own order and versions, read without going through `list()`.
+    snapshot_order = list(store._names)
+    snapshot_versions = {
+        key: [entry["version_id"] for entry in versions] for key, versions in store._names.items()
+    }
+    assert [group["name_key"] for group in before["names"]] == snapshot_order
 
     def failing_save() -> None:
         raise OSError("disk full")
@@ -546,6 +606,13 @@ def test_delete_rollback_keeps_name_order(
     monkeypatch.setattr(store, "_save", failing_save)
     with pytest.raises(OSError):
         store.delete(target["version_id"])
+
+    # Checked before any `list()`, which would re-read the index from disk and hide
+    # an in-memory rollback that dropped the removed version from the group.
+    assert list(store._names) == snapshot_order
+    assert {
+        key: [entry["version_id"] for entry in versions] for key, versions in store._names.items()
+    } == snapshot_versions
     monkeypatch.undo()
 
     assert store.list() == before
@@ -562,6 +629,58 @@ def test_delete_rollback_keeps_name_order(
         store.delete(store.list()["names"][0]["versions"][0]["version_id"])
     monkeypatch.undo()
     assert [group["name"] for group in store.list()["names"]] == ["a.txt", "b.txt"]
+
+
+def test_add_removes_original_when_save_fails_before_the_index_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+
+    def failing_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", failing_save)
+
+    with pytest.raises(OSError):
+        store.add("a.txt", b"one")
+
+    # Nothing recorded the version, so its original is not kept on disk.
+    assert _stored_files(root) == []
+    assert store.list()["names"] == []
+
+
+def test_add_keeps_saved_original_when_save_fails_after_the_index_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    original_save = FileHistoryStore._save
+    saved: list[bool] = []
+
+    def swap_index_then_fail(self: FileHistoryStore) -> None:
+        original_save(self)
+        saved.append(self._index_saved)
+        # The index replacement already happened; report the failure afterwards.
+        raise OSError("late failure")
+
+    monkeypatch.setattr(FileHistoryStore, "_save", swap_index_then_fail)
+
+    with pytest.raises(OSError):
+        store.add("a.txt", b"one")
+    monkeypatch.undo()
+
+    # The save had reached the index replacement before failing.
+    assert saved == [True]
+
+    # The index on disk already lists the version, so its original must stay.
+    stored = _stored_files(root)
+    assert len(stored) == 1
+    reopened = FileHistoryStore(root)
+    assert len(reopened.list()["names"]) == 1
+    info = reopened.list()["names"][0]["versions"][0]
+    assert (root / "files" / info["stored_file"]) == stored[0]
+    assert reopened.get("a.txt") == (info, b"one")
 
 
 def test_delete_all_keeps_memory_when_save_fails(
@@ -765,15 +884,33 @@ def test_nul_stored_file_reaches_neither_get_nor_delete(
     }
     (root / "index.json").write_text(json.dumps(document), encoding="utf-8")
     injected: dict[str, list[Any]] = json.loads(json.dumps(document["names"]))
+    # The injected copy is not the store's own state: a successful save would record
+    # the NUL entry in the index on disk, so the replacement is kept and checked.
     monkeypatch.setattr(store, "_load", lambda: (injected, "latest", {}))
-    monkeypatch.setattr(store, "_save", lambda: None)
+
+    def failing_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", failing_save)
 
     assert store.get("a.txt") is None
+    # `_load` hands `delete` the very injected object, so a delete that guessed at the
+    # entry's stored file would unlink the original behind it.
+    with pytest.raises(OSError):
+        store.delete("0" * 32)
+    # The rolled-back attempt kept the entry, so a retry goes through it again.
+    with pytest.raises(OSError):
+        store.delete("0" * 32)
+    assert store._names == injected
+    assert [entry["stored_file"] for entry in store._names[name_key("a.txt")]] == ["bad\u0000.csv"]
+    assert (root / "files" / stored_file).read_bytes() == b"inside"
     monkeypatch.undo()
+
     # The index on disk is rejected as a whole, so its NUL entry is never resolved,
     # listed, or unlinked.
     assert store.delete(str(info["version_id"])) is False
     assert [group["name"] for group in store.list()["names"]] == []
+    assert (root / "files" / stored_file).read_bytes() == b"inside"
 
 
 def test_two_store_objects_share_one_folder(tmp_path: Path, fixed_clock: list[int]) -> None:
@@ -820,12 +957,18 @@ def test_other_store_policy_change_is_seen_with_the_same_index_size(
     assert first_store.get("a.txt") == (newest, b"new")
     assert first_store.list()["policy"] == "latest"
 
-    # "latest" and "oldest" are the same length, so only the content of the index changes.
-    before = (root / "index.json").stat().st_size
+    # "latest" and "oldest" are the same length, so only the content of the index
+    # changes. The nanosecond mtime is restored too, so a stale cached copy would be
+    # indistinguishable from a fresh read by size and mtime alone.
+    before = (root / "index.json").stat()
     second_store = FileHistoryStore(root)
     second_store.set_policy("oldest")
-    after = (root / "index.json").stat().st_size
-    assert before == after
+    after = (root / "index.json").stat()
+    assert before.st_size == after.st_size
+    os.utime(root / "index.json", ns=(before.st_atime_ns, before.st_mtime_ns))
+    restored = (root / "index.json").stat()
+    assert restored.st_size == before.st_size
+    assert restored.st_mtime_ns == before.st_mtime_ns
 
     assert first_store.list()["policy"] == "oldest"
     assert first_store.get("a.txt") == (oldest, b"old")

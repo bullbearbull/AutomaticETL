@@ -225,6 +225,8 @@ class FileHistoryStore:
         self._files = self._root / _FILES_DIR
         self._index = self._root / _INDEX_FILE
         self._lock = _shared_lock(self._root)
+        # Set by `_save` once `os.replace` has put the index in place.
+        self._index_saved = False
         with self._lock:
             self._prepare()
             self._refresh()
@@ -303,6 +305,8 @@ class FileHistoryStore:
             staging.write_bytes(data)
 
     def _save(self) -> None:
+        # Reset first: a caller that catches a failure must not read a stale success.
+        self._index_saved = False
         document = {
             "version": _INDEX_VERSION,
             "names": self._names,
@@ -316,6 +320,25 @@ class FileHistoryStore:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
+        # Only now is the recorded version durable alongside its original.
+        self._index_saved = True
+
+    def _verified_files_folder(self) -> None:
+        """Raise OSError unless `files` is a real folder inside the resolved root.
+
+        A symlinked or swapped `files` folder would make the cleanup walk delete
+        whatever it points at, so it is checked before anything is removed.
+        """
+        try:
+            if self._files.is_symlink():
+                raise OSError(f"history files folder is a symlink: {self._files}")
+            if not self._files.exists():
+                return
+            resolved = self._files.resolve(strict=True)
+        except OSError as error:
+            raise OSError(f"cannot verify the history files folder: {self._files}") from error
+        if not resolved.is_relative_to(self._root):
+            raise OSError(f"history files folder is outside the root: {resolved}")
 
     # 원본 파일 확인 -----------------------------------------------------
 
@@ -387,10 +410,11 @@ class FileHistoryStore:
         with self._lock:
             self._refresh()
             group = self._names.setdefault(key, [])
-            used = {entry["insert_date_ms"] for entry in group}
-            insert_date_ms = time.time_ns() // 1_000_000
-            while insert_date_ms in used:
-                insert_date_ms += 1
+            # Above every kept version of this name, so a deleted version's time is
+            # never reused and the new version stays the newest.
+            insert_date_ms = max(
+                [time.time_ns() // 1_000_000] + [entry["insert_date_ms"] + 1 for entry in group]
+            )
             version_id = uuid.uuid4().hex
             extension = _stored_extension(name)
             stored_file = f"{version_id}{extension}"
@@ -411,8 +435,11 @@ class FileHistoryStore:
                     group.remove(entry)
                 if not group:
                     self._names.pop(key, None)
-                # Never leave a version id on disk whose entry was not recorded.
-                if self._stored_path(stored_file) is not None:
+                # Before the index replacement the original is unreferenced, so it is
+                # removed. After it, the index on disk records the version and the
+                # original must stay. The progress flag restores the older memory state
+                # either way, so a retry cannot reuse an unsaved version id.
+                if not self._index_saved and self._stored_path(stored_file) is not None:
                     (self._files / stored_file).unlink(missing_ok=True)
                 raise
             return cast(VersionInfo, dict(entry))
@@ -503,18 +530,23 @@ class FileHistoryStore:
         """
         with self._lock:
             self._refresh()
-            for key, versions in self._names.items():
+            # Iterate a snapshot: `self._names` is replaced below, never mutated in place.
+            for key, versions in list(self._names.items()):
                 for entry in versions:
                     if entry["version_id"] != version_id:
                         continue
                     pinned_removed = self._pinned.get(key) == version_id
-                    # A copy keeps the name order, which a re-insert would not.
+                    # A new mapping keeps the name order, which a re-insert would not.
                     before_names = dict(self._names)
                     before_pinned = dict(self._pinned)
-                    if len(versions) == 1:
-                        self._names.pop(key, None)
-                    else:
-                        versions.remove(entry)
+                    remaining = [other for other in versions if other["version_id"] != version_id]
+                    after_names = {
+                        other_key: (other_versions if other_key != key else remaining)
+                        for other_key, other_versions in self._names.items()
+                    }
+                    if not remaining:
+                        after_names.pop(key, None)
+                    self._names = after_names
                     if pinned_removed:
                         self._pinned.pop(key, None)
                     try:
@@ -533,9 +565,13 @@ class FileHistoryStore:
 
         The emptied index is saved first; only then are files removed, and a failed
         removal leaves an orphan instead of an index entry without an original.
+
+        A symlinked or redirected `files` folder makes the whole call fail before the
+        index is touched, so nothing outside the history folder is ever removed.
         """
         with self._lock:
             self._refresh()
+            self._verified_files_folder()
             names, pinned = self._names, self._pinned
             self._names = {}
             self._pinned = {}
@@ -555,6 +591,7 @@ class FileHistoryStore:
     def usage(self) -> HistoryUsage:
         """Report the storage folder, stored file count, and total size in bytes."""
         with self._lock:
+            self._verified_files_folder()
             file_count = 0
             total_bytes = 0
             if self._files.exists():
