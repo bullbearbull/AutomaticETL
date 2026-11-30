@@ -139,9 +139,14 @@ export interface TabContentProps {
  * The tab's screen, numbered by `generation`. A tab stays mounted while
  * another tab is selected, so when it unmounts, it failed or [다시 불러오기]
  * replaced it, and its last report no longer describes the screen. Then it
- * reports that it holds nothing. Only a screen that rendered once reports:
- * one that suspends on its way in unmounts too, and the tab above it reports
- * again once it renders.
+ * reports that it holds nothing. That cleanup runs exactly once, only on a
+ * real unmount: a screen that suspends before committing never runs an
+ * effect, and the tab above it reports again once it renders.
+ *
+ * The callback is read through a ref, so the cleanup effect depends on
+ * nothing. `App` passes a new function every render, and a cleanup that
+ * re-ran for it would send `false` on each render, which makes `App` render
+ * again: an endless loop. A fresh callback identity must not send `false`.
  */
 function ReportingScreen({
   Screen,
@@ -150,13 +155,11 @@ function ReportingScreen({
   Screen: ComponentType<TabProps>;
   onHoldsChange: TabContentProps['onHoldsChange'];
 }) {
-  const shown = useRef(false);
+  const latest = useRef(onHoldsChange);
   useEffect(() => {
-    shown.current = true;
-    return () => {
-      if (shown.current) onHoldsChange?.(false);
-    };
-  }, [onHoldsChange]);
+    latest.current = onHoldsChange;
+  });
+  useEffect(() => () => latest.current?.(false), []);
   return <Screen onHoldsChange={onHoldsChange} />;
 }
 

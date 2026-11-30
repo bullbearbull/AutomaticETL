@@ -41,12 +41,23 @@ test('the error boundary reports that the tab holds nothing when it shows its no
 test('the boundary gets the clear from TabContent, which sends it for this tab only', () => {
   assert.match(source, /<TabErrorBoundary[^>]*onError=\{reportNoHolds\}/);
   assert.match(source, /const reportNoHolds = \(\) => onHoldsChange\?\.\(false\);/);
-  assert.equal((source.match(/onHoldsChange\?\.?\(false\)/g) ?? []).length, 2, 'both the unmount and the boundary report');
+  assert.equal((source.match(/onHoldsChange\?\.?\(false\)/g) ?? []).length, 1, 'the boundary report; the unmount reads the callback through the ref');
 });
 
 test('a screen that unmounts reports that it holds nothing, once it has rendered', () => {
-  const screen = bodyOf('function ReportingScreen(');
-  assert.match(screen, /useEffect\(\(\) => \{\s*shown\.current = true;\s*return \(\) => \{\s*if \(shown\.current\) onHoldsChange\?\.\(false\);/);
+  // The effect body is an arrow with no block, so the generic body finder
+  // would stop at the first `}` after the parameters.
+  const start = source.indexOf('function ReportingScreen(');
+  assert.notEqual(start, -1, 'TabContent.tsx has no function ReportingScreen(');
+  const open = source.indexOf('{', source.indexOf(') {', start));
+  const close = source.indexOf('\n}', open);
+  assert.ok(close > open, 'ReportingScreen does not close at the start of a line');
+  const screen = source.slice(open, close + 2);
+  assert.match(screen, /const latest = useRef\(onHoldsChange\);/);
+  assert.match(screen, /useEffect\(\(\) => \{\s*latest\.current = onHoldsChange;\s*\}\);/);
+  assert.match(screen, /useEffect\(\(\) => \(\) => latest\.current\?\.\(false\), \[\]\);/);
+  // A new callback identity every render must not make the cleanup re-run.
+  assert.doesNotMatch(screen, /\[\s*onHoldsChange\s*\]/);
   assert.match(source, /<ReportingScreen key=\{generation\} Screen=\{Screen\} onHoldsChange=\{onHoldsChange\} \/>/);
 });
 
