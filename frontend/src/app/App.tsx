@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { appCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
+import { confirmLeaving } from '../lib/leaveGuard.ts';
 import { AppTabs, StatusBar, TrustBadge, type AppTabItem } from '../components/index.ts';
 import styles from './App.module.css';
 import { TabContent, type TabSource } from './TabContent.tsx';
@@ -44,6 +45,24 @@ export function App() {
   // already brought the user here, so writing a new entry would make one back
   // press land on the same tab again.
   const fromAddress = useRef(false);
+  // The tabs that hold a result or a file. While any does, a reload or close
+  // asks the browser's own leave confirmation first.
+  const [holding, setHolding] = useState<ReadonlySet<TabId>>(() => new Set());
+  const reportHolds = useCallback((id: TabId, holds: boolean) => {
+    setHolding((current) => {
+      if (current.has(id) === holds) return current;
+      const next = new Set(current);
+      if (holds) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (holding.size === 0) return undefined;
+    window.addEventListener('beforeunload', confirmLeaving);
+    return () => window.removeEventListener('beforeunload', confirmLeaving);
+  }, [holding]);
 
   useEffect(() => {
     window.addEventListener('dragover', blockStrayFileDrop);
@@ -113,7 +132,9 @@ export function App() {
     id,
     label: tabLabels[id],
     placement: id === 'settings' ? 'end' : 'start',
-    panel: <TabContent source={tabSources[id]} fallback={<TabLoading />} />,
+    panel: (
+      <TabContent source={tabSources[id]} fallback={<TabLoading />} onHoldsChange={(holds) => reportHolds(id, holds)} />
+    ),
   }));
 
   return (

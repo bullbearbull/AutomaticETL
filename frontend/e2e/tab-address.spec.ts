@@ -61,13 +61,17 @@ test('an unknown fragment opens the extract tab and is rewritten in place', asyn
   await expectTitle(page, 'extract');
 });
 
-test('an address typed on the open tab is repaired without adding an entry', async ({ page }) => {
+test('typing an unknown address from a different tab switches to the extract tab and one Back returns', async ({
+  page,
+}) => {
   await openApp(page);
   const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  // Start on the database tab, so the address change really switches tabs.
   await tabList.getByRole('tab', { name: tabLabels.database }).click();
   await expectTab(page, 'database');
 
-  // An unknown fragment falls back to the extract tab, which is open already.
+  // The unknown fragment names no tab, so the extract tab opens and the
+  // address is repaired in place: no entry is added for the repair.
   await page.evaluate(() => {
     location.hash = 'nope';
   });
@@ -75,12 +79,40 @@ test('an address typed on the open tab is repaired without adding an entry', asy
   await expectTab(page, 'extract');
   await expectTitle(page, 'extract');
 
-  // The address change took the place of the earlier change, so one back press
-  // returns to the database tab instead of staying on the extract screen.
+  // One back press returns to the database tab: the address change took the
+  // place of the earlier one instead of adding another entry.
   await page.goBack();
   await expect(page).toHaveURL(/#database$/);
   await expectTab(page, 'database');
   await expectTitle(page, 'database');
+});
+
+test('one Back from the database tab returns to the extract tab, whose earlier address was repaired', async ({
+  page,
+}) => {
+  await openApp(page);
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await expectTab(page, 'extract');
+  await expect(page).toHaveURL(/#extract$/);
+
+  // Typing an unknown address on the open extract tab leaves it open and
+  // repairs the address in place, without adding an entry.
+  await page.evaluate(() => {
+    location.hash = 'nope';
+  });
+  await expect(page).toHaveURL(/#extract$/);
+  await expectTab(page, 'extract');
+
+  // The tab click adds one entry on top of the repaired address.
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  await expectTab(page, 'database');
+  await expect(page).toHaveURL(/#database$/);
+
+  // One Back press returns to the extract tab, not to the unknown address.
+  await page.goBack();
+  await expect(page).toHaveURL(/#extract$/);
+  await expectTab(page, 'extract');
+  await expectTitle(page, 'extract');
 });
 
 test('back and forward step through each tab that was picked', async ({ page }) => {

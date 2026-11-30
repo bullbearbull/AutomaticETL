@@ -2,7 +2,12 @@ import { Component, lazy, Suspense, useState, type ComponentType, type ReactNode
 import { tabErrorCopy } from '../copy/common.ts';
 import { Button, ErrorNotice } from '../components/index.ts';
 
-type TabModule = { default: ComponentType };
+type TabModule = { default: ComponentType<TabProps> };
+
+export interface TabProps {
+  /** Shared by every tab module; only the three tabs with results report. */
+  onHoldsChange?: ((holds: boolean) => void) | undefined;
+}
 
 /** One tab's entry module and the name of its files in the build. */
 export interface TabSource {
@@ -116,6 +121,8 @@ export interface TabContentProps {
   source: TabSource;
   /** Shown while the tab's file is loading. */
   fallback: ReactNode;
+  /** Told whether the tab holds a result or a file the user would lose by leaving. */
+  onHoldsChange?: (holds: boolean) => void;
 }
 
 /**
@@ -123,7 +130,7 @@ export interface TabContentProps {
  * that failed stays failed in React, so [다시 불러오기] makes a new one, which
  * asks for the files again, inside a new boundary.
  */
-export function TabContent({ source, fallback }: TabContentProps) {
+export function TabContent({ source, fallback, onHoldsChange }: TabContentProps) {
   const [attempt, setAttempt] = useState(0);
   const [Screen, setScreen] = useState(() => lazy(source.load));
 
@@ -136,7 +143,7 @@ export function TabContent({ source, fallback }: TabContentProps) {
   return (
     <TabErrorBoundary key={attempt} onRetry={retry}>
       <Suspense fallback={fallback}>
-        <Screen />
+        <Screen onHoldsChange={onHoldsChange} />
       </Suspense>
     </TabErrorBoundary>
   );
