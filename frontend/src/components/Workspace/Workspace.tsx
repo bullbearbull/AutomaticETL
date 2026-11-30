@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { workspaceCopy } from '../../copy/common.ts';
 import { Details } from '../Details/Details.tsx';
 import { useMediaQuery } from './useMediaQuery.ts';
@@ -50,6 +50,23 @@ export function Workspace({
   const layout = wide ? 'wide' : medium ? 'medium' : 'narrow';
   const hasEvidence = evidence !== undefined && evidence !== null && evidence !== false;
 
+  // The tabs keep focus help in step: --workspace-bottom-height is the sticky
+  // bottom rows' measured height, so each root's scroll-margin-bottom clears
+  // them (WCAG 2.4.11). Measured on the container, which grows when the
+  // export bar wraps to more lines.
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bottom = bottomRef.current;
+    const root = rootRef.current;
+    if (!bottom || !root) return undefined;
+    const measure = () => root.style.setProperty('--workspace-bottom-height', `${bottom.offsetHeight}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bottom);
+    return () => observer.disconnect();
+  }, [layout]);
+
   const evidenceSection = hasEvidence ? (
     <section className={styles.evidence} aria-label={labels.evidence ?? workspaceCopy.evidence}>
       {layout === 'medium' ? <Details summary={evidenceToggleLabel}>{evidence}</Details> : evidence}
@@ -57,7 +74,11 @@ export function Workspace({
   ) : null;
 
   return (
-    <div className={`${styles.workspace} ${styles[layout]}`} data-layout={layout}>
+    <div
+      ref={rootRef}
+      className={`${styles.workspace} ${styles[layout]}`}
+      data-layout={layout}
+    >
       <section className={styles.list} aria-label={labels.list ?? workspaceCopy.list}>
         {list}
       </section>
@@ -68,8 +89,10 @@ export function Workspace({
         {result}
       </section>
       {layout !== 'medium' ? evidenceSection : null}
-      {exportBar ? <div className={styles.exportBar}>{exportBar}</div> : null}
-      <div className={styles.status}>{status}</div>
+      <div ref={bottomRef} className={styles.bottom} data-sticky-bottom>
+        {exportBar ? <div className={styles.exportBar}>{exportBar}</div> : null}
+        <div className={styles.status}>{status}</div>
+      </div>
     </div>
   );
 }

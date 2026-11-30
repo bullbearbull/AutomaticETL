@@ -12,9 +12,12 @@
   min-width: 0;
 }
 
-/* Keep focused controls clear of the sticky status bar (WCAG 2.4.11 Focus Not Obscured). */
+/* Keep focused controls clear of the sticky bottom rows (WCAG 2.4.11). The
+   workspace adds the export bar height when it has one. */
 .root * {
-  scroll-margin-bottom: calc(var(--database-status-height, 0px) + var(--space-2));
+  scroll-margin-bottom: calc(
+    var(--workspace-bottom-height, var(--database-status-height, 0px)) + var(--space-2)
+  );
 }
 
 .dialogBody {

@@ -55,14 +55,16 @@ export function DataTable({ name, columns, rows, copyable = true, onCopied }: Da
 
   return (
     <figure className={styles.figure}>
-      <div className={styles.header}>
-        <figcaption className={styles.name}>{name}</figcaption>
+      {/* A figcaption is a direct child of figure and leads it; the copy
+          button sits inside so the row looks as it did. */}
+      <figcaption className={styles.header}>
+        <span className={styles.name}>{name}</span>
         {copyable ? (
           <Button onPress={() => void handleCopy()} className={styles.copy}>
             {buttonCopy.copyForExcel}
           </Button>
         ) : null}
-      </div>
+      </figcaption>
       <p role="status" className={styles.message}>
         {message ? (
           <>
