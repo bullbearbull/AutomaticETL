@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -68,6 +69,8 @@ _INDEX_VERSION = 1
 _INDEX_FILE = "index.json"
 _FILES_DIR = "files"
 _POLICIES: tuple[str, ...] = ("latest", "oldest")
+# Stored files must be creatable everywhere, so only plain ASCII extensions are kept.
+_EXTENSION_PATTERN = re.compile(r"\.[a-z0-9]{1,16}")
 _VERSION_FIELDS: tuple[str, ...] = (
     "version_id",
     "name",
@@ -100,6 +103,17 @@ def history_dir() -> Path:
 def name_key(name: str) -> str:
     """Normalize a name the same way as `nameKey` in the frontend model."""
     return unicodedata.normalize("NFC", name.strip())
+
+
+def _stored_extension(name: str) -> str:
+    """Return the safe lowercase extension for a stored file, or an empty string.
+
+    The extension comes from the normalized name so trailing spaces and newlines never
+    reach the file name, and it is kept only when it is plain ASCII: Windows rejects
+    file names whose extension ends in a space or dot.
+    """
+    extension = Path(name_key(name)).suffix.lower()
+    return extension if _EXTENSION_PATTERN.fullmatch(extension) else ""
 
 
 def _is_int(value: object) -> bool:
@@ -285,9 +299,11 @@ class FileHistoryStore:
             return None
 
     def _remove_original(self, entry: _Entry) -> None:
+        """Delete a stored original, leaving it behind when the platform refuses."""
         path = self._stored_path(entry.get("stored_file"))
         if path is not None:
-            path.unlink(missing_ok=True)
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
 
     # 내부 상태 -----------------------------------------------------------
 
@@ -328,7 +344,7 @@ class FileHistoryStore:
             while insert_date_ms in used:
                 insert_date_ms += 1
             version_id = uuid.uuid4().hex
-            extension = Path(name).suffix.lower()
+            extension = _stored_extension(name)
             stored_file = f"{version_id}{extension}"
             entry: _Entry = {
                 "version_id": version_id,
@@ -409,33 +425,59 @@ class FileHistoryStore:
             self._save()
 
     def delete(self, version_id: str) -> bool:
-        """Remove one version's original and entry, returning whether it existed."""
+        """Remove one version's entry, returning whether it existed.
+
+        The index is written before the original is unlinked so a failed save keeps the
+        previous state. A leftover original after a successful save is only an orphan.
+        """
         with self._lock:
             for key, versions in self._names.items():
-                for entry in versions:
+                for position, entry in enumerate(versions):
                     if entry["version_id"] != version_id:
                         continue
+                    group_removed = len(versions) == 1
+                    pinned_removed = self._pinned.get(key) == version_id
                     versions.remove(entry)
-                    self._remove_original(entry)
-                    if not versions:
+                    if group_removed:
                         self._names.pop(key, None)
-                    if self._pinned.get(key) == version_id:
+                    if pinned_removed:
                         self._pinned.pop(key, None)
-                    self._save()
+                    try:
+                        self._save()
+                    except BaseException:
+                        if group_removed:
+                            self._names[key] = versions
+                        versions.insert(position, entry)
+                        if pinned_removed:
+                            self._pinned[key] = version_id
+                        raise
+                    # A failed removal leaves an orphan that `delete_all` cleans up.
+                    self._remove_original(entry)
                     return True
             return False
 
     def delete_all(self) -> None:
-        """Empty every stored original and version while keeping the policy."""
+        """Empty every stored original and version while keeping the policy.
+
+        The emptied index is saved first; only then are files removed, and a failed
+        removal leaves an orphan instead of an index entry without an original.
+        """
         with self._lock:
-            for entry in self._files.iterdir() if self._files.exists() else []:
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry, ignore_errors=True)
-                else:
-                    entry.unlink(missing_ok=True)
+            names, pinned = self._names, self._pinned
             self._names = {}
             self._pinned = {}
-            self._save()
+            try:
+                self._save()
+            except BaseException:
+                self._names = names
+                self._pinned = pinned
+                raise
+            for entry in self._files.iterdir() if self._files.exists() else []:
+                with suppress(OSError):
+                    if entry.is_dir() and not entry.is_symlink():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
 
     def usage(self) -> HistoryUsage:
         """Report the storage folder, stored file count, and total size in bytes."""

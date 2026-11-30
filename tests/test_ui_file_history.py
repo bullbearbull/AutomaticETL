@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 import unicodedata
@@ -381,6 +382,142 @@ def test_original_file_is_named_by_version_id_only(tmp_path: Path) -> None:
     assert info["stored_file"] == f"{info['version_id']}.pdf"
     assert [path.name for path in _stored_files(root)] == [f"{info['version_id']}.pdf"]
     assert not (tmp_path / "evil name.PDF").exists()
+
+
+_SAFE_STORED_NAME = re.compile(r"[0-9a-f]{32}(\.[a-z0-9]{1,16})?")
+
+
+@pytest.mark.parametrize(
+    ("name", "suffix"),
+    [
+        ("x.txt \n", ".txt"),
+        ("x.txt\t\r\n ", ".txt"),
+        ("archive.tar.gz", ".gz"),
+        ("엑셀.엑셀", ""),
+        ("a b.a b", ""),
+        ("long." + "a" * 17, ""),
+        ("x." + "a" * 16, "." + "a" * 16),
+    ],
+)
+def test_stored_file_extension_is_safe_for_every_platform(
+    tmp_path: Path, name: str, suffix: str
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+
+    info = store.add(name, b"data")
+
+    assert info["stored_file"] == f"{info['version_id']}{suffix}"
+    assert _SAFE_STORED_NAME.fullmatch(info["stored_file"]) is not None
+    assert [path.name for path in _stored_files(root)] == [info["stored_file"]]
+    assert store.get(name) == (info, b"data")
+
+
+def test_delete_keeps_entry_when_original_unlink_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_clock: list[int]
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    first = store.add("a.txt", b"one")
+    fixed_clock[0] += 1_000
+    second = store.add("a.txt", b"two")
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.parent.name == "files":
+            raise OSError("locked")
+        original_unlink(self, missing_ok=missing_ok)
+
+    original_unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    assert store.delete(second["version_id"]) is True
+    remaining = store.list()["names"][0]["versions"]
+    assert [entry["version_id"] for entry in remaining] == [
+        first["version_id"],
+    ]
+    # The original stays behind as an orphan, but the version is gone for good.
+    assert (root / "files" / second["stored_file"]).exists()
+    reopened = FileHistoryStore(root)
+    assert reopened.list() == store.list()
+    assert [entry["version_id"] for entry in reopened.list()["names"][0]["versions"]] == [
+        first["version_id"]
+    ]
+
+
+def test_delete_restores_memory_when_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_clock: list[int]
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"one")
+    fixed_clock[0] += 1_000
+    second = store.add("a.txt", b"two")
+    store.set_pinned("a.txt", second["version_id"])
+    before = store.list()
+
+    def failing_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", failing_save)
+
+    with pytest.raises(OSError):
+        store.delete(second["version_id"])
+
+    assert store.list() == before
+    assert store.list()["names"][0]["pinned"] == second["version_id"]
+    assert (root / "files" / second["stored_file"]).exists()
+    monkeypatch.undo()
+
+    reopened = FileHistoryStore(root)
+    assert reopened.list() == before
+    assert reopened.get("a.txt") == (second, b"two")
+
+
+def test_delete_all_keeps_memory_when_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"one")
+    store.add("b.txt", b"two")
+    before = store.list()
+
+    def failing_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "_save", failing_save)
+
+    with pytest.raises(OSError):
+        store.delete_all()
+
+    assert store.list() == before
+    assert len(_stored_files(root)) == 2
+
+    # An untouched copy of the store shows the index on disk still holds every version.
+    assert FileHistoryStore(root).list() == before
+
+
+def test_delete_all_ignores_original_deletion_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    info = store.add("a.txt", b"one")
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.parent.name == "files":
+            raise OSError("locked")
+        original_unlink(self, missing_ok=missing_ok)
+
+    original_unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    store.delete_all()
+
+    # The index is emptied even though the file removal failed.
+    assert store.list()["names"] == []
+    assert FileHistoryStore(root).list()["names"] == []
+    assert _stored_files(root) == [root / "files" / info["stored_file"]]
 
 
 def test_index_is_valid_json_with_documented_shape(tmp_path: Path) -> None:
