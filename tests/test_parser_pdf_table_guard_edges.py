@@ -1166,3 +1166,18 @@ def test_same_row_extent_is_independent_of_neighbor_order() -> None:
     assert _same_row_extent(cell, cell.x0, cell.x1, [other_row, near]) == pytest.approx(
         (400.0, 450.0)
     )
+
+
+def test_clipped_cell_guard_vertically_covers_cell_center() -> None:
+    """넓힌 보호 상자는 칸 중심을 세로로 계속 덮는다(3-b).
+
+    넓히기 여부는 합쳐진 줄 중심(가로 범위)만으로 정해진다. 띠의 세로 경계는 넓히기 전후가
+    같으므로, 넓힌 상자도 `fits_band`에서 이미 확인한 칸 중심(cy)을 세로로 덮어야 한다.
+    """
+    cell = _hf_span("7", 400, 260, 411, 270)
+    neighbor = _hf_span("Total", 418, 260, 470, 270)
+    box = _clipped_cell_guard_box(
+        cell, (400.0, 255.0, 420.0, 280.0), [], same_row_spans=[cell, neighbor]
+    )
+    assert box[2] > 420.0, "같은 행 이웃까지 가로로 넓혀야 함"
+    assert box[1] - 1.0 <= cell.y_center <= box[3] + 1.0, "넓힌 상자가 칸 중심을 덮어야 함"

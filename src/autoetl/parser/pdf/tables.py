@@ -484,9 +484,9 @@ def _clipped_cell_guard_box(
         line_x0, line_x1 = _same_row_extent(sp, sp.x0, sp.x1, same_row_spans)
         widened = (line_x0, inset[1], line_x1, inset[3])
         line_center = (line_x0 + line_x1) / 2.0
-        if widened[0] - 1.0 <= line_center <= widened[2] + 1.0 and (
-            widened[1] - 1.0 <= cy <= widened[3] + 1.0
-        ):
+        # 세로 중심(cy)은 `fits_band`에서 이미 띠 안(`inset[1]-1.0 <= cy <= inset[3]+1.0`)으로
+        # 확인했고 띠 위·아래 경계는 넓히기 전후가 같으므로 다시 비교하지 않는다.
+        if widened[0] - 1.0 <= line_center <= widened[2] + 1.0:
             return widened
         return inset
     # 띠를 자를 수 없으면 칸 상자 그대로 다른 표 가로선의 중심을 덮지 않을 때만 칸 상자를 쓴다.
