@@ -1588,19 +1588,29 @@ def _detect_horizontal_ruled_tables(
                 # 정수 셀이 확실한 머리글/바닥글(쪽번호성) 스팬으로 제외돼 검증에 실패한 소형
                 # 가로선 표는 제외 스팬을 포함해 재검증한다. 영역이 사라지면 그 안의 셀이
                 # 쪽번호로 삭제된다. 선 밖의 실제 쪽번호는 밴드(y <= gbot + 2) 밖이라 재검증에
-                # 포함되지 않아 그대로 제거된다. 같은 격자의 복원 후보선으로 이루어진 그룹은
-                # 재검증에 통과하면 표로 복원하되, 제외 스팬은 행 구조에만 쓰고 셀 텍스트에서는
-                # 빼서 쪽번호성 숫자 칸이 본문 셀로 새지 않게 한다. 그 밖에는 기존처럼 보호
-                # 영역만 남긴다.
+                # 포함되지 않아 그대로 제거된다. 다만 첫 가로선 위(gtop 위)의 제외 스팬은
+                # 격자 밖의 실제 쪽번호·머리글이므로 재검증 밴드와 표 영역에서 뺀다. 같은
+                # 격자의 복원 후보선으로 이루어진 그룹은 재검증에 통과하면 표로 복원하되,
+                # 제외 스팬은 행 구조에만 쓰고 셀 텍스트에서는 빼서 쪽번호성 숫자 칸이 본문
+                # 셀로 새지 않게 한다. 그 밖에는 기존처럼 보호 영역만 남긴다.
                 if any(idx in excluded_span_indices for idx, _ in band_spans):
+                    relaxed_band = [
+                        (idx, sp)
+                        for idx, sp in band_spans
+                        if not (idx in excluded_span_indices and sp.y_center < gtop)
+                    ]
+                    dropped_above = len(relaxed_band) != len(band_spans)
                     relaxed = _evaluate_horizontal_ruled_band(
-                        page, grp, [idx for idx, _ in band_spans], existing_boxes + used_boxes
+                        page,
+                        grp,
+                        [idx for idx, _ in relaxed_band],
+                        existing_boxes + used_boxes,
                     )
                     if relaxed is not None:
-                        if grid_id is not None:
+                        if grid_id is not None and not dropped_above:
                             rows, col_intervals, tbox = relaxed
                             skipped = frozenset(
-                                id(sp) for idx, sp in band_spans if idx in excluded_span_indices
+                                id(sp) for idx, sp in relaxed_band if idx in excluded_span_indices
                             )
                             table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
                             tables.append(
@@ -1620,11 +1630,14 @@ def _detect_horizontal_ruled_tables(
                                 )
                             )
                             used_spans.update(
-                                idx for idx, _ in band_spans if idx not in excluded_span_indices
+                                idx for idx, _ in relaxed_band if idx not in excluded_span_indices
                             )
                             used_boxes.append(tbox)
-                        else:
+                        elif grid_id is None:
                             used_boxes.append(relaxed[2])
+                        # grid_id가 있는데 dropped_above이면 첫 선 위 제외 스팬이 밴드에
+                        # 섞여 있으므로 복원하지 않는다. 격자 자신의 보호 상자가 이미 선
+                        # 범위를 덮으므로 새 상자를 더하지 않는다.
                 continue
 
             rows, col_intervals, tbox = evaluated
