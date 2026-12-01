@@ -987,7 +987,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             return False
 
     def _handle_analyze_tables(self, req: dict[str, Any]) -> None:
-        from autoetl.contracts import Purpose
+        from autoetl.contracts import NameStyle, Purpose
         from autoetl.core.db_loader import render_management_tables_ddl
         from autoetl.core.load_planner import render_analysis_report
         from autoetl.core.multi_analyze import analyze_tables
@@ -1006,6 +1006,17 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
         decompose_strings = bool(opts_in.get("decompose_strings", True))
+        name_style_raw = str(
+            opts_in.get("name_style", NameStyle.ORIGINAL.value) or NameStyle.ORIGINAL.value
+        ).lower()
+        try:
+            name_style = NameStyle(name_style_raw)
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"지원하지 않는 이름 방식(`name_style`)이다: '{name_style_raw}'"},
+            )
+            return
 
         overrides_spec = self._parse_schema_overrides(req.get("overrides"))
         if overrides_spec is False:
@@ -1096,6 +1107,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     decompose_strings=decompose_strings,
                     overrides=overrides_spec,
                     out_dir=bundle_dir,
+                    name_style=name_style,
                 )
                 mgmt_ddl = render_management_tables_ddl("postgres")
                 (bundle_dir / "management_tables.sql").write_text(mgmt_ddl, encoding="utf-8")
@@ -1628,7 +1640,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, {})
 
     def _handle_etl_load_db(self, req: dict[str, Any]) -> None:
-        from autoetl.contracts import Purpose
+        from autoetl.contracts import NameStyle, Purpose
         from autoetl.core.db_loader import (
             inspect_db_catalog,
             load_tables,
@@ -1665,6 +1677,17 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
         decompose_strings = bool(opts_in.get("decompose_strings", True))
+        name_style_raw = str(
+            opts_in.get("name_style", NameStyle.ORIGINAL.value) or NameStyle.ORIGINAL.value
+        ).lower()
+        try:
+            name_style = NameStyle(name_style_raw)
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"지원하지 않는 이름 방식(`name_style`)이다: '{name_style_raw}'"},
+            )
+            return
         notes = str(req.get("notes", "") or "").strip()[:300]
 
         overrides_spec = self._parse_schema_overrides(req.get("overrides"))
@@ -1689,6 +1712,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     decompose_strings=decompose_strings,
                     overrides=overrides_spec,
                     notes=notes,
+                    name_style=name_style,
                 )
                 catalog = inspect_db_catalog(db_file, engine=db_engine, limit=50)
                 download_token = (

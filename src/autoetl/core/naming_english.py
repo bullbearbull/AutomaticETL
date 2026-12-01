@@ -36,6 +36,8 @@ from __future__ import annotations
 import hashlib
 from typing import Literal, NamedTuple
 
+from autoetl.core.naming import ascii_lower
+
 __all__ = ["SINO_WORDS", "english_ident"]
 
 #: PostgreSQL 식별자 최대 바이트 수(`NAMEDATALEN - 1`).
@@ -654,10 +656,11 @@ def english_ident(raw: str, *, kind: Literal["table", "column"], used: set[str])
 
     base = _truncate_base(cleaned, MAX_IDENT_BYTES)
 
-    taken = {name.casefold() for name in used}
+    # SQLite·DuckDB와 같게 ASCII 대문자만 소문자로 접어 충돌을 비교한다(`Email`/`email`).
+    taken = {ascii_lower(name) for name in used}
     candidate = base
     suffix = 2
-    while candidate.casefold() in taken:
+    while ascii_lower(candidate) in taken:
         tail = f"{_SEPARATOR}{suffix}"
         trimmed = _truncate_base(base, MAX_IDENT_BYTES - len(tail))
         if not trimmed:
