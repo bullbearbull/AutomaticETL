@@ -14,6 +14,7 @@ from autoetl.contracts.common import (
     PhysicalType,
     Purpose,
 )
+from autoetl.contracts.names import NAME_PATTERN, UserName
 
 
 class SchemaPattern(str, Enum):
@@ -29,7 +30,7 @@ class SchemaPattern(str, Enum):
 class TargetColumn(ContractModel):
     """대상 테이블 컬럼 정의."""
 
-    name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    name: UserName = Field(pattern=NAME_PATTERN)
     physical_type: PhysicalType
     precision: int | None = Field(default=None, ge=1, le=38)
     scale: int | None = Field(default=None, ge=0, le=38)
@@ -50,7 +51,7 @@ class TargetColumn(ContractModel):
 
 
 class TargetTable(ContractModel):
-    name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    name: UserName = Field(pattern=NAME_PATTERN)
     columns: list[TargetColumn] = Field(min_length=1)
     partition: str | None = Field(default=None, description="시계열 파티셔닝 정의")
     index: list[str] = Field(default_factory=list, description="추가 인덱스 컬럼 목록")

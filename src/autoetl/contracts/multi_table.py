@@ -21,6 +21,7 @@ from autoetl.contracts.load import (
     IncrementMode,
     LoadOrder,
 )
+from autoetl.contracts.names import NAME_PATTERN, UserName
 from autoetl.contracts.profile import ColumnProfile
 from autoetl.contracts.relations import RelationGraph
 from autoetl.contracts.schema import SchemaCandidate, Scorecard
@@ -132,9 +133,9 @@ class TableSourceInfo(ContractModel):
         pattern=r"^t\d+$",
         description="DuckDB 내부 스키마 식별자(t0, t1, ...). SQL 조립에는 이 이름만 쓴다.",
     )
-    table_name: str = Field(
-        pattern=r"^[a-z][a-z0-9_]*$",
-        description="PostgreSQL 호환 표준 테이블명(유일화 완료)",
+    table_name: UserName = Field(
+        pattern=NAME_PATTERN,
+        description="PostgreSQL 호환 표준 테이블명(유일화 완료). 한글 등 유니코드 문자 허용",
     )
     display_name: str = Field(description="원본 파일명·시트명을 보존한 표시명")
     source_path: str = Field(description="원본 파일의 기준 표시 경로")
@@ -217,7 +218,7 @@ class MultiTableRelationAnalysis(ContractModel):
 class IndexRecommendation(ContractModel):
     """DB 적재 후 조회·조인 성능을 위한 권고 인덱스."""
 
-    table: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    table: UserName = Field(pattern=NAME_PATTERN)
     columns: list[str] = Field(min_length=1)
     unique: bool = False
     reason: str
@@ -253,10 +254,10 @@ class ColumnOverride(ContractModel):
 
     table: str
     source_column: str
-    target_column: str | None = Field(
+    target_column: UserName | None = Field(
         default=None,
-        pattern=r"^[a-z][a-z0-9_]*$",
-        description="사용자가 지정한 DB 저장 컬럼명(영문 소문자·숫자·밑줄)",
+        pattern=NAME_PATTERN,
+        description="사용자 지정 DB 저장 컬럼명(문자로 시작, 문자·숫자·밑줄, UTF-8 63바이트 이하)",
     )
     unique: bool | None = Field(
         default=None,
@@ -292,7 +293,7 @@ class TableLoadStrategy(ContractModel):
     """다중 테이블 적재 계획 내 개별 대상 테이블의 적재 전략."""
 
     source_table: str
-    target_table: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    target_table: UserName = Field(pattern=NAME_PATTERN)
     source_encoding: str = Field(
         default="utf-8", description="원본 파일에서 감지된 문자 인코딩(UTF-8/CP949/EUC-KR 등)"
     )

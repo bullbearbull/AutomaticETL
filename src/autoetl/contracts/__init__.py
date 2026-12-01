@@ -61,6 +61,14 @@ from autoetl.contracts.multi_table import (
     TableSourceInfo,
     TableSourceKind,
 )
+from autoetl.contracts.names import (
+    INTERNAL_NAME_PATTERN,
+    NAME_MAX_BYTES,
+    NAME_PATTERN,
+    is_valid_internal_name,
+    is_valid_name,
+    validate_name,
+)
 from autoetl.contracts.profile import ColumnProfile, LengthStats, PatternMask
 from autoetl.contracts.quality import (
     DimensionScore,
@@ -138,6 +146,9 @@ ARTIFACTS: dict[str, type[ContractModel]] = {
 __all__ = [
     "ARTIFACTS",
     "CONTRACTS_VERSION",
+    "INTERNAL_NAME_PATTERN",
+    "NAME_MAX_BYTES",
+    "NAME_PATTERN",
     "STANDARD_NAME_PATTERN",
     "AllowedSchemaOp",
     "CandidateKey",
@@ -233,4 +244,7 @@ __all__ = [
     "UserQuestion",
     "ValidationSummary",
     "VerificationScope",
+    "is_valid_internal_name",
+    "is_valid_name",
+    "validate_name",
 ]

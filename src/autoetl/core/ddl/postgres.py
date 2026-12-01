@@ -35,6 +35,7 @@ from autoetl.contracts import (
     TargetColumn,
     TargetTable,
 )
+from autoetl.contracts.names import validate_name
 
 MAX_IDENTIFIER_BYTES = 63
 """PostgreSQL NAMEDATALEN-1. 초과 이름은 해시 접미로 결정론적으로 줄인다."""
@@ -80,12 +81,20 @@ integer(범위에 따라 INTEGER/BIGINT)·decimal(numeric(p,s))·string(varchar(
 TEXT)은 _postgres_type이 관측값으로 정한다.
 """
 
-_FK_SPEC = re.compile(r"^([a-z][a-z0-9_]*)\(([a-z][a-z0-9_]*)\)$")
+# 파이썬 `re`는 `\p{L}`를 모르므로 `NAME_PATTERN`(`^[\p{L}][\p{L}\p{Nd}_]*$`)과
+# 같은 뜻을 범위로 적는다 — `[^\W\d_]`는 문자(숫자 아님) 하나, `[\w]`는 문자·
+# 숫자·밑줄이다(둘 다 유니코드 기본 플래그). 한글 등 유니코드 문자를 받는다.
+# `[^\W_]`는 쓰지 않는다 — `re`는 밑줄을 `\w`로 보므로 밑줄까지 걸러진다.
+_UNICODE_NAME = r"[^\W\d_]\w*"
+
+_FK_SPEC = re.compile(
+    rf"^({_UNICODE_NAME})\(\s*({_UNICODE_NAME})\s*\)$",
+)
 """계약의 FK 지정 '테이블(컬럼)' — 컬럼 하나(복합 FK는 같은 부모를 참조하는
-컬럼 여러 개가 묶여 만든다)."""
+컬럼 여러 개가 묶여 만든다). 사용자 이름 규칙(`NAME_PATTERN`)을 따른다."""
 
 _PARTITION_SPEC = re.compile(
-    r"^(RANGE|LIST|HASH)\s*\(\s*([a-z][a-z0-9_]*(?:\s*,\s*[a-z][a-z0-9_]*)*)\s*\)$",
+    rf"^(RANGE|LIST|HASH)\s*\(\s*({_UNICODE_NAME}(?:\s*,\s*{_UNICODE_NAME})*)\s*\)$",
     re.IGNORECASE,
 )
 """선언적 파티셔닝 지정 형식(예: 'RANGE (order_date)')."""
@@ -138,8 +147,11 @@ def _identifier_map(names: Sequence[str]) -> dict[str, str]:
 
 def _parse_foreign_key(spec: str) -> tuple[str, str]:
     """계약 FK 지정 '테이블(컬럼)'을 (테이블, 컬럼)으로 나눈다."""
-    matched = _FK_SPEC.match(spec)
-    if matched is None:
+    matched = _FK_SPEC.match(spec.strip())
+    # 정규식 판정을 계약 검증(문자 규칙 + 63바이트)과 같게 마무리한다.
+    if matched is None or not all(
+        validate_name(part) for part in (matched.group(1), matched.group(2))
+    ):
         raise ValueError(f"FK 지정 형식이 아니다(테이블(컬럼) 필요): {spec!r}")
     return matched.group(1), matched.group(2)
 
@@ -151,6 +163,9 @@ def _parse_partition_spec(spec: str) -> tuple[str, list[str]]:
         raise ValueError(f"파티셔닝 지정 형식이 아니다(예: RANGE (col)): {spec!r}")
     strategy = matched.group(1).upper()
     cols = [part.strip() for part in matched.group(2).split(",") if part.strip()]
+    for col in cols:  # 63바이트 상한까지 계약 검증과 같게
+        if not validate_name(col):
+            raise ValueError(f"파티셔닝 지정 형식이 아니다(예: RANGE (col)): {spec!r}")
     return strategy, cols
 
 
