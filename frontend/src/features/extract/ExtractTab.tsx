@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { StatusBar, StepIndicator, tabStatusHeight, Workspace } from '../../components/index.ts';
+import { extractHolds } from '../../lib/leaveGuard.ts';
 import { buildBody } from './body.ts';
 import { EvidencePanel, hasEvidence } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
@@ -23,6 +24,11 @@ import styles from './ExtractTab.module.css';
 
 type FocusTarget = 'result' | 'start';
 
+export interface ExtractTabProps {
+  /** Told whether this tab holds something a refresh or a closed tab would discard. */
+  onHoldsChange?: (holds: boolean) => void;
+}
+
 /**
  * Entry of the "문서 글·표 추출" tab (App.tsx loads it lazily, so this folder
  * builds into assets/ExtractTab.js and .css).
@@ -32,11 +38,16 @@ type FocusTarget = 'result' | 'start';
  * shown file again; files added later use the settings of the moment they
  * start.
  */
-export default function ExtractTab() {
+export default function ExtractTab({ onHoldsChange }: ExtractTabProps = {}) {
   const [state, dispatch] = useReducer(extractReducer, initialState);
   const [settings, setSettings] = useState<ExtractSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<ResultViewId>('body');
+
+  // App asks for the leave confirmation while this tab holds a file or a result.
+  useEffect(() => {
+    onHoldsChange?.(extractHolds(state));
+  }, [onHoldsChange, state.entries.length]);
 
   const nextId = useRef(0);
   const running = useRef<{ id: string; controller: AbortController } | null>(null);

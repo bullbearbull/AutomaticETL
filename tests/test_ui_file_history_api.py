@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import socket
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,26 @@ def isolated_ui_server(
     monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
     with create_ui_server(host="127.0.0.1", port=0) as srv:
         yield srv, history_dir, key_path
+
+
+def _post_declared_only(port: int, path: str, declared_length: int) -> tuple[int, bytes]:
+    """Send POST headers that declare a body but send none of it, then read the reply.
+
+    The server refuses such a request by its Content-Length without reading the body.
+    Writing the whole body would race with that early close (macOS resets the socket
+    while the client is still sending), so only the headers go out.
+    """
+    head = (
+        f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+        f"Content-Type: application/json\r\nContent-Length: {declared_length}\r\n\r\n"
+    )
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(head.encode("ascii"))
+        chunks: list[bytes] = []
+        while chunk := sock.recv(65536):
+            chunks.append(chunk)
+    status_line, _, rest = b"".join(chunks).partition(b"\r\n")
+    return int(status_line.split(b" ", 2)[1]), rest.partition(b"\r\n\r\n")[2]
 
 
 def _request(
@@ -464,13 +485,7 @@ def test_history_api_blocked_when_allow_non_loopback_enabled(
             assert "원격 접속" in json.loads(raw.decode("utf-8"))["error"], case
 
         # 큰 본문도 읽지 않고 403으로 답한다(Content-Length만 보고 거절).
-        status, _, raw = _request(
-            srv.port,
-            "POST",
-            "/api/history/add",
-            headers={"Content-Type": "application/json"},
-            body=b"x" * (256 * 1024),
-        )
+        status, raw = _post_declared_only(srv.port, "/api/history/add", 256 * 1024)
         assert status == 403
         assert "원격 접속" in json.loads(raw.decode("utf-8"))["error"]
 
