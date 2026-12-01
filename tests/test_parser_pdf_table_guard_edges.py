@@ -1407,12 +1407,178 @@ def test_two_two_rule_open_grids_are_recovered_separately() -> None:
     ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2, 4, 5, 6})
     h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
     assert len(h_tables) == 2, "두 2선 열린 격자는 각각 별도 표로 복원돼야 한다"
-    extents = sorted((round(t.bbox.top, 3), round(t.bbox.bottom, 3)) for t in h_tables)
-    assert extents == [(200.0, 260.0), (400.0, 460.0)]
+    ordered = sorted(h_tables, key=lambda t: t.bbox.top)
+    assert [(round(t.bbox.top, 3), round(t.bbox.bottom, 3)) for t in ordered] == [
+        (200.0, 260.0),
+        (400.0, 460.0),
+    ]
+    assert [cell.text for cell in ordered[0].cells] == ["", "", "", "", "Alpha", ""]
+    assert [cell.text for cell in ordered[1].cells] == ["", "", "", "", "Beta", ""]
     texts = {cell.text for table in h_tables for cell in table.cells}
-    assert "Alpha" in texts
-    assert "Beta" in texts
     assert not {"11", "22", "33", "44", "55", "66"} & texts, (
+        "제외된 칸은 복원된 표의 본문 셀로 새지 않는다"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 후속: 복원 후보선이 끼어도 일반 표 경계선은 한 표로 검증된다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_open_grid_with_regular_boundary_lines_page() -> RawPageData:
+    """2선 열린 격자(y 200·260) 사이를 가로지르는 일반 표 경계선(y 160·300, 전부 지어낸 값).
+
+    경계선 두 개는 같은 폭(60~540)이고 격자의 가로선과 같은 그룹으로 묶인다. 일반 표 선을
+    복원 후보선과 따로 한 그룹으로 검증하지 않으면 y 160·300이 각각 한 선짜리 조각이 돼
+    표로 검증되지 못하고, y 160~300 표가 통째로 사라진다.
+    """
+    base = _two_rule_open_grid_page()
+    lines = [
+        *base.lines,
+        *(RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (160, 300)),
+    ]
+    spans = [
+        *base.spans,
+        _hf_span("Head", 70, 165, 100, 175),
+        _hf_span("Val", 400, 165, 420, 175),
+        _hf_span("Foot", 70, 280, 100, 290),
+        _hf_span("9", 400, 280, 406, 290),
+    ]
+    return RawPageData(
+        page=1,
+        width=base.width,
+        height=base.height,
+        rotation=0,
+        spans=spans,
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_regular_boundary_lines_around_recovered_grid_stay_one_table() -> None:
+    """복원 후보선이 사이에 끼어도 일반 표 경계선은 하나의 표로 검증된다.
+
+    수정 전에는 출처별로 인접한 선만 이어 붙여 y 160과 y 300이 각각 한 선짜리 부분 그룹이
+    됐고, 둘 다 길이 검사에서 버려져 표가 하나도 남지 않았다. 일반 표 선끼리 묶어 검증하면
+    y 160~300 표 하나가 복원돼야 한다.
+    """
+    page = _two_rule_open_grid_with_regular_boundary_lines_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(h_tables) == 1, "일반 표 경계선은 복원 후보선과 별개로 한 표가 돼야 한다"
+    table = h_tables[0]
+    assert table.bbox.top == pytest.approx(160.0)
+    assert table.bbox.bottom == pytest.approx(300.0)
+    texts = [cell.text for cell in table.cells]
+    assert {"Head", "Val", "Foot", "9"} <= set(texts)
+    assert not {"11", "22", "33"} & set(texts), "제외된 날개·가운데 열 칸은 본문 셀로 새지 않는다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 표를 만들지 못하는 외톨이 구분선은 복원을 막지 않는다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_open_grid_with_lone_separator_page() -> RawPageData:
+    """2선 열린 격자(y 200·260) 아래의 외톨이 같은 폭 구분선(y 320, 전부 지어낸 값).
+
+    구분선 하나로는 표를 만들 수 없으므로, 이 선이 그룹에 섞였다는 이유만으로 격자의 두
+    본문 행 복원을 막아서는 안 된다.
+    """
+    base = _two_rule_open_grid_page()
+    lines = [*base.lines, RawVectorLine(x0=60.0, top=320.0, x1=540.0, bottom=320.0)]
+    return RawPageData(
+        page=1,
+        width=base.width,
+        height=base.height,
+        rotation=0,
+        spans=list(base.spans),
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_lone_separator_line_does_not_block_recovered_grid() -> None:
+    """표를 만들지 못하는 외톨이 구분선이 있어도 2선 열린 격자는 복원된다.
+
+    수정 전에는 일반 표 선이 하나라도 섞이면 복원 후보선을 모두 버려 표가 하나도 남지
+    않았다. 구분선 하나는 표가 아니므로 격자의 y 200~260 표가 복원돼야 한다.
+    """
+    page = _two_rule_open_grid_with_lone_separator_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(h_tables) == 1, "외톨이 구분선은 2선 열린 격자의 복원을 막지 않는다"
+    table = h_tables[0]
+    assert table.bbox.top == pytest.approx(200.0)
+    assert table.bbox.bottom == pytest.approx(260.0)
+    texts = [cell.text for cell in table.cells]
+    assert "Alpha" in texts
+    assert not {"11", "22"} & set(texts), "제외된 날개 정수 칸은 본문 표 셀로 새지 않는다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 다른 표가 이미 쓴 스팬은 위쪽 쪽번호 후보로 오인되지 않는다
+# ---------------------------------------------------------------------------
+
+
+def _two_stacked_two_rule_grids_page() -> RawPageData:
+    """바로 위 격자(y 150~190)의 마지막 행 스팬(y 중심 185) 아래에 붙은 2선 격자(전부 지어낸 값).
+
+    위 격자는 복원 표가 되고, 그 마지막 행의 제외 스팬(중심 y 185)은 아래 격자의 재검증
+    밴드(첫 선 y 200 위 24pt)에 걸친다. 이미 위 표가 쓴 스팬을 실제 쪽번호처럼 세면 아래
+    격자의 복원이 막힌다.
+    """
+    lines = [
+        *(RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (150, 190)),
+        *(RawVectorLine(x0=x, top=150.0, x1=x, bottom=190.0) for x in (320, 530)),
+        *(RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (200, 260)),
+        *(RawVectorLine(x0=x, top=200.0, x1=x, bottom=260.0) for x in (320, 530)),
+    ]
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("44", 70, 155, 81, 165),
+            _hf_span("55", 70, 180, 81, 190),
+            _hf_span("66", 400, 155, 411, 165),
+            _hf_span("Gamma", 330, 180, 380, 190),
+            _hf_span("11", 70, 205, 81, 215),
+            _hf_span("22", 70, 245, 81, 255),
+            _hf_span("33", 400, 205, 411, 215),
+            _hf_span("Alpha", 330, 245, 380, 255),
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_consumed_span_from_above_grid_does_not_block_recovery() -> None:
+    """위 표가 이미 쓴 제외 스팬은 아래 격자의 쪽번호 후보로 세지 않는다.
+
+    수정 전에는 위 표가 행 구조로 쓴 제외 스팬(중심 y 185)이 사용 목록에 남지 않아 아래
+    격자의 밴드에 다시 들어왔고, 첫 선 위의 쪽번호로 오인돼 복원이 막혔다. 두 격자의 표가
+    각각 복원돼야 한다.
+    """
+    page = _two_stacked_two_rule_grids_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2, 4, 5, 6})
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    ordered = sorted(h_tables, key=lambda t: t.bbox.top)
+    assert [(round(t.bbox.top, 3), round(t.bbox.bottom, 3)) for t in ordered] == [
+        (150.0, 190.0),
+        (200.0, 260.0),
+    ]
+    texts = [cell.text for table in ordered for cell in table.cells]
+    assert "Gamma" in texts
+    assert "Alpha" in texts
+    assert not {"44", "55", "66", "11", "22", "33"} & set(texts), (
         "제외된 칸은 복원된 표의 본문 셀로 새지 않는다"
     )
 

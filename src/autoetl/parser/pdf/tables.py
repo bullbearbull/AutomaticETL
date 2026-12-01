@@ -1480,21 +1480,17 @@ def _split_rule_group_by_provenance(
 ) -> list[tuple[list[_HSeg], int | None]]:
     """가로선 그룹을 복원 후보의 격자 출처별 부분 그룹으로 나눈다.
 
-    복원 후보선은 같은 격자(연결 요소)의 선끼리만 묶고, 일반 표 선(`None`)은 따로 묶는다.
-    y 순서를 유지하며 인접한 같은 출처의 선을 이어 붙여, 서로 다른 표의 선이 한 표 영역으로
-    합쳐지지 않게 한다. 반환값의 둘째 값이 `None`이 아니면 그 부분 그룹 전체가 한 격자에서
-    나온 복원 후보선이다.
+    복원 후보선은 같은 격자(연결 요소)의 선끼리, 일반 표 선(`None`)은 사이에 낀 복원
+    후보선과 무관하게 하나로 묶는다. 일반 표 경계선은 복원 후보선이 그 사이를 가로질러도
+    한 표 영역으로 검증돼야 하기 때문이다. 반환한 부분 그룹은 첫 선의 y 순서를 따르며,
+    둘째 값이 `None`이 아니면 그 부분 그룹 전체가 한 격자에서 나온 복원 후보선이다.
     """
     if not recoverable:
         return [(grp, None)]
-    runs: list[tuple[list[_HSeg], int | None]] = []
+    by_source: dict[int | None, list[_HSeg]] = {}
     for seg in grp:
-        gid = recoverable.get(seg)
-        if runs and runs[-1][1] == gid:
-            runs[-1][0].append(seg)
-        else:
-            runs.append(([seg], gid))
-    return runs
+        by_source.setdefault(recoverable.get(seg), []).append(seg)
+    return sorted(((segs, gid) for gid, segs in by_source.items()), key=lambda item: item[0][0].y)
 
 
 def _detect_horizontal_ruled_tables(
@@ -1549,19 +1545,23 @@ def _detect_horizontal_ruled_tables(
 
     tables: list[ExtractedTable] = []
     used_spans: set[int] = set()
+    consumed_spans: set[int] = set()
     used_boxes: list[tuple[float, float, float, float]] = []
 
     for group in groups:
         if len(group) < 2:
             continue
-        # 복원 후보선이 일반 표 선과 섞인 그룹은 복원 후보선을 빼고 일반 표 선만 표로
-        # 검증한다. 일반 표 선이 없으면 같은 격자에서 나온 복원 후보선끼리 따로 복원한다.
-        # 이렇게 해야 복원 후보선이 다른 표의 선과 한 영역으로 합쳐지지 않는다.
-        has_regular = any(h not in recoverable for h in group)
+        # 출처별 부분 그룹을 일반 표 선부터 검증한다. 일반 표 선이 실제 표로 검증되면
+        # 복원 후보선은 복원하지 않고, 표를 만들지 못하면(홀로 남은 구분선 등) 복원한다.
+        # 이렇게 해야 복원 후보선이 다른 표의 선과 한 영역으로 합쳐지지 않으면서도,
+        # 표가 되지 못하는 구분선 하나가 격자 복원을 막지 않는다.
         sub_groups = _split_rule_group_by_provenance(group, recoverable)
-        if recoverable and has_regular:
-            sub_groups = [(run, gid) for run, gid in sub_groups if gid is None]
-        for grp, grid_id in sub_groups:
+        ordered_groups = [sub for sub in sub_groups if sub[1] is None]
+        ordered_groups += [sub for sub in sub_groups if sub[1] is not None]
+        regular_table_found = False
+        for grp, grid_id in ordered_groups:
+            if grid_id is not None and regular_table_found:
+                continue
             if len(grp) < 2:
                 continue
             gx0 = min(s.x0 for s in grp)
@@ -1577,6 +1577,7 @@ def _detect_horizontal_ruled_tables(
                 (idx, sp)
                 for idx, sp in enumerate(page.spans)
                 if idx not in used_spans
+                and idx not in consumed_spans
                 and gx0 - 6.0 <= sp.x_center <= gx1 + 6.0
                 and search_top <= sp.y_center <= gbot + 2.0
             ]
@@ -1632,6 +1633,7 @@ def _detect_horizontal_ruled_tables(
                             used_spans.update(
                                 idx for idx, _ in relaxed_band if idx not in excluded_span_indices
                             )
+                            consumed_spans.update(idx for idx, _ in relaxed_band)
                             used_boxes.append(tbox)
                         elif grid_id is None:
                             used_boxes.append(relaxed[2])
@@ -1681,6 +1683,9 @@ def _detect_horizontal_ruled_tables(
                 )
             )
             used_spans.update(band_indices)
+            consumed_spans.update(idx for idx, _ in band_spans)
+            if grid_id is None:
+                regular_table_found = True
             used_boxes.append(tbox)
 
     return tables, used_spans, used_boxes
