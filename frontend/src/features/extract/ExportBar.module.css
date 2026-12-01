@@ -50,3 +50,7 @@
 .warn {
   color: var(--color-status-warning);
 }
+
+.errorNotice {
+  flex-basis: 100%;
+}

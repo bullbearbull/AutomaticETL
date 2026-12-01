@@ -49,3 +49,15 @@
 .warn {
   color: var(--color-status-warning);
 }
+
+.zipDetails {
+  flex-basis: 100%;
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+}
+
+.zipList {
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--color-text-secondary);
+}

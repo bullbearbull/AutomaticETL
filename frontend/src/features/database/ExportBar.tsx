@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Icon } from '../../components/index.ts';
+import { Button, Details, Icon } from '../../components/index.ts';
 import { fetchDownloadFile, saveBlobAsFile, type AnalyzeResult, type DbEngine } from './api.ts';
 import { exportCopy } from './copy.ts';
 import type { InvalidTargetColumnInfo } from './overrides.ts';
@@ -138,7 +138,9 @@ export function ExportBar({
   const firstInvalid = invalidColumns[0];
 
   const summaryText = isStale
-    ? exportCopy.staleNotice
+    ? isAnalyzing
+      ? exportCopy.reanalyzingNotice
+      : exportCopy.staleNotice
     : firstInvalid
       ? exportCopy.invalidColumnsNotice(firstInvalid.displayName, invalidColumns.length, invalidTables)
       : revalidationFailed && !isAnalyzing
@@ -198,6 +200,15 @@ export function ExportBar({
           </>
         ) : null}
       </p>
+      {analysis.bundleId ? (
+        <Details summary={exportCopy.zipContentsSummary} className={styles.zipDetails}>
+          <ul className={styles.zipList}>
+            {exportCopy.zipContentsItems.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </Details>
+      ) : null}
     </div>
   );
 }

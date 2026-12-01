@@ -9,7 +9,7 @@ import type {
   SearchEvidencePack,
 } from './api.ts';
 import { evidenceCopy, listCopy } from './copy.ts';
-import { baseFileName, formatPageRange, pageUnitFor, SUPPORTED_DOCUMENTS_LABEL } from './formats.ts';
+import { baseFileName, formatPageRange, isApproxPageFormat, pageUnitFor, SUPPORTED_DOCUMENTS_LABEL } from './formats.ts';
 import {
   analyzeHitMatch,
   cleanPreviewText,
@@ -99,8 +99,14 @@ export function EvidencePanel({
 
   if (activeTab === 'results' && selectedHit && searchResult) {
     const fileName = baseFileName(selectedHit.sourcePath);
-    const unit = pageUnitFor(docFormatById.get(selectedHit.docId) ?? fileName);
-    const pageLabel = formatPageRange(selectedHit.pageStart, selectedHit.pageEnd, unit);
+    const fmt = docFormatById.get(selectedHit.docId) ?? fileName;
+    const unit = pageUnitFor(fmt);
+    const pageLabel = formatPageRange(
+      selectedHit.pageStart,
+      selectedHit.pageEnd,
+      unit,
+      isApproxPageFormat(fmt),
+    );
     const sectionTitle =
       selectedHit.sectionPath.length > 0 ? selectedHit.sectionPath.join(' › ') : selectedHit.title;
     const matchInfo = analyzeHitMatch(selectedHit, searchResult.query);
@@ -215,11 +221,13 @@ export function EvidencePanel({
 
   if (activeTab === 'outline' && sectionContent) {
     const fileName = baseFileName(sectionContent.section.sourcePath);
-    const unit = pageUnitFor(docFormatById.get(sectionContent.section.docId) ?? fileName);
+    const fmt = docFormatById.get(sectionContent.section.docId) ?? fileName;
+    const unit = pageUnitFor(fmt);
     const pageLabel = formatPageRange(
       sectionContent.section.pageStart,
       sectionContent.section.pageEnd,
       unit,
+      isApproxPageFormat(fmt),
     );
     const sectionTitle =
       sectionContent.section.sectionPath.length > 0
@@ -276,7 +284,14 @@ export function EvidencePanel({
 
   if (activeTab === 'tables' && selectedTable) {
     const fileName = baseFileName(selectedTable.sourcePath);
-    const unit = pageUnitFor(docFormatById.get(selectedTable.docId) ?? fileName);
+    const fmt = docFormatById.get(selectedTable.docId) ?? fileName;
+    const unit = pageUnitFor(fmt);
+    const pageLabel = formatPageRange(
+      selectedTable.page,
+      selectedTable.page,
+      unit,
+      isApproxPageFormat(fmt),
+    );
     return (
       <div className={styles.root}>
         <section className={styles.section}>
@@ -288,7 +303,7 @@ export function EvidencePanel({
             </div>
             <div>
               <dt>{evidenceCopy.labels.location}</dt>
-              <dd className="tabular-nums">{`${selectedTable.page}${unit}`}</dd>
+              <dd className="tabular-nums">{pageLabel}</dd>
             </div>
             <div>
               <dt>{evidenceCopy.labels.tableSize}</dt>

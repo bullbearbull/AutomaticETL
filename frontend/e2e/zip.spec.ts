@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { Page, Response } from '@playwright/test';
+import { errorCopy } from '../src/copy/common.ts';
 import { exportCopy, quoted, rereadCopy } from '../src/features/extract/copy.ts';
 import { openWithDocx, parseThroughApi, statusLine } from './support/app.ts';
 import { docxFile } from './support/docx.ts';
@@ -62,4 +63,33 @@ test('a ZIP the server has dropped offers [다시 읽기] and saves nothing', as
   const savedTail = exportCopy.saveStarted('').slice(quoted('').length);
   await expect(statusLine(page, savedTail)).toHaveCount(0);
   expect(downloads).toBe(0);
+});
+
+test('a server error when saving Extract ZIP shows an ErrorNotice with retry and updates status', async ({
+  page,
+}) => {
+  await openWithDocx(page);
+
+  let failOnce = true;
+  await page.route('**/api/download/*', async (route) => {
+    if (failOnce) {
+      failOnce = false;
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: '일시적 ZIP 생성 오류' }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole('button', { name: exportCopy.saveZip }).click();
+  await expect(page.getByRole('alert').getByText(errorCopy.server.what)).toBeVisible();
+  await expect(statusLine(page, exportCopy.zipFailedStatus)).toBeVisible();
+
+  const download = page.waitForEvent('download');
+  await page.getByRole('alert').getByRole('button', { name: exportCopy.zipFailedRetry }).click();
+  await download;
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });

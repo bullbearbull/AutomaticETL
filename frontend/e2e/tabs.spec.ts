@@ -1,10 +1,11 @@
 import type { Page } from '@playwright/test';
-import { appCopy, tabIds, tabLabels, type TabId } from '../src/copy/common.ts';
+import { appCopy, appTabStatusCopy, buttonCopy, tabIds, tabLabels, type TabId } from '../src/copy/common.ts';
 import { startCopy as databaseStartCopy } from '../src/features/database/copy.ts';
 import { startCopy } from '../src/features/extract/copy.ts';
 import { startCopy as searchStartCopy } from '../src/features/search/copy.ts';
 import { settingsCopy } from '../src/features/settings/copy.ts';
 import { openApp } from './support/app.ts';
+import { docxFile } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
 
 async function expectSelected(page: Page, selected: TabId) {
@@ -107,4 +108,44 @@ test('the settings tab shows what this computer can do', async ({ page }) => {
   await expect(nameLabel.locator('xpath=following-sibling::dd[1]')).toHaveText(/\S/);
 
   await expect(panel.getByRole('alert')).toHaveCount(0);
+});
+
+test('drop zone exposes one interactive button, status hides 0초, and inactive tab shows activity badge', async ({
+  page,
+}) => {
+  await openApp(page);
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  const extractPanel = page.getByRole('tabpanel', { name: tabLabels.extract, exact: true });
+
+  // FileDropZone uses a single focusable button instead of a nested drop-zone button.
+  await expect(extractPanel.locator('button', { hasText: buttonCopy.pickFiles })).toHaveCount(1);
+
+  // Start a parse request and switch away to the DB tab -> extract tab shows busy/done badge while inactive.
+  let releaseParse!: () => void;
+  const parseGate = new Promise<void>((resolve) => {
+    releaseParse = resolve;
+  });
+  let held = false;
+  await page.route('**/api/parse', async (route) => {
+    held = true;
+    await parseGate;
+    await route.continue();
+  });
+
+  const chooser = page.waitForEvent('filechooser');
+  await extractPanel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  await (await chooser).setFiles([docxFile('badge_check.docx')]);
+  await expect.poll(() => held).toBe(true);
+
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  await expect(tabList.getByRole('tab', { name: tabLabels.extract })).toContainText(appTabStatusCopy.busy);
+
+  releaseParse();
+  await expect(tabList.getByRole('tab', { name: tabLabels.extract })).toContainText(appTabStatusCopy.done, {
+    timeout: 15_000,
+  });
+  await tabList.getByRole('tab', { name: tabLabels.extract }).click();
+  const extractStatus = extractPanel.locator('[data-tab-status] [role="status"]');
+  await expect(extractStatus).toBeVisible();
+  await expect(extractStatus).not.toContainText('0초');
 });

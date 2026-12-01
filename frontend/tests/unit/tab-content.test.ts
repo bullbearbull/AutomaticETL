@@ -39,8 +39,9 @@ test('the error boundary reports that the tab holds nothing when it shows its no
 });
 
 test('the boundary gets the clear from TabContent, which sends it for this tab only', () => {
-  assert.match(source, /<TabErrorBoundary[^>]*onError=\{reportNoHolds\}/);
+  assert.match(source, /<TabErrorBoundary[^>]*onError=\{reportReset\}/);
   assert.match(source, /const reportNoHolds = \(\) => onHoldsChange\?\.\(false\);/);
+  assert.match(source, /onActivityChange\?\.\('idle'\)/);
   assert.equal((source.match(/onHoldsChange\?\.?\(false\)/g) ?? []).length, 1, 'the boundary report; the unmount reads the callback through the ref');
 });
 
@@ -56,9 +57,11 @@ test('a screen that unmounts reports that it holds nothing, once it has rendered
   assert.match(screen, /const latest = useRef\(onHoldsChange\);/);
   assert.match(screen, /useEffect\(\(\) => \{\s*latest\.current = onHoldsChange;\s*\}\);/);
   assert.match(screen, /useEffect\(\(\) => \(\) => latest\.current\?\.\(false\), \[\]\);/);
+  assert.match(screen, /useEffect\(\(\) => \(\) => latestActivity\.current\?\.\('idle'\), \[\]\);/);
   // A new callback identity every render must not make the cleanup re-run.
   assert.doesNotMatch(screen, /\[\s*onHoldsChange\s*\]/);
-  assert.match(source, /<ReportingScreen key=\{generation\} Screen=\{Screen\} onHoldsChange=\{onHoldsChange\} \/>/);
+  assert.doesNotMatch(screen, /\[\s*onActivityChange\s*\]/);
+  assert.match(source, /<ReportingScreen[\s\S]*Screen=\{Screen\}[\s\S]*onHoldsChange=\{onHoldsChange\}/);
 });
 
 test('a retry replaces the screen, so the failed one unmounts', () => {

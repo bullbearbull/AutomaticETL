@@ -1,6 +1,10 @@
 import { useEffect, useState, type Key, type ReactNode } from 'react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
+import { appTabStatusCopy } from '../../copy/common.ts';
+import { VisuallyHidden } from '../VisuallyHidden/VisuallyHidden.tsx';
 import styles from './AppTabs.module.css';
+
+export type AppTabStatus = 'idle' | 'busy' | 'done' | 'error';
 
 export interface AppTabItem<K extends string = string> {
   id: K;
@@ -12,6 +16,8 @@ export interface AppTabItem<K extends string = string> {
   panel: ReactNode;
   /** `end` pushes the tab to the right end of the bar (used by 설정). */
   placement?: 'start' | 'end';
+  /** Activity indicator shown on non-selected tabs. */
+  status?: AppTabStatus;
 }
 
 export interface AppTabsProps<K extends string = string> {
@@ -67,11 +73,23 @@ export function AppTabs<K extends string>({
     >
       <div className={styles.bar}>
         <TabList aria-label={label} className={styles.list}>
-          {items.map((item) => (
-            <Tab key={item.id} id={item.id} className={item.placement === 'end' ? `${styles.tab} ${styles.end}` : styles.tab}>
-              {item.label}
-            </Tab>
-          ))}
+          {items.map((item) => {
+            const active = item.id === (selectedId ?? defaultSelectedId ?? items[0]?.id);
+            const showStatus = !active && item.status && item.status !== 'idle';
+            return (
+              <Tab key={item.id} id={item.id} className={item.placement === 'end' ? `${styles.tab} ${styles.end}` : styles.tab}>
+                <span>{item.label}</span>
+                {showStatus && item.status && item.status !== 'idle' ? (
+                  <>
+                    <span className={styles.statusBadge} data-status={item.status} aria-hidden="true">
+                      {item.status === 'busy' ? '◐' : item.status === 'done' ? '✓' : '!'}
+                    </span>
+                    <VisuallyHidden>{` (${appTabStatusCopy[item.status]})`}</VisuallyHidden>
+                  </>
+                ) : null}
+              </Tab>
+            );
+          })}
         </TabList>
       </div>
       {items.map((item) => (

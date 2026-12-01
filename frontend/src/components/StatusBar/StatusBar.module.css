@@ -41,3 +41,21 @@
 .elapsed {
   white-space: nowrap;
 }
+
+@media (max-width: 30em), (max-height: 24em) {
+  .bar {
+    flex-wrap: nowrap;
+    padding: var(--space-1) var(--space-3);
+  }
+
+  .message {
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  .text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { appCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
 import { confirmLeaving } from '../lib/leaveGuard.ts';
-import { AppTabs, StatusBar, TrustBadge, type AppTabItem } from '../components/index.ts';
+import { AppTabs, StatusBar, TrustBadge, type AppTabItem, type AppTabStatus } from '../components/index.ts';
 import styles from './App.module.css';
 import { TabContent, type TabSource } from './TabContent.tsx';
 import { hashForTab, tabFromHash, titleForTab } from './tabAddress.ts';
@@ -48,6 +48,12 @@ export function App() {
   // The tabs that hold a result or a file. While any does, a reload or close
   // asks the browser's own leave confirmation first.
   const [holding, setHolding] = useState<ReadonlySet<TabId>>(() => new Set());
+  const [activities, setActivities] = useState<Record<TabId, AppTabStatus>>({
+    extract: 'idle',
+    database: 'idle',
+    search: 'idle',
+    settings: 'idle',
+  });
   const reportHolds = useCallback((id: TabId, holds: boolean) => {
     setHolding((current) => {
       if (current.has(id) === holds) return current;
@@ -56,6 +62,9 @@ export function App() {
       else next.delete(id);
       return next;
     });
+  }, []);
+  const reportActivity = useCallback((id: TabId, activity: AppTabStatus) => {
+    setActivities((current) => (current[id] === activity ? current : { ...current, [id]: activity }));
   }, []);
 
   useEffect(() => {
@@ -132,8 +141,14 @@ export function App() {
     id,
     label: tabLabels[id],
     placement: id === 'settings' ? 'end' : 'start',
+    ...(id !== 'settings' ? { status: activities[id] } : {}),
     panel: (
-      <TabContent source={tabSources[id]} fallback={<TabLoading />} onHoldsChange={(holds) => reportHolds(id, holds)} />
+      <TabContent
+        source={tabSources[id]}
+        fallback={<TabLoading />}
+        onHoldsChange={(holds) => reportHolds(id, holds)}
+        onActivityChange={(activity) => reportActivity(id, activity)}
+      />
     ),
   }));
 

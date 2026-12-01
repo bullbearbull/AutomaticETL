@@ -52,6 +52,8 @@ export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = 
 
   const elapsed =
     startedAt === null ? null : Math.max(0, Math.floor(((endedAt ?? now) - startedAt) / 1000));
+  const showElapsed =
+    elapsed !== null && (running || (elapsed > 0 && !/\d+(?:\.\d+)?\s*초/.test(message)));
   const icon = toneIcon[tone];
   const word = toneWord[tone];
 
@@ -60,9 +62,9 @@ export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = 
       <div role="status" className={styles.message}>
         {icon ? <Icon name={icon} className={styles.icon} /> : null}
         {word ? <VisuallyHidden>{`${word}: `}</VisuallyHidden> : null}
-        <span>{message}</span>
+        <span className={styles.text}>{message}</span>
       </div>
-      {elapsed !== null ? (
+      {showElapsed ? (
         <span className={`${styles.elapsed} tabular-nums`}>
           <span aria-hidden="true">· </span>
           {statusCopy.elapsed(elapsed)}

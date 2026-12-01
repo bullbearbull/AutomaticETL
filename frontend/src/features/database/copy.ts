@@ -77,8 +77,8 @@ export const settingsCopy = {
   dbEngine: {
     label: 'DB 파일 종류',
     options: [
-      { value: 'sqlite' as DbEngine, label: 'SQLite (.sqlite) — 가볍고 어디서나 열기 좋아요' },
-      { value: 'duckdb' as DbEngine, label: 'DuckDB (.duckdb) — 큰 표의 집계·분석이 빨라요' },
+      { value: 'sqlite' as DbEngine, label: 'SQLite (.sqlite)', hint: '가볍고 어디서나 열기 좋아요.' },
+      { value: 'duckdb' as DbEngine, label: 'DuckDB (.duckdb)', hint: '큰 표의 집계·분석이 빨라요.' },
     ],
   },
   decomposeStrings: {
@@ -88,8 +88,16 @@ export const settingsCopy = {
   orphanPolicy: {
     label: '오류 행 처리',
     options: [
-      { value: 'quarantine' as OrphanPolicy, label: '따로 모아 저장하기 (권장) — 문제 있는 행만 따로 빼 두고 나머지를 저장해요' },
-      { value: 'reject_all' as OrphanPolicy, label: '오류가 있으면 저장 멈추기 — 문제 있는 행이 나오면 저장을 취소해요' },
+      {
+        value: 'quarantine' as OrphanPolicy,
+        label: '따로 모아 저장하기 (권장)',
+        hint: '문제 있는 행만 따로 빼 두고 나머지를 저장해요.',
+      },
+      {
+        value: 'reject_all' as OrphanPolicy,
+        label: '오류가 있으면 저장 멈추기',
+        hint: '문제 있는 행이 나오면 저장을 취소해요.',
+      },
     ],
   },
   includeAuditColumns: {
@@ -146,6 +154,7 @@ export const resultCopy = {
     return parts.join(' · ');
   },
   resetOverrides: '원래대로 되돌리기',
+  resetOverridesSingle: '이 표 설정 되돌리기',
   resetOverridesAll: '모든 표 설정 되돌리기',
   duplicateNamesWarning: (cols: readonly string[]) =>
     `DB 열 이름이 ${cols.join(', ')}에서 서로 겹쳐요. 그대로 두면 뒤에 오는 열 이름에 _2가 자동으로 붙어 저장돼요.`,
@@ -200,6 +209,8 @@ export const resultCopy = {
     copiedDdl: 'DB 생성 코드를 복사했어요.',
     copyDdlFailed: 'DB 생성 코드를 복사하지 못했어요. 직접 골라 복사해 주세요.',
     ddlHeading: 'DB 생성 코드 (PostgreSQL 기준)',
+    postgresNote:
+      '아래 DB 생성 코드는 PostgreSQL 문법 기준 예시예요. 실제 DB 파일을 저장할 때는 선택한 DB 종류(SQLite 또는 DuckDB)에 맞게 변환해 저장해요.',
     managementDdlHeading: '관리 표 생성 코드',
     erdHeading: '표 관계 그림 코드',
     scorecardHeading: '구성 방식 비교',
@@ -265,17 +276,16 @@ export const evidenceCopy = {
     `다른 표(${tables.join(', ')})에 가려지지 않은 개인정보 열이 있어요.`,
   piiReasonLabel: '찾은 이유',
   piiPreviewLabel: '가렸을 때의 모습 (예시)',
+  detailsSummary: '자세히 (판단 상세)',
+  piiPatternLabel: '값 모양',
+  piiRecommendationLabel: '권장 방식',
   piiReasonText: (
     columnName: string,
     typeLabels: string[],
     level: string | null,
-    maskPattern: string | null,
-    recommendation?: string,
   ) => {
     const levelText = level ? ` · 등급: ${levelLabel(level)}` : '';
-    const patternText = maskPattern ? ` · 값 모양: ${maskPattern}` : '';
-    const base = `${columnName} 열 — 유형: ${typeLabels.join(', ')}${levelText}${patternText}`;
-    return recommendation ? `${base} (${recommendation})` : base;
+    return `${columnName} 열 — 유형: ${typeLabels.join(', ')}${levelText}`;
   },
   piiPreviewValue: (policy: MaskingPolicy, maskExample: string, hashExample: string) => {
     if (policy === 'mask') return `가리기 적용 중 — ${maskExample}`;
@@ -305,6 +315,17 @@ export const exportCopy = {
   reanalyze: '표 다시 살펴보기',
   jumpToInvalidColumn: '그 열로 가기',
   staleNotice: '파일 목록이 바뀌어 다시 분석이 필요해요. 분석이 끝난 뒤 저장할 수 있어요.',
+  reanalyzingNotice: '바뀐 파일 목록으로 표를 다시 살펴보는 중이에요…',
+  zipContentsSummary: '설계안 ZIP에 들어가는 파일',
+  zipContentsItems: [
+    'analysis_report.md — 전체 분석 보고서',
+    'ddl.sql — DB 표·인덱스 생성 코드',
+    'management_tables.sql — 관리 표 생성 코드',
+    'erd.mmd — 표 관계 그림(Mermaid) 코드',
+    'load_plan.json — 저장 순서·계획',
+    'relations.json — 표 연결 관계 정보',
+    'analysis_bundle.json — 재현용 전체 분석 묶음',
+  ] as const,
   revalidationFailedNotice: '고친 설정을 다시 확인하다 멈췄어요. [표 다시 살펴보기]를 눌러 다시 확인해 주세요.',
   invalidColumnsNotice: (firstDisplayName: string, count: number, tableCount: number) =>
     tableCount > 1
@@ -394,16 +415,36 @@ export function formatDatabaseWarning(
   return text;
 }
 
+/**
+ * Translates internal analysis jargon (`FK 탐색은 생략되었다`, `외래 키`, `결측`, etc.)
+ * into plain Korean for main UI surfaces while preserving table filenames.
+ */
+export function formatPlainDatabaseNote(
+  raw: string,
+  displayNameMap?: ReadonlyMap<string, string>,
+): string {
+  return formatDatabaseWarning(raw, displayNameMap)
+    .replace(/FK\s*탐색[은이]\s*생략되었다\.?/g, '표가 1개뿐이라 다른 표와의 연결은 찾지 않았어요.')
+    .replace(/외래\s*키/g, '연결 열')
+    .replace(/단일\s*칼럼\s*키/g, '한 열이 행을 구분함')
+    .replace(/결측\s*없음/g, '빈 칸 없음')
+    .replace(/결측/g, '빈 칸')
+    .replace(/structured_string/g, '구조화된 코드 문자열')
+    .replace(/해시화/g, '알아볼 수 없게 바꾸기')
+    .replace(/PII\s*권한\s*분리/g, '개인정보 보호 분리')
+    .replace(/\bPII\b/g, '개인정보');
+}
+
 export function cardinalityLabel(raw: string): string {
   switch (raw) {
     case '1:1':
-      return '일대일(1:1)';
+      return '한 행씩 연결(1:1)';
     case '1:N':
-      return '일대다(1:N)';
+      return '한 행이 여러 행에 연결(1:N)';
     case 'N:1':
-      return '다대일(N:1)';
+      return '여러 행이 한 행에 연결(N:1)';
     case 'N:M':
-      return '다대다(N:M)';
+      return '여러 행끼리 연결(N:M)';
     default:
       return raw || '연결';
   }

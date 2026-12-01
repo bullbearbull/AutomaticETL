@@ -506,3 +506,16 @@ test('preserveNoticeError keeps saveDbFailed notice while restoring analysisRevi
   assert.equal(isAnalysisOutOfSync(state), false);
   assert.equal(canSaveDatabase(state), true);
 });
+
+test('resetOverrides scoped to a table keeps overrides on other tables intact', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'setOverrides',
+    overrides: {
+      ...setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }),
+      ...setOverrideDraft({}, 'orders', 'amount', { unique: true }),
+    },
+  });
+  state = databaseReducer(state, { type: 'resetOverrides', tableName: 'customers' });
+  assert.equal(state.overrides['customers\0customer_name'], undefined);
+  assert.deepEqual(state.overrides['orders\0amount'], { unique: true });
+});

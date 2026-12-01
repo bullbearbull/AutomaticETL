@@ -6,6 +6,7 @@ import {
   checkCombinedUploadSize,
   checkSearchFile,
   formatPageRange,
+  isApproxPageFormat,
   pageUnitFor,
 } from '../../src/features/search/formats.ts';
 import { AppError } from '../../src/lib/errors.ts';
@@ -57,6 +58,11 @@ test('formatPageRange, pageUnitFor, and baseFileName format citations naturally'
   assert.equal(formatPageRange(3, 3, '쪽'), '3쪽');
   assert.equal(formatPageRange(3, 5, '쪽'), '3–5쪽');
   assert.equal(formatPageRange(2, 4, '슬라이드'), '2–4슬라이드');
+  assert.equal(isApproxPageFormat('docx'), true);
+  assert.equal(isApproxPageFormat('규정.doc'), true);
+  assert.equal(isApproxPageFormat('pdf'), false);
+  assert.equal(formatPageRange(1, 1, '쪽', true), '약 1쪽');
+  assert.equal(formatPageRange(2, 4, '쪽', true), '약 2–4쪽');
   assert.equal(baseFileName('C:\\docs\\규정.hwpx'), '규정.hwpx');
   assert.equal(baseFileName('/tmp/docs/규정.pdf'), '규정.pdf');
 });

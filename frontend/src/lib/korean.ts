@@ -15,6 +15,31 @@ const DIGIT_HAS_FINAL = [true, true, false, true, false, false, true, true, true
 const LATIN_HAS_FINAL = new Set(['l', 'm', 'n', 'r']);
 
 /**
+ * Common English tokens/file extensions read by Korean speakers with a known
+ * final sound (`zip` → "집", `doc` → "독", `pdf` → "피디에프", `csv` → "브이").
+ */
+const ENGLISH_WORD_HAS_FINAL: Readonly<Record<string, boolean>> = {
+  zip: true,
+  doc: true,
+  pdf: false,
+  csv: false,
+  tsv: false,
+  xls: false,
+  xlsx: false,
+  docx: false,
+  hwp: false,
+  hwpx: false,
+  ppt: false,
+  pptx: false,
+  db: false,
+  sqlite: false,
+  duckdb: false,
+  json: false,
+  md: false,
+  sql: false,
+};
+
+/**
  * Whether the last readable character of `word` ends in a final consonant
  * (받침). Trailing spaces, quotes and closing brackets are skipped.
  */
@@ -28,6 +53,10 @@ export function endsWithFinalConsonant(word: string): boolean {
   }
   if (last >= '0' && last <= '9') {
     return DIGIT_HAS_FINAL[Number(last)] ?? false;
+  }
+  const trailingWord = /([a-zA-Z]+)$/.exec(trimmed)?.[1]?.toLowerCase();
+  if (trailingWord && Object.hasOwn(ENGLISH_WORD_HAS_FINAL, trailingWord)) {
+    return ENGLISH_WORD_HAS_FINAL[trailingWord]!;
   }
   return LATIN_HAS_FINAL.has(last.toLowerCase());
 }
