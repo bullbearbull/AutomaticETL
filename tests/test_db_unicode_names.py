@@ -233,6 +233,35 @@ def test_case_only_override_collision_loads_with_original_casing(
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_non_ascii_case_pairs_are_not_collapsed(tmp_path: Path, engine: str) -> None:
+    """`Å`와 `å`는 SQLite·DuckDB에서 서로 다른 이름이므로 `_2`를 붙이지 않는다."""
+    source = NamedTableInput(
+        name="members",
+        headers=("first_name", "second_name"),
+        rows=(("1", "2"),),
+    )
+    overrides = SchemaOverrideSpec(
+        columns=[
+            ColumnOverride(table="members", source_column="first_name", target_column="Å"),
+            ColumnOverride(table="members", source_column="second_name", target_column="å"),
+        ]
+    )
+    database = tmp_path / f"non-ascii-case.{engine}"
+    bundle, result = load_tables(
+        extra_tables=[source], db_path=database, engine=engine, overrides=overrides
+    )
+    assert result.status == "succeeded"
+    targets = {item.target_column for item in bundle.load_plan.table_plans[0].column_mappings}
+    assert {"Å", "å"} <= targets
+
+    adapter = _DbAdapter(database, engine, read_only=True)
+    try:
+        assert adapter.fetchall('SELECT "Å", "å" FROM "members"') == [(1, 2)]
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
 def test_override_names_are_not_collapsed_by_casefold(tmp_path: Path, engine: str) -> None:
     """`ß`와 `ss`처럼 casefold가 같은 이름도 서로 다른 식별자로 적재한다."""
     source = NamedTableInput(

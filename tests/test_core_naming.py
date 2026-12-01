@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from autoetl.core.naming import MAX_IDENT_BYTES, original_ident, shorten_identifier
+from autoetl.core.naming import MAX_IDENT_BYTES, ascii_lower, original_ident, shorten_identifier
 
 
 def _utf8_len(text: str) -> int:
@@ -131,10 +131,14 @@ def test_collision_appends_suffixes() -> None:
     assert original_ident("고객 목록", kind="table", used=used) == "고객_목록_4"
 
 
-def test_collision_ignores_case_but_not_casefold_equivalence() -> None:
+def test_collision_ignores_ascii_case_only() -> None:
     assert original_ident("CustomerName", kind="column", used={"CUSTOMER_NAME"}) == (
         "customer_name_2"
     )
+    # 비교 키는 ASCII 대문자만 소문자로 바꾸므로 `Å`와 `å`는 서로 다른 이름이다.
+    assert ascii_lower("Å") == "Å"
+    assert ascii_lower("Ångström") == "Ångström"
+    assert ascii_lower("ANGSTROM") == "angstrom"
     # lower() leaves ß distinct from ss, unlike casefold().
     assert original_ident("ss", kind="column", used={"ß"}) == "ss"
     # 기본 이름이 비어 있으면 접미사 없이 그대로 쓴다.

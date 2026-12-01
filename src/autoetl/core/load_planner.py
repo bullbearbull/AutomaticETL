@@ -80,7 +80,7 @@ from autoetl.core.ddl.postgres import (
     verify_ddl,
 )
 from autoetl.core.errors import InputError
-from autoetl.core.naming import MAX_IDENT_BYTES, original_ident
+from autoetl.core.naming import MAX_IDENT_BYTES, ascii_lower, original_ident
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity, masking_recommendation
@@ -169,12 +169,14 @@ def _reserve_ident(raw: str, *, used: set[str]) -> str:
 
     ``ColumnOverride.target_column``은 계약 검증(문자로 시작, 문자·숫자·밑줄,
     63바이트 이하)을 이미 통과했으므로 사용자가 고른 이름을 그대로 보존한다.
-    SQLite·DuckDB와 호환되도록 소문자 변환 후 이름이 같은 경우 충돌로 판단하며,
-    충돌 시 원래 대소문자를 유지하면서 ``_2``, ``_3``, ... 접미사를 붙인다.
+    SQLite·DuckDB와 호환되도록 ASCII 대문자만 소문자로 바꾼 뒤 이름이 같은 경우
+    충돌로 판단하며, 충돌 시 원래 대소문자를 유지하면서 ``_2``, ``_3``, ... 접미사를
+    붙인다.
     """
+    taken = {ascii_lower(name) for name in used}
     candidate = raw
     suffix = 2
-    while any(candidate.lower() == name.lower() for name in used):
+    while ascii_lower(candidate) in taken:
         tail = f"_{suffix}"
         max_base_bytes = MAX_IDENT_BYTES - len(tail.encode("utf-8"))
         base = raw.encode("utf-8")[:max_base_bytes].decode("utf-8", errors="ignore")
