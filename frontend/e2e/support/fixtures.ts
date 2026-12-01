@@ -9,6 +9,7 @@
  * Tests read `requests` to check which URLs the page asked for.
  */
 import { test as base, expect } from '@playwright/test';
+import type { Dialog } from '@playwright/test';
 import { ORIGIN } from './server.ts';
 
 export interface CspViolation {
@@ -32,6 +33,13 @@ export const test = base.extend<{ pageLog: PageLog }>({
     async ({ page }, use) => {
       const log: PageLog = { requests: [], cspViolations: [] };
       page.on('request', (request) => log.requests.push(request.url()));
+      // The screen asks before it leaves while it holds a result, and a
+      // dialog nobody answers stops the page for the rest of the test. A test
+      // that checks the confirmation opens its own page instead.
+      const answerLeave = (dialog: Dialog) => {
+        if (dialog.type() === 'beforeunload') void dialog.accept();
+      };
+      page.on('dialog', answerLeave);
       await page.exposeFunction('__reportCspViolation', (violation: CspViolation) => {
         log.cspViolations.push(violation);
       });
@@ -44,6 +52,7 @@ export const test = base.extend<{ pageLog: PageLog }>({
 
       await use(log);
 
+      page.off('dialog', answerLeave);
       expect(log.cspViolations, 'Content-Security-Policy violations').toEqual([]);
       expect(log.requests.filter((url) => !isLocal(url)), 'requests that left the local server').toEqual([]);
     },

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { StatusBar, StepIndicator, Workspace } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
+import { searchHolds } from '../../lib/leaveGuard.ts';
 import {
   buildDocIndex,
   queryDocIndex,
@@ -37,6 +38,11 @@ import styles from './SearchTab.module.css';
 
 type FocusTarget = 'result' | 'start';
 
+export interface SearchTabProps {
+  /** Told whether this tab holds something a refresh or a closed tab would discard. */
+  onHoldsChange?: (holds: boolean) => void;
+}
+
 const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
 
 /**
@@ -50,7 +56,7 @@ const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
  * - No bottom export bar: results have nothing to download as a file; copy lives
  *   in the 근거 panel and tables.
  */
-export default function SearchTab() {
+export default function SearchTab({ onHoldsChange }: SearchTabProps = {}) {
   const [state, dispatch] = useReducer(searchReducer, initialSearchState);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [queryInput, setQueryInput] = useState('');
@@ -89,6 +95,11 @@ export default function SearchTab() {
 
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  // App asks for the leave confirmation while this tab holds a file or a result.
+  useEffect(() => {
+    onHoldsChange?.(searchHolds(state));
+  }, [onHoldsChange, state.files.length, state.index]);
 
   useEffect(
     () => () => {
