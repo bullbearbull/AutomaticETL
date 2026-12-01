@@ -89,6 +89,49 @@ def test_falls_back_to_revised_romanization() -> None:
     _assert_valid(name)
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # 겹받침 연음: 앞 자음은 남고 뒤 자음만 모음으로 넘어간다.
+        ("읽어", "ilgeo"),
+        ("젊음", "jeolmeum"),
+        # 홑받침 ``ㄹ`` + 모음은 ``r``이다(겹받침 규칙에 영향받지 않는다).
+        ("해오름", "haeoreum"),
+        # 비음화·유음화.
+        ("백마", "baengma"),
+        ("신라", "silla"),
+        ("종로", "jongno"),
+        ("독립", "dongnip"),
+        # 구개음화.
+        ("같이", "gachi"),
+        ("굳이", "guji"),
+        # ``ㅎ`` 받침.
+        ("좋고", "joko"),
+        ("놓다", "nota"),
+        ("좋아", "joa"),
+        # 받침 ``ㄱ``/``ㄷ``/``ㅂ`` + ``ㅎ``의 격음화는 표기에 반영하지 않는다.
+        ("묵호", "mukho"),
+    ],
+)
+def test_syllable_boundary_rules(raw: str, expected: str) -> None:
+    name = english_ident(raw, kind="column", used=set())
+    assert name == expected
+    _assert_valid(name)
+
+
+def test_double_and_single_final_liquid() -> None:
+    # 겹받침 ``ㄺ``은 앞 자음 ``l``이 남고 뒤 자음만 넘어간다.
+    assert english_ident("읽어", kind="column", used=set()) == "ilgeo"
+    # 홑받침 ``ㄹ``은 모음 앞에서 ``r``로 넘어간다.
+    assert english_ident("해오름", kind="column", used=set()) == "haeoreum"
+
+
+def test_dictionary_words_unchanged_by_boundary_rules() -> None:
+    # 사전 단어는 음운 규칙보다 먼저 매칭되므로 결과가 그대로여야 한다.
+    assert english_ident("고객명", kind="column", used=set()) == "customer_name"
+    assert english_ident("주문일자", kind="column", used=set()) == "order_date"
+
+
 def test_unknown_symbols_fall_back_deterministically() -> None:
     first = english_ident("!!!", kind="column", used=set())
     second = english_ident("!!!", kind="column", used=set())

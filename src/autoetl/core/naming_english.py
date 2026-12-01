@@ -4,9 +4,21 @@
 항상 같은 결과가 나온다. 규칙은 다음과 같다.
 
 - 사업 용어 사전(``SINO_WORDS``)으로 한글 음절열을 뜻이 통하는 영어 단어로 바꾼다.
-  사전은 긴 단어부터 우선하므로 ``일자``는 ``day``, ``날짜``·``일``은 ``date``가 된다.
-- 사전에 없는 음절열은 국어의 로마자 표기법(개정) 규칙으로 옮긴다. 이때 음절을
-  초성·중성·종성으로 분해해 표로 만든다(예: ``해오름`` → ``haeoreum``).
+  사전은 긴 단어부터 우선하므로 ``일자``·``날짜``·``일``은 모두 ``date``가 된다.
+- 사전에 없는 한글 음절열은 국어의 로마자 표기법(개정) 규칙으로 옮긴다. 이때 음절을
+  초성·중성·종성으로 분해해 표로 만들고, ``(앞 음절 받침, 뒷 음절 첫소리)`` 쌍에 따라
+  음절 경계 음운 규칙을 적용한다.
+  - 연음: 받침이 다음 음절 첫소리 ``ㅇ`` 앞에서 뒤 음절 첫소리로 넘어간다. 겹받침은
+    앞 자음이 남고 뒤 자음만 넘어간다(``읽어`` → ``ilgeo``). 홑받침 ``ㄹ``은 넘어갈 때
+    ``r``이 된다(``해오름`` → ``haeoreum``).
+  - 비음화·유음화: ``백마`` → ``baengma``, ``독립`` → ``dongnip``, ``신라`` → ``silla``,
+    ``종로`` → ``jongno``.
+  - 구개음화: 받침 ``ㄷ``·``ㅌ`` 뒤에 ``이``가 오면 ``ji``·``chi``가 된다(``같이`` →
+    ``gachi``, ``굳이`` → ``guji``).
+  - ``ㅎ`` 받침: ``ㄱ``·``ㄷ``·``ㅈ`` 앞에서 ``k``·``t``·``ch``가 되고(``좋고`` →
+    ``joko``, ``놓다`` → ``nota``), ``ㅇ`` 앞에서는 ``ㅎ``이 사라진다(``좋아`` → ``joa``).
+  - 사전에 들어가는 말은 대부분 명사이므로, 받침 ``ㄱ``·``ㄷ``·``ㅂ`` 뒤에 ``ㅎ``이
+    오는 경우의 격음화는 표기에 반영하지 않는다(``묵호`` → ``Mukho``).
 - ``CustomerName`` 같은 라틴 문자는 대소문자 경계에서 나눠 snake_case로 만든다.
 - 영문·숫자만 남기고 나머지 글자는 밑줄로 바꾼 뒤 연속 밑줄과 앞뒤 밑줄을 정리한다.
 - 숫자로 시작하면 ``t_``(테이블)·``c_``(칼럼)를 붙인다.
@@ -30,7 +42,7 @@ MAX_IDENT_BYTES = 63
 _SEPARATOR = "_"
 
 #: 사업 용어 사전. 글자 단위가 아니라 긴 단어부터 매칭하는 단어 단위 사전이라서,
-#: 같은 한글 1글자("일")가 다른 단어("일자") 안에서는 다른 뜻("day")이 된다.
+#: 같은 한글 1글자("일")가 다른 단어("일자", "시작일") 안에서는 다른 뜻("date")이 된다.
 SINO_WORDS: dict[str, str] = {
     # 고객·거래처
     "고객": "customer",
@@ -158,39 +170,105 @@ _MEDIAL: tuple[str, ...] = (
     "i",
 )
 
+#: 첫소리 인덱스(초성 표 순서).
+_INITIAL_IEUNG = 11
+_INITIAL_RIEUL = 5
+_INITIAL_NIEUN = 2
+_INITIAL_MIEUM = 6
+#: 중성 인덱스(중성 표 순서).
+_MEDIAL_I = 20
+
+#: 받침 ``ㄱ``/``ㄷ``/``ㅂ`` 뒤에 오면 비음화되는 첫소리(``ㄴ``, ``ㅁ``).
+_NASAL_INITIALS = frozenset({_INITIAL_NIEUN, _INITIAL_MIEUM})
+
+#: 비음화했을 때의 받침 소리(``ㄱ``→``ng``, ``ㄷ``→``n``, ``ㅂ``→``m``).
+_NASALIZED_FINAL: dict[int, str] = {1: "ng", 7: "n", 17: "m"}
+
+#: ``ㅎ`` 받침 뒤 첫소리별 소리. 나머지는 ``t``([tʰ])로 적는다.
+_HIEUH_NEXT: dict[int, str] = {0: "k", 3: "t", 12: "ch"}
+
+#: 앞 음절 받침 ``ㅎ``에 합쳐져 첫소리를 내지 않는 첫소리(``ㄱ``/``ㄷ``/``ㅈ``).
+_HIEUH_ABSORBED_INITIALS = frozenset({0, 3, 12})
+
 #: 종성 28개. 인덱스는 유니코드 음절 분해 결과(``0..27``)와 같고, 처음(0)은 받침 없음이다.
-#: 값은 (받침 로마자, 다음 음절 첫소리가 ``ㅇ``일 때 넘어가는 로마자) 쌍이다. 둘째 값이
-#: 비어 있으면 받침을 그대로 쓴다.
-_FINAL: tuple[tuple[str, str], ...] = (
-    ("", ""),
-    ("k", "g"),
-    ("k", "kk"),
-    ("k", "gs"),
-    ("n", "n"),
-    ("n", "nj"),
-    ("n", "nh"),
-    ("t", "d"),
-    ("l", "r"),
-    ("l", "rg"),
-    ("l", "rm"),
-    ("l", "rb"),
-    ("l", "rs"),
-    ("l", "rt"),
-    ("l", "rp"),
-    ("l", "rh"),
-    ("m", "m"),
-    ("p", "b"),
-    ("p", "bs"),
-    ("t", "s"),
-    ("t", "ss"),
-    ("ng", "ng"),
-    ("t", "j"),
-    ("t", "ch"),
-    ("k", "k"),
-    ("t", "t"),
-    ("p", "p"),
-    ("t", "h"),
+_FINAL: tuple[str, ...] = (
+    "",
+    "k",
+    "k",
+    "k",
+    "n",
+    "n",
+    "n",
+    "t",
+    "l",
+    "l",
+    "l",
+    "l",
+    "l",
+    "l",
+    "l",
+    "l",
+    "m",
+    "p",
+    "p",
+    "t",
+    "t",
+    "ng",
+    "t",
+    "t",
+    "k",
+    "t",
+    "p",
+    "t",
 )
+
+#: 받침 인덱스 가운데 자음이 둘인 겹받침(``ㄳ``, ``ㄵ``, ``ㄶ``, ``ㄺ``, ``ㄻ``, ``ㄼ``,
+#: ``ㄽ``, ``ㄾ``, ``ㄿ``, ``ㅀ``, ``ㅄ``). 연음하면 뒤 자음만 다음 음절로 넘어가고
+#: 앞 자음은 받침으로 남는다.
+_DOUBLE_FINALS = frozenset({3, 5, 6, 9, 10, 11, 12, 13, 14, 15, 18})
+
+#: 다음 음절 첫소리가 ``ㅇ``일 때 넘어가는 소리(받침 인덱스별). 받침이 그대로 남는
+#: 경우(받침 없음, ``ㅁ``, ``ㅇ``)는 빈 문자열이다. 겹받침은 뒤 자음만 넘어간다.
+_LINKED: tuple[str, ...] = (
+    "",
+    "g",
+    "kk",
+    "gs",
+    "n",
+    "nj",
+    "n",
+    "d",
+    "r",
+    "lg",
+    "lm",
+    "lb",
+    "ls",
+    "lt",
+    "lp",
+    "l",
+    "m",
+    "b",
+    "bs",
+    "s",
+    "ss",
+    "ng",
+    "j",
+    "ch",
+    "k",
+    "t",
+    "p",
+    "",
+)
+
+#: 유음화: 받침 ``ㄴ``/``ㄹ``/``ㅀ`` 뒤에 ``ㄹ``/``ㄴ``이 오면 ``ㄹ``이 된다.
+_LIQUIDIZED_FINALS = frozenset({4, 8, 15})
+
+#: 유음화로 ``ㄹ``이 되는 첫소리(``ㄴ``, ``ㄹ``).
+_LIQUID_INITIALS = frozenset({_INITIAL_NIEUN, _INITIAL_RIEUL})
+
+#: 뒤 음절 첫소리 ``ㄹ`` 앞에서 비음화되는 받침(``ㄱ``, ``ㅂ``, ``ㅇ``). 받침 ``ㅇ``은
+#: 그대로 ``ng``이고, ``ㄱ``/``ㅂ``은 ``ng``/``m``이 된다. 뒤 음절 ``ㄹ``은 ``n``이 된다.
+_TO_NASAL_BEFORE_RIEUL = frozenset({1, 17, 21})
 
 #: 음절 영역 경계(`Hangul Syllables` 블록의 시작과 끝).
 _SYLLABLE_FIRST = 0xAC00
@@ -198,18 +276,116 @@ _SYLLABLE_LAST = 0xD7A3
 _SYLLABLE_COUNT = 11172  # 19 * 21 * 28
 
 
-def _romanize_syllable(syllable: str, following: str) -> str:
-    """한글 음절 하나를 로마자로 옮긴다. ``following``은 바로 뒤 글자(음절이 아니면 빈 문자열)."""
+def _liquidizes(final: int, next_initial: int) -> bool:
+    """받침 ``ㄴ``/``ㄹ`` 뒤에 첫소리 ``ㄹ``/``ㄴ``이 와서 유음화하는지 확인한다."""
+    return final in _LIQUIDIZED_FINALS and next_initial in _LIQUID_INITIALS
+
+
+def _nasalizes(final: int, next_initial: int) -> bool:
+    """받침 ``ㄱ``/``ㄷ``/``ㅂ`` 뒤에 첫소리 ``ㄴ``/``ㅁ``이 와서 비음화하는지 확인한다."""
+    return final in (1, 7, 17) and next_initial in _NASAL_INITIALS
+
+
+def _linked_initial(prev_final: int, medial: int) -> str | None:
+    """앞 음절 받침이 이 음절 모음 앞으로 넘어올 때의 첫소리를 돌려준다.
+
+    넘어오는 소리가 없으면 ``None``을 돌려준다. 받침 ``ㅎ``은 모음 앞에서 사라진다.
+    홑받침 ``ㄹ``은 ``r``이 된다(``해오름`` → ``haeoreum``). 겹받침은 앞 자음만 남고 뒤
+    자음이 넘어온다(``읽어`` → ``ilgeo``). 받침 ``ㄷ``/``ㅌ`` + ``이``는 구개음화한다.
+    """
+    if prev_final == 27:
+        # 받침 ``ㅎ``은 모음 앞에서 사라진다(``좋아`` → ``joa``).
+        return ""
+    if prev_final in (7, 25) and medial == _MEDIAL_I:
+        # 구개음화: 받침 ``ㄷ``/``ㅌ`` + ``이``(``같이`` → ``gachi``, ``굳이`` → ``guji``).
+        return "ch" if prev_final == 25 else "j"
+    if prev_final in _DOUBLE_FINALS:
+        return _LINKED[prev_final][len(_FINAL[prev_final]) :]
+    if prev_final == 8:
+        # 홑받침 ``ㄹ``은 모음 앞에서 ``r``이 된다(``해오름`` → ``haeoreum``).
+        return "r"
+    return _LINKED[prev_final]
+
+
+def _decompose(syllable: str) -> tuple[int, int, int]:
+    """한글 음절 하나를 (초성, 중성, 종성) 인덱스로 나눈다."""
     code = ord(syllable) - _SYLLABLE_FIRST
-    initial = code // 588
-    medial = (code % 588) // 28
-    final = code % 28
-    final_part, joined = _FINAL[final]
-    if final and following:
-        next_indices = ord(following) - _SYLLABLE_FIRST
-        if 0 <= next_indices < _SYLLABLE_COUNT and next_indices // 588 == 11:
-            final_part = joined
-    return f"{_INITIAL[initial]}{_MEDIAL[medial]}{final_part}"
+    return code // 588, (code % 588) // 28, code % 28
+
+
+def _romanize_syllable(syllable: str, following: str, prev_final: int) -> str:
+    """한글 음절 하나를 로마자로 옮긴다.
+
+    ``following``은 바로 뒤 음절이다(음절이 아니거나 없으면 빈 문자열). ``prev_final``은
+    앞 음절의 받침 인덱스다. 첫소리는 앞 음절과의 경계에서만, 받침은 뒤 음절과의 경계에서만
+    소리가 달라지므로 규칙이 두 번 적용되지 않는다. 고유어에서 ``ㄴ``이 덧나는 경우
+    (``한글`` → ``hangeul``)는 표기에 반영하지 않는다.
+    """
+    initial, medial, final = _decompose(syllable)
+    # 첫소리: 앞 음절 받침과 합쳐지면 첫소리를 내지 않는다. 그 소리는 앞 음절이 낸다.
+    lead = _INITIAL[initial]
+    absorbed = prev_final == 27 and initial in _HIEUH_ABSORBED_INITIALS
+    if absorbed:
+        lead = ""
+    elif initial == _INITIAL_IEUNG:
+        linked = _linked_initial(prev_final, medial)
+        if linked is not None:
+            lead = linked
+    elif _liquidizes(prev_final, initial):
+        # 유음화: 첫소리 ``ㄹ``은 앞 받침 ``ㄹ``과 합쳐지지 않고 ``l`` 하나로 적는다.
+        lead = "l"
+    elif _nasalizes(prev_final, initial):
+        lead = "n" if initial == _INITIAL_NIEUN else "m"
+    elif initial == _INITIAL_RIEUL and prev_final in _TO_NASAL_BEFORE_RIEUL:
+        # ``ㄱ``/``ㅂ``/``ㅇ`` + ``ㄹ`` → 비음 + ``ㄴ``(``독립`` → ``dongnip``,
+        # ``종로`` → ``jongno``). 받침 쪽 소리는 앞 음절이 낸다.
+        lead = "n"
+
+    head = f"{lead}{_MEDIAL[medial]}"
+    tail = _FINAL[final]
+    if not following:
+        return f"{head}{tail}"
+    next_initial, _, _ = _decompose(following)
+
+    # 받침: 뒤 음절 첫소리와의 경계 규칙만 적용한다. 첫소리 쪽은 뒤 음절이 처리한다.
+    if next_initial == _INITIAL_IEUNG:
+        if final == 27:
+            # ``ㅎ`` 받침은 모음 앞에서 사라진다(``좋아`` → ``joa``).
+            return head
+        if final in _DOUBLE_FINALS:
+            # 겹받침은 뒤 자음만 넘어간다(``읽어`` → ``ilgeo``).
+            return f"{head}{tail}"
+        if final == 8:
+            # 홑받침 ``ㄹ``은 모음 앞에서 ``r``로 넘어간다(``해오름`` → ``haeoreum``).
+            return f"{head}r"
+        return head
+
+    if _liquidizes(final, next_initial):
+        # 유음화: ``신라`` → ``silla``, ``종로`` → ``jongno``. 받침 ``ㄴ`` 뒤 ``ㄹ``은
+        # ``l``이 되지만, 받침 ``ㄹ`` 뒤 ``ㄴ``도 ``l``로 적어 겹자음을 만들지 않는다.
+        return f"{head}l"
+
+    if next_initial == _INITIAL_RIEUL and final in _TO_NASAL_BEFORE_RIEUL:
+        # ``ㄱ``/``ㅂ``/``ㅇ`` + ``ㄹ`` → 비음 + ``ㄴ``(``독립`` → ``dongnip``).
+        if final == 17:
+            return f"{head}m"
+        return f"{head}ng"
+
+    if final == 27:
+        # ``ㅎ`` + ``ㄱ``/``ㄷ``/``ㅈ`` → ``k``/``t``/``ch``(``좋고`` → ``joko``,
+        # ``놓다`` → ``nota``). ``ㅎ`` + ``ㄴ`` → ``n``(``않다`` → ``anta``). 그 밖의
+        # 첫소리 앞에서는 받침 ``ㅎ``을 ``t``로 적는다. 합쳐진 소리는 다음 음절이
+        # 첫소리를 내지 않도록 그쪽에서 처리한다.
+        if next_initial == _INITIAL_NIEUN:
+            return f"{head}n"
+        return f"{head}{_HIEUH_NEXT.get(next_initial, 't')}"
+
+    if _nasalizes(final, next_initial):
+        # 비음화: 받침 ``ㄱ``→``ng``, ``ㄷ``→``n``, ``ㅂ``→``m``(``백마`` → ``baengma``).
+        # 받침 ``ㄱ`` + ``ㅎ``의 격음화는 표기에 반영하지 않는다(``묵호`` → ``Mukho``).
+        return f"{head}{_NASALIZED_FINAL[final]}"
+
+    return f"{head}{tail}"
 
 
 def _is_syllable(ch: str) -> bool:
@@ -219,16 +395,19 @@ def _is_syllable(ch: str) -> bool:
 def _romanize(text: str) -> str:
     """한글 음절열 전체를 로마자로 옮긴다.
 
-    받침이 다음 음절 첫소리 ``ㅇ``/``ㅎ`` 앞에서 넘어가는 연음 규칙을 적용한다.
-    한글 음절이 아닌 글자는 건너뛴다(호출자는 음절 덩어리 단위로 넘긴다).
+    받침이 다음 음절 첫소리 ``ㅇ`` 앞에서 넘어가는 연음 규칙을 비롯한 음절 경계 음운
+    규칙을 적용한다. 한글 음절이 아닌 글자는 건너뛴다(호출자는 음절 덩어리 단위로 넘긴다).
     """
     pieces: list[str] = []
     length = len(text)
+    prev_final = 0
     for index, ch in enumerate(text):
         if not _is_syllable(ch):
             continue
         nxt = text[index + 1] if index + 1 < length else ""
-        pieces.append(_romanize_syllable(ch, nxt if _is_syllable(nxt) else ""))
+        following = nxt if _is_syllable(nxt) else ""
+        pieces.append(_romanize_syllable(ch, following, prev_final))
+        _, _, prev_final = _decompose(ch)
     return "".join(pieces)
 
 
