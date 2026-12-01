@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import type { Page, Response } from '@playwright/test';
-import { errorCopy } from '../src/copy/common.ts';
+import { buttonCopy, errorCopy, workspaceCopy } from '../src/copy/common.ts';
 import { exportCopy, quoted, rereadCopy } from '../src/features/extract/copy.ts';
 import { openWithDocx, parseThroughApi, statusLine } from './support/app.ts';
-import { docxFile } from './support/docx.ts';
+import { docxFile, DROP_DOCX_NAME } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
 
 /** How many ZIPs the server keeps (`_MAX_CACHED_BUNDLES` in server.py). */
@@ -85,6 +85,18 @@ test('a server error when saving Extract ZIP shows an ErrorNotice with retry and
   });
 
   await page.getByRole('button', { name: exportCopy.saveZip }).click();
+  await expect(page.getByRole('alert').getByText(errorCopy.server.what)).toBeVisible();
+  await expect(statusLine(page, exportCopy.zipFailedStatus)).toBeVisible();
+
+  // Adding and switching to another file and returning keeps both the error notice and status line in sync.
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: buttonCopy.addFiles }).click();
+  await (await chooser).setFiles([docxFile(DROP_DOCX_NAME)]);
+  const list = page.getByRole('region', { name: workspaceCopy.list, exact: true });
+  await expect(list.getByRole('option')).toHaveCount(2);
+  await list.getByRole('option', { name: new RegExp(DROP_DOCX_NAME) }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await list.getByRole('option').first().click();
   await expect(page.getByRole('alert').getByText(errorCopy.server.what)).toBeVisible();
   await expect(statusLine(page, exportCopy.zipFailedStatus)).toBeVisible();
 

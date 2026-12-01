@@ -139,9 +139,13 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
 
   useEffect(() => {
     const busy = state.phase === 'analyzing' || state.phase === 'revalidating' || state.savingDb;
-    const hasErr = state.error !== null || state.revalidationFailed;
+    const hasErr =
+      state.error !== null ||
+      state.revalidationFailed ||
+      state.noticeError !== null ||
+      state.loadOutcome?.loadResult.status === 'failed';
     const done = state.analysis !== null || state.loadOutcome !== null;
-    const activity: AppTabStatus = busy ? 'busy' : hasErr && !done ? 'error' : hasErr ? 'error' : done ? 'done' : 'idle';
+    const activity: AppTabStatus = busy ? 'busy' : hasErr ? 'error' : done ? 'done' : 'idle';
     onActivityChange?.(activity);
   }, [
     onActivityChange,
@@ -149,6 +153,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     state.savingDb,
     state.error,
     state.revalidationFailed,
+    state.noticeError,
     state.analysis,
     state.loadOutcome,
   ]);

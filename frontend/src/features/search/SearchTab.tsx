@@ -109,7 +109,7 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
 
   useEffect(() => {
     const busy = state.buildPhase === 'building' || state.searching;
-    const hasErr = state.error !== null || state.lastSearchFailed;
+    const hasErr = state.error !== null || state.lastSearchFailed || state.buildPhase === 'error';
     const done = state.index !== null;
     const activity: AppTabStatus = busy ? 'busy' : hasErr ? 'error' : done ? 'done' : 'idle';
     onActivityChange?.(activity);
@@ -624,9 +624,11 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
         ? cur.index.tables.filter((t) => t.docId === docId)
         : cur.index.tables;
       const firstTbl = tables[0];
+      const hasSelectedInScope =
+        selectedTableUid !== null && tables.some((t) => t.tableUid === selectedTableUid);
       if (
         firstTbl &&
-        (resetExisting || !tableResult || !tables.some((t) => t.tableUid === selectedTableUid))
+        (resetExisting || (!tableResult && !tableError) || !hasSelectedInScope)
       ) {
         setTableSql(DEFAULT_TABLE_SQL);
         void runTableSql(firstTbl.tableUid, DEFAULT_TABLE_SQL);

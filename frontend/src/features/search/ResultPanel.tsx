@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent, type Key, type Ref } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type Key, type Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { Button, DataTable, Details, ErrorNotice, Icon } from '../../components/index.ts';
 import type { AppError } from '../../lib/errors.ts';
@@ -117,10 +117,25 @@ export function ResultPanel({
   const queryInputId = useId();
   const tableSelectId = useId();
   const sqlInputId = useId();
+  const tableSelectRef = useRef<HTMLSelectElement>(null);
+  const pendingTableFocusRef = useRef(false);
 
   useEffect(() => {
     if (queryInput.trim() !== '') setEmptyQueryError(false);
   }, [queryInput]);
+
+  useEffect(() => {
+    if (pendingTableFocusRef.current && !loadingTable && activeTab === 'tables') {
+      pendingTableFocusRef.current = false;
+      tableSelectRef.current?.focus();
+    }
+  }, [loadingTable, activeTab, tableError, tableResult]);
+
+  const handleResetTable = () => {
+    pendingTableFocusRef.current = true;
+    tableSelectRef.current?.focus();
+    onResetTable?.();
+  };
 
   if (error && !index) {
     return (
@@ -637,6 +652,7 @@ export function ResultPanel({
                     {resultCopy.tables.selectLabel}
                   </label>
                   <select
+                    ref={tableSelectRef}
                     id={tableSelectId}
                     value={selectedTable.tableUid}
                     onChange={(e) => onSelectTable(e.target.value)}
@@ -697,7 +713,7 @@ export function ResultPanel({
                   error={tableError}
                   actions={
                     onResetTable ? (
-                      <Button onPress={onResetTable}>{resultCopy.tables.resetTable}</Button>
+                      <Button onPress={handleResetTable}>{resultCopy.tables.resetTable}</Button>
                     ) : undefined
                   }
                 />
@@ -736,7 +752,7 @@ export function ResultPanel({
                         {resultCopy.tables.runSql}
                       </Button>
                       {onResetTable && (tableError || tableSql.trim() !== 'SELECT * FROM tbl') ? (
-                        <Button variant="quiet" isDisabled={loadingTable || isStale} onPress={onResetTable}>
+                        <Button variant="quiet" isDisabled={loadingTable || isStale} onPress={handleResetTable}>
                           {resultCopy.tables.resetTable}
                         </Button>
                       ) : null}

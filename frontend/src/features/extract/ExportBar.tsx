@@ -39,7 +39,9 @@ export interface ExportBarProps {
   onZipFetched: () => void;
   /** Called when the server answered that it no longer has the ZIP. */
   onZipMissing: () => void;
-  onZipErrorChange?: (hasError: boolean) => void;
+  /** Controlled ZIP failure error owned per entry by the parent tab. */
+  zipError?: AppError | null;
+  onZipErrorChange?: (error: AppError | null) => void;
   onReread: () => void;
 }
 
@@ -59,12 +61,18 @@ export function ExportBar({
   onExported,
   onZipFetched,
   onZipMissing,
+  zipError: controlledZipError,
   onZipErrorChange,
   onReread,
 }: ExportBarProps) {
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
-  const [zipError, setZipError] = useState<AppError | null>(null);
+  const [localZipError, setLocalZipError] = useState<AppError | null>(null);
   const [saving, setSaving] = useState(false);
+  const zipError = controlledZipError !== undefined ? controlledZipError : localZipError;
+  const setZipError = (error: AppError | null) => {
+    if (controlledZipError === undefined) setLocalZipError(error);
+    onZipErrorChange?.(error);
+  };
   const timer = useRef<number | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
   const messageLine = useRef<HTMLParagraphElement>(null);
@@ -111,7 +119,6 @@ export function ExportBar({
     window.clearTimeout(timer.current);
     setMessage(null);
     setZipError(null);
-    onZipErrorChange?.(false);
     setSaving(true);
     const outcome = await fetchZip(result.bundleId, controller.signal);
     request.current = null;
@@ -130,7 +137,6 @@ export function ExportBar({
       case 'failed': {
         const mapped = outcome.status === null ? networkError() : errorFromResponse(outcome.status, '');
         setZipError(mapped);
-        onZipErrorChange?.(true);
         return;
       }
       default:
