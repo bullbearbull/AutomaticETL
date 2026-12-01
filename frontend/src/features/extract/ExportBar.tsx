@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Icon } from '../../components/index.ts';
+import { Button, ErrorNotice, Icon } from '../../components/index.ts';
+import { AppError, errorFromResponse, networkError } from '../../lib/errors.ts';
 import { fetchZip, type ParseResult } from './api.ts';
 import { exportCopy, rereadCopy } from './copy.ts';
 import { zipContents } from './routing.ts';
@@ -38,6 +39,7 @@ export interface ExportBarProps {
   onZipFetched: () => void;
   /** Called when the server answered that it no longer has the ZIP. */
   onZipMissing: () => void;
+  onZipErrorChange?: (hasError: boolean) => void;
   onReread: () => void;
 }
 
@@ -57,9 +59,11 @@ export function ExportBar({
   onExported,
   onZipFetched,
   onZipMissing,
+  onZipErrorChange,
   onReread,
 }: ExportBarProps) {
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
+  const [zipError, setZipError] = useState<AppError | null>(null);
   const [saving, setSaving] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
@@ -106,6 +110,8 @@ export function ExportBar({
     // Clear the last message, so the same message after this try is read out again.
     window.clearTimeout(timer.current);
     setMessage(null);
+    setZipError(null);
+    onZipErrorChange?.(false);
     setSaving(true);
     const outcome = await fetchZip(result.bundleId, controller.signal);
     request.current = null;
@@ -121,9 +127,12 @@ export function ExportBar({
         onZipMissing();
         show(exportCopy.zipMissing, false);
         return;
-      case 'failed':
-        show(exportCopy.zipFailed, false);
+      case 'failed': {
+        const mapped = outcome.status === null ? networkError() : errorFromResponse(outcome.status, '');
+        setZipError(mapped);
+        onZipErrorChange?.(true);
         return;
+      }
       default:
         // Aborted: the bar is gone, nothing to show.
         return;
@@ -148,6 +157,17 @@ export function ExportBar({
         )}
       </div>
       {expired ? <p className={styles.expired}>{exportCopy.expired}</p> : null}
+      {zipError ? (
+        <ErrorNotice
+          error={zipError}
+          className={styles.errorNotice}
+          actions={
+            <Button variant="primary" isDisabled={saving} onPress={() => void saveZip()}>
+              {exportCopy.zipFailedRetry}
+            </Button>
+          }
+        />
+      ) : null}
       {/* Always mounted, so each new message is read out. */}
       <p ref={messageLine} role="status" className={styles.message}>
         {message ? (

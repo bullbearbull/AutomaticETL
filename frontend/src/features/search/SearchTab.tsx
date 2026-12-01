@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { StatusBar, StepIndicator, Workspace } from '../../components/index.ts';
+import { StatusBar, StepIndicator, Workspace, type AppTabStatus } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
@@ -41,6 +41,8 @@ type FocusTarget = 'result' | 'start';
 export interface SearchTabProps {
   /** Told whether this tab holds something a refresh or a closed tab would discard. */
   onHoldsChange?: (holds: boolean) => void;
+  /** Told this tab's current background status badge. */
+  onActivityChange?: (activity: AppTabStatus) => void;
 }
 
 const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
@@ -56,7 +58,7 @@ const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
  * - No bottom export bar: results have nothing to download as a file; copy lives
  *   in the 근거 panel and tables.
  */
-export default function SearchTab({ onHoldsChange }: SearchTabProps = {}) {
+export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTabProps = {}) {
   const [state, dispatch] = useReducer(searchReducer, initialSearchState);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [queryInput, setQueryInput] = useState('');
@@ -100,6 +102,14 @@ export default function SearchTab({ onHoldsChange }: SearchTabProps = {}) {
   useEffect(() => {
     onHoldsChange?.(searchHolds(state));
   }, [onHoldsChange, state.files.length, state.index]);
+
+  useEffect(() => {
+    const busy = state.buildPhase === 'building' || state.searching;
+    const hasErr = state.error !== null || state.lastSearchFailed;
+    const done = state.index !== null;
+    const activity: AppTabStatus = busy ? 'busy' : hasErr ? 'error' : done ? 'done' : 'idle';
+    onActivityChange?.(activity);
+  }, [onActivityChange, state.buildPhase, state.searching, state.error, state.lastSearchFailed, state.index]);
 
   useEffect(
     () => () => {

@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { DropZone, FileTrigger, Text, type DropItem } from 'react-aria-components';
+import { useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { FileTrigger } from 'react-aria-components';
 import { buttonCopy, dropZoneCopy } from '../../copy/common.ts';
 import { Button } from '../Button/Button.tsx';
 import styles from './FileDropZone.module.css';
@@ -23,10 +23,33 @@ export interface FileDropZoneProps {
   isDisabled?: boolean;
 }
 
+function hasDraggedFiles(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false;
+  return Array.from(dataTransfer.types).includes('Files');
+}
+
+function extractDroppedFiles(dataTransfer: DataTransfer | null): File[] {
+  if (!dataTransfer) return [];
+  const items = dataTransfer.items;
+  if (items && items.length > 0) {
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind !== 'file') continue;
+      const withEntry = item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null };
+      const entry = typeof withEntry.webkitGetAsEntry === 'function' ? withEntry.webkitGetAsEntry() : null;
+      if (entry?.isDirectory) continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+    return files;
+  }
+  return Array.from(dataTransfer.files);
+}
+
 /**
  * Drag-and-drop plus a file picker button, so files can be added without a
- * mouse. The picker never filters by type (no `accept`): a file the tab
- * cannot read is explained after it is added.
+ * mouse. The wrapper is a plain container rather than a second focusable
+ * button stop, leaving the inner Button as the single keyboard stop.
  */
 export function FileDropZone({
   onFiles,
@@ -37,19 +60,45 @@ export function FileDropZone({
   buttonLabel,
   isDisabled = false,
 }: FileDropZoneProps) {
-  const handleDrop = async (event: { items: readonly DropItem[] }) => {
-    // getFile() resolves to the File that React Aria took from the drop; it
-    // does not read the file. The code that receives the files reads them and
-    // reports read errors. Folders arrive as 'directory' items and are skipped.
-    const files: File[] = [];
-    for (const item of event.items) {
-      if (item.kind === 'file') files.push(await item.getFile());
-    }
+  const [dragOver, setDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (isDisabled || !hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current += 1;
+    setDragOver(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (isDisabled || !hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (isDisabled || !hasDraggedFiles(event.dataTransfer)) return;
+    event.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragOver(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setDragOver(false);
+    if (isDisabled) return;
+    const files = extractDroppedFiles(event.dataTransfer);
     const accepted = allowsMultiple ? files : files.slice(0, 1);
     if (accepted.length > 0) onFiles(accepted);
   };
 
   const handleSelect = (list: FileList | null) => {
+    if (isDisabled) return;
     const files = list ? Array.from(list) : [];
     if (files.length > 0) onFiles(allowsMultiple ? files : files.slice(0, 1));
   };
@@ -58,21 +107,24 @@ export function FileDropZone({
   const label = buttonLabel ?? (compact ? buttonCopy.addFiles : buttonCopy.pickFiles);
 
   return (
-    <DropZone
+    <div
       className={`${styles.zone} ${compact ? styles.compact : styles.large}`}
-      getDropOperation={() => 'copy'}
-      onDrop={(event) => void handleDrop(event)}
-      isDisabled={isDisabled}
+      data-drop-target={dragOver ? '' : undefined}
+      data-disabled={isDisabled ? '' : undefined}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
     >
-      <Text slot="label" className={compact ? styles.srLabel : styles.prompt}>
+      <span className={compact ? styles.srLabel : styles.prompt}>
         {compact ? dropZoneCopy.label : prompt}
-      </Text>
+      </span>
       <FileTrigger allowsMultiple={allowsMultiple} onSelect={handleSelect}>
         <Button variant={compact ? 'secondary' : 'primary'} isDisabled={isDisabled} className={styles.button}>
           {label}
         </Button>
       </FileTrigger>
       <div className={styles.hint}>{hint ?? (compact ? dropZoneCopy.compactHint : null)}</div>
-    </DropZone>
+    </div>
   );
 }

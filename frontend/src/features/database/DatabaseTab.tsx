@@ -5,6 +5,7 @@ import {
   StepIndicator,
   tabStatusHeight,
   Workspace,
+  type AppTabStatus,
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
@@ -68,6 +69,8 @@ type FocusTarget = 'result' | 'start';
 export interface DatabaseTabProps {
   /** Told whether this tab holds something a refresh or a closed tab would discard. */
   onHoldsChange?: (holds: boolean) => void;
+  /** Told this tab's current background status badge. */
+  onActivityChange?: (activity: AppTabStatus) => void;
 }
 
 const REVALIDATE_DEBOUNCE_MS = 400;
@@ -85,7 +88,7 @@ const REVALIDATE_DEBOUNCE_MS = 400;
  *   column is still `"none"` (unless purpose is `"archive"`), then builds and
  *   downloads the DB file in one step.
  */
-export default function DatabaseTab({ onHoldsChange }: DatabaseTabProps = {}) {
+export default function DatabaseTab({ onHoldsChange, onActivityChange }: DatabaseTabProps = {}) {
   const [state, dispatch] = useReducer(databaseReducer, initialDatabaseState);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
@@ -132,6 +135,22 @@ export default function DatabaseTab({ onHoldsChange }: DatabaseTabProps = {}) {
   useEffect(() => {
     onHoldsChange?.(databaseHolds(state));
   }, [onHoldsChange, state.files.length, state.analysis]);
+
+  useEffect(() => {
+    const busy = state.phase === 'analyzing' || state.phase === 'revalidating' || state.savingDb;
+    const hasErr = state.error !== null || state.revalidationFailed;
+    const done = state.analysis !== null || state.loadOutcome !== null;
+    const activity: AppTabStatus = busy ? 'busy' : hasErr && !done ? 'error' : hasErr ? 'error' : done ? 'done' : 'idle';
+    onActivityChange?.(activity);
+  }, [
+    onActivityChange,
+    state.phase,
+    state.savingDb,
+    state.error,
+    state.revalidationFailed,
+    state.analysis,
+    state.loadOutcome,
+  ]);
 
   const status = statusFor(state);
   const stale = isAnalysisStale(state);

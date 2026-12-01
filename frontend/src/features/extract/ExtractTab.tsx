@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { StatusBar, StepIndicator, tabStatusHeight, Workspace } from '../../components/index.ts';
+import { StatusBar, StepIndicator, tabStatusHeight, Workspace, type AppTabStatus } from '../../components/index.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
 import { buildBody } from './body.ts';
+import { exportCopy } from './copy.ts';
 import { EvidencePanel, hasEvidence } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
 import { FileList } from './FileList.tsx';
@@ -27,6 +28,8 @@ type FocusTarget = 'result' | 'start';
 export interface ExtractTabProps {
   /** Told whether this tab holds something a refresh or a closed tab would discard. */
   onHoldsChange?: (holds: boolean) => void;
+  /** Told this tab's current background status badge. */
+  onActivityChange?: (activity: AppTabStatus) => void;
 }
 
 /**
@@ -38,11 +41,12 @@ export interface ExtractTabProps {
  * shown file again; files added later use the settings of the moment they
  * start.
  */
-export default function ExtractTab({ onHoldsChange }: ExtractTabProps = {}) {
+export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractTabProps = {}) {
   const [state, dispatch] = useReducer(extractReducer, initialState);
   const [settings, setSettings] = useState<ExtractSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<ResultViewId>('body');
+  const [zipFailedEntryId, setZipFailedEntryId] = useState<string | null>(null);
 
   // App asks for the leave confirmation while this tab holds a file or a result.
   useEffect(() => {
@@ -60,6 +64,19 @@ export default function ExtractTab({ onHoldsChange }: ExtractTabProps = {}) {
 
   const selected = selectedEntry(state);
   const status = statusFor(state);
+  const effectiveStatus =
+    selected && zipFailedEntryId === selected.id
+      ? { message: exportCopy.zipFailedStatus, tone: 'error' as const, startedAt: null, endedAt: null }
+      : status;
+
+  useEffect(() => {
+    const anyBusy = state.entries.some((e) => e.status === 'reading' || e.status === 'queued');
+    const anyDone = state.entries.some((e) => e.status === 'done');
+    const anyError = state.entries.some((e) => e.status === 'error');
+    const hasFailure = (anyError && !anyDone) || (selected !== null && zipFailedEntryId === selected.id);
+    const activity: AppTabStatus = anyBusy ? 'busy' : hasFailure ? 'error' : anyDone ? 'done' : 'idle';
+    onActivityChange?.(activity);
+  }, [onActivityChange, state.entries, selected, zipFailedEntryId]);
 
   // Read the next waiting file once nothing else is being read.
   useEffect(() => {
@@ -136,11 +153,13 @@ export default function ExtractTab({ onHoldsChange }: ExtractTabProps = {}) {
       running.current.controller.abort();
       running.current = null;
     }
+    setZipFailedEntryId((cur) => (cur === id ? null : cur));
     pendingFocus.current = state.entries.length > 1 ? 'result' : 'start';
     dispatch({ type: 'remove', id });
   };
 
   const rereadEntry = (id: string) => {
+    setZipFailedEntryId((cur) => (cur === id ? null : cur));
     pendingFocus.current = 'result';
     dispatch({ type: 'retry', id });
   };
@@ -220,6 +239,7 @@ export default function ExtractTab({ onHoldsChange }: ExtractTabProps = {}) {
                 onExported={() => dispatch({ type: 'exported', id: selected.id })}
                 onZipFetched={() => dispatch({ type: 'zipFetched', id: selected.id })}
                 onZipMissing={() => dispatch({ type: 'zipMissing', id: selected.id })}
+                onZipErrorChange={(hasError) => setZipFailedEntryId(hasError ? selected.id : null)}
                 onReread={() => rereadEntry(selected.id)}
               />
             ) : undefined
@@ -232,7 +252,12 @@ export default function ExtractTab({ onHoldsChange }: ExtractTabProps = {}) {
 
       {/* One status line for both screens, so its live region stays in place and every change is read out. */}
       <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
-        <StatusBar message={status.message} tone={status.tone} startedAt={status.startedAt} endedAt={status.endedAt} />
+        <StatusBar
+          message={effectiveStatus.message}
+          tone={effectiveStatus.tone}
+          startedAt={effectiveStatus.startedAt}
+          endedAt={effectiveStatus.endedAt}
+        />
       </div>
     </div>
   );
