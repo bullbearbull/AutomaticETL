@@ -12,6 +12,7 @@ import { readFileAsBase64 } from '../../lib/files.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
   analyzeTables,
+  buildDbDownloadFilename,
   exportMaskingKeyFile,
   extractEmptyDataFileName,
   fetchDownloadFile,
@@ -631,8 +632,11 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     if (cur.savingDb) return;
     pendingNameEditRef.current = false;
     const nextAnalysisRevision = cur.analysisRevision + 1;
-    dispatch({ type: 'resetOverrides' });
-    void runSessionRevalidate({}, cur.settings, nextAnalysisRevision);
+    const targetTable = cur.selectedTable ?? cur.analysis?.tables[0]?.source.tableName ?? null;
+    if (!targetTable) return;
+    const nextOverrides = pruneOverridesForTables(cur.overrides, new Set([targetTable]));
+    dispatch({ type: 'resetOverrides', tableName: targetTable });
+    void runSessionRevalidate(nextOverrides, cur.settings, nextAnalysisRevision);
   };
 
   const downloadOutcomeFile = async (outcome: LoadDbResult) => {
@@ -665,10 +669,11 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
       return;
     }
     if (dl.type === 'ok') {
-      saveBlobAsFile(dl.blob, dl.fileName);
-      setDownloadState({ status: 'downloaded', filename: dl.fileName });
+      const downloadName = outcome.downloadFilename.trim() || dl.fileName;
+      saveBlobAsFile(dl.blob, downloadName);
+      setDownloadState({ status: 'downloaded', filename: downloadName });
       dispatch({ type: 'markExported', fileRevision: startFileRev, editRevision: startEditRev });
-      pushFeedback(exportCopy.savedDb(dl.fileName), true);
+      pushFeedback(exportCopy.savedDb(downloadName), true);
     } else if (dl.type === 'missing') {
       setDownloadState({ status: 'missing', filename: outcome.downloadFilename });
       pushFeedback(exportCopy.dbDownloadMissing, false);
@@ -788,7 +793,19 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
 
       saveSettled = true;
       const savedUnmasked = unmaskedPiiColumns(analysisSnapshot, overridesToUse).length;
-      if (outcome.maskingKeyAvailable || outcome.maskingKeyCreated) {
+      const maskedCount = outcome.loadResult.tables.reduce(
+        (sum, table) => sum + table.maskedColumns.length,
+        0,
+      );
+      const resolvedFilename = buildDbDownloadFilename(outcome.downloadFilename, {
+        maskedCount,
+        unmaskedPiiCount: savedUnmasked,
+      });
+      const resolvedOutcome: LoadDbResult = {
+        ...outcome,
+        downloadFilename: resolvedFilename,
+      };
+      if (resolvedOutcome.maskingKeyAvailable || resolvedOutcome.maskingKeyCreated) {
         setMaskingKeyStatus((prev) => ({
           exists: true,
           keyId: prev?.keyId ?? null,
@@ -800,7 +817,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
       }
       dispatch({
         type: 'saveDbSucceeded',
-        outcome,
+        outcome: resolvedOutcome,
         unmaskedCount: savedUnmasked,
         fileRevision: startFileRev,
         editRevision: expectedEditRevision,
@@ -823,12 +840,12 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
         );
       }
 
-      if (outcome.loadResult.status !== 'failed' && outcome.downloadToken) {
+      if (resolvedOutcome.loadResult.status !== 'failed' && resolvedOutcome.downloadToken) {
         const myDlSeq = ++downloadSeq.current;
-        setDownloadState({ status: 'downloading', filename: outcome.downloadFilename });
+        setDownloadState({ status: 'downloading', filename: resolvedOutcome.downloadFilename });
         const dl = await fetchDownloadFile(
-          outcome.downloadToken,
-          outcome.downloadFilename,
+          resolvedOutcome.downloadToken,
+          resolvedOutcome.downloadFilename,
           controller.signal,
         );
         if (myDlSeq !== downloadSeq.current) return;
@@ -842,19 +859,23 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
           return;
         }
         if (dl.type === 'ok') {
-          saveBlobAsFile(dl.blob, dl.fileName);
-          setDownloadState({ status: 'downloaded', filename: dl.fileName });
+          const downloadName = buildDbDownloadFilename(dl.fileName, {
+            maskedCount,
+            unmaskedPiiCount: savedUnmasked,
+          });
+          saveBlobAsFile(dl.blob, downloadName);
+          setDownloadState({ status: 'downloaded', filename: downloadName });
           dispatch({
             type: 'markExported',
             fileRevision: startFileRev,
             editRevision: expectedEditRevision,
           });
-          pushFeedback(exportCopy.savedDb(dl.fileName), true);
+          pushFeedback(exportCopy.savedDb(downloadName), true);
         } else if (dl.type === 'missing') {
-          setDownloadState({ status: 'missing', filename: outcome.downloadFilename });
+          setDownloadState({ status: 'missing', filename: resolvedOutcome.downloadFilename });
           pushFeedback(exportCopy.dbDownloadMissing, false);
         } else if (dl.type === 'failed') {
-          setDownloadState({ status: 'failed', filename: outcome.downloadFilename });
+          setDownloadState({ status: 'failed', filename: resolvedOutcome.downloadFilename });
           pushFeedback(exportCopy.dbDownloadFailed, false);
         }
       } else {
@@ -1075,6 +1096,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
             <ResultPanel
               headingRef={resultHeading}
               phase={state.phase}
+              isStale={stale}
               analysis={state.analysis}
               selectedTable={state.selectedTable}
               purpose={state.settings.purpose}
@@ -1141,7 +1163,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
                 canSave={canSave}
                 isStale={stale}
                 revalidationFailed={state.revalidationFailed}
-                isAnalyzing={state.phase === 'analyzing'}
+                isAnalyzing={state.phase === 'analyzing' || state.phase === 'revalidating'}
                 savingDb={state.savingDb}
                 bundleExpired={state.bundleExpired}
                 fileRevision={state.fileRevision}

@@ -150,7 +150,7 @@ test('auto-analyzes CSVs, re-validates inline edits, and masks PII via ConfirmDi
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('alertdialog').getByRole('button', { name: piiDialogCopy.primaryAction }).click();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe('autoetl_data.sqlite');
+  expect(download.suggestedFilename()).toBe('autoetl_data_masked.sqlite');
 
   const sqlitePath = testInfo.outputPath('downloaded.sqlite');
   await download.saveAs(sqlitePath);
@@ -268,7 +268,7 @@ test('keeps focus in column name input across debounced revalidation and disable
 
   releaseLoad();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe('autoetl_data.sqlite');
+  expect(download.suggestedFilename()).toBe('autoetl_data_unmasked.sqlite');
   await expect(result.getByText(resultCopy.saved.unmaskedHeading(3))).toBeVisible({
     timeout: 20_000,
   });
@@ -279,7 +279,7 @@ test('keeps focus in column name input across debounced revalidation and disable
   const maskedDownloadPromise = page.waitForEvent('download');
   await result.getByRole('button', { name: resultCopy.saved.maskAndResave }).click();
   const maskedDownload = await maskedDownloadPromise;
-  expect(maskedDownload.suggestedFilename()).toBe('autoetl_data.sqlite');
+  expect(maskedDownload.suggestedFilename()).toBe('autoetl_data_masked.sqlite');
   await expect(result.getByText(resultCopy.saved.heading)).toBeVisible({ timeout: 20_000 });
 });
 
@@ -386,7 +386,7 @@ test('archive purpose shows inline notice immediately and skips the PII confirma
   await panel.getByRole('button', { name: exportCopy.saveDb }).click();
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe('autoetl_data.sqlite');
+  expect(download.suggestedFilename()).toBe('autoetl_data_unmasked.sqlite');
 });
 
 test('rejects legacy .xls locally with actionable guidance and keeps axe clean on error', async ({
@@ -665,4 +665,45 @@ test('mask-and-save failure followed by expired-session reupload keeps save fail
   await expect(saveDbButton).toBeEnabled({ timeout: 10_000 });
   const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
   await expect(result).toContainText(errorCopy.server.what);
+});
+
+test('scopes reset button per table, lists ZIP contents, and uses plain Korean notes', async ({
+  page,
+}) => {
+  const panel = await openDatabaseTab(page);
+  await pickDatabaseFiles(panel, page, [CUSTOMERS_CSV, ORDERS_CSV]);
+  await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeEnabled({ timeout: 20_000 });
+
+  // ZIP contents disclosure expands cleanly and lists expected filenames.
+  await panel.getByRole('button', { name: exportCopy.zipContentsSummary }).click();
+  await expect(panel.getByText(/analysis_report\.md/)).toBeVisible();
+  await expect(panel.getByText(/ddl\.sql/)).toBeVisible();
+
+  const listRegion = panel.getByRole('region', { name: workspaceCopy.list, exact: true });
+  const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
+
+  // Edit customers.csv -> [원래대로 되돌리기] appears on customers only, not on orders.
+  await listRegion.getByRole('option', { name: /customers/i }).click();
+  const gradeInput = result.getByRole('textbox', { name: 'grade의 DB 열 이름' });
+  await gradeInput.fill('vip_grade');
+  await expect(result.getByRole('button', { name: resultCopy.resetOverrides })).toBeVisible();
+
+  await listRegion.getByRole('option', { name: /orders/i }).click();
+  await expect(result.getByRole('button', { name: resultCopy.resetOverrides })).toHaveCount(0);
+  await expect(result.getByRole('button', { name: resultCopy.resetOverridesSingle })).toHaveCount(0);
+
+  // Edit orders.csv -> [이 표 설정 되돌리기] resets only orders while preserving customers edit.
+  const orderColInput = result.getByRole('textbox', { name: 'amount의 DB 열 이름' });
+  await orderColInput.fill('order_amount_custom');
+  await expect(result.getByRole('button', { name: resultCopy.resetOverridesSingle })).toBeVisible();
+  await result.getByRole('button', { name: resultCopy.resetOverridesSingle }).click();
+
+  await expect(result.getByRole('button', { name: resultCopy.resetOverridesSingle })).toHaveCount(0);
+  await expect(orderColInput).not.toHaveValue('order_amount_custom');
+  await listRegion.getByRole('option', { name: /customers/i }).click();
+  await expect(result.getByRole('textbox', { name: 'grade의 DB 열 이름' })).toHaveValue('vip_grade');
+
+  // Evidence panel omits internal pattern mask jargon on main surface.
+  const evidence = panel.getByRole('region', { name: workspaceCopy.evidence, exact: true });
+  await expect(evidence).not.toContainText('값 모양:');
 });

@@ -177,10 +177,11 @@ export function setOverrideDraft(
   return { ...drafts, [key]: next };
 }
 
-/** Counts how many columns have at least one user override set. */
+/** Counts how many columns have at least one user override set, optionally scoped to `tableName`. */
 export function countActiveOverrides(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
   analysis: AnalyzeResult | null = null,
+  tableName?: string,
 ): number {
   const editableMap = analysis ? editableColumnSet(analysis) : null;
   let total = 0;
@@ -190,10 +191,11 @@ export function countActiveOverrides(
       draft.unique !== undefined ||
       draft.masking !== undefined;
     if (!hasValue) continue;
+    const sep = key.indexOf('\0');
+    const table = sep > 0 ? key.slice(0, sep) : '';
+    if (tableName !== undefined && table !== tableName) continue;
     if (editableMap) {
-      const sep = key.indexOf('\0');
       if (sep <= 0) continue;
-      const table = key.slice(0, sep);
       const col = key.slice(sep + 1);
       if (!editableMap.get(table)?.has(col)) continue;
     }
