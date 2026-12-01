@@ -117,6 +117,8 @@ def _run_analyze(args: argparse.Namespace) -> int:
 def _run_load(args: argparse.Namespace) -> int:
     import json
 
+    from pydantic import ValidationError
+
     from autoetl.contracts import OrphanPolicy, SchemaOverrideSpec
     from autoetl.core.db_loader import load_tables
 
@@ -132,7 +134,16 @@ def _run_load(args: argparse.Namespace) -> int:
                 print(f"오버라이드 JSON 파일이 없다: {args.overrides}", file=sys.stderr)
                 return 2
             raw_ov = json.loads(args.overrides.read_text(encoding="utf-8"))
-            spec = SchemaOverrideSpec.model_validate(raw_ov)
+            try:
+                spec = SchemaOverrideSpec.model_validate(raw_ov)
+            except ValidationError as exc:
+                print(
+                    "오버라이드 계약을 적용할 수 없다. 저장 이름은 문자로 시작하고 "
+                    "문자·숫자·밑줄만 쓸 수 있으며 UTF-8 63바이트 이하여야 한다: "
+                    f"{exc}",
+                    file=sys.stderr,
+                )
+                return 2
         else:
             spec = SchemaOverrideSpec()
 

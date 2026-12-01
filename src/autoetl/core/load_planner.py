@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -17,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from duckdb import DuckDBPyConnection
 from sqlglot import exp
@@ -78,6 +77,7 @@ from autoetl.core.ddl.postgres import (
     resolve_postgres_column_types,
     verify_ddl,
 )
+from autoetl.core.naming import original_ident
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity, masking_recommendation
@@ -85,8 +85,6 @@ from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity, maskin
 if TYPE_CHECKING:
     from autoetl.core.multi_context import MultiTableContext
 
-_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
-_NON_IDENT_RE = re.compile(r"[^a-z0-9]+")
 _VARCHAR_LEN_RE = re.compile(r"^VARCHAR\((\d+)\)$", re.IGNORECASE)
 _NUMERIC_PS_RE = re.compile(r"^NUMERIC\((\d+),\s*(\d+)\)$", re.IGNORECASE)
 
@@ -137,24 +135,39 @@ _LEVEL_RANK = {
 }
 
 
-def _to_sql_ident(raw: str, *, used: set[str], fallback_prefix: str = "col") -> str:
-    """임의 칼럼/테이블명을 PostgreSQL 호환 `^[a-z][a-z0-9_]*$` 식별자로 결정론적 변환한다."""
-    step1 = _CAMEL_RE.sub(r"\1_\2", raw.strip()).lower()
-    cleaned = _NON_IDENT_RE.sub("_", step1).strip("_")
-    if not cleaned:
-        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:6]
-        cleaned = f"{fallback_prefix}_{digest}"
-    elif not cleaned[0].isalpha():
-        cleaned = f"{fallback_prefix}_{cleaned}"
-    cleaned = cleaned[:52].rstrip("_")
-    if not cleaned or not cleaned[0].isalpha():
-        cleaned = f"{fallback_prefix}_0"
+def _to_sql_ident(
+    raw: str,
+    *,
+    used: set[str],
+    fallback_prefix: str = "col",
+    kind: Literal["table", "column"] = "column",
+) -> str:
+    """임의 칼럼/테이블명을 원본(유니코드 보존) PostgreSQL 안전 식별자로 변환한다.
 
-    candidate = cleaned
-    suffix = 2
-    while candidate in used:
-        candidate = f"{cleaned[:48]}_{suffix}"
-        suffix += 1
+    기본값은 ``original_ident``를 써서 한글 등 유니코드 문자를 그대로 남긴다.
+    ``kind``가 ``"table"``이면 테이블 규칙(숫자 시작 시 ``t_``, 대체 이름 형식)을
+    쓴다. ``used``는 이 함수가 직접 갱신해 이후 호출이 충돌을 피하게 한다.
+    ``fallback_prefix``는 호환용으로 남겨 두었으며 ``original_ident``의 대체
+    이름 규칙이 우선한다.
+    """
+    del fallback_prefix  # original_ident가 대체 이름을 결정한다.
+    candidate = original_ident(raw, kind=kind, used=used)
+    used.add(candidate)
+    return candidate
+
+
+def _reserve_ident(raw: str, *, used: set[str]) -> str:
+    """이미 검증된 사용자 지정 이름을 그대로 예약하되 충돌하면 유일화한다.
+
+    ``ColumnOverride.target_column``은 계약 검증(문자로 시작, 문자·숫자·밑줄,
+    63바이트 이하)을 이미 통과했으므로 ASCII 대소문자·밑줄을 사용자가 고른
+    그대로 보존한다. 같은 이름이 먼저 배정되어 있을 때만 ``original_ident``로
+    ``_2`` 접미 등을 붙여 충돌을 푼다.
+    """
+    taken = {name.casefold() for name in used}
+    candidate = (
+        raw if raw.casefold() not in taken else original_ident(raw, kind="column", used=used)
+    )
     used.add(candidate)
     return candidate
 
@@ -351,9 +364,7 @@ def _build_candidate(
         for col_info in bundle.ingest.columns:
             ov = override_by_col.get((t_name, col_info.name))
             if ov is not None and ov.target_column:
-                mapping[col_info.name] = _to_sql_ident(
-                    ov.target_column, used=used, fallback_prefix=f"c{col_info.index}"
-                )
+                mapping[col_info.name] = _reserve_ident(ov.target_column, used=used)
         for col_info in bundle.ingest.columns:
             if col_info.name in mapping:
                 continue

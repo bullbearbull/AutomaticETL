@@ -43,6 +43,7 @@ from autoetl.core.context import (
     ContextColumn,
 )
 from autoetl.core.errors import InputError
+from autoetl.core.naming import original_ident
 from autoetl.core.stages import (
     s00_ingest,
     s01_sampling,
@@ -74,22 +75,16 @@ class NamedTableInput:
 
 
 def sanitize_table_names(raw_names: Sequence[str]) -> list[str]:
-    """원본 파일명·시트명을 PostgreSQL 안전 식별자(`^[a-z][a-z0-9_]*$`)로 유일화한다."""
+    """원본 파일명·시트명을 원본(유니코드 보존) PostgreSQL 안전 식별자로 유일화한다.
+
+    기본값은 한글 등 유니코드 문자를 그대로 남기는 ``original_ident``를 쓴다.
+    ASCII 대소문자만 소문자 snake_case로 정리되고, 63바이트를 넘으면 글자
+    경계에서 잘라 유일한 이름을 만든다.
+    """
     safe: list[str] = []
     taken: set[str] = set()
-    for index, raw in enumerate(raw_names):
-        cleaned = "".join(ch if ch.isascii() and ch.isalnum() else "_" for ch in raw.lower())
-        parts = [part for part in cleaned.split("_") if part]
-        base = "_".join(parts)
-        if not base or not base[0].isalpha():
-            base = f"table_{index + 1}"
-        # PostgreSQL NAMEDATALEN(63) 여유 확보
-        base = base[:54].rstrip("_") or f"table_{index + 1}"
-        candidate = base
-        suffix = 2
-        while candidate in taken:
-            candidate = f"{base}_{suffix}"
-            suffix += 1
+    for raw in raw_names:
+        candidate = original_ident(raw, kind="table", used=taken)
         taken.add(candidate)
         safe.append(candidate)
     return safe
