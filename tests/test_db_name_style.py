@@ -15,6 +15,7 @@ import pytest
 from autoetl.cli import main
 from autoetl.contracts import ColumnOverride, MaskingPolicy, NameStyle, SchemaOverrideSpec
 from autoetl.core.db_loader import inspect_db_catalog, load_tables
+from autoetl.core.errors import InputError
 from autoetl.core.multi_analyze import analyze_tables
 from autoetl.core.multi_context import NamedTableInput
 from autoetl.core.naming_english import english_ident
@@ -179,3 +180,141 @@ def test_server_accepts_name_style_and_rejects_invalid(tmp_path: Path) -> None:
         )
         assert status == 400
         assert "name_style" in body["error"]
+
+
+def test_english_override_table_name_collision_aborts_masking_before_load(
+    tmp_path: Path,
+) -> None:
+    """영어 표 이름(`customer`)이 다른 표의 원본 이름과 겹치면 마스킹 대상을 정하지 못한다."""
+    korean = NamedTableInput(
+        name="고객",
+        headers=("이메일",),
+        rows=(("first@example.test",), ("second@example.test",)),
+    )
+    english = NamedTableInput(
+        name="customer",
+        headers=("이메일",),
+        rows=(("third@example.test",),),
+    )
+    overrides = SchemaOverrideSpec(
+        columns=[
+            ColumnOverride(table="customer", source_column="이메일", masking=MaskingPolicy.HASH)
+        ]
+    )
+
+    with pytest.raises(InputError, match="하나로 정해지지"):
+        analyze_tables(extra_tables=[korean, english], overrides=overrides, name_style="english")
+
+    database = tmp_path / "ambiguous_table.sqlite"
+    with pytest.raises(InputError, match="하나로 정해지지"):
+        load_tables(
+            extra_tables=[korean, english],
+            db_path=database,
+            overrides=overrides,
+            name_style="english",
+        )
+    assert not database.exists()
+
+
+def test_english_override_table_name_collision_warns_for_non_masking() -> None:
+    korean = NamedTableInput(
+        name="고객",
+        headers=("이메일",),
+        rows=(("first@example.test",),),
+    )
+    english = NamedTableInput(
+        name="customer",
+        headers=("이메일",),
+        rows=(("third@example.test",),),
+    )
+    overrides = SchemaOverrideSpec(
+        columns=[ColumnOverride(table="customer", source_column="이메일", unique=True)]
+    )
+
+    bundle = analyze_tables(
+        extra_tables=[korean, english], overrides=overrides, name_style="english"
+    )
+
+    assert sum("하나로 정해지지" in w for w in bundle.warnings) == 1
+    assert all(not plan.column_masking for plan in bundle.load_plan.table_plans)
+
+
+def test_english_override_column_alias_collision_aborts_masking_before_load(
+    tmp_path: Path,
+) -> None:
+    """영어로 만든 열 이름(`email`)이 다른 열의 옛 별칭과 겹치면 마스킹을 중단한다."""
+    table = NamedTableInput(
+        name="고객",
+        headers=("고객 Email", "Email"),
+        rows=(("first@example.test", "second@example.test"),),
+    )
+    overrides = SchemaOverrideSpec(
+        columns=[ColumnOverride(table="고객", source_column="email", masking=MaskingPolicy.HASH)]
+    )
+
+    with pytest.raises(InputError, match="하나로 정해지지"):
+        analyze_tables(extra_tables=[table], overrides=overrides, name_style="english")
+
+    database = tmp_path / "ambiguous_column.sqlite"
+    with pytest.raises(InputError, match="하나로 정해지지"):
+        load_tables(
+            extra_tables=[table],
+            db_path=database,
+            overrides=overrides,
+            name_style="english",
+        )
+    assert not database.exists()
+
+
+def test_english_accepts_original_style_table_and_column_aliases(tmp_path: Path) -> None:
+    source = tmp_path / "고객 목록.csv"
+    source.write_text(
+        "고객 번호,이메일\n1001,a@example.test\n1002,b@example.test\n",
+        encoding="utf-8",
+    )
+    overrides = SchemaOverrideSpec(
+        columns=[
+            ColumnOverride(
+                table="고객_목록", source_column="고객_번호", masking=MaskingPolicy.HASH
+            ),
+            ColumnOverride(table="고객_목록", source_column="이메일", masking=MaskingPolicy.MASK),
+        ]
+    )
+
+    bundle = analyze_tables([source], overrides=overrides, name_style="english")
+
+    plan = bundle.load_plan.table_plans[0]
+    assert plan.target_table == "customer_list"
+    assert plan.column_masking["고객 번호"] is MaskingPolicy.HASH
+    assert plan.column_masking["이메일"] is MaskingPolicy.MASK
+
+
+def test_server_rejects_falsy_name_style_values_on_both_endpoints(tmp_path: Path) -> None:
+    source = _write_csv(tmp_path)
+    bad_values: tuple[object, ...] = (False, 0, "", [], None)
+    with create_ui_server(host="127.0.0.1", port=0) as srv:
+        for bad in bad_values:
+            status, body = _post(
+                f"{srv.url}/api/analyze-tables",
+                {"files": _upload(source), "options": {"name_style": bad}},
+            )
+            assert status == 400
+            assert "name_style" in body["error"]
+
+        _, analyzed = _post(
+            f"{srv.url}/api/analyze-tables",
+            {"files": _upload(source), "options": {}},
+        )
+        session_id = analyzed["session_id"]
+
+        for bad in bad_values:
+            status, body = _post(
+                f"{srv.url}/api/etl/load-db",
+                {
+                    "session_id": session_id,
+                    "db_engine": "sqlite",
+                    "options": {"name_style": bad},
+                },
+            )
+            assert status == 400
+            assert "name_style" in body["error"]

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from autoetl.contracts import NameStyle
 from autoetl.doctor import collect_doctor_report
 from autoetl.parser.adapters import ParseOptions, ParserInputError
 from autoetl.parser.chunker import ChunkOptions, chunk_document
@@ -82,6 +83,24 @@ _HISTORY_POST_HANDLERS: dict[str, str] = {
 def _sanitize_load_warning(warning: str) -> str:
     """적재 경고에 포함된 로컬 비밀 키 파일 경로를 제거해 응답/UI 노출을 막는다."""
     return _MASKING_KEY_PATH_WARNING_RE.sub(r"\1", warning)
+
+
+def _parse_name_style_options(options: dict[str, Any]) -> NameStyle:
+    """요청 옵션의 `name_style`을 검증해 `NameStyle`로 바꾼다.
+
+    키가 없을 때만 기본값(`original`)을 쓰고, 키가 있으면 문자열 `original`·
+    `english`만 받는다. `false`·`0`·`""`·`[]`처럼 거짓인 값이 기본값으로 조용히
+    바뀌지 않도록 `ValueError`를 낸다(값은 예외 메시지에 담는다).
+    """
+    if "name_style" not in options:
+        return NameStyle.ORIGINAL
+    raw = options["name_style"]
+    if isinstance(raw, str):
+        try:
+            return NameStyle(raw)
+        except ValueError:
+            pass
+    raise ValueError(repr(raw))
 
 
 def _parse_host_header(raw: str | None) -> str | None:
@@ -987,7 +1006,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             return False
 
     def _handle_analyze_tables(self, req: dict[str, Any]) -> None:
-        from autoetl.contracts import NameStyle, Purpose
+        from autoetl.contracts import Purpose
         from autoetl.core.db_loader import render_management_tables_ddl
         from autoetl.core.load_planner import render_analysis_report
         from autoetl.core.multi_analyze import analyze_tables
@@ -1006,15 +1025,12 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
         decompose_strings = bool(opts_in.get("decompose_strings", True))
-        name_style_raw = str(
-            opts_in.get("name_style", NameStyle.ORIGINAL.value) or NameStyle.ORIGINAL.value
-        ).lower()
         try:
-            name_style = NameStyle(name_style_raw)
-        except ValueError:
+            name_style = _parse_name_style_options(opts_in)
+        except ValueError as exc:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                {"error": f"지원하지 않는 이름 방식(`name_style`)이다: '{name_style_raw}'"},
+                {"error": f"지원하지 않는 이름 방식(`name_style`)이다: {exc}"},
             )
             return
 
@@ -1640,7 +1656,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, {})
 
     def _handle_etl_load_db(self, req: dict[str, Any]) -> None:
-        from autoetl.contracts import NameStyle, Purpose
+        from autoetl.contracts import Purpose
         from autoetl.core.db_loader import (
             inspect_db_catalog,
             load_tables,
@@ -1677,15 +1693,12 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
         decompose_strings = bool(opts_in.get("decompose_strings", True))
-        name_style_raw = str(
-            opts_in.get("name_style", NameStyle.ORIGINAL.value) or NameStyle.ORIGINAL.value
-        ).lower()
         try:
-            name_style = NameStyle(name_style_raw)
-        except ValueError:
+            name_style = _parse_name_style_options(opts_in)
+        except ValueError as exc:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                {"error": f"지원하지 않는 이름 방식(`name_style`)이다: '{name_style_raw}'"},
+                {"error": f"지원하지 않는 이름 방식(`name_style`)이다: {exc}"},
             )
             return
         notes = str(req.get("notes", "") or "").strip()[:300]

@@ -264,6 +264,25 @@ def _legacy_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]
     return variants
 
 
+def _original_style_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
+    """표마다 `original` 이름 방식이 만들었을 표 이름 별칭 후보를 재현한다.
+
+    `english` 방식에서도 원본 방식 이름을 별칭으로 받기 위해 쓴다. 후보 슬롯과
+    유일화 순서는 `_legacy_table_names`와 같다.
+    """
+    variants: list[list[str]] = [[] for _ in bundles]
+    candidate_count = max((len(_legacy_raw_table_names(b.source)) for b in bundles), default=0)
+    for slot in range(candidate_count):
+        used: set[str] = set()
+        for index, bundle in enumerate(bundles):
+            raws = _legacy_raw_table_names(bundle.source)
+            raw = raws[slot] if slot < len(raws) else raws[0]
+            candidate = original_ident(raw, kind="table", used=used)
+            used.add(candidate)
+            variants[index].append(candidate)
+    return variants
+
+
 def _decimal_precision_scale(
     stat: ColumnStats | None,
     assignment: TypeAssignment | None = None,
@@ -2121,10 +2140,18 @@ def resolve_column_overrides(
     if not overrides.columns:
         return overrides, []
 
+    style = NameStyle(name_style)
     by_name = {bundle.source.table_name: bundle for bundle in bundles}
     legacy_table_names = _legacy_table_names(bundles)
+    # `english` 방식에서는 원본 방식 이름도 같은 표의 별칭으로 받는다.
+    original_table_names = (
+        _original_style_table_names(bundles)
+        if style is NameStyle.ENGLISH
+        else [[] for _ in bundles]
+    )
     aliases: dict[str, set[str]] = {}
     column_names: dict[str, dict[str, str]] = {}
+    ambiguous_columns: dict[str, set[str]] = {}
     for index, bundle in enumerate(bundles):
         table = bundle.source.table_name
         source = bundle.source
@@ -2138,6 +2165,7 @@ def resolve_column_overrides(
                 original_names.add(source.sheet_name)
         # 이전 버전이 만든 ASCII 이름·`table_N` 대체 이름도 같은 표의 별칭으로 받는다.
         original_names.update(legacy_table_names[index])
+        original_names.update(original_table_names[index])
         for name in original_names:
             aliases.setdefault(name, set()).add(table)
 
@@ -2148,7 +2176,7 @@ def resolve_column_overrides(
                 pk.surrogate_column_name,
                 used=used,
                 fallback_prefix="id",
-                name_style=name_style,
+                name_style=style,
             )
 
         legacy_used: set[str] = set()
@@ -2159,33 +2187,82 @@ def resolve_column_overrides(
             for col in bundle.ingest.columns
         }
 
-        names = {
+        style_columns = {
             _to_sql_ident(
                 col.name,
                 used=used,
                 fallback_prefix=f"c{col.index}",
-                name_style=name_style,
+                name_style=style,
             ): col.name
             for col in bundle.ingest.columns
         }
+
+        # `english` 방식에서는 원본 방식 컬럼 이름도 별칭으로 받는다.
+        original_style_columns: dict[str, str] = {}
+        if style is NameStyle.ENGLISH:
+            original_used: set[str] = set()
+            if pk is not None and pk.recommend_surrogate and pk.surrogate_column_name:
+                candidate = original_ident(
+                    pk.surrogate_column_name, kind="column", used=original_used
+                )
+                original_used.add(candidate)
+            for col in bundle.ingest.columns:
+                candidate = original_ident(col.name, kind="column", used=original_used)
+                original_used.add(candidate)
+                original_style_columns[col.name] = candidate
+
         # 원본 열 이름은 다른 열을 정리한 결과와 겹쳐도 기존과 같이 우선한다.
-        names.update({col.name: col.name for col in bundle.ingest.columns})
-        for col in bundle.ingest.columns:
-            names.setdefault(legacy_columns[col.name], col.name)
+        exact_columns = {col.name for col in bundle.ingest.columns}
+        # 같은 이름을 두 개 이상의 열이 서로 다른 경로(영어/원본 생성 이름, 옛 별칭)로
+        # 주장하면 어느 열을 뜻하는지 정할 수 없으므로 모호한 별칭으로 남긴다.
+        alias_claims: dict[str, set[str]] = {}
+        for alias, source_column in style_columns.items():
+            if alias not in exact_columns:
+                alias_claims.setdefault(alias, set()).add(source_column)
+        for source_column, alias in original_style_columns.items():
+            if alias not in exact_columns:
+                alias_claims.setdefault(alias, set()).add(source_column)
+        for source_column, alias in legacy_columns.items():
+            if alias not in exact_columns:
+                alias_claims.setdefault(alias, set()).add(source_column)
+
+        names: dict[str, str] = {name: name for name in exact_columns}
+        ambiguous: set[str] = set()
+        for alias, claimants in alias_claims.items():
+            if alias in names:
+                continue
+            if len(claimants) == 1:
+                names[alias] = next(iter(claimants))
+            else:
+                ambiguous.add(alias)
         column_names[table] = names
+        ambiguous_columns[table] = ambiguous
 
     resolved: list[ColumnOverride] = []
     warnings: list[str] = []
     unresolved_masking: list[str] = []
     for override in overrides.columns:
-        table = override.table
+        requested_table = override.table
+        # 표 이름은 직접 일치와 모든 별칭 후보를 함께 본다. 서로 다른 표를 가리키면
+        # 하나로 정해지지 않은 것으로 본다(영어 이름과 다른 표의 원본 이름 충돌).
+        table_candidates: set[str] = set()
+        direct = by_name.get(requested_table)
+        if direct is not None:
+            table_candidates.add(direct.source.table_name)
+        table_candidates.update(aliases.get(requested_table, set()))
+        table = ""
         issue = "적용 대상을 찾지 못했습니다."
-        if table not in by_name:
-            matches = aliases.get(table, set())
-            if len(matches) > 1:
-                issue = "적용 대상이 하나로 정해지지 않았습니다."
-            table = next(iter(matches)) if len(matches) == 1 else ""
-        column = column_names.get(table, {}).get(override.source_column)
+        if len(table_candidates) > 1:
+            issue = "적용 대상이 하나로 정해지지 않았습니다."
+        elif len(table_candidates) == 1:
+            table = next(iter(table_candidates))
+
+        column: str | None = None
+        if table:
+            if override.source_column in ambiguous_columns.get(table, set()):
+                issue = "적용 대상 열이 하나로 정해지지 않았습니다."
+            else:
+                column = column_names[table].get(override.source_column)
         if column is None:
             message = f"오버라이드 {issue} {override.table!r}.{override.source_column!r}"
             if override.masking is not MaskingPolicy.NONE:
