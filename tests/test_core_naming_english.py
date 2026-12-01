@@ -7,7 +7,14 @@ from typing import Literal
 
 import pytest
 
-from autoetl.core.naming_english import MAX_IDENT_BYTES, SINO_WORDS, english_ident
+from autoetl.core.naming_english import (
+    MAX_IDENT_BYTES,
+    SINO_WORDS,
+    _decompose,
+    _linked_initial,
+    _romanize_syllable,
+    english_ident,
+)
 
 Kind = Literal["table", "column"]
 
@@ -95,8 +102,15 @@ def test_falls_back_to_revised_romanization() -> None:
         # 겹받침 연음: 앞 자음은 남고 뒤 자음만 모음으로 넘어간다.
         ("읽어", "ilgeo"),
         ("젊음", "jeolmeum"),
-        # 홑받침 ``ㄹ`` + 모음은 ``r``이다(겹받침 규칙에 영향받지 않는다).
+        # 홑받침 ``ㄹ`` + 모음은 ``r``이고, 넘어간 소리는 앞 음절에서 한 번만 난다.
         ("해오름", "haeoreum"),
+        ("물이", "muri"),
+        ("길이", "giri"),
+        ("발음", "bareum"),
+        # ``ㅀ`` + 모음: ``ㅎ``은 사라지고 ``ㄹ``만 넘어가 ``r``이 된다.
+        ("싫어", "sireo"),
+        # ``ㄶ`` + 모음: ``ㅎ``은 사라지고 ``ㄴ``만 넘어간다.
+        ("많이", "mani"),
         # 비음화·유음화.
         ("백마", "baengma"),
         ("신라", "silla"),
@@ -117,6 +131,39 @@ def test_syllable_boundary_rules(raw: str, expected: str) -> None:
     name = english_ident(raw, kind="column", used=set())
     assert name == expected
     _assert_valid(name)
+
+
+@pytest.mark.parametrize("raw", ["물이", "길이", "발음", "싫어"])
+def test_liaison_sound_is_not_emitted_twice(raw: str) -> None:
+    # 넘어간 ``ㄹ``은 ``r`` 하나로만 적힌다. 앞 음절 받침과 뒤 음절 첫소리가 둘 다 내면
+    # ``물이``가 ``murri``, ``싫어``가 ``sileo``처럼 ``r``/``l``이 겹치거나 늘어난다.
+    name = english_ident(raw, kind="column", used=set())
+    assert not re.search(r"([lr])\1", name), name
+    assert name.count("r") + name.count("l") == 1, name
+
+
+def test_liaison_is_emitted_from_exactly_one_side() -> None:
+    # 받침이 있는 모든 음절을 첫소리 ``ㅇ`` 음절 앞에 두고, 경계에서 연음 소리가 정확히
+    # 한 번만 나는지 확인한다.
+    #  - 앞 음절 받침 쪽(``_romanize_syllable``)과 뒤 음절 첫소리 쪽(``_linked_initial``)
+    #    이 같은 소리를 내면 ``rr``/``ll``처럼 겹친다.
+    #  - 앞쪽이 소리를 내지 않고 뒤쪽이 대신 내면 소리가 제자리를 벗어난다. 받침이 ``ㅇ``로
+    #    넘어갈 때 뒤 음절 첫소리는 구개음화(``같이`` → ``gachi``) 말고는 아무 소리도 내지
+    #    않아야 한다.
+    bare = chr(0xC544)  # ``아``: 첫소리 ``ㅇ``, 중성 ``ㅏ``, 받침 없음
+    for code in range(0xAC00, 0xD7A3 + 1):
+        syllable = chr(code)
+        _, medial, final = _decompose(syllable)
+        if final == 0:
+            continue
+        lead = _romanize_syllable(syllable, bare, 0)
+        following = _romanize_syllable(bare, "", final)
+        # 뒤 음절 첫소리 ``ㅇ``는 ``ㅏ`` 하나만 내거나 구개음화로 ``chi``가 될 뿐, 앞 받침
+        # 소리를 물려받지 않는다(``싫어`` → ``sireo``의 ``r``은 앞 음절 쪽에서만 난다).
+        assert following in ("a", _linked_initial(final, medial)), (syllable, following)
+        pair = lead + following
+        for index in range(1, len(pair)):
+            assert pair[index - 1 : index + 1] not in ("rr", "ll"), (syllable, pair)
 
 
 def test_double_and_single_final_liquid() -> None:

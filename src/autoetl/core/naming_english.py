@@ -9,8 +9,10 @@
   초성·중성·종성으로 분해해 표로 만들고, ``(앞 음절 받침, 뒷 음절 첫소리)`` 쌍에 따라
   음절 경계 음운 규칙을 적용한다.
   - 연음: 받침이 다음 음절 첫소리 ``ㅇ`` 앞에서 뒤 음절 첫소리로 넘어간다. 겹받침은
-    앞 자음이 남고 뒤 자음만 넘어간다(``읽어`` → ``ilgeo``). 홑받침 ``ㄹ``은 넘어갈 때
-    ``r``이 된다(``해오름`` → ``haeoreum``).
+    앞 자음이 남고 뒤 자음만 넘어간다(``읽어`` → ``ilgeo``, ``싫어`` → ``sireo``).
+    홑받침 ``ㄹ``은 넘어갈 때 ``r``이 된다(``물이`` → ``muri``, ``해오름`` →
+    ``haeoreum``). 넘어가는 소리는 앞 음절 받침 쪽에서만 내고 뒤 음절 첫소리 ``ㅇ``는
+    그 소리를 다시 만들지 않는다.
   - 비음화·유음화: ``백마`` → ``baengma``, ``독립`` → ``dongnip``, ``신라`` → ``silla``,
     ``종로`` → ``jongno``.
   - 구개음화: 받침 ``ㄷ``·``ㅌ`` 뒤에 ``이``가 오면 ``ji``·``chi``가 된다(``같이`` →
@@ -32,7 +34,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Literal
+from typing import Literal, NamedTuple
 
 __all__ = ["SINO_WORDS", "english_ident"]
 
@@ -222,42 +224,88 @@ _FINAL: tuple[str, ...] = (
     "t",
 )
 
-#: 받침 인덱스 가운데 자음이 둘인 겹받침(``ㄳ``, ``ㄵ``, ``ㄶ``, ``ㄺ``, ``ㄻ``, ``ㄼ``,
-#: ``ㄽ``, ``ㄾ``, ``ㄿ``, ``ㅀ``, ``ㅄ``). 연음하면 뒤 자음만 다음 음절로 넘어가고
-#: 앞 자음은 받침으로 남는다.
-_DOUBLE_FINALS = frozenset({3, 5, 6, 9, 10, 11, 12, 13, 14, 15, 18})
 
-#: 다음 음절 첫소리가 ``ㅇ``일 때 넘어가는 소리(받침 인덱스별). 받침이 그대로 남는
-#: 경우(받침 없음, ``ㅁ``, ``ㅇ``)는 빈 문자열이다. 겹받침은 뒤 자음만 넘어간다.
-_LINKED: tuple[str, ...] = (
-    "",
-    "g",
-    "kk",
-    "gs",
-    "n",
-    "nj",
-    "n",
-    "d",
-    "r",
-    "lg",
-    "lm",
-    "lb",
-    "ls",
-    "lt",
-    "lp",
-    "l",
-    "m",
-    "b",
-    "bs",
-    "s",
-    "ss",
-    "ng",
-    "j",
-    "ch",
-    "k",
-    "t",
-    "p",
-    "",
+#: 받침 자음 하나. 경계에서 소리를 한 번만 내도록, 모음 앞에서 넘어가는 소리(``linked``)와
+#: 첫소리 앞에서 남는 소리(``stays``)를 한 자리에서 정한다. ``silent``는 모음 앞에서
+#: 넘어가지도 남지도 않고 사라지는 받침(``ㅎ``)을 표시한다(``좋아`` → ``joa``).
+class _FinalConsonant(NamedTuple):
+    linked: str
+    stays: str
+    silent: bool = False
+
+
+#: 받침 자음별 소리. 홑받침은 모음 앞에서 ``linked``를, 첫소리 앞에서 ``stays``를 낸다.
+#: ``ㅁ``·``ㅇ``처럼 넘어갈 때 소리가 바뀌지 않는 자음은 ``linked``가 비어 있으니
+#: 넘어가는 자리를 계산할 때는 ``stays``로 대신한다.
+_CODA: dict[str, _FinalConsonant] = {
+    "ㄱ": _FinalConsonant("g", "k"),
+    "ㄴ": _FinalConsonant("n", "n"),
+    "ㄷ": _FinalConsonant("d", "t"),
+    "ㄹ": _FinalConsonant("r", "l"),
+    "ㅁ": _FinalConsonant("", "m"),
+    "ㅂ": _FinalConsonant("b", "p"),
+    "ㅅ": _FinalConsonant("s", "t"),
+    "ㅇ": _FinalConsonant("", "ng"),
+    "ㅈ": _FinalConsonant("j", "t"),
+    "ㅊ": _FinalConsonant("ch", "t"),
+    "ㅋ": _FinalConsonant("k", "k"),
+    "ㅌ": _FinalConsonant("t", "t"),
+    "ㅍ": _FinalConsonant("p", "p"),
+    "ㅎ": _FinalConsonant("", "t", silent=True),
+    "ㄲ": _FinalConsonant("kk", "k"),
+    "ㅆ": _FinalConsonant("ss", "t"),
+}
+
+#: 겹받침(받침 인덱스별 자음 두 개). 연음하면 뒤 자음만 다음 음절로 넘어가고 앞 자음은
+#: 받침으로 남는다(``읽어`` → ``ilgeo``). 받침 인덱스는 유니코드 음절 분해 결과다.
+_DOUBLE_FINALS: dict[int, tuple[str, str]] = {
+    3: ("ㄱ", "ㅅ"),
+    5: ("ㄴ", "ㅈ"),
+    6: ("ㄴ", "ㅎ"),
+    9: ("ㄹ", "ㄱ"),
+    10: ("ㄹ", "ㅁ"),
+    11: ("ㄹ", "ㅂ"),
+    12: ("ㄹ", "ㅅ"),
+    13: ("ㄹ", "ㅌ"),
+    14: ("ㄹ", "ㅍ"),
+    15: ("ㄹ", "ㅎ"),
+    18: ("ㅂ", "ㅅ"),
+}
+
+#: 뒤 자음이 ``ㅎ``인 겹받침(``ㄶ``, ``ㅀ``). 모음 앞에서 ``ㅎ``은 사라지고 앞 자음만
+#: 넘어간다(``많이`` → ``mani``, ``싫어`` → ``sireo``).
+_HIEUH_SECOND_FINALS = frozenset({6, 15})
+
+#: 받침 인덱스별 자음. 유니코드 종성 순서(``_FINAL``의 인덱스)와 같고 비어 있으면 받침이 없다.
+_CODA_BY_INDEX: tuple[tuple[str, ...], ...] = (
+    (),
+    ("ㄱ",),
+    ("ㄲ",),
+    ("ㄳ",),
+    ("ㄴ",),
+    ("ㄵ",),
+    ("ㄶ",),
+    ("ㄷ",),
+    ("ㄹ",),
+    ("ㄺ",),
+    ("ㄻ",),
+    ("ㄼ",),
+    ("ㄽ",),
+    ("ㄾ",),
+    ("ㄿ",),
+    ("ㅀ",),
+    ("ㅁ",),
+    ("ㅂ",),
+    ("ㅄ",),
+    ("ㅅ",),
+    ("ㅆ",),
+    ("ㅇ",),
+    ("ㅈ",),
+    ("ㅊ",),
+    ("ㅋ",),
+    ("ㅌ",),
+    ("ㅍ",),
+    ("ㅎ",),
 )
 
 #: 유음화: 받침 ``ㄴ``/``ㄹ``/``ㅀ`` 뒤에 ``ㄹ``/``ㄴ``이 오면 ``ㄹ``이 된다.
@@ -286,25 +334,52 @@ def _nasalizes(final: int, next_initial: int) -> bool:
     return final in (1, 7, 17) and next_initial in _NASAL_INITIALS
 
 
-def _linked_initial(prev_final: int, medial: int) -> str | None:
-    """앞 음절 받침이 이 음절 모음 앞으로 넘어올 때의 첫소리를 돌려준다.
+def _vowel_final_sound(final: int) -> str:
+    """받침이 다음 음절 첫소리 ``ㅇ``(모음) 앞에 올 때 앞 음절이 내는 받침 소리.
 
-    넘어오는 소리가 없으면 ``None``을 돌려준다. 받침 ``ㅎ``은 모음 앞에서 사라진다.
-    홑받침 ``ㄹ``은 ``r``이 된다(``해오름`` → ``haeoreum``). 겹받침은 앞 자음만 남고 뒤
-    자음이 넘어온다(``읽어`` → ``ilgeo``). 받침 ``ㄷ``/``ㅌ`` + ``이``는 구개음화한다.
+    넘어가는 자음은 모음 앞에 붙고(``물이`` → ``muri``의 ``r``), 넘어가지 않는 자음은
+    받침으로 남는다. 겹받침은 앞 자음이 남고 뒤 자음만 넘어간다(``읽어`` → ``ilgeo``의
+    ``l``+``g``). 받침 ``ㅎ``은 ``많이`` → ``mani``처럼 뒤 자음이 넘어오면 ``ㅎ``이
+    사라지고(``ㅀ`` → ``r``), 홑받침이면 소리가 나지 않는다(``좋아`` → ``joa``).
+
+    받침 이쪽 소리를 여기서만 내고, 뒤 음절 첫소리 ``ㅇ``는 넘어온 소리를 다시 만들지
+    않는다. 그래서 연음 소리는 경계에서 정확히 한 번만 나온다.
     """
-    if prev_final == 27:
-        # 받침 ``ㅎ``은 모음 앞에서 사라진다(``좋아`` → ``joa``).
+    letters = _CODA_BY_INDEX[final]
+    if not letters:
         return ""
+    double = _DOUBLE_FINALS.get(final)
+    if double is not None:
+        if final in _HIEUH_SECOND_FINALS:
+            # ``ㄶ``/``ㅀ``: ``ㅎ``은 사라지고 앞 자음이 혼자 모음 앞으로 넘어간다. 앞 자음이
+            # ``ㄹ``이면 넘어갈 때 ``r``이 되고 남기는 소리는 없다(``싫어`` → ``sireo``,
+            # ``많이`` → ``mani``).
+            return _CODA[double[0]].linked
+        first = _CODA[double[0]]
+        # 뒤 자음은 모음 앞으로 넘어가므로 ``linked``를 쓴다. ``ㅁ``처럼 넘어갈 때 소리가
+        # 바뀌지 않는 자음은 ``linked``가 비어 있으므로 ``stays``로 대신한다(``젊음`` →
+        # ``jeolmeum``).
+        second = _CODA[double[1]]
+        returning = second.linked or second.stays
+        return f"{first.stays}{returning}"
+    coda = _CODA[letters[0]]
+    if coda.silent:
+        return ""
+    return coda.linked
+
+
+def _linked_initial(prev_final: int, medial: int) -> str:
+    """뒤 음절 첫소리 ``ㅇ``이 내는 소리.
+
+    연음으로 넘어온 받침 소리는 앞 음절이 ``_vowel_final_sound``에서 이미 냈으므로 여기서
+    다시 만들지 않는다(``물이`` → ``muri``, ``해오름`` → ``haeoreum``). 첫소리 ``ㅇ`` 쪽이
+    맡는 규칙은 받침 ``ㄷ``/``ㅌ`` + ``이``의 구개음화뿐이다. 구개음화는 받침 ``t``와
+    ``ㅇ``이 하나의 첫소리 ``ji``/``chi``로 합쳐지는 규칙이라, 앞 음절도 받침 소리를 내지
+    않는다(``같이`` → ``gachi``, ``굳이`` → ``guji``). 그 밖에는 ``""``을 돌려준다.
+    """
     if prev_final in (7, 25) and medial == _MEDIAL_I:
-        # 구개음화: 받침 ``ㄷ``/``ㅌ`` + ``이``(``같이`` → ``gachi``, ``굳이`` → ``guji``).
         return "ch" if prev_final == 25 else "j"
-    if prev_final in _DOUBLE_FINALS:
-        return _LINKED[prev_final][len(_FINAL[prev_final]) :]
-    if prev_final == 8:
-        # 홑받침 ``ㄹ``은 모음 앞에서 ``r``이 된다(``해오름`` → ``haeoreum``).
-        return "r"
-    return _LINKED[prev_final]
+    return ""
 
 
 def _decompose(syllable: str) -> tuple[int, int, int]:
@@ -318,8 +393,10 @@ def _romanize_syllable(syllable: str, following: str, prev_final: int) -> str:
 
     ``following``은 바로 뒤 음절이다(음절이 아니거나 없으면 빈 문자열). ``prev_final``은
     앞 음절의 받침 인덱스다. 첫소리는 앞 음절과의 경계에서만, 받침은 뒤 음절과의 경계에서만
-    소리가 달라지므로 규칙이 두 번 적용되지 않는다. 고유어에서 ``ㄴ``이 덧나는 경우
-    (``한글`` → ``hangeul``)는 표기에 반영하지 않는다.
+    소리가 달라지므로 규칙이 두 번 적용되지 않는다. 연음으로 넘어가는 소리는 앞 음절이
+    받침 쪽에서만 내고, 뒤 음절은 첫소리 ``ㅇ``에서 그 소리를 다시 만들지 않는다
+    (``물이`` → ``muri``). 고유어에서 ``ㄴ``이 덧나는 경우(``한글`` → ``hangeul``)는
+    표기에 반영하지 않는다.
     """
     initial, medial, final = _decompose(syllable)
     # 첫소리: 앞 음절 받침과 합쳐지면 첫소리를 내지 않는다. 그 소리는 앞 음절이 낸다.
@@ -328,9 +405,8 @@ def _romanize_syllable(syllable: str, following: str, prev_final: int) -> str:
     if absorbed:
         lead = ""
     elif initial == _INITIAL_IEUNG:
-        linked = _linked_initial(prev_final, medial)
-        if linked is not None:
-            lead = linked
+        # 연음으로 넘어온 소리는 앞 음절 받침 쪽(`_vowel_final_sound`)이 이미 냈다.
+        lead = _linked_initial(prev_final, medial)
     elif _liquidizes(prev_final, initial):
         # 유음화: 첫소리 ``ㄹ``은 앞 받침 ``ㄹ``과 합쳐지지 않고 ``l`` 하나로 적는다.
         lead = "l"
@@ -345,20 +421,18 @@ def _romanize_syllable(syllable: str, following: str, prev_final: int) -> str:
     tail = _FINAL[final]
     if not following:
         return f"{head}{tail}"
-    next_initial, _, _ = _decompose(following)
+    next_initial, next_medial, _ = _decompose(following)
 
     # 받침: 뒤 음절 첫소리와의 경계 규칙만 적용한다. 첫소리 쪽은 뒤 음절이 처리한다.
     if next_initial == _INITIAL_IEUNG:
-        if final == 27:
-            # ``ㅎ`` 받침은 모음 앞에서 사라진다(``좋아`` → ``joa``).
+        # 구개음화: 받침 ``ㄷ``/``ㅌ`` + ``이``는 ``ji``/``chi`` 하나로 합쳐져 받침 소리를
+        # 내지 않는다. 합친 소리는 다음 음절이 첫소리 쪽에서 낸다(``같이`` → ``gachi``).
+        if final in (7, 25) and next_medial == _MEDIAL_I:
             return head
-        if final in _DOUBLE_FINALS:
-            # 겹받침은 뒤 자음만 넘어간다(``읽어`` → ``ilgeo``).
-            return f"{head}{tail}"
-        if final == 8:
-            # 홑받침 ``ㄹ``은 모음 앞에서 ``r``로 넘어간다(``해오름`` → ``haeoreum``).
-            return f"{head}r"
-        return head
+        # 모음 앞에서는 넘어가는 자음만 앞 음절이 내고, 넘어가지 않는 받침 자음은 소리를
+        # 내지 않는다(``좋아`` → ``joa``, ``값이`` → ``gapsi``). 넘어가는 소리는 여기서만
+        # 내므로 뒤 음절 첫소리와 겹치지 않는다(``물이`` → ``muri``, ``해오름`` → ``haeoreum``).
+        return f"{head}{_vowel_final_sound(final)}"
 
     if _liquidizes(final, next_initial):
         # 유음화: ``신라`` → ``silla``, ``종로`` → ``jongno``. 받침 ``ㄴ`` 뒤 ``ㄹ``은
