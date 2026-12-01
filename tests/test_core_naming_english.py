@@ -107,13 +107,21 @@ def test_falls_back_to_revised_romanization() -> None:
         ("물이", "muri"),
         ("길이", "giri"),
         ("발음", "bareum"),
+        # 넘어갈 때 소리가 바뀌지 않는 받침 ``ㅁ``/``ㅇ``도 모음 앞에서 소리를 낸다.
+        ("감아", "gama"),
+        ("강아", "ganga"),
+        ("김이", "gimi"),
+        ("사람이", "sarami"),
+        ("방에", "bange"),
         # ``ㅀ`` + 모음: ``ㅎ``은 사라지고 ``ㄹ``만 넘어가 ``r``이 된다.
         ("싫어", "sireo"),
         # ``ㄶ`` + 모음: ``ㅎ``은 사라지고 ``ㄴ``만 넘어간다.
         ("많이", "mani"),
-        # 비음화·유음화.
+        # 비음화·유음화. ``ㄴ``+``ㄴ``은 유음화하지 않는다.
         ("백마", "baengma"),
         ("신라", "silla"),
+        ("칼날", "kallal"),
+        ("안내", "annae"),
         ("종로", "jongno"),
         ("독립", "dongnip"),
         # 구개음화.
@@ -125,6 +133,12 @@ def test_falls_back_to_revised_romanization() -> None:
         ("좋아", "joa"),
         # 받침 ``ㄱ``/``ㄷ``/``ㅂ`` + ``ㅎ``의 격음화는 표기에 반영하지 않는다.
         ("묵호", "mukho"),
+        # 어말·자음 앞 겹받침의 대표음.
+        ("닭", "dak"),
+        ("삶", "sam"),
+        ("흙", "heuk"),
+        ("읊", "eup"),
+        ("여덟", "yeodeol"),
     ],
 )
 def test_syllable_boundary_rules(raw: str, expected: str) -> None:

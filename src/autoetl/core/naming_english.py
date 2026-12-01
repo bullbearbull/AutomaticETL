@@ -203,12 +203,12 @@ _FINAL: tuple[str, ...] = (
     "n",
     "t",
     "l",
+    "k",
+    "m",
     "l",
     "l",
     "l",
-    "l",
-    "l",
-    "l",
+    "p",
     "l",
     "m",
     "p",
@@ -325,7 +325,13 @@ _SYLLABLE_COUNT = 11172  # 19 * 21 * 28
 
 
 def _liquidizes(final: int, next_initial: int) -> bool:
-    """받침 ``ㄴ``/``ㄹ`` 뒤에 첫소리 ``ㄹ``/``ㄴ``이 와서 유음화하는지 확인한다."""
+    """받침 ``ㄴ``/``ㄹ`` 뒤에 첫소리 ``ㄹ``/``ㄴ``이 와서 유음화하는지 확인한다.
+
+    유음화는 ``ㄴ``+``ㄹ``, ``ㄹ``+``ㄴ``, ``ㄹ``+``ㄹ``에만 적용한다. ``ㄴ``+``ㄴ``은
+    유음화하지 않으므로 ``안내`` → ``annae``처럼 ``n``을 그대로 적는다.
+    """
+    if final == 4 and next_initial == _INITIAL_NIEUN:
+        return False
     return final in _LIQUIDIZED_FINALS and next_initial in _LIQUID_INITIALS
 
 
@@ -365,7 +371,9 @@ def _vowel_final_sound(final: int) -> str:
     coda = _CODA[letters[0]]
     if coda.silent:
         return ""
-    return coda.linked
+    # ``ㅁ``·``ㅇ``은 넘어갈 때 소리가 바뀌지 않아 ``linked``가 비어 있다. 그래도 소리는
+    # 나야 하므로 ``stays``로 대신한다(``감아`` → ``gama``, ``강아`` → ``ganga``).
+    return coda.linked or coda.stays
 
 
 def _linked_initial(prev_final: int, medial: int) -> str:
