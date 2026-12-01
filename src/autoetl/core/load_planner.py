@@ -80,7 +80,7 @@ from autoetl.core.ddl.postgres import (
     verify_ddl,
 )
 from autoetl.core.errors import InputError
-from autoetl.core.naming import original_ident
+from autoetl.core.naming import MAX_IDENT_BYTES, original_ident
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity, masking_recommendation
@@ -169,11 +169,17 @@ def _reserve_ident(raw: str, *, used: set[str]) -> str:
 
     ``ColumnOverride.target_column``은 계약 검증(문자로 시작, 문자·숫자·밑줄,
     63바이트 이하)을 이미 통과했으므로 사용자가 고른 이름을 그대로 보존한다.
-    식별자는 항상 큰따옴표로 인용되므로 대소문자만 다른 이름은 충돌이 아니며,
-    정확히 같은 이름이 먼저 배정되어 있을 때만 ``original_ident``로 ``_2``
-    접미 등을 붙여 충돌을 푼다.
+    SQLite·DuckDB와 호환되도록 소문자 변환 후 이름이 같은 경우 충돌로 판단하며,
+    충돌 시 원래 대소문자를 유지하면서 ``_2``, ``_3``, ... 접미사를 붙인다.
     """
-    candidate = raw if raw not in used else original_ident(raw, kind="column", used=used)
+    candidate = raw
+    suffix = 2
+    while any(candidate.lower() == name.lower() for name in used):
+        tail = f"_{suffix}"
+        max_base_bytes = MAX_IDENT_BYTES - len(tail.encode("utf-8"))
+        base = raw.encode("utf-8")[:max_base_bytes].decode("utf-8", errors="ignore")
+        candidate = f"{base}{tail}"
+        suffix += 1
     used.add(candidate)
     return candidate
 

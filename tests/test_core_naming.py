@@ -131,9 +131,12 @@ def test_collision_appends_suffixes() -> None:
     assert original_ident("고객 목록", kind="table", used=used) == "고객_목록_4"
 
 
-def test_collision_requires_exact_match() -> None:
-    # 식별자는 항상 큰따옴표로 인용되므로 대소문자만 다른 이름은 다른 이름이다.
-    assert original_ident("CustomerName", kind="column", used={"CUSTOMER_NAME"}) == "customer_name"
+def test_collision_ignores_case_but_not_casefold_equivalence() -> None:
+    assert original_ident("CustomerName", kind="column", used={"CUSTOMER_NAME"}) == (
+        "customer_name_2"
+    )
+    # lower() leaves ß distinct from ss, unlike casefold().
+    assert original_ident("ss", kind="column", used={"ß"}) == "ss"
     # 기본 이름이 비어 있으면 접미사 없이 그대로 쓴다.
     assert original_ident("매출", kind="column", used={"매출_2"}) == "매출"
     assert original_ident("매출 2", kind="column", used={"매출_2"}) == "매출_2_2"

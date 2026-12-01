@@ -10,8 +10,8 @@ PostgreSQL 식별자는 UTF-8 기준 63바이트까지만 보존되므로(`NAMED
 - 결과가 비면 ``table_N``/``c{N}_{6 hex}`` 형식의 대체 이름을 쓴다.
 - 숫자로 시작하면 ``t_``(테이블)·``c_``(칼럼)를 붙인다.
 - UTF-8 63바이트를 넘으면 글자 경계에서 자른다.
-- 이미 쓰인 이름과 정확히 같으면 ``_2``, ``_3``, ... 접미사를 붙인다(식별자는 항상
-  큰따옴표로 인용되므로 대소문자만 다른 이름은 다른 이름이다).
+- 이미 쓰인 이름과 소문자 변환 후 같으면 ``_2``, ``_3``, ... 접미사를 붙인다.
+  (SQLite·DuckDB는 큰따옴표 식별자도 대소문자를 구분하지 않는다.)
 
 이 모듈은 식별자를 만들기만 하며 다른 모듈을 바꾸지 않는다. 실제 배선은 후속 작업이다.
 """
@@ -145,10 +145,9 @@ def original_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]
     ``kind``가 ``"table"``이면 테이블, ``"column"``이면 칼럼 기준 규칙(숫자 시작 시
     ``t_``/``c_`` 접두, 대체 이름 형식)을 적용한다.
 
-    ``used``에는 이미 배정된 이름이 들어 있다. 식별자는 항상 큰따옴표로 인용되므로
-    비교는 정확한 문자열 일치로만 하며, 겹치면 ``_2``, ``_3``, ... 접미사를 붙인다.
-    접미사를 붙일 때는 전체가 UTF-8 63바이트를 넘지 않도록 기본 이름을 먼저
-    자른다(글자 경계 유지).
+    ``used``에는 이미 배정된 이름이 들어 있다. SQLite·DuckDB와 호환되도록 소문자
+    변환 후 이름이 같으면 ``_2``, ``_3``, ... 접미사를 붙인다. 접미사를 붙일 때는
+    전체가 UTF-8 63바이트를 넘지 않도록 기본 이름을 먼저 자른다(글자 경계 유지).
 
     함수는 이름을 만들기만 하고 ``used``를 바꾸지 않는다. 호출한 쪽이 반환값을
     직접 추가해야 하며, 같은 ``used``에 대해 항상 같은 결과를 낸다.
@@ -165,7 +164,7 @@ def original_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]
     taken = set(used)
     candidate = base
     suffix = 2
-    while candidate in taken:
+    while any(candidate.lower() == name.lower() for name in taken):
         tail = f"{_SEPARATOR}{suffix}"
         trimmed = _truncate_base(base, MAX_IDENT_BYTES - len(tail))
         if not trimmed:

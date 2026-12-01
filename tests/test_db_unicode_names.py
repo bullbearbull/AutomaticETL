@@ -201,8 +201,10 @@ def test_old_contract_with_overlong_ascii_name_raises_clear_error() -> None:
     assert "63" in str(excinfo.value)
 
 
-def test_override_names_are_not_collapsed_by_casefold() -> None:
-    """`ß`와 `ss`처럼 casefold가 같은 이름도 서로 다른 식별자로 남는다."""
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_case_only_override_collision_loads_with_original_casing(
+    tmp_path: Path, engine: str
+) -> None:
     source = NamedTableInput(
         name="members",
         headers=("first_name", "second_name"),
@@ -210,13 +212,53 @@ def test_override_names_are_not_collapsed_by_casefold() -> None:
     )
     overrides = SchemaOverrideSpec(
         columns=[
-            ColumnOverride(table="members", source_column="first_name", target_column="straße"),
-            ColumnOverride(table="members", source_column="second_name", target_column="strasse"),
+            ColumnOverride(table="members", source_column="first_name", target_column="Email"),
+            ColumnOverride(table="members", source_column="second_name", target_column="email"),
         ]
     )
-    bundle = analyze_tables(extra_tables=[source], overrides=overrides)
-    targets = {m.target_column for tp in bundle.load_plan.table_plans for m in tp.column_mappings}
-    assert {"straße", "strasse"} <= targets
+
+    database = tmp_path / f"case-collision.{engine}"
+    bundle, result = load_tables(
+        extra_tables=[source], db_path=database, engine=engine, overrides=overrides
+    )
+    assert result.status == "succeeded"
+    mapping = bundle.load_plan.table_plans[0].column_mappings
+    assert {item.target_column for item in mapping} >= {"Email", "email_2"}
+
+    adapter = _DbAdapter(database, engine, read_only=True)
+    try:
+        assert adapter.fetchall('SELECT "Email", "email_2" FROM "members"') == [(1, 2)]
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_override_names_are_not_collapsed_by_casefold(tmp_path: Path, engine: str) -> None:
+    """`ß`와 `ss`처럼 casefold가 같은 이름도 서로 다른 식별자로 적재한다."""
+    source = NamedTableInput(
+        name="members",
+        headers=("first_name", "second_name"),
+        rows=(("1", "2"),),
+    )
+    overrides = SchemaOverrideSpec(
+        columns=[
+            ColumnOverride(table="members", source_column="first_name", target_column="ß"),
+            ColumnOverride(table="members", source_column="second_name", target_column="ss"),
+        ]
+    )
+    database = tmp_path / f"unicode-case.{engine}"
+    bundle, result = load_tables(
+        extra_tables=[source], db_path=database, engine=engine, overrides=overrides
+    )
+    assert result.status == "succeeded"
+    targets = {item.target_column for item in bundle.load_plan.table_plans[0].column_mappings}
+    assert {"ß", "ss"} <= targets
+
+    adapter = _DbAdapter(database, engine, read_only=True)
+    try:
+        assert adapter.fetchall('SELECT "ß", "ss" FROM "members"') == [(1, 2)]
+    finally:
+        adapter.close()
 
 
 def test_index_names_fit_postgres_byte_limit_and_stay_distinct() -> None:
