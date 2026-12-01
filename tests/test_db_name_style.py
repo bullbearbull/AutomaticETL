@@ -266,6 +266,50 @@ def test_english_override_column_alias_collision_aborts_masking_before_load(
     assert not database.exists()
 
 
+@pytest.mark.parametrize("name_style", ["english", "original"])
+def test_auto_mask_pii_survives_standardized_table_name_alias_collision(
+    tmp_path: Path, name_style: str
+) -> None:
+    """자동 마스킹이 확정한 표준 표 이름은 다른 표의 원본 별칭과 겹쳐도 유지된다."""
+    korean = tmp_path / "고객.csv"
+    korean.write_text(
+        "id,email,phone\n"
+        "1,alpha@example.invalid,010-0000-0001\n"
+        "2,beta@example.invalid,010-0000-0002\n",
+        encoding="utf-8",
+    )
+    other = tmp_path / "customer.csv"
+    other.write_text("cid,note\n1,oak\n2,elm\n", encoding="utf-8")
+
+    database = tmp_path / f"{name_style}.sqlite"
+    bundle, result = load_tables(
+        [korean, other],
+        db_path=database,
+        engine="sqlite",
+        name_style=name_style,
+        auto_mask_pii=True,
+    )
+
+    assert result.status == "succeeded"
+    korean_plan = next(
+        tp
+        for tp in bundle.load_plan.table_plans
+        if any(m.source_column == "email" for m in tp.column_mappings)
+    )
+    assert korean_plan.column_masking["email"] is MaskingPolicy.MASK
+    assert korean_plan.column_masking["phone"] is MaskingPolicy.MASK
+    other_plan = next(tp for tp in bundle.load_plan.table_plans if tp is not korean_plan)
+    assert not other_plan.column_masking
+
+    with sqlite3.connect(database) as con:
+        rows = con.execute(f'SELECT * FROM "{korean_plan.target_table}"').fetchall()
+    flat = " ".join(str(cell) for row in rows for cell in row)
+    assert "alpha@example.invalid" not in flat
+    assert "beta@example.invalid" not in flat
+    assert "010-0000-0001" not in flat
+    assert "010-0000-0002" not in flat
+
+
 def test_english_accepts_original_style_table_and_column_aliases(tmp_path: Path) -> None:
     source = tmp_path / "고객 목록.csv"
     source.write_text(

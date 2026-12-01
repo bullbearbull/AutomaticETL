@@ -2116,6 +2116,7 @@ def plan_multi_table_load(
     mctx: MultiTableContext | None = None,
     overrides: SchemaOverrideSpec | None = None,
     name_style: NameStyle | str = NameStyle.ORIGINAL,
+    overrides_resolved: bool = False,
 ) -> MultiTableLoadPlan:
     """Milestone E4 통합 실행: PII 탐지 → 후보 합성 → DDL+DuckDB 시험 적재 채점 → 플랜·ERD."""
     return build_multi_table_load_plan(
@@ -2126,6 +2127,7 @@ def plan_multi_table_load(
         mctx=mctx,
         overrides=overrides,
         name_style=name_style,
+        overrides_resolved=overrides_resolved,
     ).plan
 
 
@@ -2297,15 +2299,24 @@ def build_multi_table_load_plan(
     mctx: MultiTableContext | None,
     overrides: SchemaOverrideSpec | None,
     name_style: NameStyle | str = NameStyle.ORIGINAL,
+    overrides_resolved: bool = False,
 ) -> LoadPlanningResult:
-    """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다."""
+    """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다.
+
+    ``overrides_resolved``가 참이면 ``overrides``가 이미 표준 표 이름과 원본 열
+    이름으로 확정된 것으로 보고 다시 해석하지 않는다. 한 번 확정한 결과는 표준
+    이름이 다른 표의 별칭과 겹칠 수 있어 재해석하면 모호해지기 때문이다.
+    """
     override_warnings: list[str] = []
     masking: dict[tuple[str, str], MaskingPolicy] = {}
     if overrides is not None:
-        overrides, override_warnings = resolve_column_overrides(
-            bundles, relations, overrides, name_style=name_style
-        )
-        masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
+        if overrides_resolved:
+            masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
+        else:
+            overrides, override_warnings = resolve_column_overrides(
+                bundles, relations, overrides, name_style=name_style
+            )
+            masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
     protected_sources = {key for key, policy in masking.items() if policy is not MaskingPolicy.NONE}
     fk_relations = relations
     if protected_sources:

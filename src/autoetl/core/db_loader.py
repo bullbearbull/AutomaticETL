@@ -2488,6 +2488,9 @@ def load_tables(
             mctx=mctx,
             overrides=spec,
             name_style=resolved_name_style,
+            # `auto_mask_pii`는 위에서 표준 표 이름·원본 열 이름으로 확정했으므로 다시
+            # 해석하지 않는다. 재해석은 표준 이름과 다른 표의 별칭 충돌로 모호해질 수 있다.
+            overrides_resolved=auto_mask_pii,
         )
         load_plan = planning.plan
 
