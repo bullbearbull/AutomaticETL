@@ -64,6 +64,8 @@ _UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
 _MASKING_KEY_PATH_WARNING_RE = re.compile(r"(비밀 키를 만들었습니다)\s*\(.+\)(?=\.\s|$)")
 # 파일 이력 적용 기간 날짜 형식(`YYYY-MM-DD`). 달력상 유효성은 `date.fromisoformat`으로 따로 본다.
 _HISTORY_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# 적용 시작 날짜의 가장 이른 날: 같은 날 시작 규칙이 시작 하루 전 날짜를 쓰므로 0001-01-02부터다.
+_HISTORY_MIN_START_DATE = "0001-01-02"
 
 # 파일 이력 POST API 경로와 처리 메서드 이름.
 _HISTORY_POST_HANDLERS: dict[str, str] = {
@@ -1274,6 +1276,17 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         return value
 
     @staticmethod
+    def _history_start_date(value: object) -> str | None:
+        """유효한 `YYYY-MM-DD`이면서 0001-01-02 이상인 적용 시작 날짜면 그대로, 아니면 `None`.
+
+        같은 날 시작 규칙이 시작 하루 전 날짜를 쓰므로 0001-01-01은 이어 붙일 수 없다.
+        """
+        checked = _ParserUiRequestHandler._history_date(value)
+        if checked is None or checked < _HISTORY_MIN_START_DATE:
+            return None
+        return checked
+
+    @staticmethod
     def _history_public_version(version: Mapping[str, Any]) -> dict[str, Any]:
         """응답에 저장 폴더 기준 상대 파일 이름만 남기고 보관 경로 전체는 숨긴다.
 
@@ -1365,11 +1378,16 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         raw_start = req.get("effective_start_date")
         effective_start_date: str | None = None
         if raw_start is not None:
-            effective_start_date = self._history_date(raw_start)
+            effective_start_date = self._history_start_date(raw_start)
             if effective_start_date is None:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
-                    {"error": "`effective_start_date`는 `YYYY-MM-DD` 날짜 문자열이어야 한다."},
+                    {
+                        "error": (
+                            "`effective_start_date`는 0001-01-02 이후의 `YYYY-MM-DD` "
+                            "날짜 문자열이어야 한다."
+                        )
+                    },
                 )
                 return
         # 디코딩 전에 알 수 있는 최대 크기(줄바꿈 없는 Base64는 3바이트당 4글자)로 먼저 거절한다.
@@ -1459,14 +1477,14 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         키가 없는 값은 그대로 두고, 문자열은 그 날짜로 고정한다. 성공하면 바뀐 버전이 속한
         이름의 버전 목록 전체를 돌려줘 다른 버전의 자동 끝 날짜 변화까지 한 번에 보낸다.
         """
-        from autoetl.ui.file_history import _UNSET, _Unset
+        from autoetl.ui.file_history import UNSET, Unset
 
         version_id = self._history_version_id(req.get("version_id"))
         if version_id is None:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "버전 id(`version_id`)가 필요하다."})
             return
-        start: str | _Unset | None = _UNSET
-        end: str | _Unset | None = _UNSET
+        start: str | Unset | None = UNSET
+        end: str | Unset | None = UNSET
         for field in ("start", "end"):
             if field not in req:
                 continue
@@ -1474,12 +1492,18 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             value: str | None = None
             if raw is not None:
                 # `null`은 자동 계산으로 되돌린다는 뜻이므로 그대로 `None`을 넘긴다.
-                value = self._history_date(raw)
+                if field == "start":
+                    value = self._history_start_date(raw)
+                else:
+                    value = self._history_date(raw)
                 if value is None:
                     label = "시작" if field == "start" else "끝"
+                    detail = (
+                        "0001-01-02 이후의 `YYYY-MM-DD`" if field == "start" else "`YYYY-MM-DD`"
+                    )
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
-                        {"error": f"적용 {label} 날짜는 `YYYY-MM-DD` 형식이어야 한다."},
+                        {"error": f"적용 {label} 날짜는 {detail} 형식이어야 한다."},
                     )
                     return
             if field == "start":

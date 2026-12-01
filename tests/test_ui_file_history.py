@@ -1465,6 +1465,103 @@ def test_set_effective_rejects_end_before_start_and_bad_dates(
     assert FileHistoryStore(tmp_path / "history").list() == before
 
 
+def test_add_and_set_effective_reject_start_0001_01_01(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    """0001-01-01 시작은 하루 전으로 이어 붙일 수 없으므로 쓰기 전에 거절한다."""
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    first = store.add("a.txt", b"1")
+    set_clock[0] = _at("2024-02-01")
+    store.add("a.txt", b"2")
+    before = store.list()
+
+    with pytest.raises(ValueError):
+        store.add("a.txt", b"3", "0001-01-01")
+    with pytest.raises(ValueError):
+        store.add("b.txt", b"x", "0001-01-01")
+    with pytest.raises(ValueError):
+        store.set_effective(first["version_id"], start="0001-01-01")
+
+    # Nothing was written: no new version, no new original, no moved date.
+    assert store.list() == before
+    assert store.get("b.txt") is None
+    assert sorted(_stored_files(root)) == sorted(
+        root / "files" / entry["stored_file"] for entry in before["names"][0]["versions"]
+    )
+    assert FileHistoryStore(root).list() == before
+
+
+def test_start_0001_01_02_is_accepted_and_two_of_them_share_the_day(
+    tmp_path: Path, set_clock: list[int]
+) -> None:
+    """0001-01-02는 가장 이른 시작으로 받고, 같은 날 두 버전도 OverflowError 없이 이어진다."""
+    store = FileHistoryStore(tmp_path / "history")
+    first = store.add("a.txt", b"1", "0001-01-02")
+    set_clock[0] += 1_000
+    second = store.add("a.txt", b"2", "0001-01-02")
+    third = store.add("a.txt", b"3", "2024-01-01")
+
+    versions = _by_id(_versions(store))
+    assert versions[first["version_id"]]["effective_start_date"] == "0001-01-02"
+    assert versions[second["version_id"]]["effective_start_date"] == "0001-01-02"
+    # The earlier of the two same-day versions ends one day before the earliest start.
+    assert versions[first["version_id"]]["effective_end_date"] == "0001-01-01"
+    assert versions[second["version_id"]]["effective_end_date"] == "2023-12-31"
+    assert versions[third["version_id"]]["effective_end_date"] == "2999-12-31"
+    assert store.set_effective(second["version_id"], start="0001-01-02") is True
+
+
+@pytest.mark.parametrize("failure", ["save", "recalculate"])
+def test_set_effective_restores_memory_when_saving_or_recalculating_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    set_clock: list[int],
+    failure: str,
+) -> None:
+    """저장이나 재계산이 실패하면 메모리에 남은 값은 호출 전과 같다."""
+    root = tmp_path / "history"
+    store = FileHistoryStore(root)
+    first = store.add("a.txt", b"1")
+    set_clock[0] = _at("2024-02-01")
+    second = store.add("a.txt", b"2")
+    before = store.list()
+
+    # `monkeypatch.undo()` would also undo the clock, so the failure patch is reverted
+    # on its own and the store is reopened from disk below.
+    if failure == "save":
+
+        def failing_save() -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(store, "_save", failing_save)
+        expected: type[Exception] = OSError
+    else:
+
+        def failing_recalculate(versions: list[dict[str, Any]]) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("autoetl.ui.file_history._recalculate", failing_recalculate)
+        expected = RuntimeError
+
+    with pytest.raises(expected):
+        store.set_effective(first["version_id"], start="2024-01-05", end="2024-03-01")
+    with pytest.raises(expected):
+        store.set_effective(second["version_id"], start=None)
+
+    # The in-memory state is read directly: `list()` would go through the failing
+    # recalculation patched above.
+    assert sorted(store._names[name_key("a.txt")], key=lambda entry: entry["insert_date_ms"]) == (
+        sorted(before["names"][0]["versions"], key=lambda entry: entry["insert_date_ms"])
+    )
+    # Reverting the failure patch keeps the clock; the disk was never written.
+    monkeypatch.undo()
+    assert store.list() == before
+    assert FileHistoryStore(root).list() == before
+    assert store.set_effective(first["version_id"], start="2024-01-05") is True
+    assert _saved(store, "a.txt", first["version_id"])["effective_start_date"] == "2024-01-05"
+
+
 def test_as_of_selection_is_inclusive_and_prefers_the_latest_start(
     tmp_path: Path, set_clock: list[int]
 ) -> None:

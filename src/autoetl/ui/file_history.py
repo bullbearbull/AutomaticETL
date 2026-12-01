@@ -39,11 +39,11 @@ HistoryPolicy: TypeAlias = Literal["latest", "oldest"]
 _Entry: TypeAlias = dict[str, Any]
 
 
-class _Unset:
+class Unset:
     """Marker type for an argument that was not given."""
 
 
-_UNSET = _Unset()
+UNSET = Unset()
 
 
 class VersionInfo(TypedDict):
@@ -90,6 +90,9 @@ _INDEX_FILE = "index.json"
 _FILES_DIR = "files"
 _POLICIES: tuple[str, ...] = ("latest", "oldest")
 _OPEN_END_DATE = "2999-12-31"
+# The earliest usable start: the empty range of two versions on the same start day ends one
+# day before it, and 0001-01-01 has no day before it.
+_MIN_START_DATE = date(1, 1, 2)
 # Stored files must be creatable everywhere, so only plain ASCII extensions are kept.
 _EXTENSION_PATTERN = re.compile(r"\.[a-z0-9]{1,16}")
 _EFFECTIVE_FIELDS: tuple[str, ...] = (
@@ -189,6 +192,19 @@ def _is_date_text(value: object) -> bool:
     return True
 
 
+def _parse_start_date(value: object) -> date:
+    """Parse a `YYYY-MM-DD` effective start date, refusing a day before 0001-01-02.
+
+    The same-day-start rule ends one version one day before its start, so a start of
+    0001-01-01 cannot be chained and is refused instead of failing later with
+    OverflowError.
+    """
+    parsed = _parse_date(value)
+    if parsed < _MIN_START_DATE:
+        raise ValueError(f"effective start date is before 0001-01-02: {value!r}")
+    return parsed
+
+
 def _effective_chain(versions: list[_Entry]) -> dict[str, tuple[str, str]]:
     """Return each version's start and end date, chain-adjusted by start then insert.
 
@@ -203,14 +219,14 @@ def _effective_chain(versions: list[_Entry]) -> dict[str, tuple[str, str]]:
     ranges: dict[str, tuple[str, str]] = {}
     for index, entry in enumerate(ordered):
         start = entry["effective_start_date"]
-        following = ordered[index + 1 :]
-        if not following:
+        following = ordered[index + 1] if index + 1 < len(ordered) else None
+        if following is None:
             auto_end = _OPEN_END_DATE
-        elif following[0]["effective_start_date"] == start:
+        elif following["effective_start_date"] == start:
             # An empty range: the end is one day before this version's own start.
             auto_end = _format_date(_parse_date(start) - timedelta(days=1))
         else:
-            next_start = _parse_date(following[0]["effective_start_date"])
+            next_start = _parse_date(following["effective_start_date"])
             auto_end = _format_date(next_start - timedelta(days=1))
         # A fixed end stays as the user set it; only the auto end is chained.
         end = entry["effective_end_date"] if entry["effective_end_set"] else auto_end
@@ -611,10 +627,11 @@ class FileHistoryStore:
         """Store a new version of `name` without touching earlier versions.
 
         Without `effective_start_date` the start is the local date of the insert. A given
-        start date is fixed, so the automatic chaining never moves it again.
+        start date is fixed, so the automatic chaining never moves it again. A start
+        before 0001-01-02 raises ValueError before anything is written.
         """
         if effective_start_date is not None:
-            _parse_date(effective_start_date)
+            _parse_start_date(effective_start_date)
         key = name_key(name)
         with self._lock:
             self._refresh()
@@ -712,8 +729,8 @@ class FileHistoryStore:
         self,
         version_id: str,
         *,
-        start: str | _Unset | None = _UNSET,
-        end: str | _Unset | None = _UNSET,
+        start: str | Unset | None = UNSET,
+        end: str | Unset | None = UNSET,
     ) -> bool:
         """Fix or clear the effective dates of one version, returning whether it exists.
 
@@ -721,10 +738,11 @@ class FileHistoryStore:
         the fixed flag and restores the automatic value: the start goes back to the local
         date of the version's insert and the end back to one day before the next start.
         A fixed end before the start raises ValueError; an automatic end may be empty when
-        another version starts on the same day. An unknown version returns False.
+        another version starts on the same day. A start before 0001-01-02 is refused. An
+        unknown version returns False.
         """
         if isinstance(start, str):
-            _parse_date(start)
+            _parse_start_date(start)
         if isinstance(end, str):
             _parse_date(end)
         with self._lock:
@@ -734,29 +752,32 @@ class FileHistoryStore:
                     if entry["version_id"] != version_id:
                         continue
                     before = [dict(other) for other in group]
-                    if not isinstance(start, _Unset):
-                        # `None` drops the pin and restores the automatic start, so the
-                        # stored date is always the value the flags say it is.
-                        entry["effective_start_date"] = (
-                            _format_date(_local_date(entry["insert_date_ms"]))
-                            if start is None
-                            else start
-                        )
-                        entry["effective_start_set"] = start is not None
-                    if not isinstance(end, _Unset):
-                        entry["effective_end_date"] = end or entry["effective_end_date"]
-                        entry["effective_end_set"] = end is not None
-                    _recalculate(group)
-                    updated = next(other for other in group if other["version_id"] == version_id)
-                    # Only a fixed end can contradict the start. Two versions may start on
-                    # the same day, and the earlier one's automatic end then falls one day
-                    # before its start: that empty range is the expected outcome.
-                    if updated["effective_end_set"] and _parse_date(
-                        updated["effective_end_date"]
-                    ) < _parse_date(updated["effective_start_date"]):
-                        group[:] = before
-                        raise ValueError("effective end date is before the start date")
+                    # From the first mutation on, any error rolls the group back so a
+                    # refused change never leaves half-updated dates in memory.
                     try:
+                        if not isinstance(start, Unset):
+                            # `None` drops the pin and restores the automatic start, so the
+                            # stored date is always the value the flags say it is.
+                            entry["effective_start_date"] = (
+                                _format_date(_local_date(entry["insert_date_ms"]))
+                                if start is None
+                                else start
+                            )
+                            entry["effective_start_set"] = start is not None
+                        if not isinstance(end, Unset):
+                            entry["effective_end_date"] = end or entry["effective_end_date"]
+                            entry["effective_end_set"] = end is not None
+                        _recalculate(group)
+                        updated = next(
+                            other for other in group if other["version_id"] == version_id
+                        )
+                        # Only a fixed end can contradict the start. Two versions may start
+                        # on the same day, and the earlier one's automatic end then falls
+                        # one day before its start: that empty range is the expected outcome.
+                        if updated["effective_end_set"] and _parse_date(
+                            updated["effective_end_date"]
+                        ) < _parse_date(updated["effective_start_date"]):
+                            raise ValueError("effective end date is before the start date")
                         self._save()
                     except BaseException:
                         group[:] = before
