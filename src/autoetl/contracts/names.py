@@ -17,7 +17,9 @@ from pydantic import AfterValidator
 # 사람이 읽는 식별자: 유니코드 문자로 시작, 문자·숫자·밑줄 연속.
 NAME_PATTERN = r"^[\p{L}][\p{L}\p{Nd}_]*$"
 
-# 같은 규칙의 파이썬 정규식(선검증·문서용). `re`는 `\p{…}`를 모르므로 둘 다 둔다.
+# `re`는 `\p{…}`를 모르므로 같은 규칙의 파이썬 정규식을 따로 둔다. `validate_name`은
+# 이 정규식 대신 문자별 판정(`isalpha`·`isdecimal`)을 쓴다 — `\w`는 `²` 같은
+# 십진수 아닌 숫자까지 통과해 `\p{Nd}`와 다르기 때문이다(테스트로 확인).
 NAME_RE = re.compile(r"^[^\W\d_][\w]*$")
 
 # 내부 식별자: ASCII 소문자로 시작, ASCII 소문자·숫자·밑줄 연속.
@@ -29,12 +31,23 @@ INTERNAL_NAME_RE = re.compile(INTERNAL_NAME_PATTERN)
 NAME_MAX_BYTES = 63
 
 
+def _matches_name_pattern(value: str) -> bool:
+    """`NAME_PATTERN`(`^[\\p{L}][\\p{L}\\p{Nd}_]*$`)과 같은 판정.
+
+    `\\w`는 `²` 같은 십진수가 아닌 숫자까지 통과하므로 쓰지 않고, 첫 글자는
+    `isalpha()`, 나머지는 `isalpha()`·`isdecimal()`·`_`만 인정한다.
+    """
+    if not value or not value[0].isalpha():
+        return False
+    return all(ch == "_" or ch.isalpha() or ch.isdecimal() for ch in value[1:])
+
+
 def validate_name(value: str) -> str:
     """사용자에게 보이는 식별자 이름을 검증한다.
 
     첫 글자는 유니코드 문자, 이후는 문자·숫자·밑줄, UTF-8 길이 63바이트 이하.
     """
-    if not NAME_RE.fullmatch(value):
+    if not _matches_name_pattern(value):
         raise ValueError("이름은 문자로 시작해야 하고 문자·숫자·밑줄만 쓸 수 있습니다")
     encoded = value.encode("utf-8")
     if len(encoded) > NAME_MAX_BYTES:
