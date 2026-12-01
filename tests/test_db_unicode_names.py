@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from autoetl.contracts import ColumnOverride, MaskingPolicy, SchemaOverrideSpec, validate_name
-from autoetl.core.db_loader import _DbAdapter, inspect_db_catalog, load_tables
+from autoetl.core.db_loader import _DbAdapter, _index_name, inspect_db_catalog, load_tables
 from autoetl.core.ddl.postgres import MAX_IDENTIFIER_BYTES
 from autoetl.core.multi_analyze import analyze_tables
 from autoetl.core.multi_context import NamedTableInput, sanitize_table_names
@@ -199,3 +199,41 @@ def test_old_contract_with_overlong_ascii_name_raises_clear_error() -> None:
             }
         )
     assert "63" in str(excinfo.value)
+
+
+def test_override_names_are_not_collapsed_by_casefold() -> None:
+    """`ß`와 `ss`처럼 casefold가 같은 이름도 서로 다른 식별자로 남는다."""
+    source = NamedTableInput(
+        name="members",
+        headers=("first_name", "second_name"),
+        rows=(("1", "2"),),
+    )
+    overrides = SchemaOverrideSpec(
+        columns=[
+            ColumnOverride(table="members", source_column="first_name", target_column="straße"),
+            ColumnOverride(table="members", source_column="second_name", target_column="strasse"),
+        ]
+    )
+    bundle = analyze_tables(extra_tables=[source], overrides=overrides)
+    targets = {m.target_column for tp in bundle.load_plan.table_plans for m in tp.column_mappings}
+    assert {"straße", "strasse"} <= targets
+
+
+def test_index_names_fit_postgres_byte_limit_and_stay_distinct() -> None:
+    table = "가" * 20  # 60바이트
+    first = _index_name("uq", table, ["고객번호"], 0)
+    second = _index_name("uq", table, ["이메일"], 0)
+    assert first != second
+    for name in (first, second):
+        assert len(name.encode("utf-8")) <= MAX_IDENTIFIER_BYTES
+        assert name.encode("utf-8").decode("utf-8") == name
+
+    # 앞부분이 같고 마지막 글자만 다른 긴 이름도 해시 접미사로 구분한다.
+    long_prefix = "a" * 70
+    left = _index_name("idx", "members", [f"{long_prefix}1"], 0)
+    right = _index_name("idx", "members", [f"{long_prefix}2"], 0)
+    assert left != right
+    assert len(left.encode("utf-8")) <= MAX_IDENTIFIER_BYTES
+    assert len(right.encode("utf-8")) <= MAX_IDENTIFIER_BYTES
+    # 63바이트 이하 이름은 그대로 둔다.
+    assert _index_name("idx", "members", ["email"], 0) == "idx_members_email_0"

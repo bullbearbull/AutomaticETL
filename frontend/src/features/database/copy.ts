@@ -251,7 +251,8 @@ export const resultCopy = {
 } as const;
 
 export const validationCopy = {
-  invalidIdentifier: '소문자 영어(a-z)로 시작해 소문자·숫자·밑줄(_)만 쓸 수 있어요.',
+  invalidIdentifier:
+    '문자로 시작해 문자·숫자·밑줄(_)만 쓸 수 있어요 (예: customer_id, 고객번호). 최대 63바이트까지 가능해요.',
   fixIdentifiersFirst: 'DB 열 이름에 고칠 곳이 있어요. 빨간색으로 표시된 열 이름을 먼저 확인해 주세요.',
 } as const;
 

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -61,6 +62,7 @@ from autoetl.contracts import (
     StringSegmentKind,
     TableLoadStrategy,
     TableProfileBundle,
+    TableSourceInfo,
     TableSourceKind,
     TargetColumn,
     TargetTable,
@@ -77,6 +79,7 @@ from autoetl.core.ddl.postgres import (
     resolve_postgres_column_types,
     verify_ddl,
 )
+from autoetl.core.errors import InputError
 from autoetl.core.naming import original_ident
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
@@ -87,6 +90,11 @@ if TYPE_CHECKING:
 
 _VARCHAR_LEN_RE = re.compile(r"^VARCHAR\((\d+)\)$", re.IGNORECASE)
 _NUMERIC_PS_RE = re.compile(r"^NUMERIC\((\d+),\s*(\d+)\)$", re.IGNORECASE)
+
+# 이전 버전이 쓰던 ASCII 전용 식별자 정리 규칙. 저장된 계약의 표·열 이름을
+# 새 이름으로 이어 주는 별칭을 만들 때만 쓴다.
+_LEGACY_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
+_LEGACY_NON_IDENT_RE = re.compile(r"[^a-z0-9]+")
 
 _KOREAN_DATE_RE = re.compile(r"^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일$")
 _KEY_INTEGER_RE = re.compile(r"[+-]?\d+")
@@ -160,16 +168,86 @@ def _reserve_ident(raw: str, *, used: set[str]) -> str:
     """이미 검증된 사용자 지정 이름을 그대로 예약하되 충돌하면 유일화한다.
 
     ``ColumnOverride.target_column``은 계약 검증(문자로 시작, 문자·숫자·밑줄,
-    63바이트 이하)을 이미 통과했으므로 ASCII 대소문자·밑줄을 사용자가 고른
-    그대로 보존한다. 같은 이름이 먼저 배정되어 있을 때만 ``original_ident``로
-    ``_2`` 접미 등을 붙여 충돌을 푼다.
+    63바이트 이하)을 이미 통과했으므로 사용자가 고른 이름을 그대로 보존한다.
+    식별자는 항상 큰따옴표로 인용되므로 대소문자만 다른 이름은 충돌이 아니며,
+    정확히 같은 이름이 먼저 배정되어 있을 때만 ``original_ident``로 ``_2``
+    접미 등을 붙여 충돌을 푼다.
     """
-    taken = {name.casefold() for name in used}
-    candidate = (
-        raw if raw.casefold() not in taken else original_ident(raw, kind="column", used=used)
-    )
+    candidate = raw if raw not in used else original_ident(raw, kind="column", used=used)
     used.add(candidate)
     return candidate
+
+
+def _legacy_sql_ident(raw: str, *, used: set[str], fallback_prefix: str) -> str:
+    """이전 버전의 ASCII 전용 식별자 변환 규칙을 그대로 재현한다.
+
+    저장된 계약이 참조하는 옛 표·열 이름을 찾기 위한 별칭 계산에만 쓴다.
+    """
+    step1 = _LEGACY_CAMEL_RE.sub(r"\1_\2", raw.strip()).lower()
+    cleaned = _LEGACY_NON_IDENT_RE.sub("_", step1).strip("_")
+    if not cleaned:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:6]
+        cleaned = f"{fallback_prefix}_{digest}"
+    elif not cleaned[0].isalpha():
+        cleaned = f"{fallback_prefix}_{cleaned}"
+    cleaned = cleaned[:52].rstrip("_")
+    if not cleaned or not cleaned[0].isalpha():
+        cleaned = f"{fallback_prefix}_0"
+
+    candidate = cleaned
+    suffix = 2
+    while candidate in used:
+        candidate = f"{cleaned[:48]}_{suffix}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def _legacy_table_ident(raw: str, *, index: int, used: set[str]) -> str:
+    """이전 버전의 표 이름 정리 규칙(ASCII 전용, ``table_N`` 대체)을 재현한다."""
+    cleaned = "".join(ch if ch.isascii() and ch.isalnum() else "_" for ch in raw.lower())
+    parts = [part for part in cleaned.split("_") if part]
+    base = "_".join(parts)
+    if not base or not base[0].isalpha():
+        base = f"table_{index + 1}"
+    base = base[:54].rstrip("_") or f"table_{index + 1}"
+
+    candidate = base
+    suffix = 2
+    while candidate in used:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def _legacy_raw_table_names(source: TableSourceInfo) -> list[str]:
+    """옛 표 이름을 계산할 때 쓰던 원본 표시명 후보를 돌려준다."""
+    if source.source_kind in {TableSourceKind.CSV, TableSourceKind.TSV}:
+        return [Path(source.display_name).stem]
+    if source.source_kind is TableSourceKind.XLSX_SHEET:
+        sheet = source.display_name.removeprefix(f"{source.source_path}::")
+        stem = Path(source.source_path).stem
+        # 단일 XLSX 모드에서는 시트 이름만, 여러 파일 모드에서는 파일명이 붙는다.
+        return [sheet, f"{stem}_{sheet}"]
+    return [source.display_name]
+
+
+def _legacy_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
+    """표마다 이전 버전이 만들었을 표 이름 별칭 후보를 계산한다.
+
+    모든 표를 같은 방식(단일 파일/다중 파일)으로 계산하며, 후보가 여러 개면
+    각각의 이름 목록을 따로 만든다. 별칭이 서로 겹치면 호출한 쪽에서 무시한다.
+    """
+    variants: list[list[str]] = [[] for _ in bundles]
+    candidate_count = max((len(_legacy_raw_table_names(b.source)) for b in bundles), default=0)
+    for slot in range(candidate_count):
+        used: set[str] = set()
+        for index, bundle in enumerate(bundles):
+            raws = _legacy_raw_table_names(bundle.source)
+            raw = raws[slot] if slot < len(raws) else raws[0]
+            variants[index].append(_legacy_table_ident(raw, index=index, used=used))
+    return variants
 
 
 def _decimal_precision_scale(
@@ -2009,9 +2087,11 @@ def resolve_column_overrides(
         return overrides, []
 
     by_name = {bundle.source.table_name: bundle for bundle in bundles}
+    legacy_table_names = _legacy_table_names(bundles)
     aliases: dict[str, set[str]] = {}
     column_names: dict[str, dict[str, str]] = {}
-    for table, bundle in by_name.items():
+    for index, bundle in enumerate(bundles):
+        table = bundle.source.table_name
         source = bundle.source
         original_names = {source.display_name}
         if source.source_kind in {TableSourceKind.CSV, TableSourceKind.TSV}:
@@ -2021,6 +2101,8 @@ def resolve_column_overrides(
             original_names.update({sheet, f"{Path(source.source_path).stem}_{sheet}"})
             if source.sheet_name is not None:
                 original_names.add(source.sheet_name)
+        # 이전 버전이 만든 ASCII 이름·`table_N` 대체 이름도 같은 표의 별칭으로 받는다.
+        original_names.update(legacy_table_names[index])
         for name in original_names:
             aliases.setdefault(name, set()).add(table)
 
@@ -2028,16 +2110,28 @@ def resolve_column_overrides(
         pk = relations.primary_keys.get(table)
         if pk is not None and pk.recommend_surrogate and pk.surrogate_column_name:
             _to_sql_ident(pk.surrogate_column_name, used=used, fallback_prefix="id")
+
+        legacy_used: set[str] = set()
+        if pk is not None and pk.recommend_surrogate and pk.surrogate_column_name:
+            _legacy_sql_ident(pk.surrogate_column_name, used=legacy_used, fallback_prefix="id")
+        legacy_columns = {
+            col.name: _legacy_sql_ident(col.name, used=legacy_used, fallback_prefix=f"c{col.index}")
+            for col in bundle.ingest.columns
+        }
+
         names = {
             _to_sql_ident(col.name, used=used, fallback_prefix=f"c{col.index}"): col.name
             for col in bundle.ingest.columns
         }
         # 원본 열 이름은 다른 열을 정리한 결과와 겹쳐도 기존과 같이 우선한다.
         names.update({col.name: col.name for col in bundle.ingest.columns})
+        for col in bundle.ingest.columns:
+            names.setdefault(legacy_columns[col.name], col.name)
         column_names[table] = names
 
     resolved: list[ColumnOverride] = []
     warnings: list[str] = []
+    unresolved_masking: list[str] = []
     for override in overrides.columns:
         table = override.table
         issue = "적용 대상을 찾지 못했습니다."
@@ -2048,9 +2142,19 @@ def resolve_column_overrides(
             table = next(iter(matches)) if len(matches) == 1 else ""
         column = column_names.get(table, {}).get(override.source_column)
         if column is None:
-            warnings.append(f"오버라이드 {issue} {override.table!r}.{override.source_column!r}")
+            message = f"오버라이드 {issue} {override.table!r}.{override.source_column!r}"
+            if override.masking is not MaskingPolicy.NONE:
+                unresolved_masking.append(message)
+            else:
+                warnings.append(message)
             continue
         resolved.append(override.model_copy(update={"table": table, "source_column": column}))
+
+    if unresolved_masking:
+        raise InputError(
+            "개인정보 보호(mask/hash) 오버라이드가 적용 대상 열을 찾지 못해 적재를 "
+            "중단했습니다: " + "; ".join(unresolved_masking)
+        )
 
     return overrides.model_copy(update={"columns": resolved}), warnings
 

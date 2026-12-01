@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from autoetl.core.naming import MAX_IDENT_BYTES, original_ident
+from autoetl.core.naming import MAX_IDENT_BYTES, original_ident, shorten_identifier
 
 
 def _utf8_len(text: str) -> int:
@@ -131,10 +131,9 @@ def test_collision_appends_suffixes() -> None:
     assert original_ident("고객 목록", kind="table", used=used) == "고객_목록_4"
 
 
-def test_collision_is_case_insensitive() -> None:
-    assert original_ident("CustomerName", kind="column", used={"CUSTOMER_NAME"}) == (
-        "customer_name_2"
-    )
+def test_collision_requires_exact_match() -> None:
+    # 식별자는 항상 큰따옴표로 인용되므로 대소문자만 다른 이름은 다른 이름이다.
+    assert original_ident("CustomerName", kind="column", used={"CUSTOMER_NAME"}) == "customer_name"
     # 기본 이름이 비어 있으면 접미사 없이 그대로 쓴다.
     assert original_ident("매출", kind="column", used={"매출_2"}) == "매출"
     assert original_ident("매출 2", kind="column", used={"매출_2"}) == "매출_2_2"
@@ -174,3 +173,18 @@ def test_same_input_is_deterministic() -> None:
     second = original_ident("매출", kind="column", used=used)
     assert first == second == "매출_2"
     assert used == {"매출"}
+
+
+def test_shorten_identifier_keeps_short_names() -> None:
+    assert shorten_identifier("idx_members_email_0") == "idx_members_email_0"
+
+
+def test_shorten_identifier_uses_utf8_bytes_and_stays_distinct() -> None:
+    prefix = "uq_" + "가" * 20  # 63바이트를 넘는 앞부분(3 + 60바이트)
+    first = shorten_identifier(f"{prefix}_고객번호")
+    second = shorten_identifier(f"{prefix}_이메일")
+    assert first != second
+    for name in (first, second):
+        assert _utf8_len(name) <= MAX_IDENT_BYTES
+        assert name.encode("utf-8").decode("utf-8") == name
+        assert len(name) > 13  # 해시 접미사만 남지 않도록 글자 경계 앞부분을 보존한다
