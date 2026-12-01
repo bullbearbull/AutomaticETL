@@ -41,11 +41,23 @@ export interface RoutingPage {
   category: string;
   strategy: string;
   requiresVision: boolean;
+  tableCount?: number;
+  tableAreaRatio?: number | null;
+  headerFooterLineCount?: number;
 }
 
 export interface RoutingSummary {
   totalPages: number;
   analyzedPages: number;
+}
+
+export interface TableCellSpan {
+  row: number;
+  col: number;
+  rowSpan: number;
+  colSpan: number;
+  text: string;
+  isHeader: boolean;
 }
 
 export interface ExtractedTable {
@@ -55,10 +67,18 @@ export interface ExtractedTable {
   strategy: string;
   rowCount: number;
   colCount: number;
+  headerRowCount: number;
+  hasMergedCells: boolean;
   headers: string[];
   rows: string[][];
+  cells: TableCellSpan[];
   /** The table as GFM markdown, exactly as it appears in `markdown`. */
   markdown: string;
+}
+
+export interface HeaderFooterSummary {
+  removedCount: number;
+  samples: string[];
 }
 
 export interface TextChunk {
@@ -90,6 +110,7 @@ export interface ParseResult {
   tables: ExtractedTable[];
   chunks: TextChunk[];
   visuals: VisualRegion[];
+  headerFooter: HeaderFooterSummary;
   warnings: string[];
 }
 
@@ -232,6 +253,32 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
   const plan = record(body.routing_plan);
   const summary = record(plan.summary);
   const pageCount = count(document.page_count);
+  const pages: RoutingPage[] = list(plan.pages).map((item) => {
+    const page = record(item);
+    const metrics = record(page.metrics);
+    const hasMetrics = typeof page.metrics === 'object' && page.metrics !== null && !Array.isArray(page.metrics);
+    const ratio = typeof metrics.table_area_ratio === 'number' && Number.isFinite(metrics.table_area_ratio)
+      ? metrics.table_area_ratio
+      : null;
+    return {
+      page: count(page.page),
+      category: text(page.category),
+      strategy: text(page.primary_strategy),
+      requiresVision: page.requires_vision === true,
+      ...(hasMetrics
+        ? {
+            tableCount: count(metrics.table_count),
+            tableAreaRatio: ratio,
+            headerFooterLineCount: count(metrics.header_footer_line_count),
+          }
+        : {}),
+    };
+  });
+  const hfRaw = record(body.header_footer);
+  const pagesHfTotal = pages.reduce((sum, page) => sum + (page.headerFooterLineCount ?? 0), 0);
+  const hfRemovedCount =
+    typeof hfRaw.removed_count === 'number' ? count(hfRaw.removed_count) : pagesHfTotal;
+  const hfSamples = list(hfRaw.samples).filter((s): s is string => typeof s === 'string' && s.trim() !== '');
 
   return {
     bundleId,
@@ -240,15 +287,7 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
       pageCount,
       title: optionalText(document.title),
     },
-    pages: list(plan.pages).map((item) => {
-      const page = record(item);
-      return {
-        page: count(page.page),
-        category: text(page.category),
-        strategy: text(page.primary_strategy),
-        requiresVision: page.requires_vision === true,
-      };
-    }),
+    pages,
     summary: {
       totalPages: count(summary.total_pages, pageCount),
       analyzedPages: count(summary.analyzed_pages, pageCount),
@@ -259,6 +298,18 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
       const table = record(item);
       const headers = list(table.headers).map(cell);
       const rows = list(table.rows).map((row) => list(row).map(cell));
+      const rawCells = list(table.cells);
+      const cells: TableCellSpan[] = rawCells.map((rawCell) => {
+        const c = record(rawCell);
+        return {
+          row: count(c.row),
+          col: count(c.col),
+          rowSpan: Math.max(1, count(c.row_span, 1)),
+          colSpan: Math.max(1, count(c.col_span, 1)),
+          text: text(c.text),
+          isHeader: c.is_header === true,
+        };
+      });
       return {
         id: text(table.table_id, `table-${index + 1}`),
         page: count(table.page),
@@ -266,8 +317,11 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
         strategy: text(table.strategy),
         rowCount: count(table.row_count, rows.length + (headers.length > 0 ? 1 : 0)),
         colCount: count(table.col_count, headers.length),
+        headerRowCount: count(table.header_row_count, headers.length > 0 ? 1 : 0),
+        hasMergedCells: table.has_merged_cells === true,
         headers,
         rows,
+        cells,
         markdown: text(table.markdown),
       };
     }),
@@ -294,6 +348,10 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
         imageDataUrl: safeImageDataUrl(visual.image_data_url),
       };
     }),
+    headerFooter: {
+      removedCount: hfRemovedCount,
+      samples: hfSamples,
+    },
     warnings: list(body.warnings).filter((warning): warning is string => typeof warning === 'string'),
   };
 }

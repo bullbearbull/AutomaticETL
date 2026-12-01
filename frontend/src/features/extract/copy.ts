@@ -35,6 +35,7 @@ export const statusText = {
   doneSome: (total: number, done: number, failed: number) =>
     `파일 ${total}개 중 ${done}개를 다 읽었어요 · ${failed}개는 읽지 못했어요`,
   failedAll: (total: number) => `파일 ${total}개를 모두 읽지 못했어요`,
+  autoSwitchedTail: '새로 넣은 파일을 보여 줘요',
 } as const;
 
 export const formatCopy = {
@@ -220,6 +221,12 @@ export const evidenceCopy = {
   notes: '참고할 점',
   notesLead: (count: number) => `읽으면서 남긴 알림이 ${count}개 있어요.`,
   notesDetails: '자세히 (알림 원문)',
+  headerFooter: '본문에서 뺀 줄',
+  headerFooterRemoved: (count: number, unitLabel: string) =>
+    unitLabel === 'slide'
+      ? `슬라이드마다 되풀이되는 머리글·바닥글 ${count}줄은 본문에서 뺐어요.`
+      : `쪽마다 되풀이되는 머리글·바닥글 ${count}줄은 본문에서 뺐어요.`,
+  headerFooterDetails: '자세히 (뺀 줄 예시)',
   report: '자세히 (처리 기록)',
   pending: '다 읽으면 쪽마다 어떻게 읽었는지 여기에 알려 드려요.',
   supportedTitle: '읽을 수 있는 파일',

@@ -1,9 +1,65 @@
 import { buttonCopy, tableCopy, workspaceCopy } from '../src/copy/common.ts';
 import { evidenceCopy, exportCopy, resultCopy, routingCopy, unitCopy } from '../src/features/extract/copy.ts';
-import { openWithDocx, resultRegion, statusLine } from './support/app.ts';
+import { openApp, openWithDocx, pickFile, resultRegion, statusLine } from './support/app.ts';
 import { DOCX_NAME, docxText } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
 import { ORIGIN } from './support/server.ts';
+
+function buildRepeatedHeaderFooterPdf(): Buffer {
+  const objs: Buffer[] = [Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'ascii')];
+  const kids: string[] = [];
+  const pages: Buffer[] = [];
+  const contents: Buffer[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const pId = 4 + i * 2;
+    const cId = 5 + i * 2;
+    kids.push(`${pId} 0 R`);
+    pages.push(
+      Buffer.from(
+        `${pId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${cId} 0 R >>\nendobj\n`,
+        'ascii',
+      ),
+    );
+    const stream = Buffer.from(
+      `BT\n/F1 10 Tf 72 760 Td (Repeated Header Notice) Tj\n/F1 12 Tf 0 -300 Td (Unique content for page ${i + 1}.) Tj\n/F1 10 Tf 0 -410 Td (Repeated Footer - ${i + 1}) Tj\nET\n`,
+      'ascii',
+    );
+    contents.push(
+      Buffer.concat([
+        Buffer.from(`${cId} 0 obj\n<< /Length ${stream.length} >>\nstream\n`, 'ascii'),
+        stream,
+        Buffer.from('endstream\nendobj\n', 'ascii'),
+      ]),
+    );
+  }
+  objs.push(
+    Buffer.from(`2 0 obj\n<< /Type /Pages /Kids [${kids.join(' ')}] /Count 4 >>\nendobj\n`, 'ascii'),
+  );
+  objs.push(Buffer.from('3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'ascii'));
+  for (let i = 0; i < pages.length; i += 1) {
+    objs.push(pages[i]!, contents[i]!);
+  }
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'ascii')];
+  const offsets: number[] = [];
+  let cursor = parts[0]!.length;
+  for (const obj of objs) {
+    offsets.push(cursor);
+    parts.push(obj);
+    cursor += obj.length;
+  }
+  const xrefOffset = cursor;
+  parts.push(Buffer.from(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`, 'ascii'));
+  for (const off of offsets) {
+    parts.push(Buffer.from(`${String(off).padStart(10, '0')} 00000 n \n`, 'ascii'));
+  }
+  parts.push(
+    Buffer.from(
+      `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
+      'ascii',
+    ),
+  );
+  return Buffer.concat(parts);
+}
 
 test('the result views switch, and 마크다운으로 보기 shows the raw markdown', async ({ page }) => {
   await openWithDocx(page);
@@ -146,4 +202,21 @@ test('[본문 복사하기] copies the body, and a second copy is read out again
     .poll(() => page.evaluate(() => (window as unknown as { bodyLine: { emptied: boolean } }).bodyLine.emptied))
     .toBe(true);
   await expect(line).toContainText(exportCopy.copied);
+});
+
+test('the evidence column reports stripped header/footer lines and sample text under 자세히', async ({ page }) => {
+  await openApp(page);
+  await pickFile(page, {
+    name: 'hf_check.pdf',
+    mimeType: 'application/pdf',
+    buffer: buildRepeatedHeaderFooterPdf(),
+  });
+  await expect(resultRegion(page).getByRole('heading', { level: 2, name: 'hf_check.pdf' })).toBeVisible({
+    timeout: 15_000,
+  });
+
+  const evidence = page.getByRole('region', { name: workspaceCopy.evidence, exact: true });
+  await expect(evidence).toContainText(/쪽마다 되풀이되는 머리글·바닥글 \d+줄은 본문에서 뺐어요\./);
+  await evidence.getByRole('button', { name: evidenceCopy.headerFooterDetails }).click();
+  await expect(evidence).toContainText('Repeated Header Notice');
 });

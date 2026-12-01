@@ -186,7 +186,8 @@ test('finished reads are summed up', () => {
     { type: 'start', id: 'b', settings: DEFAULT_SETTINGS, now: 5000 },
     { type: 'succeed', id: 'b', result: RESULT, now: 6000 },
   ], single);
-  assert.equal(statusFor(allDone).message, '파일 2개를 다 읽었어요');
+  assert.equal(statusFor(allDone).message, '파일 2개를 다 읽었어요 · 새로 넣은 파일을 보여 줘요');
+  assert.equal(allDone.selectedId, 'b');
 });
 
 test('the step moves to 2 with a result and to 3 once it is copied or saved', () => {
@@ -259,4 +260,29 @@ test('a ZIP the server no longer has is gone until the file is read again', () =
     { type: 'succeed', id: 'a', result: RESULT, now: 6 },
   ], missing);
   assert.equal(isZipExpired(reread, reread.entries[0]!), false);
+});
+
+test('newly added batch auto-switches on completion even after manual select or multi-file queue', () => {
+  let state = run([
+    { type: 'add', files: [file('a', '처음.docx')] },
+    { type: 'start', id: 'a', settings: DEFAULT_SETTINGS, now: 1 },
+    { type: 'succeed', id: 'a', result: RESULT, now: 2 },
+  ]);
+  // Add [b, c], then user clicks `a` while `b` is reading -> `b` then `c` finish -> ends on `c`.
+  state = run([{ type: 'add', files: [file('b', '두번째.pdf'), file('c', '마지막.pdf')] }], state);
+  assert.equal(state.selectedId, 'a');
+  state = run([{ type: 'start', id: 'b', settings: DEFAULT_SETTINGS, now: 3 }, { type: 'select', id: 'a' }], state);
+  state = run([{ type: 'succeed', id: 'b', result: RESULT, now: 4 }], state);
+  assert.equal(state.selectedId, 'b');
+  state = run([{ type: 'select', id: 'a' }], state);
+  state = run([
+    { type: 'start', id: 'c', settings: DEFAULT_SETTINGS, now: 5 },
+    { type: 'succeed', id: 'c', result: RESULT, now: 6 },
+  ], state);
+  assert.equal(state.selectedId, 'c');
+  assert.match(statusFor(state).message, /새로 넣은 파일을 보여 줘요/);
+
+  // Adding only invalid files keeps showing the existing finished file.
+  const withBad = run([{ type: 'add', files: [file('x', '구형.xls')] }], state);
+  assert.equal(withBad.selectedId, 'c');
 });

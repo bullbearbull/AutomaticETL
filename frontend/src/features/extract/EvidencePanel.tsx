@@ -1,6 +1,7 @@
 import { Details } from '../../components/index.ts';
 import { evidenceCopy, formatCopy } from './copy.ts';
 import { errorAction } from './errors.ts';
+import { unitForFormat } from './formats.ts';
 import { foundSummary, methodSentences } from './routing.ts';
 import type { ExtractEntry } from './state.ts';
 import styles from './EvidencePanel.module.css';
@@ -42,6 +43,7 @@ export function EvidencePanel({ entry }: { entry: ExtractEntry }) {
 
   const { result } = entry;
   const sentences = methodSentences(result.pages, result.document.format);
+  const unit = unitForFormat(result.document.format);
   return (
     <div className={styles.root}>
       <h2 className={styles.title}>{evidenceCopy.title}</h2>
@@ -59,6 +61,21 @@ export function EvidencePanel({ entry }: { entry: ExtractEntry }) {
         <h3 className={styles.subtitle}>{evidenceCopy.found}</h3>
         <p>{foundSummary(result, entry.settings?.includeChunks ?? true)}</p>
       </section>
+      {result.headerFooter.removedCount > 0 ? (
+        <section className={styles.section}>
+          <h3 className={styles.subtitle}>{evidenceCopy.headerFooter}</h3>
+          <p>{evidenceCopy.headerFooterRemoved(result.headerFooter.removedCount, unit)}</p>
+          {result.headerFooter.samples.length > 0 ? (
+            <Details summary={evidenceCopy.headerFooterDetails}>
+              <ul className={styles.rawList}>
+                {result.headerFooter.samples.map((sample, index) => (
+                  <li key={index}>{sample}</li>
+                ))}
+              </ul>
+            </Details>
+          ) : null}
+        </section>
+      ) : null}
       {result.warnings.length > 0 ? (
         <section className={styles.section}>
           <h3 className={styles.subtitle}>{evidenceCopy.notes}</h3>

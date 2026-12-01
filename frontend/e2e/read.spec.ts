@@ -1,11 +1,12 @@
-import { dropZoneCopy, errorCopy, errorTemplateCopy, workspaceCopy } from '../src/copy/common.ts';
-import { listCopy, resultCopy } from '../src/features/extract/copy.ts';
+import { buttonCopy, dropZoneCopy, errorCopy, errorTemplateCopy, workspaceCopy } from '../src/copy/common.ts';
+import { listCopy, resultCopy, statusText } from '../src/features/extract/copy.ts';
 import {
   dropFiles,
   expectDocxRead,
   openApp,
   pickFile,
   resultRegion,
+  statusLine,
 } from './support/app.ts';
 import { DOCX_NAME, DROP_DOCX_NAME, docxFile, docxText, XLS_NAME, xlsFile } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
@@ -55,4 +56,25 @@ test('an old .xls file gets an error notice and is never sent', async ({ page, p
   await expect(resultRegion(page).getByRole('heading', { name: XLS_NAME })).toBeVisible();
 
   expect(pageLog.requests.filter((url) => new URL(url).pathname === '/api/parse')).toEqual([]);
+});
+
+test('adding a new file after a finished read auto-switches the screen and ZIP download to the new file', async ({
+  page,
+}) => {
+  await openApp(page);
+  await pickFile(page, docxFile('first-doc.docx'));
+  await expectDocxRead(page, 'first-doc.docx');
+
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: buttonCopy.addFiles }).click();
+  await (await chooser).setFiles(docxFile('second-doc.docx'));
+
+  await expect(resultRegion(page).getByRole('heading', { level: 2, name: 'second-doc.docx' })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(statusLine(page, statusText.autoSwitchedTail)).toBeVisible();
+
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: /ZIP으로 저장하기/ }).click();
+  expect((await download).suggestedFilename()).toContain('second-doc');
 });
