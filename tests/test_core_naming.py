@@ -139,6 +139,9 @@ def test_collision_ignores_ascii_case_only() -> None:
     assert ascii_lower("Å") == "Å"
     assert ascii_lower("Ångström") == "Ångström"
     assert ascii_lower("ANGSTROM") == "angstrom"
+    assert original_ident("Å", kind="column", used=set()) == "Å"
+    assert original_ident("å", kind="column", used={"Å"}) == "å"
+    assert original_ident("Ångström", kind="column", used=set()) == "Ångström"
     # lower() leaves ß distinct from ss, unlike casefold().
     assert original_ident("ss", kind="column", used={"ß"}) == "ss"
     # 기본 이름이 비어 있으면 접미사 없이 그대로 쓴다.
