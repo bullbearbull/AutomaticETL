@@ -38,11 +38,13 @@ test('other formats list what can be read', () => {
   assert.match(checkExtractFile({ name: '확장자없음', size: 10 })?.why ?? '', /^확장자가 없는 파일은/);
 });
 
-test('files over 50MB are stopped before reading', () => {
+test('files over 50MB are stopped before reading with comma-formatted bytes and multi-format hint', () => {
   const error = checkExtractFile({ name: '큰_문서.pdf', size: 60 * MB });
   assert.equal(error?.kind, 'tooLarge');
   assert.equal(error?.why, '이 파일은 60MB이고, 한 번에 넣을 수 있는 크기는 50MB까지예요.');
-  assert.match(error?.detail ?? '', /파일 크기: 62914560바이트/);
+  assert.equal(error?.how, '필요한 부분(쪽·슬라이드·시트)만 따로 저장해 나눠 넣어 주세요.');
+  assert.match(error?.detail ?? '', /파일 크기: 60MB \(62,914,560바이트\)/);
+  assert.match(error?.detail ?? '', /한도: 50MB \(52,428,800바이트\)/);
 });
 
 test('a file just over the limit does not read "50MB이고 … 50MB까지"', () => {

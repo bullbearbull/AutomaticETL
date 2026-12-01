@@ -95,6 +95,8 @@
 }
 
 .table th + th,
-.table td + td {
+.table td + td,
+.table th.innerCol,
+.table td.innerCol {
   border-left: var(--border-width) solid var(--color-divider);
 }

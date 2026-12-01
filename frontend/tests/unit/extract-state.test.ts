@@ -84,7 +84,7 @@ test('a read moves from reading to done and keeps its settings', () => {
   assert.equal(entry.settings, settings);
   assert.equal(entry.startedAt, 1000);
   assert.equal(entry.endedAt, 4000);
-  assert.equal(entryMeta(entry), '2쪽 · 표 1개');
+  assert.equal(entryMeta(entry), '2개 쪽 · 표 1개');
 });
 
 test('a failed read keeps the error until it is read again', () => {

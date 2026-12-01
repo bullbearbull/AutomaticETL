@@ -68,7 +68,7 @@ export const unitCopy = {
     where: (n: number) => `${n}쪽`,
     range: (text: string) => `${text}쪽`,
     many: (text: string, count: number) => `${text} 등 ${count}쪽`,
-    count: (n: number) => `${n}쪽`,
+    count: (n: number) => `${n}개 쪽`,
     body: (n: number) => `본문 ${n}쪽`,
     ofTotal: (n: number) => `전체 ${n}쪽 중`,
     noText: '이 쪽에서는 읽을 글을 찾지 못했어요.',
@@ -101,6 +101,7 @@ export const routingCopy = {
     digitalTextPdf: '글자가 든 PDF',
     multiColumn: (noun: string) => `글이 여러 단으로 나뉜 ${noun}`,
     tableHeavy: (noun: string) => `표가 많은 ${noun}`,
+    hasTables: (noun: string) => `표가 들어 있는 ${noun}`,
     scannedPdf: '스캔한 쪽',
     imageOnly: (noun: string) => `그림으로만 된 ${noun}`,
     hybrid: (noun: string) => `글과 그림이 섞인 ${noun}`,
@@ -138,6 +139,7 @@ export const listCopy = {
   unsupported: '읽을 수 없어요',
   failed: '읽지 못했어요',
   tables: (count: number) => `표 ${count}개`,
+  onlyRead: (pages: string) => `${pages}만 읽음`,
 } as const;
 
 export const settingsCopy = {
@@ -299,8 +301,13 @@ export const extractErrorCopy = {
   detail: {
     extension: (name: string, extension: string, allowed: string) =>
       `파일 이름: ${name}\n확장자: ${extension || '(없음)'}\n읽을 수 있는 확장자: ${allowed}`,
-    size: (name: string, size: number, maxBytes: number) =>
-      `파일 이름: ${name}\n파일 크기: ${size}바이트\n한도: ${maxBytes}바이트`,
+    size: (name: string, size: number, maxBytes: number, sizeText?: string, limitText?: string) => {
+      const formattedSize = `${size.toLocaleString('ko-KR')}바이트`;
+      const formattedMax = `${maxBytes.toLocaleString('ko-KR')}바이트`;
+      const sizeDisplay = sizeText ? `${sizeText} (${formattedSize})` : formattedSize;
+      const maxDisplay = limitText ? `${limitText} (${formattedMax})` : formattedMax;
+      return `파일 이름: ${name}\n파일 크기: ${sizeDisplay}\n한도: ${maxDisplay}`;
+    },
     empty: (name: string) => `파일 이름: ${name}\n파일 크기: 0바이트`,
     noBundleId: 'POST /api/parse: 응답에 bundle_id가 없어요.',
   },

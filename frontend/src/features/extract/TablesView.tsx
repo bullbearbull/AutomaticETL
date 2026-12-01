@@ -25,6 +25,7 @@ export function ExtractTable({ table, index, caption, continued, onCopied }: Ext
         name={resultCopy.tableName(index + 1)}
         {...(table.headers.length > 0 ? { columns: table.headers } : {})}
         rows={table.rows}
+        {...(table.cells.length > 0 ? { cells: table.cells, headerRowCount: table.headerRowCount } : {})}
         onCopied={onCopied}
       />
     </div>

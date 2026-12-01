@@ -12,6 +12,7 @@ import { openApp, openWithDocx, pickFile, resultRegion, statusLine } from './sup
 import { DOCX_NAME, docxText } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
 import { ORIGIN } from './support/server.ts';
+import { storeZip } from './support/zip.ts';
 
 function buildRepeatedHeaderFooterPdf(): Buffer {
   const objs: Buffer[] = [Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'ascii')];
@@ -112,10 +113,10 @@ test('the evidence column says how the page was read, and 자세히 shows the ra
   const evidence = page.getByRole('region', { name: workspaceCopy.evidence, exact: true });
   await expect(evidence.getByRole('heading', { name: evidenceCopy.title })).toBeVisible();
 
-  // The server read page 1 as table_heavy / ruled_table from the DOCX structure.
+  // The server read page 1 as table_heavy (tableAreaRatio < 0.25) / nativeTable from the DOCX structure.
   const sentence = routingCopy.sentence(
     unitCopy.page.where(1),
-    routingCopy.phrase(routingCopy.why.tableHeavy(unitCopy.page.noun), routingCopy.how.nativeTable[0]),
+    routingCopy.phrase(routingCopy.why.hasTables(unitCopy.page.noun), routingCopy.how.nativeTable[0]),
   );
   await expect(evidence.getByRole('listitem')).toHaveText([sentence]);
 
@@ -231,6 +232,105 @@ test('the evidence column reports stripped header/footer lines and sample text u
   await expect(evidence).toContainText(/쪽마다 되풀이되는 머리글·바닥글 \d+줄은 본문에서 뺐어요\./);
   await evidence.getByRole('button', { name: evidenceCopy.headerFooterDetails }).click();
   await expect(evidence).toContainText('Repeated Header Notice');
+});
+
+function buildMergedHeaderXlsx(): Buffer {
+  return storeZip([
+    {
+      name: '[Content_Types].xml',
+      data:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        '</Types>',
+    },
+    {
+      name: '_rels/.rels',
+      data:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        '</Relationships>',
+    },
+    {
+      name: 'xl/workbook.xml',
+      data:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        '<sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets>' +
+        '</workbook>',
+    },
+    {
+      name: 'xl/_rels/workbook.xml.rels',
+      data:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+        '</Relationships>',
+    },
+    {
+      name: 'xl/styles.xml',
+      data:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+        '<borders count="2"><border/><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/></cellXfs>' +
+        '</styleSheet>',
+    },
+    {
+      name: 'xl/worksheets/sheet1.xml',
+      data:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<sheetData>' +
+        '<row r="1">' +
+        '<c r="A1" s="1" t="inlineStr"><is><t>Item</t></is></c>' +
+        '<c r="B1" s="1" t="inlineStr"><is><t>Score</t></is></c>' +
+        '<c r="C1" s="1"/>' +
+        '</row>' +
+        '<row r="2">' +
+        '<c r="A2" s="1"/>' +
+        '<c r="B2" s="1" t="inlineStr"><is><t>First Half</t></is></c>' +
+        '<c r="C2" s="1" t="inlineStr"><is><t>Second Half</t></is></c>' +
+        '</row>' +
+        '<row r="3">' +
+        '<c r="A3" s="1" t="inlineStr"><is><t>Alpha</t></is></c>' +
+        '<c r="B3" s="1"><v>80</v></c>' +
+        '<c r="C3" s="1"><v>90</v></c>' +
+        '</row>' +
+        '</sheetData>' +
+        '<mergeCells count="2"><mergeCell ref="A1:A2"/><mergeCell ref="B1:C1"/></mergeCells>' +
+        '</worksheet>',
+    },
+  ]);
+}
+
+test('merged multi-row XLSX headers render with rowspan/colspan th cells inside thead', async ({ page }) => {
+  await openApp(page);
+  await pickFile(page, {
+    name: 'merged-headers.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: buildMergedHeaderXlsx(),
+  });
+  await expect(resultRegion(page).getByRole('heading', { level: 2, name: 'merged-headers.xlsx' })).toBeVisible({
+    timeout: 15_000,
+  });
+
+  const thead = resultRegion(page).locator('thead').first();
+  await expect(thead.locator('tr')).toHaveCount(2);
+  await expect(thead.locator('th', { hasText: 'Item' })).toHaveAttribute('rowspan', '2');
+  await expect(thead.locator('th', { hasText: 'Score' })).toHaveAttribute('colspan', '2');
+  await expect(thead.locator('tr').nth(1).locator('th')).toHaveText(['First Half', 'Second Half']);
 });
 
 test('invalid page spec shows immediately while typing, disables [다시 읽기], and keeps the result', async ({
