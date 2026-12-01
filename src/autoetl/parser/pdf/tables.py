@@ -1493,6 +1493,53 @@ def _split_rule_group_by_provenance(
     return sorted(((segs, gid) for gid, segs in by_source.items()), key=lambda item: item[0][0].y)
 
 
+def _group_horizontal_rules(
+    cand_lines: list[_HSeg],
+    recoverable: dict[_HSeg, int],
+    page_height: float,
+) -> list[list[_HSeg]]:
+    """x 범위가 70% 이상 겹치고 수직 간격이 합리적인 가로선들을 y 순서대로 묶는다.
+
+    일반 표 선은 같은 그룹의 마지막 일반 표 선과 간격·겹침을 비교한다. 복원 후보선은 같은
+    격자 출처의 마지막 복원 후보선과만 비교해, 후보선이 일반 표 선의 묶음 기준(`grp[-1]`)을
+    바꾸지 않게 한다. 후보선이 기준을 바꾸면 그 뒤의 일반 선이 후보선과 8pt 안쪽으로
+    붙어 새 그룹으로 갈라지고, 일반 표의 첫 선 위 밴드가 24pt로 넓어져 영역이 달라진다.
+    일반 표 선만 있는 그룹에서는 마지막 선이 곧 마지막 일반 표 선이라 기존과 같다.
+    각 그룹의 선은 y 오름차순을 유지한다.
+    """
+    max_gap = page_height * 0.45
+    groups: list[list[_HSeg]] = []
+    for seg in cand_lines:
+        seg_source = recoverable.get(seg)
+        placed = False
+        for grp in groups:
+            ref: _HSeg | None
+            if seg_source is None:
+                # 일반 표 선은 마지막 일반 표 선과 비교한다. 그룹에 일반 표 선이 없으면
+                # (복원 후보선만 있으면) 기존처럼 마지막 선과 비교한다.
+                ref = next(
+                    (prev for prev in reversed(grp) if recoverable.get(prev) is None),
+                    grp[-1],
+                )
+            else:
+                # 복원 후보선은 같은 격자 출처의 복원 후보선에만 이어 붙인다.
+                ref = next(
+                    (prev for prev in reversed(grp) if recoverable.get(prev) == seg_source),
+                    None,
+                )
+                if ref is None:
+                    continue
+            ov = min(seg.x1, ref.x1) - max(seg.x0, ref.x0)
+            min_len = min(seg.length, ref.length)
+            if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= max_gap:
+                grp.append(seg)
+                placed = True
+                break
+        if not placed:
+            groups.append([seg])
+    return groups
+
+
 def _detect_horizontal_ruled_tables(
     page: RawPageData,
     h_segs: list[_HSeg],
@@ -1532,36 +1579,7 @@ def _detect_horizontal_ruled_tables(
 
     cand_lines.sort(key=lambda h: h.y)
     # x 범위가 70% 이상 겹치고 수직 간격이 합리적인 가로선들을 그룹으로 묶음
-    groups: list[list[_HSeg]] = []
-    for seg in cand_lines:
-        placed = False
-        for grp in groups:
-            ref = grp[-1]
-            ov = min(seg.x1, ref.x1) - max(seg.x0, ref.x0)
-            min_len = min(seg.length, ref.length)
-            if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= page.height * 0.45:
-                grp.append(seg)
-                placed = True
-                break
-        if not placed and recoverable.get(seg) is not None:
-            # 복원 후보선과 8pt 안쪽으로 붙은 일반 선(짧은 구분선 등)이 그룹의 마지막
-            # 선이면, 다음 복원 후보선이 그 일반 선과의 간격 때문에 새 그룹으로 갈라진다.
-            # 같은 격자의 앞선 복원 후보선에 이어 붙여 두 격자선이 한 그룹에 남게 한다.
-            seg_source = recoverable[seg]
-            for grp in groups:
-                for ref in reversed(grp[:-1]):
-                    if recoverable.get(ref) != seg_source:
-                        continue
-                    ov = min(seg.x1, ref.x1) - max(seg.x0, ref.x0)
-                    min_len = min(seg.length, ref.length)
-                    if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= page.height * 0.45:
-                        grp.append(seg)
-                        placed = True
-                        break
-                if placed:
-                    break
-        if not placed:
-            groups.append([seg])
+    groups = _group_horizontal_rules(cand_lines, recoverable, page.height)
 
     tables: list[ExtractedTable] = []
     used_spans: set[int] = set()

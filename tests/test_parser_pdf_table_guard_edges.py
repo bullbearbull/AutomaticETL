@@ -28,11 +28,13 @@ from autoetl.parser.pdf.tables import (
     TableDetectionResult,
     _clipped_cell_guard_box,
     _collect_axis_segments,
+    _group_horizontal_rules,
     _header_digit_guard_boxes,
     _HSeg,
     _is_other_table_cluster,
     _is_rect_box_pair,
     _same_row_extent,
+    _split_rule_group_by_provenance,
     _VSeg,
     extract_ruled_tables,
 )
@@ -1738,3 +1740,49 @@ def test_grid_consumed_span_from_above_table_does_not_block_recovery() -> None:
     texts = [cell.text for cell in table.cells]
     assert "Alpha" in texts
     assert not {"11", "22", "33"} & set(texts), "제외된 칸은 복원 표 본문 셀로 새지 않는다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 복원 후보선을 이어 붙여도 일반 선의 묶음 기준은 마지막 일반 선이다
+# ---------------------------------------------------------------------------
+
+
+def test_recovery_candidate_chaining_keeps_ordinary_rule_group_basis() -> None:
+    """복원 후보선(200·260)이 끼어도 일반 선(255·265·280)은 마지막 일반 선과 비교한다.
+
+    복원 후보선을 그룹 끝에 이어 붙이면 일반 선 비교 기준(`grp[-1]`)이 후보선으로 바뀐다.
+    그러면 265가 260과 5pt밖에 떨어지지 않아 새 그룹으로 갈라지고, 일반 선 부분 그룹이
+    255·280 두 선만 남아 첫 선 위 밴드가 24pt로 넓어진다. 복원 후보선은 같은 격자 출처의
+    후보선끼리만 잇고, 일반 선은 계속 마지막 일반 선과 비교해야 한다.
+    """
+    page = _two_rule_open_grid_page()
+    grid = 1
+    r200 = _HSeg(y=200.0, x0=60.0, x1=540.0)
+    r260 = _HSeg(y=260.0, x0=60.0, x1=540.0)
+    ordinary = [_HSeg(y=y, x0=60.0, x1=540.0) for y in (255.0, 265.0, 280.0)]
+    recoverable = {r200: grid, r260: grid}
+    cand_lines = sorted([r200, r260, *ordinary], key=lambda h: h.y)
+
+    groups = _group_horizontal_rules(cand_lines, recoverable, page.height)
+
+    assert all([seg.y for seg in grp] == sorted(seg.y for seg in grp) for grp in groups), (
+        "그룹 안의 선은 y 오름차순을 유지해야 한다"
+    )
+    ordinary_parts = [
+        [seg.y for seg in part]
+        for grp in groups
+        for part, grid_id in _split_rule_group_by_provenance(grp, recoverable)
+        if grid_id is None
+    ]
+    assert ordinary_parts == [[255.0, 265.0, 280.0]], (
+        "복원 후보선을 이어 붙여도 일반 선 부분 그룹은 255·265·280을 유지해야 한다"
+    )
+    recovery_parts = [
+        [seg.y for seg in part]
+        for grp in groups
+        for part, grid_id in _split_rule_group_by_provenance(grp, recoverable)
+        if grid_id is not None
+    ]
+    assert recovery_parts == [[200.0, 260.0]], (
+        "복원 후보선은 같은 격자 출처의 후보선끼리만 이어져야 한다"
+    )
