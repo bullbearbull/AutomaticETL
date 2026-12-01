@@ -1540,6 +1540,23 @@ def _detect_horizontal_ruled_tables(
                 grp.append(seg)
                 placed = True
                 break
+        if not placed and recoverable.get(seg) is not None:
+            # 복원 후보선과 8pt 안쪽으로 붙은 일반 선(짧은 구분선 등)이 그룹의 마지막
+            # 선이면, 다음 복원 후보선이 그 일반 선과의 간격 때문에 새 그룹으로 갈라진다.
+            # 같은 격자의 앞선 복원 후보선에 이어 붙여 두 격자선이 한 그룹에 남게 한다.
+            seg_source = recoverable[seg]
+            for grp in groups:
+                for ref in reversed(grp[:-1]):
+                    if recoverable.get(ref) != seg_source:
+                        continue
+                    ov = min(seg.x1, ref.x1) - max(seg.x0, ref.x0)
+                    min_len = min(seg.length, ref.length)
+                    if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= page.height * 0.45:
+                        grp.append(seg)
+                        placed = True
+                        break
+                if placed:
+                    break
         if not placed:
             groups.append([seg])
 

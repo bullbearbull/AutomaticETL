@@ -1628,3 +1628,52 @@ def test_page_number_above_first_rule_is_not_pulled_into_recovered_region() -> N
     assert (60.0, 35.0, 540.0, 80.0) in ruled.consumed_table_boxes
     page_number = page.spans[4]
     assert not _covered(ruled, page_number), "실제 쪽번호는 표 영역에 보호되지 않아야 한다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 복원 격자 사이에 낀 짧은 일반 가로선은 복원을 막지 않는다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_open_grid_with_short_interfering_rule_page() -> RawPageData:
+    """2선 열린 격자(y 200·260) 사이(y 255)에 낀 짧은 일반 가로선(x 60~300, 전부 지어낸 값).
+
+    짧은 선은 아래 격자선(y 260)과 8pt보다 가까워, 선을 y 순서로만 이어 붙이면 그룹이
+    y 200·255 조각과 y 260 조각으로 갈라진다. 두 격자선이 한 그룹으로 남아 두 본문 행이
+    복원돼야 한다.
+    """
+    base = _two_rule_open_grid_page()
+    lines = [
+        *base.lines,
+        RawVectorLine(x0=60.0, top=255.0, x1=300.0, bottom=255.0),
+    ]
+    return RawPageData(
+        page=1,
+        width=base.width,
+        height=base.height,
+        rotation=0,
+        spans=list(base.spans),
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_short_interfering_rule_between_grid_rules_does_not_block_recovery() -> None:
+    """격자선 사이에 낀 짧은 일반 가로선은 2선 열린 격자의 복원을 막지 않는다.
+
+    수정 전에는 짧은 선(y 255)이 아래 격자선(y 260)과 8pt 안쪽으로 붙어 그룹을 갈랐고,
+    모든 부분 그룹이 한 선짜리가 돼 표가 복원되지 않았다. 두 격자선만으로 y 200~260
+    표가 복원돼야 한다.
+    """
+    page = _two_rule_open_grid_with_short_interfering_rule_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(h_tables) == 1, "짧은 일반 가로선은 2선 열린 격자의 복원을 막지 않는다"
+    table = h_tables[0]
+    assert table.bbox.top == pytest.approx(200.0)
+    assert table.bbox.bottom == pytest.approx(260.0)
+    texts = [cell.text for cell in table.cells]
+    assert "Alpha" in texts
+    assert not {"11", "22"} & set(texts), "제외된 날개 정수 칸은 본문 표 셀로 새지 않는다"
