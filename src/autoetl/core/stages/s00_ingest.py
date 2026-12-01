@@ -68,6 +68,7 @@ from typing import TYPE_CHECKING, TextIO
 from charset_normalizer import from_bytes
 
 from autoetl.contracts import IngestFormat, IngestManifest, SourceColumn, SourceFile
+from autoetl.contracts.names import NAME_MAX_BYTES
 from autoetl.core.errors import InputError
 
 if TYPE_CHECKING:
@@ -159,25 +160,48 @@ def deduplicate_source_names(header: list[str]) -> list[str]:
     return names
 
 
+def _truncate_bytes(name: str, limit: int) -> str:
+    """`name`을 UTF-8 `limit`바이트 이내로 자른다(문자 경계 유지)."""
+    encoded = name.encode("utf-8")
+    if len(encoded) <= limit:
+        return name
+    head = encoded[:limit]
+    while head:
+        try:
+            return head.decode("utf-8")
+        except UnicodeDecodeError:  # 멀티바이트 중간이면 1바이트씩 당긴다
+            head = head[:-1]
+    return ""
+
+
 def sanitize_names(names: list[str]) -> list[str]:
     """표준 영문 이름(^[a-z][a-z0-9_]*$) 목록. 입력과 같은 길이·순서를 지킨다.
 
     ASCII가 아닌 글자(한글 헤더 등)는 버리고, 비면 col_N으로 채운다.
-    충돌(예: 'foo-bar'와 'foo bar')은 숫자 접미로 유일하게 만든다.
+    UTF-8 63바이트(PostgreSQL NAMEDATALEN)를 넘는 이름은 앞부분만 남겨 자른다 —
+    `TargetColumn.name` 검증이 63바이트를 넘는 이름을 거부하므로 여기서 맞춘다.
+    충돌(예: 'foo-bar'와 'foo bar')은 숫자 접미로 유일하게 만든다 — 접미까지
+    포함해 63바이트를 넘지 않도록 접미 폭만큼 본이름을 먼저 줄인다.
     위치(인덱스) 기반으로 만들기 때문에 원본 이름이 겹쳐도 대상 이름은 유일하다.
     """
     safe: list[str] = []
     taken: set[str] = set()
+    limit = NAME_MAX_BYTES
     for index, name in enumerate(names):
         cleaned = "".join(ch if ch.isascii() and ch.isalnum() else "_" for ch in name.lower())
         parts = [part for part in cleaned.split("_") if part]
         base = "_".join(parts)
         if not base or not base[0].isalpha():
             base = f"col_{index + 1}"
+        base = _truncate_bytes(base, limit)
         candidate = base
         suffix = 2
         while candidate in taken:
-            candidate = f"{base}_{suffix}"
+            suffix_text = f"_{suffix}"
+            if len(suffix_text) < limit:
+                candidate = _truncate_bytes(base, limit - len(suffix_text)) + suffix_text
+            else:  # pragma: no cover - 접미가 63바이트를 넘는 경우는 없다
+                candidate = suffix_text
             suffix += 1
         taken.add(candidate)
         safe.append(candidate)
