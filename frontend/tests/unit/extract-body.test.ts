@@ -58,7 +58,7 @@ test('plain copy keeps numbered headings without # and strips inline markdown wh
   const markdown = [
     '##### 1. 개요',
     '',
-    '- **강조**된 _기울임_ 및 [링크 텍스트](https://example.com)와 `inline_code`',
+    '- **강조**된 _기울임_ 및 [링크 텍스트](https://example.com)와 `**x**` `inline_code`',
     '> 인용문 안의 **굵은** snake_case_identifier',
     '1) 숫자 항목',
   ].join('\n');
@@ -68,12 +68,23 @@ test('plain copy keeps numbered headings without # and strips inline markdown wh
     [
       '1. 개요',
       '',
-      '강조된 기울임 및 링크 텍스트와 inline_code',
+      '강조된 기울임 및 링크 텍스트와 **x** inline_code',
       '인용문 안의 굵은 snake_case_identifier',
       '1) 숫자 항목',
     ].join('\n'),
   );
   assert.ok(body.segments.some((segment) => segment.kind === 'text' && segment.markdown.includes('##### 1. 개요')));
+});
+
+test('plain copy table rows keep hyphen cells, trailing empty tabs, and formula neutralization', () => {
+  const table = ['| 항목 | 값 |', '| --- | --- |', '| - | - |', '| =SUM(A1) | |'].join('\n');
+  const body = buildBody({
+    markdown: table,
+    tables: [{ markdown: table, caption: null }],
+    visuals: [],
+    unit: 'page',
+  });
+  assert.equal(body.copyText, "항목\t값\n-\t-\n'=SUM(A1)\t");
 });
 
 test('a table is matched only as a block of its own', () => {

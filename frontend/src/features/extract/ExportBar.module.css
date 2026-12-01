@@ -7,8 +7,15 @@
   min-width: 0;
 }
 
-.contents {
+.info {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 16rem;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.contents {
   min-width: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-small);
@@ -35,10 +42,6 @@
   flex-basis: 100%;
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
-}
-
-.zipDetails {
-  flex-basis: 100%;
 }
 
 .zipList {

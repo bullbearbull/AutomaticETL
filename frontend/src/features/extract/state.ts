@@ -129,11 +129,13 @@ export function extractReducer(state: ExtractState, action: ExtractAction): Extr
           ? state.pendingBatchIds.filter((id) => id !== action.replaceId)
           : state.pendingBatchIds;
       const queuedIds = added.filter((entry) => entry.status === 'queued').map((entry) => entry.id);
+      const pendingBatchIds =
+        queuedIds.length > 0 ? [...new Set([...existingPending, ...queuedIds])] : existingPending;
       return {
         ...state,
         entries,
         selectedId: selectNew ? (added[0]?.id ?? state.selectedId) : state.selectedId,
-        pendingBatchIds: queuedIds.length > 0 ? queuedIds : existingPending,
+        pendingBatchIds,
         autoSwitchedId:
           queuedIds.length > 0 || (replaceIndex >= 0 && state.autoSwitchedId === action.replaceId)
             ? null

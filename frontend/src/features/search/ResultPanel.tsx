@@ -118,21 +118,12 @@ export function ResultPanel({
   const tableSelectId = useId();
   const sqlInputId = useId();
   const tableSelectRef = useRef<HTMLSelectElement>(null);
-  const pendingTableFocusRef = useRef(false);
 
   useEffect(() => {
     if (queryInput.trim() !== '') setEmptyQueryError(false);
   }, [queryInput]);
 
-  useEffect(() => {
-    if (pendingTableFocusRef.current && !loadingTable && activeTab === 'tables') {
-      pendingTableFocusRef.current = false;
-      tableSelectRef.current?.focus();
-    }
-  }, [loadingTable, activeTab, tableError, tableResult]);
-
   const handleResetTable = () => {
-    pendingTableFocusRef.current = true;
     tableSelectRef.current?.focus();
     onResetTable?.();
   };

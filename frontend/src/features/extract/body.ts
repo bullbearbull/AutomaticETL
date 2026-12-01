@@ -12,6 +12,7 @@
  *
  * Lines inside fenced code blocks are never touched.
  */
+import { spreadsheetSafe } from '../../lib/tableClipboard.ts';
 import type { ExtractedTable, VisualRegion } from './api.ts';
 import { unitCopy, visualCopy } from './copy.ts';
 import type { PageUnit } from './formats.ts';
@@ -57,15 +58,28 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^( {0,3})(#{1,6})(?=[ \t]|$)/;
 const TITLE = /^#[ \t]+(.*?)[ \t]*$/;
 
-function stripInlineMarkdown(line: string): string {
-  return line
+function stripInlineFormatting(text: string): string {
+  return text
     .replace(/!?\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/~~([^~]+)~~/g, '$1')
     .replace(/\*([^*\n]+)\*/g, '$1')
     .replace(/(^|[^\p{L}\p{N}])_([^_\n]+)_(?=[^\p{L}\p{N}]|$)/gu, '$1$2');
+}
+
+/** Strips markdown formatting outside inline code spans while keeping code content verbatim. */
+function stripInlineMarkdown(line: string): string {
+  let out = '';
+  let lastIndex = 0;
+  for (const match of line.matchAll(/`([^`]+)`/g)) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) out += stripInlineFormatting(line.slice(lastIndex, start));
+    out += match[1] ?? '';
+    lastIndex = start + match[0].length;
+  }
+  if (lastIndex < line.length) out += stripInlineFormatting(line.slice(lastIndex));
+  return out;
 }
 
 function stripBlockMarkdown(line: string): string {
@@ -100,32 +114,38 @@ function splitPipeRow(line: string): string[] | null {
   return cells;
 }
 
-function tableLineToPlain(line: string): string | null {
-  const cells = splitPipeRow(line);
-  if (!cells) return stripBlockMarkdown(line);
-  if (cells.length > 0 && cells.every((cell) => /^:?-{1,}:?$/.test(cell))) return null;
-  return cells.map((cell) => stripInlineMarkdown(cell)).join('\t');
-}
-
 interface CopyLine {
   line: string;
-  inFence: boolean;
+  /** Fenced code and table data rows keep blank lines and trailing tabs verbatim. */
+  literal: boolean;
 }
 
 function tidyPlain(entries: readonly CopyLine[], openFenceAtEnd: boolean): string {
-  const kept: string[] = [];
-  let blanks: string[] = [];
+  const kept: CopyLine[] = [];
+  let blanks: CopyLine[] = [];
   for (const entry of entries) {
-    if (!entry.inFence && BLANK.test(entry.line)) {
-      blanks.push(entry.line);
+    if (!entry.literal && BLANK.test(entry.line)) {
+      blanks.push(entry);
       continue;
     }
-    if (blanks.length > 0 && kept.length > 0) kept.push(blanks.length > 1 ? '' : (blanks[0] as string));
+    if (blanks.length > 0 && kept.length > 0) {
+      kept.push(blanks.length > 1 ? { line: '', literal: false } : (blanks[0] as CopyLine));
+    }
     blanks = [];
-    kept.push(entry.line);
+    kept.push(entry);
   }
-  const text = kept.join('\n');
-  return openFenceAtEnd ? text : text.trimEnd();
+  if (!openFenceAtEnd) {
+    while (kept.length > 0) {
+      const last = kept[kept.length - 1]!;
+      if (!last.literal && BLANK.test(last.line)) kept.pop();
+      else break;
+    }
+    if (kept.length > 0 && !kept[kept.length - 1]!.literal) {
+      const last = kept[kept.length - 1]!;
+      kept[kept.length - 1] = { line: last.line.trimEnd(), literal: false };
+    }
+  }
+  return kept.map((entry) => entry.line).join('\n');
 }
 
 function splitLines(text: string): string[] {
@@ -215,7 +235,7 @@ export function buildBody(input: BodyInput): BodyModel {
 
   const segments: BodySegment[] = [];
   const copy: CopyLine[] = [];
-  const pushCopy = (line: string, inFence = false) => copy.push({ line, inFence });
+  const pushCopy = (line: string, literal = false) => copy.push({ line, literal });
   let text: string[] = [];
   let fence: { char: string; size: number } | null = null;
   let pageSeen = false;
@@ -331,9 +351,25 @@ export function buildBody(input: BodyInput): BodyModel {
         caption: input.tables[table]?.caption ?? null,
         continued: isContinuedTable(input.tables[table]?.markdown ?? ''),
       });
+      let sawHeaderRow = false;
+      let sawDelimiter = false;
       for (const tableLine of tableText) {
-        const plainTableLine = tableLineToPlain(tableLine);
-        if (plainTableLine !== null) pushCopy(plainTableLine);
+        const cells = splitPipeRow(tableLine);
+        if (!cells) {
+          pushCopy(stripBlockMarkdown(tableLine));
+          continue;
+        }
+        if (
+          sawHeaderRow &&
+          !sawDelimiter &&
+          cells.length > 0 &&
+          cells.every((cell) => /^:?-{1,}:?$/.test(cell))
+        ) {
+          sawDelimiter = true;
+          continue;
+        }
+        sawHeaderRow = true;
+        pushCopy(cells.map((cell) => spreadsheetSafe(stripInlineMarkdown(cell))).join('\t'), true);
       }
       index += tableText.length - 1;
       continue;

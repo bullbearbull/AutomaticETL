@@ -309,3 +309,18 @@ test('adding with replaceId replaces the failed entry in-place and clears failur
   assert.equal(statusFor(state).tone, 'done');
   assert.ok(!statusFor(state).message.includes('읽지 못했어요'));
 });
+
+test('adding files sequentially keeps earlier queued entries in pendingBatchIds', () => {
+  let state = run([
+    { type: 'add', files: [file('a', '처음.docx')] },
+    { type: 'start', id: 'a', settings: DEFAULT_SETTINGS, now: 1 },
+    { type: 'succeed', id: 'a', result: RESULT, now: 2 },
+  ]);
+  state = run([{ type: 'add', files: [file('b', '둘째.pdf')] }], state);
+  state = run([{ type: 'add', files: [file('c', '셋째.pdf')] }], state);
+  state = run([
+    { type: 'start', id: 'b', settings: DEFAULT_SETTINGS, now: 3 },
+    { type: 'succeed', id: 'b', result: RESULT, now: 4 },
+  ], state);
+  assert.equal(state.selectedId, 'b');
+});

@@ -100,8 +100,12 @@ export function buildTableGrid(input: {
     return fallbackGrid(input.columns, input.rows);
   }
 
-  const totalRows = Math.max(0, ...normalized.map((cell) => cell.row + cell.rowSpan));
-  const width = Math.max(0, ...normalized.map((cell) => cell.col + cell.colSpan));
+  let totalRows = 0;
+  let width = 0;
+  for (const cell of normalized) {
+    totalRows = Math.max(totalRows, cell.row + cell.rowSpan);
+    width = Math.max(width, cell.col + cell.colSpan);
+  }
   if (totalRows === 0 || width === 0) {
     return fallbackGrid(input.columns, input.rows);
   }

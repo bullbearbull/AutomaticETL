@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { Page, Response } from '@playwright/test';
 import { buttonCopy, errorCopy, workspaceCopy } from '../src/copy/common.ts';
-import { exportCopy, quoted, rereadCopy } from '../src/features/extract/copy.ts';
+import { exportCopy, quoted, rereadCopy, statusText, unitCopy } from '../src/features/extract/copy.ts';
 import { openWithDocx, parseThroughApi, statusLine } from './support/app.ts';
 import { docxFile, DROP_DOCX_NAME } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
@@ -106,7 +106,11 @@ test('a server error when saving Extract ZIP shows an ErrorNotice with retry and
   await (await chooser).setFiles([docxFile(DROP_DOCX_NAME)]);
   const list = page.getByRole('region', { name: workspaceCopy.list, exact: true });
   await expect(list.getByRole('option')).toHaveCount(2);
-  await list.getByRole('option', { name: new RegExp(DROP_DOCX_NAME) }).click();
+  // Wait for the newly added file to finish reading and auto-switch so auto-selection does not race the switch-back check.
+  await expect(list.getByRole('option', { name: new RegExp(DROP_DOCX_NAME) })).toContainText(unitCopy.page.count(1), {
+    timeout: 15_000,
+  });
+  await expect(statusLine(page, statusText.autoSwitchedTail)).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await list.getByRole('option').first().click();
   await expect(page.getByRole('alert').getByText(errorCopy.server.what)).toBeVisible();
