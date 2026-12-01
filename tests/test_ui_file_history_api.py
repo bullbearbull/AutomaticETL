@@ -784,6 +784,55 @@ def test_effective_rejects_unknown_version_bad_dates_and_end_before_start(
         assert found["version"][field] == version[field], field
 
 
+def test_add_and_effective_reject_start_0001_01_01_but_accept_0001_01_02(
+    isolated_ui_server: tuple[LocalParserUiServer, Path, Path],
+) -> None:
+    """0001-01-01 시작은 400으로 거절하고, 이틀 뒤인 0001-01-02는 그대로 받는다."""
+    srv, history_dir, _ = isolated_ui_server
+    port = srv.port
+
+    # 추가: 시작 날짜 검사가 본문 디코딩보다 먼저라 400이고 아무것도 쓰지 않는다.
+    st, payload, _ = _post_json(
+        port,
+        "/api/history/add",
+        {
+            "filename": "too-early.csv",
+            "content_base64": base64.b64encode(_CSV_V1).decode("ascii"),
+            "effective_start_date": "0001-01-01",
+        },
+    )
+    assert st == 400
+    assert "effective_start_date" in payload["error"]
+    assert _stored_files(history_dir) == []
+
+    # 가장 이른 시작 날짜는 그대로 받는다.
+    earliest = _add(port, "too-early.csv", _CSV_V1, effective_start_date="0001-01-02")
+    assert earliest["effective_start_date"] == "0001-01-02"
+    assert earliest["effective_start_set"] is True
+    second = _add(port, "too-early.csv", _CSV_V2, effective_start_date="2024-01-01")
+    assert second["effective_start_date"] == "2024-01-01"
+
+    # 고정: 0001-01-01은 400이고 저장된 값은 그대로다.
+    for bad in ("0001-01-01", "0000-12-31"):
+        st, payload, _ = _effective(port, {"version_id": second["version_id"], "start": bad})
+        assert st == 400, bad
+        assert payload["error"]
+    st, found, _ = _post_json(port, "/api/history/get", {"name": "too-early.csv"})
+    assert st == 200
+    for field in _EFFECTIVE_FIELDS:
+        assert found["version"][field] == second[field], field
+
+    # 0001-01-02는 받고, 같은 날 두 버전이 되어도 OverflowError 없이 이어진다.
+    st, payload, _ = _effective(port, {"version_id": second["version_id"], "start": "0001-01-02"})
+    assert st == 200
+    versions = {v["version_id"]: v for v in payload["versions"]}
+    assert versions[second["version_id"]]["effective_start_date"] == "0001-01-02"
+    # 먼저 넣은 버전은 시작 하루 전(0001-01-01)에 끝나 아무 날짜도 고르지 못하고,
+    # 나중에 넣은 버전이 열린 끝을 가진다.
+    assert versions[earliest["version_id"]]["effective_end_date"] == "0001-01-01"
+    assert versions[second["version_id"]]["effective_end_date"] == "2999-12-31"
+
+
 def test_effective_moves_an_earlier_version_after_the_later_one(
     isolated_ui_server: tuple[LocalParserUiServer, Path, Path],
 ) -> None:
