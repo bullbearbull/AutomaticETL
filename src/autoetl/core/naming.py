@@ -10,7 +10,9 @@ PostgreSQL 식별자는 UTF-8 기준 63바이트까지만 보존되므로(`NAMED
 - 결과가 비면 ``table_N``/``c{N}_{6 hex}`` 형식의 대체 이름을 쓴다.
 - 숫자로 시작하면 ``t_``(테이블)·``c_``(칼럼)를 붙인다.
 - UTF-8 63바이트를 넘으면 글자 경계에서 자른다.
-- 이미 쓰인 이름과 대소문자 무시 기준으로 겹치면 ``_2``, ``_3``, ... 접미사를 붙인다.
+- 이미 쓰인 이름과 ASCII 대문자만 소문자로 바꾼 뒤 같으면 ``_2``, ``_3``, ...
+  접미사를 붙인다. (SQLite·DuckDB는 큰따옴표 식별자도 ASCII 문자만 대소문자를
+  구분하지 않으므로 ``Å``와 ``å``는 서로 다른 이름이다.)
 
 이 모듈은 식별자를 만들기만 하며 다른 모듈을 바꾸지 않는다. 실제 배선은 후속 작업이다.
 """
@@ -20,7 +22,7 @@ from __future__ import annotations
 import hashlib
 from typing import Literal
 
-__all__ = ["MAX_IDENT_BYTES", "original_ident"]
+__all__ = ["MAX_IDENT_BYTES", "ascii_lower", "original_ident", "shorten_identifier"]
 
 #: PostgreSQL 식별자 최대 바이트 수(`NAMEDATALEN - 1`).
 MAX_IDENT_BYTES = 63
@@ -29,6 +31,20 @@ MAX_IDENT_BYTES = 63
 #: 필요하면 호출자가 `used`로 충돌을 확정한다.
 _TABLE_FALLBACK_PREFIX = "table"
 _SEPARATOR = "_"
+
+#: ASCII 대문자(A-Z)만 소문자로 바꾸는 표. `str.lower()`는 유니코드 전체를
+#: 바꾸므로 쓰지 않는다.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def ascii_lower(name: str) -> str:
+    """``name``에서 ASCII 대문자(A-Z)만 소문자로 바꾼다.
+
+    SQLite·DuckDB는 큰따옴표 식별자도 ASCII 문자에 대해서만 대소문자를 구분하지
+    않으므로 이름 충돌 비교 키로 쓴다. ``Å``/``å``처럼 ASCII가 아닌 글자는
+    ``str.lower()``와 달리 그대로 둔다.
+    """
+    return name.translate(_ASCII_LOWER)
 
 
 def _is_ascii_upper(ch: str) -> bool:
@@ -101,6 +117,24 @@ def _truncate_base(base: str, limit: int) -> str:
     return _truncate_utf8(base, limit).rstrip(_SEPARATOR)
 
 
+def shorten_identifier(
+    name: str,
+    *,
+    max_bytes: int = MAX_IDENT_BYTES,
+    hash_chars: int = 12,
+) -> str:
+    """`name`이 `max_bytes`를 넘으면 글자 경계에서 자르고 해시 접미사를 붙인다.
+
+    서로 다른 긴 이름이 같은 앞부분을 가져도 해시 접미사가 달라지므로 잘린
+    결과가 겹치지 않는다. PostgreSQL 식별자(UTF-8 63바이트)에 맞춰 쓴다.
+    """
+    if len(name.encode("utf-8")) <= max_bytes:
+        return name
+    suffix = f"_{hashlib.sha256(name.encode('utf-8')).hexdigest()[:hash_chars]}"
+    budget = max(max_bytes - len(suffix), 0)
+    return f"{_truncate_utf8(name, budget)}{suffix}"
+
+
 def _clean(raw: str) -> str:
     """한글·ASCII 글자·숫자만 남기고 나머지는 `_`로 바꾼 뒤 정리한다.
 
@@ -126,9 +160,10 @@ def original_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]
     ``kind``가 ``"table"``이면 테이블, ``"column"``이면 칼럼 기준 규칙(숫자 시작 시
     ``t_``/``c_`` 접두, 대체 이름 형식)을 적용한다.
 
-    ``used``에는 이미 배정된 이름이 들어 있다. 비교는 대소문자 무시(``casefold``)로
-    하며, 겹치면 ``_2``, ``_3``, ... 접미사를 붙인다. 접미사를 붙일 때는 전체가
-    UTF-8 63바이트를 넘지 않도록 기본 이름을 먼저 자른다(글자 경계 유지).
+    ``used``에는 이미 배정된 이름이 들어 있다. SQLite·DuckDB와 호환되도록 ASCII
+    대문자만 소문자로 바꾼 뒤 이름이 같으면 ``_2``, ``_3``, ... 접미사를 붙인다.
+    접미사를 붙일 때는 전체가 UTF-8 63바이트를 넘지 않도록 기본 이름을 먼저
+    자른다(글자 경계 유지).
 
     함수는 이름을 만들기만 하고 ``used``를 바꾸지 않는다. 호출한 쪽이 반환값을
     직접 추가해야 하며, 같은 ``used``에 대해 항상 같은 결과를 낸다.
@@ -142,10 +177,10 @@ def original_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]
 
     base = _truncate_base(cleaned, MAX_IDENT_BYTES)
 
-    taken = {name.casefold() for name in used}
+    taken = {ascii_lower(name) for name in used}
     candidate = base
     suffix = 2
-    while candidate.casefold() in taken:
+    while ascii_lower(candidate) in taken:
         tail = f"{_SEPARATOR}{suffix}"
         trimmed = _truncate_base(base, MAX_IDENT_BYTES - len(tail))
         if not trimmed:

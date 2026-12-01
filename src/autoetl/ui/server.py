@@ -979,8 +979,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
                 {
                     "error": (
-                        "DB 저장 항목 이름은 영문 소문자·숫자·밑줄(_)만 사용할 수 있으며 "
-                        "영문 소문자로 시작해야 합니다(예: customer_id)."
+                        "DB 저장 항목 이름은 문자로 시작하고 문자·숫자·밑줄(_)만 사용할 수 "
+                        "있으며 UTF-8 63바이트 이하여야 합니다(예: customer_id, 고객번호)."
                     )
                 },
             )

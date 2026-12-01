@@ -75,6 +75,7 @@ from autoetl.core.multi_context import (
     TableSlotContext,
     profile_all_tables,
 )
+from autoetl.core.naming import shorten_identifier
 from autoetl.core.relations_multi import MIN_INCLUSION_RATE, analyze_multi_table_relations
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
@@ -1261,6 +1262,18 @@ def _build_business_table_ddl(
     # PostgreSQL에서 선잠금 이후 외부 DDL이 만든 표를 그대로 받아들이지 않는다.
     if_not_exists = "" if engine == "postgres" else " IF NOT EXISTS"
     return f"CREATE TABLE{if_not_exists} {_qi(target_table.name)} (\n    {body}\n)"
+
+
+def _index_name(prefix: str, table: str, columns: Sequence[str], position: int) -> str:
+    """인덱스 이름을 UTF-8 63바이트 이하로 만들되 서로 다른 인덱스는 겹치지 않게 한다.
+
+    PostgreSQL은 식별자를 63바이트에서 자르므로, 긴 이름은 글자 경계에서 자르고
+    이름 전체의 해시 접미사를 붙인다. 접미사가 원래 이름마다 다르므로 한글처럼
+    바이트 길이가 긴 표·열 이름이 많아도 서로 다른 인덱스가 같은 이름으로
+    잘려 두 번째 ``CREATE UNIQUE INDEX IF NOT EXISTS``가 무시되지 않는다.
+    """
+    base = f"{prefix}_{table}_{'_'.join(columns)}_{position}"
+    return shorten_identifier(base)
 
 
 def _is_missing_raw(raw: Any) -> bool:
@@ -2710,11 +2723,7 @@ def load_tables(
                 # 3c. 권고·확정 인덱스 생성
                 for idx_i, idx_rec in enumerate(tp.recommended_indexes):
                     prefix = "uq" if idx_rec.unique else "idx"
-                    idx_name = f"{prefix}_{t_name}_{'_'.join(idx_rec.columns)}_{idx_i}"
-                    if len(idx_name) > 60:
-                        identity = "\0".join((prefix, t_name, *idx_rec.columns))
-                        suffix = "_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
-                        idx_name = idx_name[: 60 - len(suffix)] + suffix
+                    idx_name = _index_name(prefix, t_name, idx_rec.columns, idx_i)
                     uq_kw = "UNIQUE " if idx_rec.unique else ""
                     idx_cols_sql = ", ".join(_qi(c) for c in idx_rec.columns)
                     adapter.execute(

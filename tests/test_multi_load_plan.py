@@ -337,10 +337,10 @@ def test_review2_financial_comma_decimal_cp949_comments_pii_and_ssot_types(
         for m in tp.column_mappings:
             assert m.type_cast == ddl_types[(tp.target_table, m.target_column)]
 
-    # P-05 & P-07: CP949 인코딩 보존 + 한글 컬럼 COMMENT ON COLUMN 생성 및 sqlglot 검증
+    # P-05 & P-07: CP949 인코딩 보존 + 한글 컬럼명이 DDL 식별자로 그대로 인용된다.
     assert plan_by["customers"].source_encoding.lower() in {"cp949", "euc-kr"}
+    assert '"고객번호"' in lp.ddl_sql
     assert "COMMENT ON COLUMN" in lp.comment_ddl_sql
-    assert "'고객번호'" in lp.comment_ddl_sql
     comment_stmts = [s for s in sqlglot_parse(lp.comment_ddl_sql, read="postgres") if s is not None]
     assert comment_stmts and all(isinstance(s, exp.Comment) for s in comment_stmts)
     assert "-- Column Comments" in (out_dir / "ddl.sql").read_text(encoding="utf-8")
