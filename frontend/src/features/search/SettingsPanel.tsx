@@ -13,6 +13,8 @@ export interface SettingsPanelProps {
   disabled?: boolean;
   modelPathError?: string | null;
   onSwitchToFastSearch?: () => void;
+  hasUnappliedChanges?: boolean;
+  onReSearch?: () => void;
 }
 
 /**
@@ -27,6 +29,8 @@ export function SettingsPanel({
   disabled = false,
   modelPathError = null,
   onSwitchToFastSearch,
+  hasUnappliedChanges = false,
+  onReSearch,
 }: SettingsPanelProps) {
   const [topKDraft, setTopKDraft] = useState(String(settings.topK));
   const [topKClampedNote, setTopKClampedNote] = useState<string | null>(null);
@@ -186,6 +190,15 @@ export function SettingsPanel({
             <span id={modelDescId} className={styles.description}>
               {settingsCopy.rerankerModel.description}
             </span>
+          </div>
+        ) : null}
+
+        {hasUnappliedChanges && onReSearch ? (
+          <div className={styles.reSearchNotice}>
+            <p>{settingsCopy.changedNotice}</p>
+            <Button variant="secondary" isDisabled={disabled} onPress={onReSearch}>
+              {settingsCopy.applyAndSearch}
+            </Button>
           </div>
         ) : null}
       </div>

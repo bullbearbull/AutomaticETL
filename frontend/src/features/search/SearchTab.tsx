@@ -33,6 +33,7 @@ import {
   statusFor,
   stepFor,
   type SearchFileItem,
+  type SearchSettings,
 } from './state.ts';
 import styles from './SearchTab.module.css';
 
@@ -61,6 +62,7 @@ const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
 export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTabProps = {}) {
   const [state, dispatch] = useReducer(searchReducer, initialSearchState);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [queryInput, setQueryInput] = useState('');
   const [activeTab, setActiveTab] = useState<SearchSubTabId>('results');
   const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null);
@@ -69,8 +71,10 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
   const [selectedTableUid, setSelectedTableUid] = useState<string | null>(null);
   const [tableSql, setTableSql] = useState(DEFAULT_TABLE_SQL);
   const [tableResult, setTableResult] = useState<DocTableQueryResult | null>(null);
+  const [tableError, setTableError] = useState<AppError | null>(null);
   const [loadingTable, setLoadingTable] = useState(false);
   const [modelPathError, setModelPathError] = useState<string | null>(null);
+  const [lastSearchedSettings, setLastSearchedSettings] = useState<SearchSettings | null>(null);
 
   const nextId = useRef(0);
   const buildSeq = useRef(0);
@@ -158,6 +162,7 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     setSelectedTableUid(null);
     setTableSql(DEFAULT_TABLE_SQL);
     setTableResult(null);
+    setTableError(null);
     setLoadingTable(false);
   };
 
@@ -334,6 +339,8 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     if (remaining.length === 0) {
       buildController.current?.abort();
       searchController.current?.abort();
+      setLastSearchedSettings(null);
+      setEvidenceOpen(false);
       pendingFocus.current = 'start';
       dispatch({ type: 'removeFile', id });
       return;
@@ -417,6 +424,7 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
         return;
       }
       settled = true;
+      setLastSearchedSettings({ ...latest.settings });
       dispatch({
         type: 'searchSucceeded',
         result: pack,
@@ -556,6 +564,7 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     const controller = new AbortController();
     tableController.current = controller;
     setSelectedTableUid(tableUid);
+    setTableError(null);
     setTableResult((prev) => (prev?.tableUid === tableUid ? prev : null));
     setLoadingTable(true);
 
@@ -565,6 +574,7 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
         { signal: controller.signal },
       );
       if (mySeq !== tableSeq.current || stateRef.current.fileRevision !== startFileRev) return;
+      setTableError(null);
       setTableResult(res);
     };
 
@@ -582,21 +592,13 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
           if (controller.signal.aborted || (isAppError(retryErr) && retryErr.kind === 'aborted')) {
             return;
           }
-          dispatch({
-            type: 'setNoticeError',
-            error: toAppError(retryErr),
-            fileRevision: startFileRev,
-            now: Date.now(),
-          });
+          setTableResult(null);
+          setTableError(toAppError(retryErr));
           return;
         }
       }
-      dispatch({
-        type: 'setNoticeError',
-        error: toAppError(error),
-        fileRevision: startFileRev,
-        now: Date.now(),
-      });
+      setTableResult(null);
+      setTableError(toAppError(error));
     } finally {
       if (mySeq === tableSeq.current) setLoadingTable(false);
     }
@@ -654,6 +656,22 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     }
   };
 
+  const stale = isIndexStale(state);
+  const status = statusFor(state);
+  const renderFileRevision = state.fileRevision;
+  const showWorkspace = state.files.length > 0 || state.index !== null || state.error !== null;
+  const hasUnappliedSettings = Boolean(
+    state.searchResult &&
+      !stale &&
+      state.query.trim() &&
+      lastSearchedSettings &&
+      (lastSearchedSettings.topK !== state.settings.topK ||
+        lastSearchedSettings.synonyms.trim() !== state.settings.synonyms.trim() ||
+        lastSearchedSettings.reranker !== state.settings.reranker ||
+        (state.settings.reranker === 'onnx' &&
+          lastSearchedSettings.rerankerModel.trim() !== state.settings.rerankerModel.trim())),
+  );
+
   const settingsPanel = (
     <SettingsPanel
       settings={state.settings}
@@ -672,13 +690,10 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
         dispatch({ type: 'setSettings', patch: { reranker: 'none' } });
         dispatch({ type: 'dismissNoticeError' });
       }}
+      hasUnappliedChanges={hasUnappliedSettings}
+      onReSearch={() => void executeSearch(state.query || queryInput)}
     />
   );
-
-  const stale = isIndexStale(state);
-  const status = statusFor(state);
-  const renderFileRevision = state.fileRevision;
-  const showWorkspace = state.files.length > 0 || state.index !== null || state.error !== null;
 
   const { primary: primaryHits } =
     state.partitionedHits ??
@@ -724,6 +739,8 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
 
       {showWorkspace ? (
         <Workspace
+          evidenceOpen={evidenceOpen}
+          onEvidenceOpenChange={setEvidenceOpen}
           list={
             <DocumentList
               files={state.files}
@@ -758,7 +775,10 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
               searchResult={state.searchResult}
               partitionedHits={state.partitionedHits}
               selectedHitId={state.selectedHitId}
-              onSelectHit={(sectionId) => dispatch({ type: 'selectHit', sectionId })}
+              onSelectHit={(sectionId) => {
+                dispatch({ type: 'selectHit', sectionId });
+                setEvidenceOpen(true);
+              }}
               activeTab={activeTab}
               onTabChange={handleTabChange}
               selectedSectionId={selectedSectionId}
@@ -769,8 +789,10 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
               tableSql={tableSql}
               onTableSqlChange={setTableSql}
               tableResult={matchedTableResult}
+              tableError={tableError}
               loadingTable={loadingTable}
               onSelectTable={(tableUid) => {
+                setTableError(null);
                 setTableSql(DEFAULT_TABLE_SQL);
                 void runTableSql(tableUid, DEFAULT_TABLE_SQL);
               }}
@@ -793,12 +815,18 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
                   return;
                 }
                 setActiveTab('tables');
+                setTableError(null);
                 setTableSql(DEFAULT_TABLE_SQL);
                 void runTableSql(tableUid, DEFAULT_TABLE_SQL);
               }}
               onRunTableSql={(sql) => {
                 const targetUid = selectedTable?.tableUid;
                 if (targetUid) void runTableSql(targetUid, sql ?? tableSql);
+              }}
+              onResetTable={() => {
+                const targetUid = selectedTable?.tableUid;
+                setTableSql(DEFAULT_TABLE_SQL);
+                if (targetUid) void runTableSql(targetUid, DEFAULT_TABLE_SQL);
               }}
               onCopied={() =>
                 dispatch({ type: 'markCopied', fileRevision: renderFileRevision })

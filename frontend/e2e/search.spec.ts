@@ -146,16 +146,16 @@ test('auto-prepares multiple docs, highlights matches cleanly, folds low relevan
   expect(markStyles.bg).toBe('rgba(0, 0, 0, 0)');
   expect(markStyles.decoration).toContain('underline');
 
-  // Evidence panel shows source file, page, surrounding passage, and [찾은 부분 복사하기] advances Step 3.
+  // Evidence panel shows source file, estimated page, surrounding passage, and [찾은 부분 복사하기] advances Step 3.
   const evidence = panel.getByRole('region', { name: workspaceCopy.evidence, exact: true });
   await expect(evidence).toContainText('인사_및_교육규정.docx');
-  await expect(evidence).toContainText('1쪽');
+  await expect(evidence).toContainText('약 1쪽');
   await page.evaluate(() => navigator.clipboard.writeText('-'));
   await evidence.getByRole('button', { name: evidenceCopy.copyPassage }).click();
 
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   expect(copied).toContain('인사_및_교육규정.docx');
-  expect(copied).toContain('1쪽');
+  expect(copied).toContain('약 1쪽');
   expect(copied).toContain('보관 기간');
   await expect(panel.locator('[aria-current="step"]')).toContainText('내보내기');
   await expectNoAxeViolations(page);
@@ -172,7 +172,7 @@ test('auto-prepares multiple docs, highlights matches cleanly, folds low relevan
   await expect(result.getByRole('cell', { name: '정보보호팀' })).toBeVisible({ timeout: 10_000 });
   await result.getByRole('button', { name: resultCopy.tables.sqlSummary }).click();
   await result.getByRole('textbox', { name: resultCopy.tables.sqlLabel }).fill(
-    "SELECT 항목, 책임_부서 FROM tbl WHERE 항목 = '승인 이력'",
+    'SELECT 항목, "책임 부서" FROM tbl WHERE 항목 = \'승인 이력\'',
   );
   await result.getByRole('button', { name: resultCopy.tables.runSql }).click();
   await expect(result.getByRole('cell', { name: '감사팀' })).toBeVisible({ timeout: 10_000 });
@@ -407,6 +407,11 @@ test('real-engine scoring keeps full matches primary, hides 2-gram fragments, sh
   await expect(alert).toContainText(searchErrorCopy.sqlFailed.what, { timeout: 10_000 });
   await expect(result.getByRole('cell', { name: '정규' })).toHaveCount(0);
   await expect(result.getByRole('button', { name: /엑셀용으로 복사하기/ })).toHaveCount(0);
+  const resetTableBtn = result.getByRole('button', { name: resultCopy.tables.resetTable }).first();
+  await expect(resetTableBtn).toBeVisible();
+  await page.unroute('**/api/docindex/table-sql');
+  await resetTableBtn.click();
+  await expect(result.getByRole('cell', { name: '정보보호팀' })).toBeVisible({ timeout: 10_000 });
 });
 
 test('cancels stale in-flight query on filter switch, clears old hits on failed re-search, and shares one rebuild on concurrent expiry', async ({
@@ -558,4 +563,47 @@ test('keeps valid docs in mixed upload, folds fragment-only top hits and sentenc
   await result.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
   await expect(result.getByText('제4조 교육 이수 기록의 보관 기간').first()).toBeVisible({ timeout: 20_000 });
   await expectNoAxeViolations(page);
+});
+
+test('deduplicates document scope/outline labels, prompts re-search on settings change, and opens evidence on 1000px hit click', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 720 });
+  const panel = await openSearchTab(page);
+  await pickSearchFiles(panel, page, [EDUCATION_DOC, SECURITY_DOC]);
+
+  const searchInput = panel.getByRole('searchbox', { name: resultCopy.searchForm.label });
+  await expect(searchInput).toBeEnabled({ timeout: 20_000 });
+
+  // "전체 문서" option does not repeat "전체 문서 · N개".
+  const listRegion = panel.getByRole('region', { name: workspaceCopy.list, exact: true });
+  const allDocsOpt = listRegion.getByRole('option', { name: /전체 문서/ });
+  await expect(allDocsOpt).not.toContainText('전체 문서 ·');
+
+  // Search "보관 기간", then click a hit -> medium (1000px) 근거 보기 disclosure opens automatically.
+  await searchInput.fill('보관 기간');
+  await panel.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
+  const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
+  await expect(result.getByText('제4조 교육 이수 기록의 보관 기간').first()).toBeVisible({ timeout: 20_000 });
+
+  const evidenceToggle = panel.getByRole('button', { name: workspaceCopy.showEvidence });
+  await expect(evidenceToggle).toHaveAttribute('aria-expanded', 'false');
+  await result.getByRole('button', { name: /제9조 접속 기록의 보관 기간/ }).click();
+  await expect(evidenceToggle).toHaveAttribute('aria-expanded', 'true');
+
+  // Outline tab groups by document once rather than repeating the filename inside each section button.
+  await result.getByRole('tab', { name: /목차/ }).click();
+  await expect(result.getByRole('button', { name: /제4조 교육 이수 기록의 보관 기간/ })).not.toContainText(
+    '인사_및_교육규정.docx',
+  );
+
+  // Changing topK after a search shows an inline apply-and-search action.
+  await panel.getByRole('button', { name: settingsCopy.heading }).click();
+  const topKInput = panel.getByRole('spinbutton', { name: settingsCopy.topK.label });
+  await topKInput.fill('3');
+  await expect(panel.getByText(settingsCopy.changedNotice)).toBeVisible();
+  const reSearchBtn = panel.getByRole('button', { name: settingsCopy.applyAndSearch });
+  await expect(reSearchBtn).toBeVisible();
+  await reSearchBtn.click();
+  await expect(panel.getByText(settingsCopy.changedNotice)).toHaveCount(0);
 });

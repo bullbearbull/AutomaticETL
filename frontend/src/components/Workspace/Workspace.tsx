@@ -23,6 +23,10 @@ export interface WorkspaceProps {
   labels?: { list?: string; result?: string; evidence?: string };
   /** Toggle text for the evidence panel on medium screens. Default "근거 보기". */
   evidenceToggleLabel?: string;
+  /** Controlled open state for the medium-screen evidence disclosure. */
+  evidenceOpen?: boolean;
+  /** Called when the user toggles the medium-screen evidence disclosure. */
+  onEvidenceOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -48,6 +52,8 @@ export function Workspace({
   status,
   labels = {},
   evidenceToggleLabel = workspaceCopy.showEvidence,
+  evidenceOpen,
+  onEvidenceOpenChange,
 }: WorkspaceProps) {
   const wide = useMediaQuery('(min-width: 75em)');
   const medium = useMediaQuery('(min-width: 48em)') && !wide;
@@ -81,7 +87,17 @@ export function Workspace({
 
   const evidenceSection = hasEvidence ? (
     <section className={styles.evidence} aria-label={labels.evidence ?? workspaceCopy.evidence}>
-      {layout === 'medium' ? <Details summary={evidenceToggleLabel}>{evidence}</Details> : evidence}
+      {layout === 'medium' ? (
+        <Details
+          summary={evidenceToggleLabel}
+          {...(evidenceOpen !== undefined ? { isExpanded: evidenceOpen } : {})}
+          {...(onEvidenceOpenChange ? { onExpandedChange: onEvidenceOpenChange } : {})}
+        >
+          {evidence}
+        </Details>
+      ) : (
+        evidence
+      )}
     </section>
   ) : null;
 

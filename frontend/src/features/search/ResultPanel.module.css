@@ -407,11 +407,24 @@
   overflow-wrap: anywhere;
 }
 
-.outlineDoc {
+.outlineGroupTitle {
   color: var(--color-text-secondary);
   font-size: var(--font-size-tiny);
-  font-weight: var(--font-weight-regular);
+  font-weight: var(--font-weight-strong);
   overflow-wrap: anywhere;
+  margin-top: var(--space-1);
+}
+
+.outlineGroups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.outlineGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 
 .outlineHeading {
@@ -474,4 +487,11 @@
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
   resize: vertical;
+}
+
+.sqlActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
 }
