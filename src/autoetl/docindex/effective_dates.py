@@ -1,0 +1,298 @@
+"""Deterministic commencement and inclusive expiry dates for Korean provisions."""
+
+from __future__ import annotations
+
+import re
+from calendar import monthrange
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Literal
+
+from autoetl.docindex.doc_type import document_lines
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    from autoetl.docindex.doc_type import DocumentInput, DocumentType
+    from autoetl.docindex.provisions import Provision
+
+_OPENING_LINES = 8
+_DATE_TEXT = (
+    r"(?<![0-9])(?:[0-9]{4}\s*년\s*[0-9]{1,2}\s*월\s*[0-9]{1,2}\s*일"
+    r"|[0-9]{4}\s*\.\s*[0-9]{1,2}\s*\.\s*[0-9]{1,2}\s*\.?"
+    r"|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2})(?![0-9])"
+)
+_ARTICLE_TEXT = r"제\s*[0-9]+\s*조(?:\s*의\s*[0-9]+)?"
+_ARTICLE = re.compile(_ARTICLE_TEXT)
+_SUPPLEMENT = re.compile(r"^부\s*칙(?=$|\s|[<(\[\uff08\u3014])")
+_RULE_HEADING = re.compile(rf"^{_ARTICLE_TEXT}\s*[(\uff08]\s*(?:시행일|유효\s*기간)\s*[)\uff09]\s*")
+_DOCUMENT_SUBJECT = r"이\s*(?:법(?:률)?|규정|규칙|조례|시행령)\s*(?:은|는)\s*"
+_TARGET_TEXT = (
+    rf"{_ARTICLE_TEXT}(?:\s*부터\s*{_ARTICLE_TEXT}\s*까지"
+    rf"|(?:\s*(?:및|와|과|·|,)\s*{_ARTICLE_TEXT})*)"
+)
+_RULE_PREFIX = (
+    rf"(?:(?P<targets>{_TARGET_TEXT})(?:\s*의\s*개정\s*규정)?\s*(?:은|는)\s*"
+    rf"|{_DOCUMENT_SUBJECT}|^[ \t]*)"
+)
+_START_RULE = re.compile(
+    rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})|(?P<same>공포한\s*날)"
+    rf"|공포\s*후\s*(?P<count>[0-9]+)\s*(?P<unit>개월|일)\s*(?:이|가)?\s*"
+    rf"경과한\s*날)\s*부터\s*시행한다(?![가-힣])",
+    re.MULTILINE,
+)
+_END_RULE = re.compile(
+    rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})\s*까지\s*효력을\s*가진다(?![가-힣])"
+    rf"|시행일\s*부터\s*(?P<years>[0-9]+)\s*년\s*간(?:\s*효력을\s*가진다)?)(?![가-힣])",
+    re.MULTILINE,
+)
+_GENERAL_START = re.compile(
+    rf"(?P<label>시행일|적용일|개정일)\s*(?:은|는)?\s*[:\uff1a]?\s*(?P<date>{_DATE_TEXT})"
+)
+_PROMULGATION = re.compile(
+    rf"(?:(?:공포\s*일(?:자)?|공포)\s*[:\uff1a]?\s*(?P<after>{_DATE_TEXT})"
+    rf"|(?P<before>{_DATE_TEXT})\s*(?:에\s*)?공포)"
+)
+
+
+@dataclass(frozen=True)
+class DocumentStart:
+    """Detected document-wide start, leaving an absent date to the caller."""
+
+    start_date: str | None = None
+    source: Literal["auto"] = "auto"
+    needs_review: bool = False
+    evidence: str | None = None
+
+
+@dataclass(frozen=True)
+class ProvisionDates:
+    """Date-only effective interval, including the end date."""
+
+    start_date: str | None = None
+    end_date: str | None = None
+    source: Literal["auto"] = "auto"
+    needs_review: bool = False
+
+
+def _date_from_text(text: str | None) -> date | None:
+    if not text:
+        return None
+    try:
+        year, month, day = (int(part) for part in re.findall(r"[0-9]+", text))
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _iso(value: date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _supplementary_lines(lines: Sequence[str]) -> tuple[str, ...]:
+    active = False
+    supplement: list[str] = []
+    for line in lines:
+        heading = _SUPPLEMENT.match(line)
+        if heading is not None:
+            active = True
+            line = line[heading.end() :].strip()
+        elif re.match(r"^(?:별표|별지)(?=$|\s|[0-9<(])", line):
+            active = False
+        if active and line:
+            supplement.append(line)
+    return tuple(supplement)
+
+
+def _rule_text(lines: Sequence[str]) -> str:
+    return "\n".join(_RULE_HEADING.sub("", line) for line in lines)
+
+
+def _resolve_dates(
+    findings: Iterable[tuple[date | None, str]],
+) -> tuple[date | None, bool, str | None]:
+    first_evidence = None
+    values: dict[date, str] = {}
+    for value, evidence in findings:
+        if first_evidence is None:
+            first_evidence = evidence
+        if value is not None:
+            values.setdefault(value, evidence)
+    if len(values) == 1:
+        value, evidence = next(iter(values.items()))
+        return value, False, evidence
+    return None, first_evidence is not None, first_evidence
+
+
+def _promulgation_date(lines: Sequence[str]) -> date | None:
+    value, _, _ = _resolve_dates(
+        (_date_from_text(match.group("after") or match.group("before")), match.group())
+        for line in lines
+        for match in _PROMULGATION.finditer(line)
+    )
+    return value
+
+
+def _start_value(match: re.Match[str], promulgation: date | None) -> date | None:
+    if match.group("date"):
+        return _date_from_text(match.group("date"))
+    if promulgation is None or match.group("same"):
+        return promulgation
+    try:
+        count = int(match.group("count"))
+        if match.group("unit") == "일":
+            return promulgation + timedelta(days=count)
+        year, month = divmod(promulgation.year * 12 + promulgation.month - 1 + count, 12)
+        last_day = monthrange(year, month + 1)[1]
+        return date(year, month + 1, min(promulgation.day, last_day))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _opening_start(lines: Sequence[str]) -> tuple[date | None, bool, str | None]:
+    findings: dict[str, list[tuple[date | None, str]]] = defaultdict(list)
+    for line in lines[:_OPENING_LINES]:
+        for match in _GENERAL_START.finditer(line):
+            findings[match.group("label")].append(
+                (_date_from_text(match.group("date")), match.group())
+            )
+    # Effective and application dates describe applicability more directly than revision dates.
+    for label in ("시행일", "적용일", "개정일"):
+        dates = findings[label]
+        if any(value is not None for value, _ in dates):
+            return _resolve_dates(dates)
+    return _resolve_dates(finding for dates in findings.values() for finding in dates)
+
+
+def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> DocumentStart:
+    """Read a document-wide commencement clause or the general document's opening date."""
+    lines = document_lines(document)
+    if doc_type == "provision":
+        rules = _START_RULE.finditer(_rule_text(_supplementary_lines(lines)))
+        promulgation = _promulgation_date(lines)
+        value, review, evidence = _resolve_dates(
+            (_start_value(match, promulgation), match.group())
+            for match in rules
+            if match.group("targets") is None
+        )
+    else:
+        value, review, evidence = _opening_start(lines)
+    return DocumentStart(start_date=_iso(value), needs_review=review, evidence=evidence)
+
+
+def _end_value(match: re.Match[str], start: date | None) -> date | None:
+    if match.group("date"):
+        return _date_from_text(match.group("date"))
+    if start is None:
+        return None
+    try:
+        years = int(match.group("years"))
+        if years == 0:
+            return None
+        year = start.year + years
+        last_day = monthrange(year, start.month)[1]
+        if start.day > last_day:
+            # A leap-day start ends on the final day of February in a non-leap target year.
+            return date(year, start.month, last_day)
+        return date(year, start.month, start.day) - timedelta(days=1)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _document_end(lines: Sequence[str], start: date | None) -> tuple[date | None, bool]:
+    value, review, _ = _resolve_dates(
+        (_end_value(match, start), match.group())
+        for match in _END_RULE.finditer(_rule_text(lines))
+        if match.group("targets") is None
+    )
+    return value, review or (start is not None and value is not None and value < start)
+
+
+def detect_document_end(
+    document: DocumentInput, document_start: DocumentStart
+) -> tuple[str | None, bool]:
+    """Return the inclusive document-wide end and whether it needs review."""
+    value, review = _document_end(
+        document_lines(document), _date_from_text(document_start.start_date)
+    )
+    return _iso(value), review
+
+
+def _article_order(label: str) -> tuple[tuple[int, str], ...]:
+    # Digit count then lexical order compares integer labels without converting long numeric tokens.
+    return tuple((len(part), part) for part in re.findall(r"[0-9]+", label))
+
+
+def _article_labels(provisions: Sequence[Provision]) -> dict[str, tuple[tuple[int, str], ...]]:
+    supplemental: set[int] = set()
+    labels: dict[str, tuple[tuple[int, str], ...]] = {}
+    for provision in sorted(provisions, key=lambda provision: provision.seq):
+        if provision.kind == "부칙" or provision.parent in supplemental:
+            supplemental.add(provision.seq)
+        elif provision.kind == "조" and _ARTICLE.fullmatch(provision.label):
+            labels[provision.label] = _article_order(provision.label)
+    return labels
+
+
+def _by_article(
+    rules: Iterable[re.Match[str]], labels: dict[str, tuple[tuple[int, str], ...]]
+) -> dict[str, list[re.Match[str]]]:
+    found: dict[str, list[re.Match[str]]] = defaultdict(list)
+    for match in rules:
+        target_text = match.group("targets")
+        if target_text is None:
+            continue
+        targets = [
+            re.sub(r"[0-9]+", lambda number: number[0].lstrip("0") or "0", article.group())
+            for article in _ARTICLE.finditer(re.sub(r"\s+", "", target_text))
+        ]
+        if "부터" in target_text:
+            left, right = (_article_order(label) for label in targets)
+            targets.extend(label for label, order in labels.items() if left <= order <= right)
+        for label in dict.fromkeys(targets):
+            found[label].append(match)
+    return found
+
+
+def detect_provision_dates(
+    document: DocumentInput,
+    provisions: Sequence[Provision],
+    document_start: DocumentStart | None = None,
+) -> dict[str, ProvisionDates]:
+    """Apply supplementary exceptions to main article labels and record unknown references."""
+    if document_start is None:
+        document_start = detect_document_start(document, "provision")
+    lines = document_lines(document)
+    labels = _article_labels(provisions)
+    supplement = _rule_text(_supplementary_lines(lines))
+    starts = _by_article(_START_RULE.finditer(supplement), labels)
+    ends = _by_article(_END_RULE.finditer(supplement), labels)
+    promulgation = _promulgation_date(lines)
+    global_start = _date_from_text(document_start.start_date)
+    global_end, global_end_review = _document_end(lines, global_start)
+    result: dict[str, ProvisionDates] = {}
+    for label in dict.fromkeys((*labels, *starts, *ends)):
+        if label in starts:
+            start, start_review, _ = _resolve_dates(
+                (_start_value(match, promulgation), match.group()) for match in starts[label]
+            )
+        else:
+            start, start_review = global_start, document_start.needs_review
+        if label in ends:
+            end, end_review, _ = _resolve_dates(
+                (_end_value(match, start), match.group()) for match in ends[label]
+            )
+        else:
+            end, end_review = global_end, global_end_review
+        result[label] = ProvisionDates(
+            start_date=_iso(start),
+            end_date=_iso(end),
+            needs_review=(
+                label not in labels
+                or start_review
+                or end_review
+                or (start is not None and end is not None and end < start)
+            ),
+        )
+    return result

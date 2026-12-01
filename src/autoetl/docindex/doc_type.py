@@ -1,0 +1,106 @@
+"""Rule-based classification of general and provision documents."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from autoetl.parser.contracts import ElementKind, ParsedDocument
+
+DocumentType = Literal["general", "provision"]
+DocumentInput = ParsedDocument | Sequence[str]
+
+_MIN_ARTICLES = 3
+_MIN_ARTICLE_RATIO = 0.10
+_ARTICLE_NUMBER = re.compile(r"^제\s*([0-9]+)\s*조(?:\s*의\s*([0-9]+))?")
+_ARTICLE_TITLE = re.compile(r"^\([^)]*\)")
+_REFERENCE_START = re.compile(
+    r"^(?:제\s*[0-9]+\s*(?:조|항|호|목)"
+    r"|(?:에|에서|의|은|는|을|를|과|와|로|으로|까지|부터|및|또는|내지)(?=\s|$)"
+    r"|(?:참조|참고)(?:한다|하다|했다)?(?=\s|[.,!?]|$))"
+)
+_SUPPLEMENT_HEADING = re.compile(r"부\s*칙(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]))*")
+_ENFORCEMENT_CUE = re.compile(r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;]|$))")
+
+
+@dataclass(frozen=True)
+class DocumentTypeDetection:
+    """Chosen type and automatic evidence, including when an override was used."""
+
+    doc_type: DocumentType
+    article_count: int
+    has_supplement: bool
+    has_enforcement_cue: bool
+    article_ratio: float
+
+
+def document_lines(document: DocumentInput) -> tuple[str, ...]:
+    """Return nonblank body lines in reading order with outer whitespace trimmed."""
+    texts: Iterable[str]
+    if isinstance(document, ParsedDocument):
+        texts = (
+            block.text
+            for page in sorted(document.pages, key=lambda page: page.page)
+            for block in sorted(page.blocks, key=lambda block: block.reading_order)
+            if block.kind is not ElementKind.HEADER_FOOTER
+        )
+    else:
+        texts = (document,) if isinstance(document, str) else document
+    return tuple(line for text in texts for raw in text.splitlines() if (line := raw.strip()))
+
+
+def _article_identifier(line: str) -> tuple[str, str | None] | None:
+    article = _ARTICLE_NUMBER.match(line)
+    if article is None:
+        return None
+
+    # A directly attached particle or hierarchical suffix belongs to a citation.
+    tail = line[article.end() :]
+    if tail and not (tail[0].isspace() or tail.startswith("(")):
+        return None
+    tail = tail.lstrip()
+    if title := _ARTICLE_TITLE.match(tail):
+        tail = tail[title.end() :]
+    if _REFERENCE_START.match(tail):
+        return None
+
+    number, suffix = article.groups()
+    return number.lstrip("0") or "0", (suffix.lstrip("0") or "0") if suffix is not None else None
+
+
+def detect_document_type(
+    document: DocumentInput, override: DocumentType | None = None
+) -> DocumentTypeDetection:
+    """Detect provision text using distinct article heads and a supplementary or start cue.
+
+    Automatic detection requires at least three article numbers and a ratio of at least
+    10% of nonblank body lines. A user override takes precedence without hiding evidence.
+    """
+    lines = document_lines(document)
+    articles: set[tuple[str, str | None]] = set()
+    has_supplement = False
+    has_enforcement_cue = False
+    for original in lines:
+        line = unicodedata.normalize("NFKC", original)
+        if (article := _article_identifier(line)) is not None:
+            articles.add(article)
+        has_supplement = has_supplement or _SUPPLEMENT_HEADING.fullmatch(line) is not None
+        has_enforcement_cue = has_enforcement_cue or _ENFORCEMENT_CUE.search(line) is not None
+
+    ratio = len(articles) / len(lines) if lines else 0.0
+    provision = (
+        len(articles) >= _MIN_ARTICLES
+        and ratio >= _MIN_ARTICLE_RATIO
+        and (has_supplement or has_enforcement_cue)
+    )
+    detected: DocumentType = "provision" if provision else "general"
+    return DocumentTypeDetection(
+        doc_type=override if override is not None else detected,
+        article_count=len(articles),
+        has_supplement=has_supplement,
+        has_enforcement_cue=has_enforcement_cue,
+        article_ratio=ratio,
+    )
