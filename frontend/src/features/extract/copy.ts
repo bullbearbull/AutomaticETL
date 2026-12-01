@@ -234,12 +234,21 @@ export const evidenceCopy = {
 
 export const exportCopy = {
   contents: (parts: readonly string[]) => `ZIP 안: ${parts.join(' · ')}`,
+  zipFilesSummary: '자세히 (ZIP 안 파일 이름)',
   parts: {
     body: '본문',
     tables: '표(CSV·엑셀)',
     images: '그림',
     chunks: 'AI용 문단',
     report: '처리 기록',
+  },
+  zipFiles: {
+    body: '본문 (document.md)',
+    tables: '표 (tables 폴더, tables.xlsx)',
+    images: '그림 (crops 폴더)',
+    chunks: 'AI용 문단 (chunks.jsonl)',
+    report: '처리 기록 (routing_report.md, routing_report.json)',
+    parsed: '전체 결과 (parsed.json)',
   },
   copyBody: '본문 복사하기',
   saveZip: 'ZIP으로 저장하기',

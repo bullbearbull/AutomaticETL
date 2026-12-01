@@ -10,7 +10,7 @@ import { FileList } from './FileList.tsx';
 import { checkExtractFile, formatFromName, unitForFormat } from './formats.ts';
 import { readEntry } from './reader.ts';
 import { ResultView, type ResultViewId } from './ResultView.tsx';
-import { DEFAULT_SETTINGS, sameReadSettings, type ExtractSettings } from './settings.ts';
+import { DEFAULT_SETTINGS, parsePageSpec, sameReadSettings, type ExtractSettings } from './settings.ts';
 import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
 import {
@@ -137,8 +137,9 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
     }
   });
 
-  const addFiles = (files: File[], focus?: FocusTarget) => {
+  const addFiles = (files: File[], focus?: FocusTarget, replaceId?: string) => {
     if (files.length === 0) return;
+    if (replaceId !== undefined) clearZipError(replaceId);
     if (focus) pendingFocus.current = focus;
     dispatch({
       type: 'add',
@@ -146,6 +147,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
         nextId.current += 1;
         return { id: `file-${nextId.current}`, file, name: file.name, size: file.size, error: checkExtractFile(file) };
       }),
+      ...(replaceId !== undefined ? { replaceId } : {}),
     });
   };
 
@@ -168,7 +170,11 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
     dispatch({ type: 'remove', id });
   };
 
+  const pagesValid = parsePageSpec(settings.pages).ok;
+
   const rereadEntry = (id: string) => {
+    const target = state.entries.find((entry) => entry.id === id);
+    if (!pagesValid && target?.status === 'done') return;
     clearZipError(id);
     pendingFocus.current = 'result';
     dispatch({ type: 'retry', id });
@@ -198,7 +204,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
 
   const rereadOffer =
     selected?.status === 'done' && selected.settings && !sameReadSettings(selected.settings, settings)
-      ? { name: selected.name, onReread: () => rereadEntry(selected.id) }
+      ? { name: selected.name, onReread: () => rereadEntry(selected.id), disabled: !pagesValid }
       : null;
 
   return (
@@ -230,7 +236,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
               view={view}
               onViewChange={setView}
               headingRef={resultHeading}
-              onPickOther={(files) => addFiles(files, 'result')}
+              onPickOther={(files) => addFiles(files, 'result', selected.id)}
               onRemove={() => removeEntry(selected.id)}
               onRetry={() => rereadEntry(selected.id)}
               onExported={() => dispatch({ type: 'exported', id: selected.id })}
@@ -264,6 +270,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
                     clearZipError(entryId);
                   }
                 }}
+                rereadDisabled={!pagesValid}
                 onReread={() => rereadEntry(selected.id)}
               />
             ) : undefined

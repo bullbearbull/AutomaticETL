@@ -26,9 +26,9 @@ export type BodySegment =
 export interface BodyModel {
   segments: BodySegment[];
   /**
-   * Markdown for [본문 복사하기]: the document without processing notes,
-   * tables as markdown tables, figures as "[그림: caption]". Headings keep
-   * their original levels.
+   * Plain text for [본문 복사하기]: the document without processing notes or
+   * markdown syntax, tables as tab-separated rows, figures as "[그림: caption]",
+   * and fenced code inner lines without the fence markers.
    */
   copyText: string;
 }
@@ -56,6 +56,77 @@ const CONTINUED_NOTE = /^\*\(이전 페이지 표 `[^`]*`에서 이어짐\)\*\s*
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^( {0,3})(#{1,6})(?=[ \t]|$)/;
 const TITLE = /^#[ \t]+(.*?)[ \t]*$/;
+
+function stripInlineMarkdown(line: string): string {
+  return line
+    .replace(/!?\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}])_([^_\n]+)_(?=[^\p{L}\p{N}]|$)/gu, '$1$2');
+}
+
+function stripBlockMarkdown(line: string): string {
+  let out = line.replace(/^(?: {0,3}>\s?)+/, '');
+  out = out.replace(/^ {0,3}#{1,6}[ \t]+/, '').replace(/[ \t]+#+\s*$/, '');
+  out = out.replace(/^([ \t]*)[-*+][ \t]+/, '$1');
+  if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(out)) return '';
+  return stripInlineMarkdown(out);
+}
+
+function splitPipeRow(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|')) return null;
+  const inner = trimmed.endsWith('|') ? trimmed.slice(1, -1) : trimmed.slice(1);
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '\\' && inner[i + 1] === '|') {
+      current += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function tableLineToPlain(line: string): string | null {
+  const cells = splitPipeRow(line);
+  if (!cells) return stripBlockMarkdown(line);
+  if (cells.length > 0 && cells.every((cell) => /^:?-{1,}:?$/.test(cell))) return null;
+  return cells.map((cell) => stripInlineMarkdown(cell)).join('\t');
+}
+
+interface CopyLine {
+  line: string;
+  inFence: boolean;
+}
+
+function tidyPlain(entries: readonly CopyLine[], openFenceAtEnd: boolean): string {
+  const kept: string[] = [];
+  let blanks: string[] = [];
+  for (const entry of entries) {
+    if (!entry.inFence && BLANK.test(entry.line)) {
+      blanks.push(entry.line);
+      continue;
+    }
+    if (blanks.length > 0 && kept.length > 0) kept.push(blanks.length > 1 ? '' : (blanks[0] as string));
+    blanks = [];
+    kept.push(entry.line);
+  }
+  const text = kept.join('\n');
+  return openFenceAtEnd ? text : text.trimEnd();
+}
 
 function splitLines(text: string): string[] {
   return text.replace(/\r\n?/g, '\n').split('\n');
@@ -143,7 +214,8 @@ export function buildBody(input: BodyInput): BodyModel {
   const usedVisuals = new Set<number>();
 
   const segments: BodySegment[] = [];
-  const copy: string[] = [];
+  const copy: CopyLine[] = [];
+  const pushCopy = (line: string, inFence = false) => copy.push({ line, inFence });
   let text: string[] = [];
   let fence: { char: string; size: number } | null = null;
   let pageSeen = false;
@@ -163,7 +235,7 @@ export function buildBody(input: BodyInput): BodyModel {
       text.push('');
     }
     pageSeen = true;
-    copy.push('');
+    pushCopy('');
   };
 
   const addVisual = (id: string) => {
@@ -173,7 +245,11 @@ export function buildBody(input: BodyInput): BodyModel {
     flush();
     segments.push({ kind: 'visual', index });
     const visual = input.visuals[index];
-    if (visual) copy.push('', visualCopy.placeholder(visualKindLabel(visual.kind), visual.caption), '');
+    if (visual) {
+      pushCopy('');
+      pushCopy(visualCopy.placeholder(visualKindLabel(visual.kind), visual.caption));
+      pushCopy('');
+    }
   };
 
   /** The table whose markdown starts at `index` as a block of its own, if any. */
@@ -198,8 +274,11 @@ export function buildBody(input: BodyInput): BodyModel {
 
     if (fence) {
       text.push(line);
-      copy.push(line);
-      if (closesFence(line, fence)) fence = null;
+      if (closesFence(line, fence)) {
+        fence = null;
+      } else {
+        pushCopy(line, true);
+      }
       continue;
     }
     const open = FENCE_OPEN.exec(line);
@@ -207,7 +286,6 @@ export function buildBody(input: BodyInput): BodyModel {
       const marker = open[1] as string;
       fence = { char: marker[0] as string, size: marker.length };
       text.push(line);
-      copy.push(line);
       continue;
     }
 
@@ -253,19 +331,21 @@ export function buildBody(input: BodyInput): BodyModel {
         caption: input.tables[table]?.caption ?? null,
         continued: isContinuedTable(input.tables[table]?.markdown ?? ''),
       });
-      for (const tableLine of tableText) copy.push(tableLine);
+      for (const tableLine of tableText) {
+        const plainTableLine = tableLineToPlain(tableLine);
+        if (plainTableLine !== null) pushCopy(plainTableLine);
+      }
       index += tableText.length - 1;
       continue;
     }
 
     if (!pageSeen && input.fileName !== undefined && TITLE.exec(line)?.[1] === input.fileName) {
-      copy.push(line);
       continue;
     }
     text.push(shiftHeading(line));
-    copy.push(line);
+    pushCopy(stripBlockMarkdown(line));
   }
   flush();
 
-  return { segments, copyText: tidy(copy) };
+  return { segments, copyText: tidyPlain(copy, fence !== null) };
 }

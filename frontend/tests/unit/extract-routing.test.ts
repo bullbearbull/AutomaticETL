@@ -10,6 +10,7 @@ import {
   spanLabel,
   whereLabel,
   zipContents,
+  zipFileItems,
 } from '../../src/features/extract/routing.ts';
 import { sampleRaw } from './extract-sample.ts';
 
@@ -111,4 +112,22 @@ test('the ZIP line lists only what the ZIP holds', () => {
   const plain = { ...result, tables: [], visuals: [] };
   assert.deepEqual(zipContents(plain, { extractCrops: true, includeChunks: false }), ['본문', '처리 기록']);
   assert.deepEqual(zipContents(result, { extractCrops: false, includeChunks: false }), ['본문', '표(CSV·엑셀)', '처리 기록']);
+});
+
+test('the folded ZIP file list shows actual filenames inside the bundle', () => {
+  const result = normalizeParseResponse(sampleRaw());
+  assert.deepEqual(zipFileItems(result, { extractCrops: true, includeChunks: true }), [
+    '본문 (document.md)',
+    '표 (tables 폴더, tables.xlsx)',
+    '그림 (crops 폴더)',
+    'AI용 문단 (chunks.jsonl)',
+    '처리 기록 (routing_report.md, routing_report.json)',
+    '전체 결과 (parsed.json)',
+  ]);
+  const plain = { ...result, tables: [], visuals: [] };
+  assert.deepEqual(zipFileItems(plain, { extractCrops: false, includeChunks: false }), [
+    '본문 (document.md)',
+    '처리 기록 (routing_report.md, routing_report.json)',
+    '전체 결과 (parsed.json)',
+  ]);
 });

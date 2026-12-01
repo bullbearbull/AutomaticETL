@@ -47,7 +47,12 @@ export interface ExtractState {
 }
 
 export type ExtractAction =
-  | { type: 'add'; files: { id: string; file: Blob; name: string; size: number; error: AppError | null }[] }
+  | {
+      type: 'add';
+      files: { id: string; file: Blob; name: string; size: number; error: AppError | null }[];
+      /** Replaces an existing entry in-place (used by [다른 파일 넣기] on an error entry). */
+      replaceId?: string;
+    }
   | { type: 'start'; id: string; settings: ExtractSettings; now: number }
   | { type: 'succeed'; id: string; result: ParseResult; now: number }
   | { type: 'fail'; id: string; error: AppError; now: number }
@@ -104,16 +109,35 @@ export function extractReducer(state: ExtractState, action: ExtractAction): Extr
         zipMark: 0,
         zipGone: false,
       }));
+      const replaceIndex =
+        action.replaceId !== undefined
+          ? state.entries.findIndex((entry) => entry.id === action.replaceId)
+          : -1;
+      const entries =
+        replaceIndex >= 0
+          ? [
+              ...state.entries.slice(0, replaceIndex),
+              ...added,
+              ...state.entries.slice(replaceIndex + 1),
+            ]
+          : [...state.entries, ...added];
       const selected = state.entries.find((entry) => entry.id === state.selectedId);
       // Keep showing a result the user is looking at while reading; switch to each new file as it finishes.
-      const selectNew = !selected || selected.status === 'error';
+      const selectNew = !selected || selected.status === 'error' || (replaceIndex >= 0 && state.selectedId === action.replaceId);
+      const existingPending =
+        replaceIndex >= 0
+          ? state.pendingBatchIds.filter((id) => id !== action.replaceId)
+          : state.pendingBatchIds;
       const queuedIds = added.filter((entry) => entry.status === 'queued').map((entry) => entry.id);
       return {
         ...state,
-        entries: [...state.entries, ...added],
+        entries,
         selectedId: selectNew ? (added[0]?.id ?? state.selectedId) : state.selectedId,
-        pendingBatchIds: queuedIds.length > 0 ? queuedIds : state.pendingBatchIds,
-        autoSwitchedId: queuedIds.length > 0 ? null : state.autoSwitchedId,
+        pendingBatchIds: queuedIds.length > 0 ? queuedIds : existingPending,
+        autoSwitchedId:
+          queuedIds.length > 0 || (replaceIndex >= 0 && state.autoSwitchedId === action.replaceId)
+            ? null
+            : state.autoSwitchedId,
       };
     }
     case 'start':

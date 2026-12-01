@@ -36,6 +36,18 @@ test('[ZIP으로 저장하기] saves the ZIP under the name the server gives', a
   const saved = await readFile(await (await download).path());
   expect(saved.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
   await expect(statusLine(page, exportCopy.saveStarted(serverName))).toBeVisible();
+
+  // The folded file-name list opens to show actual files inside the ZIP.
+  const detailsToggle = page.getByRole('button', { name: exportCopy.zipFilesSummary });
+  await expect(detailsToggle).toHaveAttribute('aria-expanded', 'false');
+  await detailsToggle.click();
+  await expect(detailsToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByText('document.md')).toBeVisible();
+  await expect(page.getByText('parsed.json')).toBeVisible();
+
+  // Save notice stays visible past MESSAGE_MS (6s) instead of disappearing.
+  await page.waitForTimeout(6500);
+  await expect(statusLine(page, exportCopy.saveStarted(serverName))).toBeVisible();
 });
 
 test('a ZIP the server has dropped offers [다시 읽기] and saves nothing', async ({ page, request }) => {

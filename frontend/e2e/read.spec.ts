@@ -1,5 +1,5 @@
 import { buttonCopy, dropZoneCopy, errorCopy, errorTemplateCopy, workspaceCopy } from '../src/copy/common.ts';
-import { listCopy, resultCopy, statusText } from '../src/features/extract/copy.ts';
+import { extractErrorCopy, listCopy, resultCopy, statusText } from '../src/features/extract/copy.ts';
 import {
   dropFiles,
   expectDocxRead,
@@ -77,4 +77,20 @@ test('adding a new file after a finished read auto-switches the screen and ZIP d
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: /ZIP으로 저장하기/ }).click();
   expect((await download).suggestedFilename()).toContain('second-doc');
+});
+
+test('[다른 파일 넣기] on an error entry replaces that failed file cleanly', async ({ page }) => {
+  await openApp(page);
+  await pickFile(page, xlsFile());
+  await expect(statusLine(page, statusText.failedOne(XLS_NAME))).toBeVisible();
+
+  const chooser = page.waitForEvent('filechooser');
+  await resultRegion(page).getByRole('button', { name: extractErrorCopy.actions.pickOther }).click();
+  await (await chooser).setFiles(docxFile('fixed.docx'));
+
+  await expectDocxRead(page, 'fixed.docx');
+  const list = page.getByRole('region', { name: workspaceCopy.list, exact: true });
+  await expect(list.getByRole('option')).toHaveCount(1);
+  await expect(list.getByRole('option')).toContainText('fixed.docx');
+  await expect(statusLine(page, statusText.doneOne('fixed.docx', 1, 0))).toBeVisible();
 });

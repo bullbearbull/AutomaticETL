@@ -286,3 +286,26 @@ test('newly added batch auto-switches on completion even after manual select or 
   const withBad = run([{ type: 'add', files: [file('x', '구형.xls')] }], state);
   assert.equal(withBad.selectedId, 'c');
 });
+
+test('adding with replaceId replaces the failed entry in-place and clears failure tracking', () => {
+  let state = run([
+    { type: 'add', files: [file('ok', '정상.docx'), file('bad', '구형.xls')] },
+    { type: 'start', id: 'ok', settings: DEFAULT_SETTINGS, now: 1 },
+    { type: 'succeed', id: 'ok', result: RESULT, now: 2 },
+    { type: 'select', id: 'bad' },
+  ]);
+  assert.equal(statusFor(state).message, '파일 2개 중 1개를 다 읽었어요 · 1개는 읽지 못했어요');
+
+  state = run([{ type: 'add', files: [file('fixed', '고친.xlsx')], replaceId: 'bad' }], state);
+  assert.deepEqual(
+    state.entries.map((entry) => entry.id),
+    ['ok', 'fixed'],
+  );
+  assert.equal(state.selectedId, 'fixed');
+  state = run([
+    { type: 'start', id: 'fixed', settings: DEFAULT_SETTINGS, now: 3 },
+    { type: 'succeed', id: 'fixed', result: RESULT, now: 4 },
+  ], state);
+  assert.equal(statusFor(state).tone, 'done');
+  assert.ok(!statusFor(state).message.includes('읽지 못했어요'));
+});

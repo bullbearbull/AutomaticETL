@@ -1,5 +1,13 @@
 import { buttonCopy, tableCopy, workspaceCopy } from '../src/copy/common.ts';
-import { evidenceCopy, exportCopy, resultCopy, routingCopy, unitCopy } from '../src/features/extract/copy.ts';
+import {
+  evidenceCopy,
+  exportCopy,
+  rereadCopy,
+  resultCopy,
+  routingCopy,
+  settingsCopy,
+  unitCopy,
+} from '../src/features/extract/copy.ts';
 import { openApp, openWithDocx, pickFile, resultRegion, statusLine } from './support/app.ts';
 import { DOCX_NAME, docxText } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
@@ -186,7 +194,11 @@ test('[본문 복사하기] copies the body, and a second copy is read out again
 
   const line = statusLine(page, exportCopy.copied);
   await expect(line).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(docxText.paragraph);
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain(docxText.paragraph);
+  expect(copied).toContain(docxText.table[0].join('\t'));
+  expect(copied).not.toContain('# ');
+  expect(copied).not.toContain('| --- |');
 
   // A second copy empties the line before the same message comes back, so
   // screen readers read it again. An unchanged line would not be read.
@@ -219,4 +231,20 @@ test('the evidence column reports stripped header/footer lines and sample text u
   await expect(evidence).toContainText(/쪽마다 되풀이되는 머리글·바닥글 \d+줄은 본문에서 뺐어요\./);
   await evidence.getByRole('button', { name: evidenceCopy.headerFooterDetails }).click();
   await expect(evidence).toContainText('Repeated Header Notice');
+});
+
+test('invalid page spec shows immediately while typing, disables [다시 읽기], and keeps the result', async ({
+  page,
+}) => {
+  await openWithDocx(page);
+
+  await page.getByRole('button', { name: settingsCopy.summary }).click();
+  const pagesInput = page.getByLabel(settingsCopy.pagesLabel);
+  await pagesInput.fill('abc');
+
+  // Error displays right away without blurring, and [다시 읽기] stays disabled.
+  await expect(page.getByText(settingsCopy.pagesInvalid('abc'))).toBeVisible();
+  await expect(page.getByRole('button', { name: rereadCopy.button, exact: true })).toBeDisabled();
+  await expect(resultRegion(page).getByRole('alert')).toHaveCount(0);
+  await expect(resultRegion(page).getByText(docxText.paragraph)).toBeVisible();
 });

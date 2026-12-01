@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, ErrorNotice, Icon } from '../../components/index.ts';
+import { Button, Details, ErrorNotice, Icon } from '../../components/index.ts';
 import { AppError, errorFromResponse, networkError } from '../../lib/errors.ts';
 import { fetchZip, type ParseResult } from './api.ts';
 import { exportCopy, rereadCopy } from './copy.ts';
-import { zipContents } from './routing.ts';
+import { zipContents, zipFileItems } from './routing.ts';
 import styles from './ExportBar.module.css';
 
 const MESSAGE_MS = 6000;
@@ -42,6 +42,8 @@ export interface ExportBarProps {
   /** Controlled ZIP failure error owned per entry by the parent tab. */
   zipError?: AppError | null;
   onZipErrorChange?: (error: AppError | null) => void;
+  /** Disables expired [다시 읽기] when the current page specification is invalid. */
+  rereadDisabled?: boolean;
   onReread: () => void;
 }
 
@@ -63,6 +65,7 @@ export function ExportBar({
   onZipMissing,
   zipError: controlledZipError,
   onZipErrorChange,
+  rereadDisabled = false,
   onReread,
 }: ExportBarProps) {
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
@@ -91,10 +94,12 @@ export function ExportBar({
     if (message) messageLine.current?.scrollIntoView({ block: 'nearest' });
   }, [message]);
 
-  const show = (text: string, ok: boolean) => {
+  const show = (text: string, ok: boolean, options?: { persist?: boolean }) => {
     window.clearTimeout(timer.current);
     setMessage({ text, ok });
-    timer.current = window.setTimeout(() => setMessage(null), MESSAGE_MS);
+    if (!options?.persist) {
+      timer.current = window.setTimeout(() => setMessage(null), MESSAGE_MS);
+    }
   };
 
   const copyBody = async () => {
@@ -128,7 +133,7 @@ export function ExportBar({
         saveBlob(outcome.blob, outcome.fileName);
         onZipFetched();
         onExported();
-        show(exportCopy.saveStarted(outcome.fileName), true);
+        show(exportCopy.saveStarted(outcome.fileName), true, { persist: true });
         return;
       case 'missing':
         onZipMissing();
@@ -152,7 +157,7 @@ export function ExportBar({
         <Button onPress={() => void copyBody()}>{exportCopy.copyBody}</Button>
         {/* One primary button in both states, so a missing ZIP keeps focus on it. */}
         {expired ? (
-          <Button variant="primary" onPress={onReread}>
+          <Button variant="primary" isDisabled={rereadDisabled} onPress={onReread}>
             {rereadCopy.button}
           </Button>
         ) : (
@@ -162,6 +167,13 @@ export function ExportBar({
           </Button>
         )}
       </div>
+      <Details summary={exportCopy.zipFilesSummary} className={styles.zipDetails}>
+        <ul className={styles.zipList}>
+          {zipFileItems(result, { extractCrops, includeChunks }).map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      </Details>
       {expired ? <p className={styles.expired}>{exportCopy.expired}</p> : null}
       {zipError ? (
         <ErrorNotice

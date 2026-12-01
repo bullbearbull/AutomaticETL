@@ -150,18 +150,40 @@ export function listMeta(result: ParseResult): string {
   return `${unitCopy[unit].count(result.summary.analyzedPages)} · ${listCopy.tables(result.tables.length)}`;
 }
 
+function zipFlags(result: ParseResult, options: { extractCrops: boolean; includeChunks: boolean }) {
+  const hasImages = result.visuals.some(
+    (visual) => visual.cropStatus === 'saved' || visual.cropStatus === 'embedded_extracted',
+  );
+  return {
+    tables: result.tables.length > 0,
+    images: options.extractCrops && hasImages,
+    chunks: options.includeChunks,
+  };
+}
+
 /**
  * What the ZIP holds, for "ZIP 안: 본문 · 표(CSV·엑셀) · AI용 문단 · 처리 기록".
  * `extractCrops` and `includeChunks` are the settings the read used.
  */
 export function zipContents(result: ParseResult, options: { extractCrops: boolean; includeChunks: boolean }): string[] {
+  const flags = zipFlags(result, options);
   const parts: string[] = [exportCopy.parts.body];
-  if (result.tables.length > 0) parts.push(exportCopy.parts.tables);
-  const hasImages = result.visuals.some(
-    (visual) => visual.cropStatus === 'saved' || visual.cropStatus === 'embedded_extracted',
-  );
-  if (options.extractCrops && hasImages) parts.push(exportCopy.parts.images);
-  if (options.includeChunks) parts.push(exportCopy.parts.chunks);
+  if (flags.tables) parts.push(exportCopy.parts.tables);
+  if (flags.images) parts.push(exportCopy.parts.images);
+  if (flags.chunks) parts.push(exportCopy.parts.chunks);
   parts.push(exportCopy.parts.report);
   return parts;
+}
+
+/**
+ * Detailed ZIP contents with actual bundle filenames for the folded details list.
+ */
+export function zipFileItems(result: ParseResult, options: { extractCrops: boolean; includeChunks: boolean }): string[] {
+  const flags = zipFlags(result, options);
+  const items: string[] = [exportCopy.zipFiles.body];
+  if (flags.tables) items.push(exportCopy.zipFiles.tables);
+  if (flags.images) items.push(exportCopy.zipFiles.images);
+  if (flags.chunks) items.push(exportCopy.zipFiles.chunks);
+  items.push(exportCopy.zipFiles.report, exportCopy.zipFiles.parsed);
+  return items;
 }

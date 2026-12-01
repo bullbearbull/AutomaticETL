@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeParseResponse } from '../../src/features/extract/api.ts';
 import { buildBody, shiftHeading, type BodySegment } from '../../src/features/extract/body.ts';
-import { SAMPLE_TABLE_MARKDOWN, sampleRaw } from './extract-sample.ts';
+import { sampleRaw } from './extract-sample.ts';
 
 function sampleBody() {
   const result = normalizeParseResponse(sampleRaw());
@@ -41,14 +41,39 @@ test('headings move under the file name heading', () => {
   assert.equal(shiftHeading('#해시태그'), '#해시태그');
 });
 
-test('the copy text is clean markdown with the table and a figure line', () => {
+test('the copy text is plain text without markdown syntax, with TSV tables and a figure line', () => {
   const { copyText } = sampleBody();
-  assert.ok(copyText.startsWith('# 문서관리 규정 (예시)\n\n### 제1조(목적)'), copyText);
-  assert.ok(copyText.includes(SAMPLE_TABLE_MARKDOWN));
+  assert.ok(copyText.startsWith('문서관리 규정 (예시)\n\n제1조(목적)'), copyText);
+  assert.ok(copyText.includes('표 1. 문서 종류별 담당 부서\n\n구분\t담당 부서\t비고\n회의록\t총무팀\t전자 문서로 보관\n계약서\t법무팀\t원본은 금고에 보관\n출장 보고서\t각 부서\t결재 후 등록'));
   assert.ok(copyText.includes('[그림: 그림 1. 문서 보관 흐름 (예시)]'));
   assert.ok(!copyText.includes('<!--'));
   assert.ok(!copyText.includes('출처'));
+  assert.ok(!copyText.includes('| --- |'));
+  assert.ok(!copyText.includes('# '));
+  assert.ok(!copyText.includes('```'));
   assert.ok(!/\n{3,}/.test(copyText));
+});
+
+test('plain copy keeps numbered headings without # and strips inline markdown while keeping snake_case', () => {
+  const markdown = [
+    '##### 1. 개요',
+    '',
+    '- **강조**된 _기울임_ 및 [링크 텍스트](https://example.com)와 `inline_code`',
+    '> 인용문 안의 **굵은** snake_case_identifier',
+    '1) 숫자 항목',
+  ].join('\n');
+  const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page' });
+  assert.equal(
+    body.copyText,
+    [
+      '1. 개요',
+      '',
+      '강조된 기울임 및 링크 텍스트와 inline_code',
+      '인용문 안의 굵은 snake_case_identifier',
+      '1) 숫자 항목',
+    ].join('\n'),
+  );
+  assert.ok(body.segments.some((segment) => segment.kind === 'text' && segment.markdown.includes('##### 1. 개요')));
 });
 
 test('a table is matched only as a block of its own', () => {
@@ -89,17 +114,18 @@ test('fenced code is left exactly as it is', () => {
 
 test('blank lines inside fenced code are kept; runs outside are still squeezed', () => {
   const markdown = ['앞 문단', '', '', '', '```text', 'first', '', '', 'last', '```', '', '', '뒤 문단'].join('\n');
-  const expected = ['앞 문단', '', '```text', 'first', '', '', 'last', '```', '', '뒤 문단'].join('\n');
+  const expectedMarkdown = ['앞 문단', '', '```text', 'first', '', '', 'last', '```', '', '뒤 문단'].join('\n');
+  const expectedPlain = ['앞 문단', '', 'first', '', '', 'last', '', '뒤 문단'].join('\n');
   const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page' });
-  assert.deepEqual(body.segments, [{ kind: 'text', markdown: expected }]);
-  assert.equal(body.copyText, expected);
+  assert.deepEqual(body.segments, [{ kind: 'text', markdown: expectedMarkdown }]);
+  assert.equal(body.copyText, expectedPlain);
 });
 
 test('a code fence left open at the end keeps its last lines as they are', () => {
   const markdown = ['앞 문단', '', '```text', 'first', '', ''].join('\n');
   const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page' });
   assert.deepEqual(body.segments, [{ kind: 'text', markdown }]);
-  assert.equal(body.copyText, markdown);
+  assert.equal(body.copyText, ['앞 문단', '', 'first', '', ''].join('\n'));
 });
 
 test('a figure the vision step described becomes a figure part', () => {
@@ -115,11 +141,11 @@ test('a figure the vision step described becomes a figure part', () => {
   assert.ok(!body.copyText.includes('<sub>'));
 });
 
-test('a title that only repeats the file name is left out of the view', () => {
+test('a title that only repeats the file name is left out of both the view and copy text', () => {
   const markdown = '# 보고서.pdf\n\n본문';
   const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page', fileName: '보고서.pdf' });
   assert.deepEqual(body.segments, [{ kind: 'text', markdown: '본문' }]);
-  assert.equal(body.copyText, '# 보고서.pdf\n\n본문');
+  assert.equal(body.copyText, '본문');
 });
 
 test('a table with very many rows does not overflow the call stack', () => {
@@ -129,5 +155,6 @@ test('a table with very many rows does not overflow the call stack', () => {
   const markdown = ['<!-- Page 1 | category=digital_text | strategy=native_text -->', '## Page 1 (디지털 본문 · 네이티브 텍스트 추출)', '', table, '', '끝'].join('\n');
   const body = buildBody({ markdown, tables: [{ markdown: table, caption: null }], visuals: [], unit: 'page' });
   assert.deepEqual(body.segments.map((segment) => segment.kind), ['table', 'text']);
-  assert.ok(body.copyText.includes(table));
+  assert.ok(body.copyText.includes('번호\t값\n0\t값'));
+  assert.ok(!body.copyText.includes('| --- |'));
 });

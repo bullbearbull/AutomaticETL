@@ -37,6 +37,17 @@
   line-height: var(--line-height-small);
 }
 
+.zipDetails {
+  flex-basis: 100%;
+}
+
+.zipList {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
 .message {
   display: flex;
   align-items: center;

@@ -13,7 +13,7 @@ export interface FileListProps {
   /** The 세부 설정 panel, shared with the start screen. */
   settings: ReactNode;
   /** Set when the shown file was read with other settings than the current ones. */
-  reread: { name: string; onReread: () => void } | null;
+  reread: { name: string; onReread: () => void; disabled?: boolean } | null;
 }
 
 /** As in FileDropZone: getFile() does not read the file, and folders are skipped. */
@@ -93,7 +93,11 @@ export function FileList({ entries, selectedId, onSelect, onFiles, settings, rer
         <p role="status" className={styles.rereadText}>
           {reread ? rereadCopy.changed(reread.name) : null}
         </p>
-        {reread ? <Button onPress={reread.onReread}>{rereadCopy.button}</Button> : null}
+        {reread ? (
+          <Button onPress={reread.onReread} isDisabled={reread.disabled ?? false}>
+            {rereadCopy.button}
+          </Button>
+        ) : null}
       </div>
     </div>
   );
