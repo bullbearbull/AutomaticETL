@@ -20,11 +20,13 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from string import ascii_lowercase, ascii_uppercase
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 from sqlglot import exp
@@ -36,10 +38,26 @@ from autoetl.docindex.contracts import (
     EvidencePack,
     IndexBuildSummary,
     IndexedDocument,
+    IndexedProvision,
+    IndexedProvisionReference,
     IndexedTableInfo,
+    ProvisionTreeNode,
     SectionContent,
     SectionNode,
     TableQueryResult,
+)
+from autoetl.docindex.doc_type import DocumentType, detect_document_type
+from autoetl.docindex.effective_dates import (
+    ProvisionDates,
+    detect_document_end,
+    detect_document_start,
+    detect_provision_dates,
+)
+from autoetl.docindex.provisions import (
+    Provision,
+    ProvisionReference,
+    find_provision_references,
+    parse_provisions,
 )
 from autoetl.docindex.reranker import CrossEncoderReranker
 from autoetl.docindex.tokenizer import (
@@ -53,6 +71,13 @@ from autoetl.parser.adapters import ParseOptions, ParserInputError
 from autoetl.parser.contracts import ElementKind, ExtractedTable, ParsedDocument
 from autoetl.parser.exporters import render_table_markdown
 from autoetl.parser.pipeline import parse_document, supported_extensions
+
+_OPEN_PROVISION_END = "2999-12-31"
+_PROVISION_COLUMNS = (
+    "provision_id, doc_id, version_insert_date_ms, seq, kind, label, title, parent_id, "
+    "category_path_json, text, text_sha256, effective_start_date, effective_end_date, "
+    "start_source, end_source, needs_review, previous_provision_id"
+)
 
 _INT_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})*$|^[+-]?\d+$")
 _FLOAT_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})*|\d+)\.\d+$")
@@ -145,6 +170,52 @@ CREATE VIRTUAL TABLE IF NOT EXISTS tables_fts USING fts5(
     sample_tokens,
     tokenize='unicode61'
 );
+
+CREATE TABLE IF NOT EXISTS provision_versions (
+    doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+    name_key TEXT NOT NULL,
+    version_insert_date_ms INTEGER NOT NULL,
+    effective_start_date TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_provision_versions_name
+    ON provision_versions(name_key, version_insert_date_ms);
+
+CREATE TABLE IF NOT EXISTS provisions (
+    provision_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    version_insert_date_ms INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    title TEXT NOT NULL,
+    parent_id TEXT REFERENCES provisions(provision_id) ON DELETE CASCADE,
+    category_path_json TEXT NOT NULL,
+    text TEXT NOT NULL,
+    text_sha256 TEXT NOT NULL,
+    effective_start_date TEXT NOT NULL,
+    effective_end_date TEXT NOT NULL,
+    start_source TEXT NOT NULL CHECK(start_source IN ('auto', 'user', 'insert')),
+    end_source TEXT NOT NULL CHECK(end_source IN ('auto', 'user', 'default')),
+    needs_review INTEGER NOT NULL,
+    previous_provision_id TEXT REFERENCES provisions(provision_id) ON DELETE SET NULL,
+    lineage_key TEXT NOT NULL,
+    detected_end_date TEXT,
+    detection_needs_review INTEGER NOT NULL,
+    UNIQUE (doc_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS provision_refs (
+    from_id TEXT NOT NULL REFERENCES provisions(provision_id) ON DELETE CASCADE,
+    raw_text TEXT NOT NULL,
+    target_label TEXT NOT NULL,
+    target_id TEXT REFERENCES provisions(provision_id) ON DELETE SET NULL,
+    external_law TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_provision_refs_from ON provision_refs(from_id);
+CREATE INDEX IF NOT EXISTS idx_provision_refs_target ON provision_refs(target_id);
+CREATE INDEX IF NOT EXISTS idx_provisions_previous ON provisions(previous_provision_id);
 """
 
 
@@ -160,6 +231,68 @@ class _DraftSection:
     page_end: int
     parts: list[str] = field(default_factory=list)
     table_ids: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _ProvisionValidity:
+    start: str
+    end: str | None
+    start_source: Literal["auto", "insert"]
+    needs_review: bool
+
+
+@dataclass(frozen=True)
+class _ProvisionDocument:
+    name_key: str
+    insert_date_ms: int
+    validity: _ProvisionValidity
+    provisions: list[Provision]
+    references: list[ProvisionReference]
+    dates_by_label: dict[str, ProvisionDates]
+
+
+@dataclass
+class _ProvisionVersion:
+    start_date: str
+    provisions: dict[str, sqlite3.Row] = field(default_factory=dict)
+
+
+_ProvisionPath = tuple[tuple[str, str, int], ...]
+
+
+def _prepare_provision_document(
+    doc: ParsedDocument, doc_id: str, version_insert_date_ms: int | None
+) -> _ProvisionDocument:
+    insert_ms = (
+        time.time_ns() // 1_000_000 if version_insert_date_ms is None else version_insert_date_ms
+    )
+    insert_date = datetime.fromtimestamp(insert_ms / 1000).date().isoformat()
+    start = detect_document_start(doc, "provision")
+    end, end_needs_review = detect_document_end(doc, start)
+    provisions = parse_provisions(doc)
+    name = Path(doc.document.source_path).name
+    return _ProvisionDocument(
+        name_key=unicodedata.normalize("NFC", name.strip()) or doc_id,
+        insert_date_ms=insert_ms,
+        validity=_ProvisionValidity(
+            start.start_date or insert_date,
+            end,
+            "auto" if start.start_date is not None else "insert",
+            start.needs_review or end_needs_review,
+        ),
+        provisions=provisions,
+        references=find_provision_references(provisions),
+        dates_by_label=detect_provision_dates(doc, provisions, start),
+    )
+
+
+def _validate_provision_date(value: str) -> None:
+    try:
+        if date.fromisoformat(value).isoformat() == value:
+            return
+    except ValueError:
+        pass
+    raise ValueError("조항 날짜는 유효한 YYYY-MM-DD 형식이어야 합니다.")
 
 
 def _source_path_keys(source_path: str) -> tuple[str, ...]:
@@ -451,11 +584,16 @@ class DocumentIndex:
         doc: ParsedDocument,
         *,
         replace: bool = False,
+        doc_type: DocumentType | None = None,
+        version_insert_date_ms: int | None = None,
     ) -> tuple[str, bool, int, int]:
         """`ParsedDocument` 1건을 원문 섹션·목차·FTS5·표 저장소에 색인한다.
 
         ``replace=True``이면 동일 ``sha256`` 또는 동일 ``source_path``(정규화 경로 포함)로
         등록된 구버전 문서를 단일 트랜잭션 안에서 원자적으로 삭제 후 새 버전으로 교체한다.
+
+        문서 유형은 기본으로 판별하며 doc_type으로 지정할 수 있다. 조항 버전을
+        이어서 보관하려면 기본값인 replace=False를 사용한다.
 
         반환값: ``(doc_id, indexed_now, section_count, table_count)``
         """
@@ -473,7 +611,20 @@ class DocumentIndex:
         doc_title = (doc.document.title or Path(raw_source_path).stem or doc_id).strip()
         sections = _extract_sections_from_parsed(doc, doc_id)
 
+        provision_doc = (
+            _prepare_provision_document(doc, doc_id, version_insert_date_ms)
+            if detect_document_type(doc, doc_type).doc_type == "provision"
+            else None
+        )
         with self._conn:
+            if provision_doc is not None and not replace:
+                self._conn.execute("BEGIN IMMEDIATE")
+                duplicate = self._conn.execute(
+                    "SELECT doc_id FROM documents WHERE sha256 = ?", (sha,)
+                ).fetchone()
+                if duplicate is not None:
+                    return str(duplicate["doc_id"]), False, 0, 0
+
             if replace:
                 absolute_source_path = (
                     raw_source_path if Path(raw_source_path.strip()).is_absolute() else None
@@ -597,10 +748,165 @@ class DocumentIndex:
                     ),
                 )
 
+            if provision_doc is not None:
+                self._insert_provisions_in_tx(doc_id, provision_doc)
+                self._relink_provisions_in_tx(provision_doc.name_key)
+
         return (doc_id, True, len(sections), len(doc.tables))
+
+    def _insert_provisions_in_tx(self, doc_id: str, document: _ProvisionDocument) -> None:
+        self._conn.execute(
+            "INSERT INTO provision_versions VALUES (?, ?, ?, ?)",
+            (doc_id, document.name_key, document.insert_date_ms, document.validity.start),
+        )
+        ids = {p.seq: f"{doc_id}:p{p.seq:04d}" for p in document.provisions}
+        paths: dict[int | None, _ProvisionPath] = {None: ()}
+        supplements: dict[int | None, _ProvisionPath] = {None: ()}
+        occurrences: dict[tuple[_ProvisionPath, str, str], int] = {}
+        validities: dict[int | None, _ProvisionValidity] = {None: document.validity}
+        for node in document.provisions:
+            supplement = supplements[node.parent]
+            # 옮겨진 조는 장 번호와 무관하게 연결한다. 부칙의 같은 번호는 별도로 둔다.
+            parent_path = supplement if node.kind == "조" else paths[node.parent]
+            key = (parent_path, node.kind, node.label)
+            occurrences[key] = occurrences.get(key, 0) + 1
+            path = (*parent_path, (node.kind, node.label, occurrences[key]))
+            paths[node.seq] = path
+            supplements[node.seq] = path if node.kind == "부칙" else supplement
+
+            validity = (
+                validities[node.parent] if node.kind in {"항", "호", "목"} else document.validity
+            )
+            if node.kind == "조" and not supplement:
+                detected = document.dates_by_label.get(node.label)
+                if detected is not None:
+                    validity = _ProvisionValidity(
+                        detected.start_date or document.validity.start,
+                        detected.end_date or document.validity.end,
+                        "auto"
+                        if detected.start_date is not None
+                        else document.validity.start_source,
+                        detected.needs_review,
+                    )
+            validities[node.seq] = validity
+
+            self._conn.execute(
+                "INSERT INTO provisions (provision_id, doc_id, version_insert_date_ms, seq, "
+                "kind, label, title, parent_id, category_path_json, text, text_sha256, "
+                "effective_start_date, effective_end_date, start_source, end_source, needs_review, "
+                "lineage_key, detected_end_date, detection_needs_review) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ids[node.seq],
+                    doc_id,
+                    document.insert_date_ms,
+                    node.seq,
+                    node.kind,
+                    node.label,
+                    node.title,
+                    ids[node.parent] if node.parent is not None else None,
+                    json.dumps(node.category_path, ensure_ascii=False),
+                    node.text,
+                    node.text_sha256,
+                    validity.start,
+                    validity.end or _OPEN_PROVISION_END,
+                    validity.start_source,
+                    "auto" if validity.end is not None else "default",
+                    int(validity.needs_review),
+                    json.dumps(path, ensure_ascii=False),
+                    validity.end,
+                    int(validity.needs_review),
+                ),
+            )
+        self._conn.executemany(
+            "INSERT INTO provision_refs (from_id, raw_text, target_label, target_id, external_law) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    ids[ref.from_seq],
+                    ref.raw_text,
+                    ref.target_label,
+                    ids[ref.target_seq] if ref.target_seq is not None else None,
+                    ref.external_law,
+                )
+                for ref in document.references
+            ],
+        )
+
+    def _relink_provisions_in_tx(self, name_key: str) -> None:
+        """보관 순서의 인접 버전으로부터 자동 종료일과 이전 조항을 다시 계산한다."""
+        versions_by_id: dict[str, _ProvisionVersion] = {}
+        rows = self._conn.execute(
+            "SELECT v.doc_id AS version_id, v.effective_start_date AS version_start, "
+            "p.provision_id, p.lineage_key, p.effective_start_date, p.effective_end_date, "
+            "p.start_source, p.end_source, p.detected_end_date, p.detection_needs_review "
+            "FROM provision_versions v LEFT JOIN provisions p ON p.doc_id = v.doc_id "
+            "WHERE v.name_key = ? ORDER BY v.version_insert_date_ms, v.rowid, p.seq",
+            (name_key,),
+        )
+        for row in rows:
+            version_id = str(row["version_id"])
+            if version_id not in versions_by_id:
+                versions_by_id[version_id] = _ProvisionVersion(str(row["version_start"]))
+            if row["provision_id"] is not None:
+                versions_by_id[version_id].provisions[str(row["lineage_key"])] = row
+
+        versions = list(versions_by_id.values())
+        changes: list[tuple[str, str | None, str, str]] = []
+        review: set[str] = set()
+        for i, version in enumerate(versions):
+            previous = versions[i - 1].provisions if i else {}
+            following = versions[i + 1] if i + 1 < len(versions) else None
+            for key, row in version.provisions.items():
+                pid = str(row["provision_id"])
+                start = str(row["effective_start_date"])
+                if row["end_source"] == "user":
+                    end, end_source = str(row["effective_end_date"]), "user"
+                else:
+                    detected_end = row["detected_end_date"]
+                    end = detected_end or _OPEN_PROVISION_END
+                    end_source = "auto" if detected_end is not None else "default"
+
+                if following is not None:
+                    successor = following.provisions.get(key)
+                    boundary = (
+                        str(successor["effective_start_date"])
+                        if successor is not None
+                        else following.start_date
+                    )
+                    if end_source != "user" and end >= boundary:
+                        next_day = date.fromisoformat(boundary)
+                        if next_day > date.min:
+                            end, end_source = (next_day - timedelta(days=1)).isoformat(), "auto"
+                    if end >= boundary:
+                        review.add(pid)
+                        if successor is not None:
+                            review.add(str(successor["provision_id"]))
+
+                both_dates_fixed = row["start_source"] == "user" and end_source == "user"
+                if end < start or (row["detection_needs_review"] and not both_dates_fixed):
+                    review.add(pid)
+                prior = previous.get(key)
+                changes.append(
+                    (
+                        pid,
+                        str(prior["provision_id"]) if prior is not None else None,
+                        end,
+                        end_source,
+                    )
+                )
+
+        self._conn.executemany(
+            "UPDATE provisions SET previous_provision_id = ?, effective_end_date = ?, "
+            "end_source = ?, needs_review = ? WHERE provision_id = ?",
+            [(prior, end, source, int(pid in review), pid) for pid, prior, end, source in changes],
+        )
 
     def _delete_document_in_tx(self, doc_id: str) -> None:
         """현재 트랜잭션 안에서 문서와 연계된 FTS5·섹션·표 행을 제거한다."""
+        version = self._conn.execute(
+            "SELECT name_key FROM provision_versions WHERE doc_id = ?", (doc_id,)
+        ).fetchone()
         sec_ids = [
             str(r["section_id"])
             for r in self._conn.execute(
@@ -618,6 +924,9 @@ class DocumentIndex:
         for uid in tbl_uids:
             self._conn.execute("DELETE FROM tables_fts WHERE table_uid = ?", (uid,))
         self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+
+        if version is not None:
+            self._relink_provisions_in_tx(str(version["name_key"]))
 
     def _delete_document(self, doc_id: str) -> None:
         with self._conn:
@@ -647,6 +956,80 @@ class DocumentIndex:
             )
             for r in rows
         ]
+
+    @staticmethod
+    def _row_to_provision(row: sqlite3.Row) -> IndexedProvision:
+        values = dict(row)
+        values["category_path"] = json.loads(values.pop("category_path_json"))
+        return IndexedProvision.model_validate(values)
+
+    def list_provisions(self, doc_id: str) -> list[IndexedProvision]:
+        """문서의 저장된 조항을 원래 순서대로 돌려준다."""
+        rows = self._conn.execute(
+            f"SELECT {_PROVISION_COLUMNS} FROM provisions WHERE doc_id = ? ORDER BY seq",
+            (doc_id,),
+        )
+        return [self._row_to_provision(row) for row in rows]
+
+    def get_provision_tree(self, doc_id: str) -> list[ProvisionTreeNode]:
+        """저장된 부모 관계로 조항 트리를 구성한다."""
+        nodes = {
+            p.provision_id: ProvisionTreeNode(**p.model_dump())
+            for p in self.list_provisions(doc_id)
+        }
+        roots: list[ProvisionTreeNode] = []
+        for node in nodes.values():
+            if node.parent_id is None:
+                roots.append(node)
+            else:
+                nodes[node.parent_id].children.append(node)
+        return roots
+
+    def list_provision_references(self, doc_id: str) -> list[IndexedProvisionReference]:
+        """문서의 원문 참조와 해소된 대상을 읽는다."""
+        rows = self._conn.execute(
+            "SELECT r.* FROM provision_refs r JOIN provisions p ON r.from_id = p.provision_id "
+            "WHERE p.doc_id = ? ORDER BY p.seq, r.rowid",
+            (doc_id,),
+        )
+        return [IndexedProvisionReference.model_validate(dict(row)) for row in rows]
+
+    def update_provision_dates(
+        self, provision_id: str, *, start_date: str | None = None, end_date: str | None = None
+    ) -> IndexedProvision:
+        """지정한 날짜만 사용자 값으로 고정하고 같은 문서의 자동 연결을 다시 맞춘다."""
+        for value in (start_date, end_date):
+            if value is not None:
+                _validate_provision_date(value)
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            version = self._conn.execute(
+                "SELECT v.name_key FROM provision_versions v "
+                "JOIN provisions p ON p.doc_id = v.doc_id WHERE p.provision_id = ?",
+                (provision_id,),
+            ).fetchone()
+            if version is None:
+                raise KeyError(provision_id)
+            if start_date is not None:
+                self._conn.execute(
+                    "UPDATE provisions SET effective_start_date = ?, start_source = 'user' "
+                    "WHERE provision_id = ?",
+                    (start_date, provision_id),
+                )
+            if end_date is not None:
+                self._conn.execute(
+                    "UPDATE provisions SET effective_end_date = ?, end_source = 'user' "
+                    "WHERE provision_id = ?",
+                    (end_date, provision_id),
+                )
+            if start_date is not None or end_date is not None:
+                self._relink_provisions_in_tx(str(version["name_key"]))
+            row = self._conn.execute(
+                f"SELECT {_PROVISION_COLUMNS} FROM provisions WHERE provision_id = ?",
+                (provision_id,),
+            ).fetchone()
+            assert row is not None
+            return self._row_to_provision(row)
 
     def get_outline(self, doc_id: str | None = None) -> list[SectionNode]:
         """문서 전체 또는 특정 문서의 제목 계층 목차(Outline Tree)를 반환한다."""
