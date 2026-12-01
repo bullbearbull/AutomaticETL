@@ -1,0 +1,155 @@
+"""원본 테이블·칼럼 이름을 PostgreSQL 안전 식별자("원본 이름")로 결정론적 변환한다.
+
+PostgreSQL 식별자는 UTF-8 기준 63바이트까지만 보존되므로(`NAMEDATALEN`), 한글 이름은
+글자 수가 아니라 바이트 수로 잘라야 한다. 이 모듈은 다음 규칙으로 이름을 만든다.
+
+- 한글·ASCII 글자·숫자만 남기고 공백과 기호는 ``_``로 바꾼다.
+- 연속된 ``_``는 하나로 합치고 앞뒤 ``_``는 지운다.
+- 라틴 문자는 대소문자 경계에서 나눠 소문자 snake_case로 만든다(예: ``CustomerName``
+  → ``customer_name``). 한글은 그대로 둔다.
+- 결과가 비면 ``table_N``/``c{N}_{6 hex}`` 형식의 대체 이름을 쓴다.
+- 숫자로 시작하면 ``t_``(테이블)·``c_``(칼럼)를 붙인다.
+- UTF-8 63바이트를 넘으면 글자 경계에서 자른다.
+- 이미 쓰인 이름과 대소문자 무시 기준으로 겹치면 ``_2``, ``_3``, ... 접미사를 붙인다.
+
+이 모듈은 식별자를 만들기만 하며 다른 모듈을 바꾸지 않는다. 실제 배선은 후속 작업이다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Literal
+
+__all__ = ["MAX_IDENT_BYTES", "original_ident"]
+
+#: PostgreSQL 식별자 최대 바이트 수(`NAMEDATALEN - 1`).
+MAX_IDENT_BYTES = 63
+
+#: 테이블 대체 이름 접두(`table_*`). `original_ident`는 상태가 없으므로 다른 번호가
+#: 필요하면 호출자가 `used`로 충돌을 확정한다.
+_TABLE_FALLBACK_PREFIX = "table"
+_SEPARATOR = "_"
+
+
+def _is_ascii_upper(ch: str) -> bool:
+    return "A" <= ch <= "Z"
+
+
+def _is_ascii_lower(ch: str) -> bool:
+    return "a" <= ch <= "z"
+
+
+def _is_ascii_digit(ch: str) -> bool:
+    return "0" <= ch <= "9"
+
+
+def _is_hangul(ch: str) -> bool:
+    """음절(Hangul Syllables) 또는 자모(Hangul Jamo) 글자인지 확인한다."""
+    code = ord(ch)
+    return (
+        0xAC00 <= code <= 0xD7A3  # 한글 음절
+        or 0x1100 <= code <= 0x11FF  # 한글 자모
+        or 0x3130 <= code <= 0x318F  # 한글 호환 자모
+    )
+
+
+def _is_kept_char(ch: str) -> bool:
+    """이름에 그대로 남길 글자인지 확인한다(한글·ASCII 글자·숫자)."""
+    return _is_ascii_lower(ch) or _is_ascii_upper(ch) or _is_ascii_digit(ch) or _is_hangul(ch)
+
+
+def _split_case_boundaries(text: str) -> str:
+    """라틴 문자 대소문자 경계에 `_`를 넣는다(약어는 한 덩어리로 유지)."""
+    out: list[str] = []
+    length = len(text)
+    for index, ch in enumerate(text):
+        if _is_ascii_upper(ch):
+            prev = text[index - 1] if index > 0 else ""
+            nxt = text[index + 1] if index + 1 < length else ""
+            # 소문자·숫자 뒤 대문자는 새 단어의 시작이고, 약어(`HTTP`) 뒤에 소문자가
+            # 이어지는 경우(`HTTPServer`)도 새 단어의 시작이다.
+            starts_word = (
+                _is_ascii_lower(prev)
+                or _is_ascii_digit(prev)
+                or (_is_ascii_upper(prev) and _is_ascii_lower(nxt))
+            )
+            if starts_word:
+                out.append(_SEPARATOR)
+            out.append(ch.lower())
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _truncate_utf8(text: str, limit: int) -> str:
+    """`text`를 UTF-8 바이트 기준 `limit` 이하가 되도록 글자 경계에서 자른다."""
+    if len(text.encode("utf-8")) <= limit:
+        return text
+    budget = limit
+    kept: list[str] = []
+    for ch in text:
+        size = len(ch.encode("utf-8"))
+        if size > budget:
+            break
+        kept.append(ch)
+        budget -= size
+    return "".join(kept)
+
+
+def _truncate_base(base: str, limit: int) -> str:
+    """접미사를 붙일 수 있도록 앞뒤 `_`를 지우며 자른다."""
+    return _truncate_utf8(base, limit).rstrip(_SEPARATOR)
+
+
+def _clean(raw: str) -> str:
+    """한글·ASCII 글자·숫자만 남기고 나머지는 `_`로 바꾼 뒤 정리한다.
+
+    앞뒤 공백은 `_`가 되었다가 앞뒤 `_` 제거 단계에서 사라지므로 따로 자르지 않는다.
+    """
+    split = _split_case_boundaries(raw)
+    replaced = "".join(ch if _is_kept_char(ch) else _SEPARATOR for ch in split)
+    parts = [part for part in replaced.split(_SEPARATOR) if part]
+    return _SEPARATOR.join(parts)
+
+
+def _fallback(raw: str, *, kind: Literal["table", "column"]) -> str:
+    """글자·숫자가 하나도 남지 않았을 때 쓰는 대체 이름을 만든다."""
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:6]
+    if kind == "table":
+        return f"{_TABLE_FALLBACK_PREFIX}_{digest}"
+    return f"c{digest}"
+
+
+def original_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]) -> str:
+    """원본 이름 `raw`를 PostgreSQL 안전 식별자로 바꾸고 고유하게 만든다.
+
+    ``kind``가 ``"table"``이면 테이블, ``"column"``이면 칼럼 기준 규칙(숫자 시작 시
+    ``t_``/``c_`` 접두, 대체 이름 형식)을 적용한다.
+
+    ``used``에는 이미 배정된 이름이 들어 있다. 비교는 대소문자 무시(``casefold``)로
+    하며, 겹치면 ``_2``, ``_3``, ... 접미사를 붙인다. 접미사를 붙일 때는 전체가
+    UTF-8 63바이트를 넘지 않도록 기본 이름을 먼저 자른다(글자 경계 유지).
+
+    함수는 이름을 만들기만 하고 ``used``를 바꾸지 않는다. 호출한 쪽이 반환값을
+    직접 추가해야 하며, 같은 ``used``에 대해 항상 같은 결과를 낸다.
+    """
+    cleaned = _clean(raw)
+    if not cleaned:
+        cleaned = _fallback(raw, kind=kind)
+    elif not cleaned[0].isalpha():
+        prefix = "t" if kind == "table" else "c"
+        cleaned = f"{prefix}_{cleaned}"
+
+    base = _truncate_base(cleaned, MAX_IDENT_BYTES)
+
+    taken = {name.casefold() for name in used}
+    candidate = base
+    suffix = 2
+    while candidate.casefold() in taken:
+        tail = f"{_SEPARATOR}{suffix}"
+        trimmed = _truncate_base(base, MAX_IDENT_BYTES - len(tail))
+        if not trimmed:
+            trimmed = _truncate_utf8(_fallback(raw, kind=kind), MAX_IDENT_BYTES - len(tail))
+        candidate = f"{trimmed}{tail}"
+        suffix += 1
+    return candidate
