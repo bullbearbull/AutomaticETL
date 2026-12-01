@@ -1295,14 +1295,6 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 return [self._history_public_version(entry) for entry in group["versions"]]
         return []
 
-    def _history_stored_start(self, version_id: str) -> str | None:
-        """저장된 버전의 적용 시작 날짜(없는 버전이면 `None`, `OSError`는 전달)."""
-        for group in self.server.file_history_store.list()["names"]:
-            for entry in group["versions"]:
-                if entry["version_id"] == version_id:
-                    return str(entry["effective_start_date"])
-        return None
-
     def _history_internal_error(self) -> None:
         self._send_json(
             HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -1494,22 +1486,15 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 start = value
             else:
                 end = value
-        if isinstance(end, str):
-            # 고정한 끝 날짜는 시작 날짜로 끝나거나 그보다 뒤여야 한다. 시작 날짜가 함께
-            # 주어지지 않으면 저장된 값을 불러와 비교한다.
-            start_text = start if isinstance(start, str) else self._history_stored_start(version_id)
-            if start_text is not None and end < start_text:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": "적용 끝 날짜가 시작 날짜보다 빠를 수 없다."},
-                )
-                return
+        # 끝 날짜가 시작 날짜보다 빠른지는 저장소가 잠금 안에서 판단해 `ValueError`를 올린다.
+        # 저장된 시작 날짜를 여기서 미리 읽어 비교하면 `null`(자동 계산으로 되돌리기) 요청과
+        # 어긋나거나, 잠금 밖에서 읽은 값으로 잘못 거절할 수 있다.
         try:
             changed = self.server.file_history_store.set_effective(version_id, start=start, end=end)
         except ValueError:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                {"error": "적용 기간을 고정할 수 없는 날짜이다."},
+                {"error": "적용 끝 날짜가 시작 날짜보다 빠르거나 쓸 수 없는 날짜이다."},
             )
             return
         except OSError:

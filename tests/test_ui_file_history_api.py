@@ -480,6 +480,7 @@ def test_history_api_blocked_when_allow_non_loopback_enabled(
             ("/api/history/get", {"name": "secret.csv"}),
             ("/api/history/pin", {"name": "secret.csv", "version_id": "v1"}),
             ("/api/history/policy", {"policy": "oldest"}),
+            ("/api/history/effective", {"version_id": "v1", "start": "2026-01-01"}),
             ("/api/history/delete", {"version_id": "v1"}),
             ("/api/history/delete-all", {}),
         ):
@@ -767,7 +768,7 @@ def test_effective_rejects_unknown_version_bad_dates_and_end_before_start(
     # 저장된 시작 날짜(2024-03-01)보다 빠른 고정 끝 날짜는 400이다.
     st, payload, _ = _effective(port, {"version_id": version["version_id"], "end": "2024-02-29"})
     assert st == 400
-    assert "끝" in payload["error"]
+    assert payload["error"] == "적용 끝 날짜가 시작 날짜보다 빠르거나 쓸 수 없는 날짜이다."
 
     # 시작과 끝을 함께 주면 함께 비교한다.
     st, payload, _ = _effective(
