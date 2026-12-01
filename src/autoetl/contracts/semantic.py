@@ -5,10 +5,11 @@ from __future__ import annotations
 from pydantic import Field
 
 from autoetl.contracts.common import CONTRACTS_VERSION, ContractModel, Evidence, UserQuestion
-from autoetl.contracts.names import NAME_PATTERN
 
-# 표준 이름은 ASCII 소문자 스네이크를 권장하지만, 검증은 한글 등 유니코드 문자를 허용한다.
-STANDARD_NAME_PATTERN = NAME_PATTERN
+# 표준 영문 이름(ASCII 소문자 스네이크). `ColumnMeaning.standard_name`과
+# `EntityGroup.name`은 영어 표준 이름이라 사용자에게 보이는 테이블·컬럼 이름의
+# 유니코드 규칙(`NAME_PATTERN`)과 별개로 ASCII 규칙을 유지한다.
+STANDARD_NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
 
 
 class ColumnMeaning(ContractModel):
