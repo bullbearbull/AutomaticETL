@@ -5,8 +5,10 @@ from __future__ import annotations
 from pydantic import Field
 
 from autoetl.contracts.common import CONTRACTS_VERSION, ContractModel, Evidence, UserQuestion
+from autoetl.contracts.names import NAME_PATTERN
 
-STANDARD_NAME_PATTERN = r"^[a-z][a-z0-9_]*$"
+# 표준 이름은 ASCII 소문자 스네이크를 권장하지만, 검증은 한글 등 유니코드 문자를 허용한다.
+STANDARD_NAME_PATTERN = NAME_PATTERN
 
 
 class ColumnMeaning(ContractModel):

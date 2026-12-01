@@ -7,6 +7,7 @@ from enum import Enum
 from pydantic import Field, NonNegativeInt
 
 from autoetl.contracts.common import CONTRACTS_VERSION, ContractModel
+from autoetl.contracts.names import NAME_PATTERN, UserName
 
 
 class NullHandling(str, Enum):
@@ -26,8 +27,8 @@ class ColumnMapping(ContractModel):
     """원본 컬럼 → 대상 컬럼 변환 규칙 하나."""
 
     source_column: str
-    target_table: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
-    target_column: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    target_table: UserName = Field(pattern=NAME_PATTERN)
+    target_column: UserName = Field(pattern=NAME_PATTERN)
     transform: str = Field(
         default="identity",
         description="변환식. 예: 'strip_comma', 'parse_yyyymmdd', 'identity'",
@@ -46,13 +47,15 @@ class DeduplicationRule(ContractModel):
 class LoadOrder(ContractModel):
     """FK 의존 순서를 지키는 테이블 적재 순서."""
 
-    table: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    table: UserName = Field(pattern=NAME_PATTERN)
     depends_on: list[str] = Field(default_factory=list)
 
 
 class ErrorHandling(ContractModel):
-    quarantine_table: str = Field(
-        default="load_errors", pattern=r"^[a-z][a-z0-9_]*$", description="실패 행 격리 테이블"
+    quarantine_table: UserName = Field(
+        default="load_errors",
+        pattern=NAME_PATTERN,
+        description="실패 행 격리 테이블",
     )
     max_error_rate: float = Field(
         default=0.01, ge=0, le=1, description="이 비율을 넘으면 적재 중단"
