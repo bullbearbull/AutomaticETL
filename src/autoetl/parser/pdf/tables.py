@@ -1501,6 +1501,7 @@ def _detect_horizontal_ruled_tables(
     next_index: int,
     rejected_h_lines: set[_HSeg] | None = None,
     recoverable_h_lines: dict[_HSeg, int] | None = None,
+    consumed_span_indices: set[int] | None = None,
 ) -> tuple[list[ExtractedTable], set[int], list[tuple[float, float, float, float]]]:
     """세로선 없는 가로선 표(재무제표·보고서·booktabs)를 탐지한다.
 
@@ -1509,10 +1510,12 @@ def _detect_horizontal_ruled_tables(
     `recoverable_h_lines`는 다른 표 선이 없어 후보로 남긴 거절된 두 선 격자의 가로선을
     격자 식별자에 대응시킨 사전이다. 복원 후보선은 같은 격자의 선끼리만 묶고, 일반 표
     선과 섞인 그룹에서는 복원하지 않는다. 복원한 표는 제외 스팬을 행 구조에만 쓰고 셀
-    텍스트에서는 빼서 두 본문 행을 되살린다.
+    텍스트에서는 빼서 두 본문 행을 되살린다. `consumed_span_indices`(앞선 격자 표가 이미
+    쓴 스팬)는 밴드 수집에서 빼, 아래 격자의 첫 선 위 쪽번호 후보로 잘못 세지 않게 한다.
     """
     rejected = rejected_h_lines or set()
     recoverable = recoverable_h_lines or {}
+    consumed = consumed_span_indices or set()
     cand_lines = [
         h
         for h in h_segs
@@ -1595,6 +1598,7 @@ def _detect_horizontal_ruled_tables(
                 for idx, sp in enumerate(page.spans)
                 if idx not in used_spans
                 and idx not in consumed_spans
+                and idx not in consumed
                 and gx0 - 6.0 <= sp.x_center <= gx1 + 6.0
                 and search_top <= sp.y_center <= gbot + 2.0
             ]
@@ -1934,6 +1938,7 @@ def extract_ruled_tables(
         next_index=len(all_tables) + 1,
         rejected_h_lines=rejected_h_lines,
         recoverable_h_lines=recoverable_h_lines,
+        consumed_span_indices=set(consumed_spans),
     )
     all_tables.extend(h_tables)
     consumed_spans.update(h_spans)

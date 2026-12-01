@@ -1677,3 +1677,64 @@ def test_short_interfering_rule_between_grid_rules_does_not_block_recovery() -> 
     texts = [cell.text for cell in table.cells]
     assert "Alpha" in texts
     assert not {"11", "22"} & set(texts), "제외된 날개 정수 칸은 본문 표 셀로 새지 않는다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 격자 표가 이미 쓴 스팬도 아래 격자의 쪽번호 후보로 세지 않는다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_grid_below_ruled_grid_page() -> RawPageData:
+    """격자 표(y 150~190) 바로 아래에 붙은 2선 열린 격자(y 200~260, 전부 지어낸 값).
+
+    위 격자 표는 2행x2열로 탐지돼 마지막 행 스팬(중심 y 180)을 소비한다. 그 스팬은 아래
+    격자의 재검증 밴드(첫 선 y 200 위 24pt)에 걸리므로, 격자 표가 이미 쓴 스팬을 실제
+    쪽번호처럼 세면 아래 격자의 복원이 막힌다.
+    """
+    lines = [
+        *(RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (150, 170, 190)),
+        *(RawVectorLine(x0=x, top=150.0, x1=x, bottom=190.0) for x in (60, 320, 540)),
+        *(RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (200, 260)),
+        *(RawVectorLine(x0=x, top=200.0, x1=x, bottom=260.0) for x in (320, 530)),
+    ]
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("A1", 70, 155, 90, 165),
+            _hf_span("A2", 330, 155, 350, 165),
+            _hf_span("B1", 70, 175, 90, 185),
+            _hf_span("B2", 330, 175, 350, 185),
+            _hf_span("11", 70, 205, 81, 215),
+            _hf_span("22", 70, 245, 81, 255),
+            _hf_span("33", 400, 205, 411, 215),
+            _hf_span("Alpha", 330, 245, 380, 255),
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_grid_consumed_span_from_above_table_does_not_block_recovery() -> None:
+    """격자 표가 이미 쓴 스팬은 아래 2선 격자의 쪽번호 후보로 세지 않는다.
+
+    수정 전에는 위 격자 표가 소비한 마지막 행 스팬(중심 y 180)이 아래 격자의 밴드에 다시
+    들어왔고, 첫 선 위의 쪽번호로 오인돼 복원이 막혔다. 아래 격자의 두 본문 행이 y 200~260
+    표로 복원돼야 한다.
+    """
+    page = _two_rule_grid_below_ruled_grid_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={4, 5, 6})
+    grid_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.RULED_TABLE]
+    assert len(grid_tables) == 1, "위 격자 표는 그대로 탐지돼야 한다"
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(h_tables) == 1, "격자 표가 쓴 스팬은 아래 격자의 복원을 막지 않는다"
+    table = h_tables[0]
+    assert table.bbox.top == pytest.approx(200.0)
+    assert table.bbox.bottom == pytest.approx(260.0)
+    texts = [cell.text for cell in table.cells]
+    assert "Alpha" in texts
+    assert not {"11", "22", "33"} & set(texts), "제외된 칸은 복원 표 본문 셀로 새지 않는다"
