@@ -1285,14 +1285,6 @@ def _two_rule_open_grid_page() -> RawPageData:
     )
 
 
-@pytest.mark.xfail(
-    reason=(
-        "확인된 결함(미수정): 거절된 격자 자신의 가로선 2개가 rejected_h_lines로 빠지고, "
-        "전체 폭 날개 보호 상자가 occupied_table_boxes로 넘어가 같은 폭의 가로선 표 후보를 "
-        "IoU로 막는다. 두 선만 남기고 보호 상자를 스팬이 든 영역으로 좁히면 복원된다"
-    ),
-    strict=True,
-)
 def test_two_rule_open_grid_keeps_horizontal_lines_for_body_rows() -> None:
     """가로선 2개뿐인 열린 격자도 두 본문 행을 잃지 않는다(3-e).
 
@@ -1310,6 +1302,7 @@ def test_two_rule_open_grid_keeps_horizontal_lines_for_body_rows() -> None:
     assert table.bbox.bottom == pytest.approx(260.0)
     texts = [cell.text for cell in table.cells]
     assert "Alpha" in texts
+    assert not {"11", "22"} & set(texts), "제외된 날개 정수 칸은 본문 표 셀로 새지 않는다"
     # 제외된 날개·가운데 열 칸은 계속 보호된다
     assert (60.0, 200.0, 540.0, 260.0) in ruled.consumed_table_boxes or all(
         _covered(ruled, page.spans[idx]) for idx in (0, 1, 2)
