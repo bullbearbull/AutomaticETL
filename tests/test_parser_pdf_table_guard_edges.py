@@ -28,11 +28,13 @@ from autoetl.parser.pdf.tables import (
     TableDetectionResult,
     _clipped_cell_guard_box,
     _collect_axis_segments,
+    _group_horizontal_rules,
     _header_digit_guard_boxes,
     _HSeg,
     _is_other_table_cluster,
     _is_rect_box_pair,
     _same_row_extent,
+    _split_rule_group_by_provenance,
     _VSeg,
     extract_ruled_tables,
 )
@@ -1628,3 +1630,159 @@ def test_page_number_above_first_rule_is_not_pulled_into_recovered_region() -> N
     assert (60.0, 35.0, 540.0, 80.0) in ruled.consumed_table_boxes
     page_number = page.spans[4]
     assert not _covered(ruled, page_number), "실제 쪽번호는 표 영역에 보호되지 않아야 한다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 복원 격자 사이에 낀 짧은 일반 가로선은 복원을 막지 않는다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_open_grid_with_short_interfering_rule_page() -> RawPageData:
+    """2선 열린 격자(y 200·260) 사이(y 255)에 낀 짧은 일반 가로선(x 60~300, 전부 지어낸 값).
+
+    짧은 선은 아래 격자선(y 260)과 8pt보다 가까워, 선을 y 순서로만 이어 붙이면 그룹이
+    y 200·255 조각과 y 260 조각으로 갈라진다. 두 격자선이 한 그룹으로 남아 두 본문 행이
+    복원돼야 한다.
+    """
+    base = _two_rule_open_grid_page()
+    lines = [
+        *base.lines,
+        RawVectorLine(x0=60.0, top=255.0, x1=300.0, bottom=255.0),
+    ]
+    return RawPageData(
+        page=1,
+        width=base.width,
+        height=base.height,
+        rotation=0,
+        spans=list(base.spans),
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_short_interfering_rule_between_grid_rules_does_not_block_recovery() -> None:
+    """격자선 사이에 낀 짧은 일반 가로선은 2선 열린 격자의 복원을 막지 않는다.
+
+    수정 전에는 짧은 선(y 255)이 아래 격자선(y 260)과 8pt 안쪽으로 붙어 그룹을 갈랐고,
+    모든 부분 그룹이 한 선짜리가 돼 표가 복원되지 않았다. 두 격자선만으로 y 200~260
+    표가 복원돼야 한다.
+    """
+    page = _two_rule_open_grid_with_short_interfering_rule_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={0, 1, 2})
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(h_tables) == 1, "짧은 일반 가로선은 2선 열린 격자의 복원을 막지 않는다"
+    table = h_tables[0]
+    assert table.bbox.top == pytest.approx(200.0)
+    assert table.bbox.bottom == pytest.approx(260.0)
+    texts = [cell.text for cell in table.cells]
+    assert "Alpha" in texts
+    assert not {"11", "22"} & set(texts), "제외된 날개 정수 칸은 본문 표 셀로 새지 않는다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 격자 표가 이미 쓴 스팬도 아래 격자의 쪽번호 후보로 세지 않는다
+# ---------------------------------------------------------------------------
+
+
+def _two_rule_grid_below_ruled_grid_page() -> RawPageData:
+    """격자 표(y 150~190) 바로 아래에 붙은 2선 열린 격자(y 200~260, 전부 지어낸 값).
+
+    위 격자 표는 2행x2열로 탐지돼 마지막 행 스팬(중심 y 180)을 소비한다. 그 스팬은 아래
+    격자의 재검증 밴드(첫 선 y 200 위 24pt)에 걸리므로, 격자 표가 이미 쓴 스팬을 실제
+    쪽번호처럼 세면 아래 격자의 복원이 막힌다.
+    """
+    lines = [
+        *(RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (150, 170, 190)),
+        *(RawVectorLine(x0=x, top=150.0, x1=x, bottom=190.0) for x in (60, 320, 540)),
+        *(RawVectorLine(x0=60.0, top=y, x1=540.0, bottom=y) for y in (200, 260)),
+        *(RawVectorLine(x0=x, top=200.0, x1=x, bottom=260.0) for x in (320, 530)),
+    ]
+    return RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _hf_span("A1", 70, 155, 90, 165),
+            _hf_span("A2", 330, 155, 350, 165),
+            _hf_span("B1", 70, 175, 90, 185),
+            _hf_span("B2", 330, 175, 350, 185),
+            _hf_span("11", 70, 205, 81, 215),
+            _hf_span("22", 70, 245, 81, 255),
+            _hf_span("33", 400, 205, 411, 215),
+            _hf_span("Alpha", 330, 245, 380, 255),
+        ],
+        lines=lines,
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+
+def test_grid_consumed_span_from_above_table_does_not_block_recovery() -> None:
+    """격자 표가 이미 쓴 스팬은 아래 2선 격자의 쪽번호 후보로 세지 않는다.
+
+    수정 전에는 위 격자 표가 소비한 마지막 행 스팬(중심 y 180)이 아래 격자의 밴드에 다시
+    들어왔고, 첫 선 위의 쪽번호로 오인돼 복원이 막혔다. 아래 격자의 두 본문 행이 y 200~260
+    표로 복원돼야 한다.
+    """
+    page = _two_rule_grid_below_ruled_grid_page()
+    ruled = extract_ruled_tables(page, excluded_span_indices={4, 5, 6})
+    grid_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.RULED_TABLE]
+    assert len(grid_tables) == 1, "위 격자 표는 그대로 탐지돼야 한다"
+    h_tables = [t for t in ruled.tables if t.strategy == ParseStrategy.HORIZONTAL_RULED_TABLE]
+    assert len(h_tables) == 1, "격자 표가 쓴 스팬은 아래 격자의 복원을 막지 않는다"
+    table = h_tables[0]
+    assert table.bbox.top == pytest.approx(200.0)
+    assert table.bbox.bottom == pytest.approx(260.0)
+    texts = [cell.text for cell in table.cells]
+    assert "Alpha" in texts
+    assert not {"11", "22", "33"} & set(texts), "제외된 칸은 복원 표 본문 셀로 새지 않는다"
+
+
+# ---------------------------------------------------------------------------
+# 후속: 복원 후보선을 이어 붙여도 일반 선의 묶음 기준은 마지막 일반 선이다
+# ---------------------------------------------------------------------------
+
+
+def test_recovery_candidate_chaining_keeps_ordinary_rule_group_basis() -> None:
+    """복원 후보선(200·260)이 끼어도 일반 선(255·265·280)은 마지막 일반 선과 비교한다.
+
+    복원 후보선을 그룹 끝에 이어 붙이면 일반 선 비교 기준(`grp[-1]`)이 후보선으로 바뀐다.
+    그러면 265가 260과 5pt밖에 떨어지지 않아 새 그룹으로 갈라지고, 일반 선 부분 그룹이
+    255·280 두 선만 남아 첫 선 위 밴드가 24pt로 넓어진다. 복원 후보선은 같은 격자 출처의
+    후보선끼리만 잇고, 일반 선은 계속 마지막 일반 선과 비교해야 한다.
+    """
+    page = _two_rule_open_grid_page()
+    grid = 1
+    r200 = _HSeg(y=200.0, x0=60.0, x1=540.0)
+    r260 = _HSeg(y=260.0, x0=60.0, x1=540.0)
+    ordinary = [_HSeg(y=y, x0=60.0, x1=540.0) for y in (255.0, 265.0, 280.0)]
+    recoverable = {r200: grid, r260: grid}
+    cand_lines = sorted([r200, r260, *ordinary], key=lambda h: h.y)
+
+    groups = _group_horizontal_rules(cand_lines, recoverable, page.height)
+
+    assert all([seg.y for seg in grp] == sorted(seg.y for seg in grp) for grp in groups), (
+        "그룹 안의 선은 y 오름차순을 유지해야 한다"
+    )
+    ordinary_parts = [
+        [seg.y for seg in part]
+        for grp in groups
+        for part, grid_id in _split_rule_group_by_provenance(grp, recoverable)
+        if grid_id is None
+    ]
+    assert ordinary_parts == [[255.0, 265.0, 280.0]], (
+        "복원 후보선을 이어 붙여도 일반 선 부분 그룹은 255·265·280을 유지해야 한다"
+    )
+    recovery_parts = [
+        [seg.y for seg in part]
+        for grp in groups
+        for part, grid_id in _split_rule_group_by_provenance(grp, recoverable)
+        if grid_id is not None
+    ]
+    assert recovery_parts == [[200.0, 260.0]], (
+        "복원 후보선은 같은 격자 출처의 후보선끼리만 이어져야 한다"
+    )
