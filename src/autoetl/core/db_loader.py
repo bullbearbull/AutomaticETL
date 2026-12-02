@@ -141,6 +141,62 @@ def _qi(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _parse_duckdb_index_expressions(raw: str) -> tuple[str, ...] | None:
+    """``duckdb_indexes().expressions`` 문자열에서 인덱스 열 이름을 복원한다.
+
+    식 인덱스나 해석할 수 없는 표기는 ``None``으로 돌려주어 같은 인덱스로
+    간주하지 않게 한다.
+    """
+    text = raw.strip()
+    if len(text) < 2 or text[0] != "[" or text[-1] != "]":
+        return None
+    inner = text[1:-1].strip()
+    if not inner:
+        return ()
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if quote is not None:
+            if ch == quote:
+                if i + 1 < len(inner) and inner[i + 1] == quote:
+                    buf.append(ch)
+                    i += 2
+                    continue
+                quote = None
+            buf.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            buf.append(ch)
+        elif ch == ",":
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    if quote is not None:
+        return None
+    parts.append("".join(buf).strip())
+    columns: list[str] = []
+    for part in parts:
+        if not part:
+            return None
+        if part[0] == "'" and part[-1] == "'" and len(part) >= 2:
+            literal = part[1:-1].replace("''", "'")
+            if len(literal) < 2 or literal[0] != '"' or literal[-1] != '"':
+                return None
+            columns.append(literal[1:-1].replace('""', '"'))
+        elif part[0] == '"' and part[-1] == '"' and len(part) >= 2:
+            columns.append(part[1:-1].replace('""', '"'))
+        elif any(ch in part for ch in "()+-*/%<>="):
+            return None
+        else:
+            columns.append(part)
+    return tuple(columns)
+
+
 def _normalize_engine(engine: str) -> str:
     low = engine.strip().lower()
     if low == "postgresql":
@@ -577,7 +633,9 @@ class _DbAdapter:
             return row is not None
         if self.engine == "duckdb":
             row = self.fetchone(
-                f"SELECT 1 FROM duckdb_indexes() WHERE index_name={p} AND table_name={p}",
+                "SELECT 1 FROM duckdb_indexes() "
+                "WHERE database_name=current_database() AND schema_name='main' "
+                f"AND index_name={p} AND table_name={p}",
                 (index_name, table_name),
             )
             return row is not None
@@ -587,6 +645,62 @@ class _DbAdapter:
             (index_name, table_name),
         )
         return row is not None
+
+    def index_signature(
+        self, table_name: str, index_name: str
+    ) -> tuple[tuple[str, ...], bool] | None:
+        """표에 붙은 인덱스의 열 순서와 UNIQUE 여부를 반환한다.
+
+        인덱스가 없거나 식 인덱스처럼 열 묶음을 비교할 수 없으면 ``None``이다.
+        """
+        p = self.placeholder
+        if self.engine == "sqlite":
+            rows = self.fetchall(f"PRAGMA index_list({_qi(table_name)})")
+            matched = next((r for r in rows if str(r[1]) == index_name), None)
+            if matched is None:
+                return None
+            unique = bool(int(matched[2]))
+            info = self.fetchall(f"PRAGMA index_info({_qi(index_name)})")
+            sqlite_columns = [r[2] for r in info]
+            if any(col is None for col in sqlite_columns):
+                return None
+            return tuple(str(col) for col in sqlite_columns), unique
+        if self.engine == "duckdb":
+            row = self.fetchone(
+                "SELECT expressions, is_unique FROM duckdb_indexes() "
+                "WHERE database_name=current_database() AND schema_name='main' "
+                f"AND index_name={p} AND table_name={p}",
+                (index_name, table_name),
+            )
+            if row is None:
+                return None
+            parsed_columns = _parse_duckdb_index_expressions(str(row[0]))
+            if parsed_columns is None:
+                return None
+            return parsed_columns, bool(row[1])
+        rows = self.fetchall(
+            "SELECT i.indisunique, i.indnkeyatts, a.attname "
+            "FROM pg_index i "
+            "JOIN pg_class ic ON ic.oid = i.indexrelid "
+            "JOIN pg_class tc ON tc.oid = i.indrelid "
+            "JOIN pg_namespace n ON n.oid = tc.relnamespace "
+            "CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) "
+            "LEFT JOIN pg_attribute a "
+            "ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
+            "WHERE n.nspname = current_schema() "
+            f"AND tc.relname = {p} AND ic.relname = {p} AND i.indisvalid "
+            "AND k.ord <= i.indnkeyatts "
+            "ORDER BY k.ord",
+            (table_name, index_name),
+        )
+        if not rows:
+            return None
+        unique = bool(rows[0][0])
+        key_count = int(rows[0][1])
+        columns = [r[2] for r in rows]
+        if len(columns) != key_count or any(col is None for col in columns):
+            return None
+        return tuple(str(col) for col in columns), unique
 
     def list_user_tables(self) -> list[str]:
         if self.engine == "sqlite":
@@ -2927,13 +3041,9 @@ def load_tables(
             locked_targets: set[str] = set()
             if norm_engine == "postgres":
                 # 존재하지 않는 표도 적재·롤백에서 같은 순서로 이름을 먼저 잠근다.
-                # 중복 확인·보호 수준 하향 확인은 별칭 표의 이력도 보므로, 동시 적재나
-                # 롤백이 별칭 표를 바꾸지 못하도록 현재 표와 별칭 표를 이름순으로
-                # 중복 없이 모두 잠근다.
-                lock_names = set(column_policies)
-                for lock_table in column_policies:
-                    lock_names.update(name_aliases.tables.get(lock_table, ()))
-                targets = sorted(lock_names)
+                # 현재 적재 대상 표만 잠근다. 별칭 표는 보호 이력 조회에만 쓰이므로
+                # 잠그면 권한 오류나 무관한 표의 쓰기 차단을 부를 수 있다.
+                targets = sorted(column_policies)
                 adapter.lock_postgres_target_names(targets)
                 for lock_tbl in targets:
                     if adapter.table_exists(lock_tbl):
@@ -3108,10 +3218,12 @@ def load_tables(
                     # 이 브랜치 이전에 만든 긴 인덱스 이름이 남아 있으면 같은 열 묶음에
                     # 해시 이름 인덱스를 하나 더 만들지 않는다. `IF NOT EXISTS`는 새
                     # 이름만 보므로 옛 이름을 따로 확인해야 중복 인덱스가 생기지 않는다.
+                    # 옛 이름은 해시 입력을 `_`로 이어 붙인 값이라 다른 열 묶음과 겹칠
+                    # 수 있으므로, 열 순서와 UNIQUE 여부가 같을 때만 같은 인덱스로 본다.
                     legacy_idx_name = _legacy_index_name(prefix, t_name, idx_rec.columns, idx_i)
-                    if legacy_idx_name != idx_name and adapter.index_exists(
+                    if legacy_idx_name != idx_name and adapter.index_signature(
                         t_name, legacy_idx_name
-                    ):
+                    ) == (tuple(idx_rec.columns), bool(idx_rec.unique)):
                         continue
                     uq_kw = "UNIQUE " if idx_rec.unique else ""
                     idx_cols_sql = ", ".join(_qi(c) for c in idx_rec.columns)
