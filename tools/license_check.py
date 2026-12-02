@@ -103,7 +103,7 @@ LICENSE_FIELD_ALIASES: dict[str, str] = {
 
 _ALLOWED_EXCEPTIONS_UPPER = {exc.upper() for exc in ALLOWED_EXCEPTIONS}
 
-_TOKEN_RE = re.compile(r"\(|\)|AND|OR|WITH|[^\s()]+", re.IGNORECASE)
+_TOKEN_RE = re.compile(r"\(|\)|[^\s()]+", re.IGNORECASE)
 _NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 
 
