@@ -79,6 +79,8 @@ _MIN_ACCESS_TOKEN_LENGTH = 16
 _ACCESS_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 # 평문 응답(리다이렉트·거절 시 빈 본문)에 쓰는 Content-Type.
 _TEXT_PLAIN_CONTENT_TYPE = "text/plain; charset=utf-8"
+# HTML 응답(로그인 이동 페이지·접근 안내·기본 화면)에 쓰는 Content-Type.
+_HTML_CONTENT_TYPE = "text/html; charset=utf-8"
 # 로그인 성공 시 토큰을 저장하는 HttpOnly 쿠키 이름의 접두사(뒤에 실제 포트 번호가 붙는다).
 # 포트마다 쿠키 이름이 달라 서로 다른 포트의 서버가 쿠키를 덮어쓰지 않는다.
 _UI_ACCESS_COOKIE_PREFIX = "autoetl_ui_"
@@ -136,10 +138,11 @@ def _resolve_access_token(access_token: str | None) -> str:
 def _path_only_location(location: str) -> str:
     """이동 위치를 같은 서버의 경로로만 남긴다.
 
-    ``//example.com`` 처럼 ``/``가 두 번으로 시작하면 브라우저가 외부 호스트로 해석하므로
-    앞의 ``//``를 ``/``로 바꿔 경로로 만든다.
+    앞에 붙은 ``/``·``\\`` 문자를 모두 떼고 ``/`` 하나만 붙인다. ``//example.com`` 나
+    ``/\\example.com`` 처럼 앞이 ``/``·``\\``로 겹치면 브라우저가 외부 호스트로 해석하므로,
+    어떤 조합이 와도 항상 서버 안 경로가 되게 한다.
     """
-    return "/" + location[1:] if location.startswith("//") else location
+    return "/" + location.lstrip("/\\")
 
 
 def _tokens_equal(provided: str, expected: str) -> bool:
@@ -692,7 +695,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             self._send_bytes(
                 HTTPStatus.OK,
                 body,
-                content_type="text/html; charset=utf-8",
+                content_type=_HTML_CONTENT_TYPE,
                 extra_headers={
                     "Set-Cookie": cookie,
                     "Cache-Control": "no-store",
@@ -726,7 +729,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         self._send_bytes(
             HTTPStatus.UNAUTHORIZED,
             _ACCESS_DENIED_HTML.encode("utf-8"),
-            content_type="text/html; charset=utf-8",
+            content_type=_HTML_CONTENT_TYPE,
             extra_headers={"Connection": "close"} if drain_body else None,
         )
 
@@ -772,7 +775,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             self._send_bytes(
                 HTTPStatus.OK,
                 self.server.ui_html_bytes,
-                content_type="text/html; charset=utf-8",
+                content_type=_HTML_CONTENT_TYPE,
             )
             return
 

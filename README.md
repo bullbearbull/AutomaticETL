@@ -216,17 +216,17 @@ autoetl ui
 프런트엔드 개발 서버(`npm run dev`)로 API를 함께 부를 때는 두 곳에 같은 토큰을 줍니다. 접근 토큰은 16자 이상이며 영문 대소문자·숫자·`-`·`_`만 쓸 수 있습니다.
 
 ```bash
-# (a) 먼저 토큰을 정해 두고 서버와 개발 서버에 같은 값을 준다
-export AUTOETL_UI_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+# 터미널 1: 서버를 띄운다(이 창은 닫지 않는다)
 autoetl ui
-cd frontend && npm run dev
 ```
 
 ```bash
-# (b) `autoetl ui`가 찍은 주소에서 `?token=` 뒤 값을 그대로 복사해 쓴다
+# 터미널 2: 터미널 1에 찍힌 주소에서 `?token=` 뒤 값을 복사해 넣고 개발 서버를 띄운다
 export AUTOETL_UI_TOKEN="<터미널에-찍힌-토큰-값>"
 cd frontend && npm run dev
 ```
+
+토큰을 미리 정해 두고 싶으면 두 터미널 모두에서 같은 값으로 `export AUTOETL_UI_TOKEN=…`을 한 뒤 각각 실행합니다.
 
 **지금 기본 화면** (`http://127.0.0.1:8765/`)  
 **문서 글·표 추출**, **엑셀·CSV 구조 분석**, **문서 내용 검색** 3개 탭에서 파일을 끌어다 놓기만 하면 본문·표 추출, 표 관계·개인정보·DB 설계, 원문·표 검색까지 바로 실행하고 ZIP 또는 `.sqlite` 파일로 저장할 수 있으며, 세부 설정은 필요할 때만 펼쳐 조정할 수 있습니다.

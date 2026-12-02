@@ -163,6 +163,20 @@ def test_login_redirect_location_is_path_only() -> None:
         assert srv.access_token.encode("utf-8") not in body
 
 
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [
+        ("//evil.example/", "/evil.example/"),
+        ("///x", "/x"),
+        ("/\\evil.example/", "/evil.example/"),
+        ("/next/?a=1", "/next/?a=1"),
+    ],
+)
+def test_path_only_location_strips_leading_slashes(location: str, expected: str) -> None:
+    """앞의 `/`·`\\`가 몇 개든 `\\/` 하나를 붙인 서버 안 경로로 만든다."""
+    assert server._path_only_location(location) == expected
+
+
 def test_login_keeps_other_query_parameters() -> None:
     """`token`만 떼고 나머지 쿼리는 그대로 남긴 이동 위치를 쓴다."""
     with _server() as srv:
