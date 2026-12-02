@@ -1,0 +1,241 @@
+"""공통 수집 틀의 테스트 — 키 가리기, HTTPS 전송, 간격 제한, CSV 저장."""
+
+from __future__ import annotations
+
+import csv
+import io
+import urllib.error
+import urllib.request
+from email.message import Message
+from pathlib import Path
+
+import pytest
+
+from autoetl.collect.client import (
+    ApiConnectionError,
+    ApiError,
+    ApiKey,
+    ApiLimitExceeded,
+    ApiResponseTooLargeError,
+    MissingApiKeyError,
+    RateLimiter,
+    mask_secret_params,
+    resolve_api_key,
+    urllib_transport,
+    write_rows_csv,
+)
+
+TEST_KEY = "test-key-1234567890"
+ENV_NAME = "AUTOETL_TEST_API_KEY"
+
+
+class _FakeResponse:
+    """`urlopen`이 돌려주는 응답 대역. 읽은 만큼 본문에서 덜어 낸다."""
+
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        self._body = body
+        self.status = status
+
+    def read(self, size: int = -1) -> bytes:
+        if size < 0:
+            data, self._body = self._body, b""
+            return data
+        data, self._body = self._body[:size], self._body[size:]
+        return data
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        return None
+
+
+class _FakeClock:
+    """잠잔 시간만큼 흐르는 가짜 시계."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_api_key_hides_its_value_from_repr_and_str() -> None:
+    key = ApiKey(TEST_KEY)
+    assert TEST_KEY not in repr(key)
+    assert TEST_KEY not in str(key)
+    assert key.masked() == "****7890"
+
+
+def test_api_key_masks_short_values_entirely() -> None:
+    assert ApiKey("short").masked() == "****"
+    assert "short" not in str(ApiKey("short"))
+
+
+def test_api_key_secret_returns_the_value() -> None:
+    assert ApiKey(TEST_KEY).secret == TEST_KEY
+
+
+def test_resolve_api_key_prefers_the_given_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_NAME, "from-env-123456")
+    assert resolve_api_key(f"  {TEST_KEY}  ", ENV_NAME).secret == TEST_KEY
+
+
+def test_resolve_api_key_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_NAME, f"  {TEST_KEY}  ")
+    assert resolve_api_key(None, ENV_NAME).secret == TEST_KEY
+
+
+def test_resolve_api_key_rejects_a_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ENV_NAME, raising=False)
+    with pytest.raises(MissingApiKeyError) as info:
+        resolve_api_key(None, ENV_NAME)
+    assert ENV_NAME in str(info.value)
+
+
+def test_resolve_api_key_rejects_a_blank_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_NAME, "   ")
+    with pytest.raises(MissingApiKeyError):
+        resolve_api_key(None, ENV_NAME)
+
+
+def test_mask_secret_params_hides_named_query_values() -> None:
+    url = f"https://opendart.fss.or.kr/api/list.json?corp_code=00000001&crtfc_key={TEST_KEY}"
+    masked = mask_secret_params(url, ["crtfc_key"])
+    assert TEST_KEY not in masked
+    assert "crtfc_key=****" in masked
+    assert "corp_code=00000001" in masked
+
+
+def test_mask_secret_params_leaves_urls_without_query_alone() -> None:
+    url = "https://opendart.fss.or.kr/api/company.json"
+    assert mask_secret_params(url, ["crtfc_key"]) == url
+
+
+def test_urllib_transport_rejects_non_https_urls() -> None:
+    with pytest.raises(ValueError) as info:
+        urllib_transport("ftp://example.com/api/list.json")
+    assert "https" in str(info.value)
+
+
+def test_urllib_transport_keeps_the_key_out_of_the_scheme_error() -> None:
+    with pytest.raises(ValueError) as info:
+        urllib_transport(f"ftp://example.com/api/list.json?crtfc_key={TEST_KEY}")
+    assert TEST_KEY not in str(info.value)
+
+
+def test_urllib_transport_returns_body_and_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda request, timeout: _FakeResponse(b'{"status":"000"}')
+    )
+    status, body = urllib_transport("https://example.com/api/company.json", 5.0)
+    assert status == 200
+    assert body == b'{"status":"000"}'
+
+
+def test_urllib_transport_rejects_an_oversized_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda request, timeout: _FakeResponse(b"x" * 100)
+    )
+    with pytest.raises(ApiResponseTooLargeError):
+        urllib_transport("https://example.com/api/corpCode.xml", 5.0, max_bytes=10)
+
+
+def test_urllib_transport_returns_http_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_http_error(request: object, timeout: float) -> _FakeResponse:
+        raise urllib.error.HTTPError(
+            "https://example.com/api/company.json",
+            500,
+            "server error",
+            Message(),
+            io.BytesIO(b'{"status":"900"}'),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", raise_http_error)
+    status, body = urllib_transport("https://example.com/api/company.json", 5.0)
+    assert status == 500
+    assert body == b'{"status":"900"}'
+
+
+def test_urllib_transport_masks_the_key_in_connection_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_connection_error(request: object, timeout: float) -> _FakeResponse:
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", raise_connection_error)
+    url = f"https://opendart.fss.or.kr/api/list.json?crtfc_key={TEST_KEY}"
+    with pytest.raises(ApiConnectionError) as info:
+        urllib_transport(url, 5.0)
+    assert TEST_KEY not in str(info.value)
+    assert "crtfc_key=****" in str(info.value)
+
+
+def test_rate_limiter_waits_between_calls() -> None:
+    fake = _FakeClock()
+    limiter = RateLimiter(1.0, clock=fake.clock, sleep=fake.sleep)
+    limiter.wait()
+    limiter.wait()
+    assert fake.sleeps == [1.0]
+
+
+def test_rate_limiter_does_not_wait_after_enough_time() -> None:
+    fake = _FakeClock()
+    limiter = RateLimiter(1.0, clock=fake.clock, sleep=fake.sleep)
+    limiter.wait()
+    fake.now += 5.0
+    limiter.wait()
+    assert fake.sleeps == []
+
+
+def test_rate_limiter_with_zero_interval_never_sleeps() -> None:
+    fake = _FakeClock()
+    limiter = RateLimiter(0.0, clock=fake.clock, sleep=fake.sleep)
+    limiter.wait()
+    limiter.wait()
+    assert fake.sleeps == []
+
+
+def test_write_rows_csv_starts_with_a_utf8_bom(tmp_path: Path) -> None:
+    path = write_rows_csv([{"corp_name": "가나다전자"}], tmp_path / "rows.csv")
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_write_rows_csv_collects_keys_in_first_seen_order(tmp_path: Path) -> None:
+    rows = [{"name": "가나다전자", "code": "00000001"}, {"extra": "값", "name": "라마바상사"}]
+    path = write_rows_csv(rows, tmp_path / "rows.csv")
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        written = list(csv.reader(stream))
+    assert written[0] == ["name", "code", "extra"]
+    assert written[1] == ["가나다전자", "00000001", ""]
+    assert written[2] == ["라마바상사", "", "값"]
+
+
+def test_write_rows_csv_blanks_none_and_blocks_formulas(tmp_path: Path) -> None:
+    row = {"a": None, "b": "=1+1", "c": "+SUM(A1)", "d": "@sum", "e": "-1,234", "f": "-"}
+    path = write_rows_csv([row], tmp_path / "rows.csv")
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        written = list(csv.reader(stream))
+    assert written[1] == ["", "'=1+1", "'+SUM(A1)", "'@sum", "-1,234", "-"]
+
+
+def test_write_rows_csv_makes_parent_directories(tmp_path: Path) -> None:
+    path = write_rows_csv([{"name": "가나다전자"}], tmp_path / "nested" / "rows.csv")
+    assert path.is_file()
+
+
+def test_api_error_message_carries_service_and_code() -> None:
+    error = ApiError("opendart", "010", "등록되지 않은 키입니다.")
+    assert str(error) == "opendart API 오류 [010] 등록되지 않은 키입니다."
+    assert error.code == "010"
+
+
+def test_api_limit_exceeded_is_an_api_error() -> None:
+    error = ApiLimitExceeded("opendart", "020", "요청 제한을 초과하였습니다.")
+    assert isinstance(error, ApiError)
+    assert error.code == "020"
