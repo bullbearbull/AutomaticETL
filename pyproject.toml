@@ -71,7 +71,9 @@ pythonpath = ["."]
 addopts = "-q"
 
 # Coverage for the SonarCloud analysis (.github/workflows/sonarcloud.yml).
-# Relative paths let SonarCloud match the report to the analysed files.
+# Relative paths let SonarCloud match the report to the analysed files. The
+# folders to measure are passed with --source in the workflow: a source list
+# here would also be written into the review tool's report, and SonarCloud
+# would then look for the review tool's files under those folders.
 [tool.coverage.run]
-source = ["src/autoetl", "tools"]
 relative_files = true
