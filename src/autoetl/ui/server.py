@@ -605,7 +605,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
           토큰과 비교.
 
         자격 추출(`_extract_access_credentials`)과 검증(`_verify_access_credentials`)을 나눠,
-        엔터프라이즈 로그인 세션 검사(BUL-109)를 나중에 끼워 넣을 지점을 만든다.
+        나중에 사내 서버 모드의 로그인 세션 검사를 끼워 넣을 지점을 만든다.
         """
         # 로그인: GET ``?token=<TOKEN>`` 을 HttpOnly 쿠키로 교환한다.
         if self.command == "GET" and self._login_with_token_query():
