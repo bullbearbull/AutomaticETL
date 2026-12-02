@@ -35,11 +35,13 @@ PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 
 로컬에서 바로 돌리는 문서 파서 겸 ETL 도구입니다.  
 PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 본문·표는 결정론 파서로 즉시 뽑아내고, 스캔 페이지·차트·도식·수식처럼 시각 이해가 필요한 영역만 잘라서 AI 모델(ONNX 레이아웃 탐지 + OCR/VLM)에 넘깁니다.
 
-| 기능 | 넣는 것 | 얻는 것 | AI 모델 |
-| --- | --- | --- | --- |
-| **문서&nbsp;글·표&nbsp;추출**<br>`parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV·엑셀, RAG 청크, 처리 리포트 | 필요 없음<br>(스캔·차트만 선택해서 연결) |
-| **엑셀·CSV로&nbsp;DB&nbsp;만들기**<br>`analyze` · `load` | CSV · TSV · 엑셀 여러 개 | 열 성격·표 연결(PK·FK), PostgreSQL DDL·ERD·적재 계획, SQLite·DuckDB·PostgreSQL 적재 | 필요 없음 |
-| **문서&nbsp;내용&nbsp;검색**<br>`index` · `query` | 문서 여러 개나 폴더 | 근거가 붙은 원문 섹션 전체, 문서 속 표 SQL 조회 | 필요 없음<br>(CPU 리랭커 선택) |
+| 기능 | 넣는 것 | 얻는 것 |
+| --- | --- | --- |
+| **문서 글·표 추출**<br>`parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV·엑셀, RAG 청크, 처리 리포트 |
+| **엑셀·CSV로 DB 만들기**<br>`analyze` · `load` | CSV · TSV · 엑셀 여러 개 | 열 성격·표 연결(PK·FK), PostgreSQL DDL·ERD·적재 계획, SQLite·DuckDB·PostgreSQL 적재 |
+| **문서 내용 검색**<br>`index` · `query` | 문서 여러 개나 폴더 | 근거가 붙은 원문 섹션 전체, 문서 속 표 SQL 조회 |
+
+세 기능 모두 AI 모델 없이 돌아갑니다. 스캔·차트 해석(OCR·VLM)과 검색 결과 재정렬(CPU 리랭커)은 필요할 때만 켭니다.
 
 <details>
 <summary><b>지금 상태와 기능 자세히</b> (<code>v0.2.0-beta.4</code>)</summary>

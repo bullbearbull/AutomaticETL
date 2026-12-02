@@ -35,11 +35,13 @@ Everything runs on your own PC by default. Only regions that code cannot read, s
 A local document parser and ETL tool that runs in a single Python process.  
 Deterministic code extracts digital text and native tables from PDF, Microsoft Office, and Korean Hancom (HWP/HWPX) documents first, and only routes cropped visual regions (scanned pages, charts, diagrams, formulas) to optional AI models (ONNX layout detection + OCR/VLM).
 
-| Feature | Input | Output | AI model |
-| --- | --- | --- | --- |
-| **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV/XLSX, RAG chunks, routing report | Not needed<br>(optional, only for scans and charts) |
-| **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL | Not needed |
-| **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents | Not needed<br>(optional CPU reranker) |
+| Feature | Input | Output |
+| --- | --- | --- |
+| **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV/XLSX, RAG chunks, routing report |
+| **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL |
+| **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents |
+
+All three run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
 
 <details>
 <summary><b>Current status and feature details</b> (<code>v0.2.0-beta.4</code>)</summary>
