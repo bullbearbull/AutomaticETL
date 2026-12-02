@@ -13,25 +13,20 @@ concurrency:
 permissions:
   contents: read
 
+# Pull requests from forks get no GitHub sign-in token (OIDC), so neither job runs there.
+
 jobs:
-  sonarcloud:
-    name: SonarCloud 분석
-    # Pull requests from forks get no GitHub sign-in token (OIDC), so the scan cannot run there.
+  # Runs the pull request's code (the tests) without the right to ask GitHub for
+  # a sign-in token. Only the coverage reports go on to the scan job.
+  coverage:
+    name: SonarCloud 커버리지 측정
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # Lets the job ask GitHub for a sign-in token (OIDC), which SonarCloud
-      # trades for a 30-minute analysis token. No SonarCloud token is stored.
-      id-token: write
     env:
       # The project is not installed (installing it would build it); tests import it from src/.
       PYTHONPATH: src
     steps:
       - uses: actions/checkout@v7
-        with:
-          # Full history lets SonarCloud tell new code from old code.
-          fetch-depth: 0
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
@@ -64,6 +59,37 @@ jobs:
             "tests/unit/*.test.ts"
           # Node writes paths relative to frontend/; SonarCloud reads them from the repository root.
           sed -i 's#^SF:src/#SF:frontend/src/#' coverage/lcov.info
+      - name: 커버리지 보고서 올리기
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-reports
+          path: |
+            coverage.xml
+            coverage-review.xml
+            frontend/coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 1
+
+  # Reads the code and the coverage reports, but runs none of the pull request's code.
+  sonarcloud:
+    name: SonarCloud 분석
+    needs: coverage
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets the job ask GitHub for a sign-in token (OIDC), which SonarCloud
+      # trades for a 30-minute analysis token. No SonarCloud token is stored.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history lets SonarCloud tell new code from old code.
+          fetch-depth: 0
+      - name: 커버리지 보고서 받기
+        uses: actions/download-artifact@v7
+        with:
+          name: coverage-reports
       # Right before the scan, because the analysis token expires after 30 minutes.
       - name: SonarCloud 로그인
         id: sonar-auth
