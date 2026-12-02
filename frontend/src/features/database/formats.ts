@@ -1,9 +1,10 @@
 import { AppError, fileTooLargeError, unsupportedFileError } from '../../lib/errors.ts';
 import { checkFile, fileExtension, formatBytes, MAX_UPLOAD_BYTES } from '../../lib/files.ts';
+import { suggestTabForExtension, TAB_EXTENSIONS } from '../../lib/tabFormats.ts';
 import { databaseErrorCopy } from './copy.ts';
 
 /** Supported extensions for table upload (matches `src/autoetl/ui/server.py`). */
-export const DATABASE_EXTENSIONS = ['.csv', '.tsv', '.xlsx'] as const;
+export const DATABASE_EXTENSIONS = TAB_EXTENSIONS.database;
 
 export const SUPPORTED_FORMATS_LABEL = 'CSV(.csv)·TSV(.tsv)·엑셀(.xlsx)';
 
@@ -16,6 +17,7 @@ export function checkDatabaseFile(file: { name: string; size: number }): AppErro
     if (checked.reason === 'extension') {
       const base = unsupportedFileError(checked.extension, {
         supported: SUPPORTED_FORMATS_LABEL,
+        suggestedTab: suggestTabForExtension(checked.extension, 'database'),
         detail: `${file.name} (${checked.extension || '확장자 없음'})`,
       });
       return new AppError({
@@ -52,9 +54,10 @@ export function buildRejectedFilesError(
       ? `넣은 파일 중 ${rejected.length}개(${nameSummary})는 빼고 나머지 ${acceptedCount}개를 열었어요`
       : first.error.what;
   const why = rejected.map((r) => `${r.name}: ${r.error.why.replace(`${r.name}: `, '')}`).join(' / ');
+  const suggestedTab = rejected.find((r) => suggestTabForExtension(extensionOf(r.name), 'database') !== null);
   const how = hasXls
     ? '구형 엑셀(.xls)은 엑셀에서 .xlsx로 다시 저장한 뒤 넣어 주세요. 다른 파일로 바꾸려면 [다른 파일 넣기]를 눌러 주세요.'
-    : first.error.how;
+    : (suggestedTab?.error.how ?? first.error.how);
   const detail = rejected
     .map((r) => `[${r.name}] ${r.error.what} — ${r.error.why}${r.error.detail ? ` (${r.error.detail})` : ''}`)
     .join('\n');

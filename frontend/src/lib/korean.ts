@@ -3,7 +3,7 @@
  * name: `withParticle('표 2', '을/를')` → '표 2를'.
  */
 
-export type ParticlePair = '을/를' | '은/는' | '이/가' | '과/와';
+export type ParticlePair = '을/를' | '은/는' | '이/가' | '과/와' | '으로/로';
 
 const HANGUL_FIRST = 0xac00;
 const HANGUL_LAST = 0xd7a3;
@@ -61,8 +61,25 @@ export function endsWithFinalConsonant(word: string): boolean {
   return LATIN_HAS_FINAL.has(last.toLowerCase());
 }
 
+const HANGUL_RIEUL = 8;
+
+function endsWithRieul(word: string): boolean {
+  const trimmed = word.replace(/[\s"'”’)\]}>»」』]+$/u, '');
+  const last = trimmed.at(-1);
+  if (last === undefined) return false;
+  const code = last.codePointAt(0) ?? 0;
+  if (code >= HANGUL_FIRST && code <= HANGUL_LAST) {
+    return (code - HANGUL_FIRST) % 28 === HANGUL_RIEUL;
+  }
+  return last.toLowerCase() === 'l';
+}
+
 /** Appends the particle form that fits `word`. */
 export function withParticle(word: string, pair: ParticlePair): string {
+  if (pair === '으로/로') {
+    const useEuro = endsWithFinalConsonant(word) && !endsWithRieul(word);
+    return word + (useEuro ? '으로' : '로');
+  }
   const [afterConsonant, afterVowel] = pair.split('/') as [string, string];
   return word + (endsWithFinalConsonant(word) ? afterConsonant : afterVowel);
 }

@@ -1,7 +1,16 @@
 import { useEffect, useId, useRef, useState, type Key, type Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
-import { Button, DataTable, Details, ErrorNotice, Icon, MarkdownView } from '../../components/index.ts';
+import {
+  Button,
+  DataTable,
+  Details,
+  ErrorNotice,
+  HandoffButtons,
+  Icon,
+  MarkdownView,
+} from '../../components/index.ts';
 import type { AppError } from '../../lib/errors.ts';
+import type { HandoffOffer, HandoffSource } from '../../lib/tabFormats.ts';
 import {
   formatDatabaseWarning,
   formatPlainDatabaseNote,
@@ -58,6 +67,9 @@ export interface ResultPanelProps {
   skippedFilesNotice: AppError | null;
   onDismissSkippedNotice: () => void;
   hasFiles: boolean;
+  handoffOffers?: readonly HandoffOffer[] | undefined;
+  handoffSource?: HandoffSource | null | undefined;
+  onHandoff?: ((offer: HandoffOffer) => void) | undefined;
   onPickOther: (files: File[]) => void;
   onRetryAnalyze: () => void;
   overrides: Readonly<Record<string, ColumnOverrideDraft>>;
@@ -113,6 +125,9 @@ export function ResultPanel({
   skippedFilesNotice,
   onDismissSkippedNotice,
   hasFiles,
+  handoffOffers = [],
+  handoffSource = null,
+  onHandoff,
   onPickOther,
   onRetryAnalyze,
   overrides,
@@ -170,6 +185,7 @@ export function ResultPanel({
   }, [focusColumnRequest, currentTable, effectiveTab]);
 
   if (error && !analysis) {
+    const showErrorHandoff = handoffSource === 'error' && handoffOffers.length > 0 && Boolean(onHandoff);
     return (
       <div className={styles.root}>
         <header className={styles.header}>
@@ -181,6 +197,9 @@ export function ResultPanel({
           error={error}
           actions={
             <>
+              {showErrorHandoff && onHandoff ? (
+                <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
+              ) : null}
               <FileTrigger
                 allowsMultiple
                 onSelect={(list) => {
@@ -188,7 +207,9 @@ export function ResultPanel({
                   if (files.length > 0) onPickOther(files);
                 }}
               >
-                <Button variant="primary">{resultCopy.pickOtherFiles}</Button>
+                <Button variant={showErrorHandoff ? 'secondary' : 'primary'}>
+                  {resultCopy.pickOtherFiles}
+                </Button>
               </FileTrigger>
               {hasFiles ? <Button onPress={onRetryAnalyze}>{resultCopy.retryAnalyze}</Button> : null}
             </>
@@ -305,6 +326,9 @@ export function ResultPanel({
           error={skippedFilesNotice}
           actions={
             <>
+              {handoffSource === 'skipped' && onHandoff ? (
+                <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
+              ) : null}
               {skippedFilesNotice.kind === 'unsupportedFile' ? (
                 <FileTrigger
                   allowsMultiple
@@ -313,7 +337,13 @@ export function ResultPanel({
                     if (files.length > 0) onPickOther(files);
                   }}
                 >
-                  <Button variant="primary">{resultCopy.pickOtherFiles}</Button>
+                  <Button
+                    variant={
+                      handoffSource === 'skipped' && handoffOffers.length > 0 ? 'secondary' : 'primary'
+                    }
+                  >
+                    {resultCopy.pickOtherFiles}
+                  </Button>
                 </FileTrigger>
               ) : null}
               <Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>
@@ -325,7 +355,14 @@ export function ResultPanel({
       {noticeError ? (
         <ErrorNotice
           error={noticeError}
-          actions={<Button onPress={onDismissNotice}>{resultCopy.dismissNotice}</Button>}
+          actions={
+            <>
+              {handoffSource === 'notice' && onHandoff ? (
+                <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
+              ) : null}
+              <Button onPress={onDismissNotice}>{resultCopy.dismissNotice}</Button>
+            </>
+          }
         />
       ) : null}
 

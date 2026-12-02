@@ -1,7 +1,9 @@
 import type { Key, Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { Button, ErrorNotice, Icon } from '../../components/index.ts';
+import { errorCopy, tabLabels } from '../../copy/common.ts';
 import { formatBytes } from '../../lib/files.ts';
+import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
 import type { BodyModel } from './body.ts';
 import { BodyView } from './BodyView.tsx';
 import { ChunksView } from './ChunksView.tsx';
@@ -30,6 +32,7 @@ export interface ResultViewProps {
   /** The file name heading; focus lands here when the shown file changes under the user's hands. */
   headingRef: Ref<HTMLHeadingElement>;
   onPickOther: (files: File[]) => void;
+  onHandoff?: (targetTab: FileTabId) => void;
   onRemove: () => void;
   onRetry: () => void;
   onExported: () => void;
@@ -43,11 +46,16 @@ export function ResultView({
   onViewChange,
   headingRef,
   onPickOther,
+  onHandoff,
   onRemove,
   onRetry,
   onExported,
-}: ResultViewProps) {
+}: Readonly<ResultViewProps>) {
   const format = entry.result?.document.format || formatFromName(entry.name);
+  const suggestedTab =
+    entry.status === 'error' && entry.error?.kind === 'unsupportedFile'
+      ? suggestTabForFile(entry, 'extract')
+      : null;
   return (
     <div className={styles.root}>
       <header className={styles.header}>
@@ -71,6 +79,11 @@ export function ResultView({
           error={entry.error}
           actions={
             <>
+              {suggestedTab && onHandoff ? (
+                <Button variant="primary" onPress={() => onHandoff(suggestedTab)}>
+                  {errorCopy.unsupportedFile.goToTab(tabLabels[suggestedTab])}
+                </Button>
+              ) : null}
               {errorAction(entry.error.kind) === 'pickOther' ? (
                 <FileTrigger
                   allowsMultiple
@@ -79,7 +92,9 @@ export function ResultView({
                     if (files.length > 0) onPickOther(files);
                   }}
                 >
-                  <Button variant="primary">{extractErrorCopy.actions.pickOther}</Button>
+                  <Button variant={suggestedTab ? 'secondary' : 'primary'}>
+                    {extractErrorCopy.actions.pickOther}
+                  </Button>
                 </FileTrigger>
               ) : (
                 <Button variant="primary" onPress={onRetry}>

@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { TabProps } from '../../app/TabContent.tsx';
 import { StatusBar, StepIndicator, tabStatusHeight, Workspace, type AppTabStatus } from '../../components/index.ts';
 import { AppError, errorFromResponse, networkError } from '../../lib/errors.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
+import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
 import { fetchZip } from './api.ts';
 import { buildBody } from './body.ts';
 import { exportCopy } from './copy.ts';
@@ -27,12 +29,10 @@ import styles from './ExtractTab.module.css';
 
 type FocusTarget = 'result' | 'start';
 
-export interface ExtractTabProps {
-  /** Told whether this tab holds something a refresh or a closed tab would discard. */
-  onHoldsChange?: (holds: boolean) => void;
-  /** Told this tab's current background status badge. */
-  onActivityChange?: (activity: AppTabStatus) => void;
-}
+export type ExtractTabProps = Pick<
+  TabProps,
+  'onHoldsChange' | 'onActivityChange' | 'onHandoffFiles' | 'incomingHandoff' | 'onConsumeHandoff'
+>;
 
 /**
  * Entry of the "문서 글·표 추출" tab (App.tsx loads it lazily, so this folder
@@ -43,7 +43,13 @@ export interface ExtractTabProps {
  * shown file again; files added later use the settings of the moment they
  * start.
  */
-export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractTabProps = {}) {
+export default function ExtractTab({
+  onHoldsChange,
+  onActivityChange,
+  onHandoffFiles,
+  incomingHandoff = null,
+  onConsumeHandoff,
+}: Readonly<ExtractTabProps> = {}) {
   const [state, dispatch] = useReducer(extractReducer, initialState);
   const [settings, setSettings] = useState<ExtractSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -169,6 +175,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
     clearZipNotice(id);
   };
 
+  const consumedHandoffId = useRef<number | null>(null);
   const addFiles = (files: File[], focus?: FocusTarget, replaceId?: string) => {
     if (files.length === 0) return;
     if (replaceId !== undefined) abortZipSave(replaceId);
@@ -182,6 +189,13 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
       ...(replaceId !== undefined ? { replaceId } : {}),
     });
   };
+
+  useEffect(() => {
+    if (!incomingHandoff || incomingHandoff.id === consumedHandoffId.current) return;
+    consumedHandoffId.current = incomingHandoff.id;
+    onConsumeHandoff?.(incomingHandoff.id);
+    addFiles(incomingHandoff.files, 'result');
+  }, [incomingHandoff, onConsumeHandoff]);
 
   const saveZipForEntry = async (entryId: string, bundleId: string) => {
     if (zipRequests.current.has(entryId)) return;
@@ -231,6 +245,25 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
   };
 
   const pagesValid = parsePageSpec(settings.pages).ok;
+
+  const handleHandoffToTab = (targetTab: FileTabId) => {
+    const matching = state.entries.filter(
+      (entry) =>
+        entry.status === 'error' &&
+        entry.error?.kind === 'unsupportedFile' &&
+        suggestTabForFile(entry, 'extract') === targetTab,
+    );
+    if (matching.length === 0 || !onHandoffFiles) return;
+    const filesToSend = matching.map((entry) =>
+      entry.file instanceof File ? entry.file : new File([entry.file], entry.name),
+    );
+    for (const entry of matching) {
+      abortZipSave(entry.id);
+      dispatch({ type: 'remove', id: entry.id });
+    }
+    pendingFocus.current = state.entries.length > matching.length ? 'result' : 'start';
+    onHandoffFiles(targetTab, filesToSend);
+  };
 
   const rereadEntry = (id: string) => {
     const target = state.entries.find((entry) => entry.id === id);
@@ -297,6 +330,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
               onViewChange={setView}
               headingRef={resultHeading}
               onPickOther={(files) => addFiles(files, 'result', selected.id)}
+              onHandoff={onHandoffFiles ? handleHandoffToTab : undefined}
               onRemove={() => removeEntry(selected.id)}
               onRetry={() => rereadEntry(selected.id)}
               onExported={() => dispatch({ type: 'exported', id: selected.id })}

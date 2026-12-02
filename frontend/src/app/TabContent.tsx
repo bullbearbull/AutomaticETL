@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { tabErrorCopy } from '../copy/common.ts';
 import { Button, ErrorNotice, type AppTabStatus } from '../components/index.ts';
+import type { FileTabId, TabHandoff } from '../lib/tabFormats.ts';
 
 type TabModule = { default: ComponentType<TabProps> };
 
@@ -9,6 +10,12 @@ export interface TabProps {
   onHoldsChange?: ((holds: boolean) => void) | undefined;
   /** Activity indicator reported to the tab bar when this tab sits in the background. */
   onActivityChange?: ((activity: AppTabStatus) => void) | undefined;
+  /** Sends files that belong to another tab and switches to that tab. */
+  onHandoffFiles?: ((targetTab: FileTabId, files: File[]) => void) | undefined;
+  /** Files queued for this tab after clicking a handoff button on another tab. */
+  incomingHandoff?: TabHandoff | null | undefined;
+  /** Marks `handoffId` as received so the tab does not re-ingest it on re-render. */
+  onConsumeHandoff?: ((handoffId: number) => void) | undefined;
 }
 
 /** One tab's entry module and the name of its files in the build. */
@@ -137,6 +144,12 @@ export interface TabContentProps {
   onHoldsChange?: (holds: boolean) => void;
   /** Told the tab's current activity (`idle` | `busy` | `done` | `error`). */
   onActivityChange?: (activity: AppTabStatus) => void;
+  /** Sends unsupported files to another file tab. */
+  onHandoffFiles?: (targetTab: FileTabId, files: File[]) => void;
+  /** Files sent to this tab by a handoff action. */
+  incomingHandoff?: TabHandoff | null;
+  /** Clears an incoming handoff once consumed. */
+  onConsumeHandoff?: (handoffId: number) => void;
 }
 
 /**
@@ -156,10 +169,16 @@ function ReportingScreen({
   Screen,
   onHoldsChange,
   onActivityChange,
+  onHandoffFiles,
+  incomingHandoff,
+  onConsumeHandoff,
 }: {
   Screen: ComponentType<TabProps>;
   onHoldsChange: TabContentProps['onHoldsChange'];
   onActivityChange: TabContentProps['onActivityChange'];
+  onHandoffFiles: TabContentProps['onHandoffFiles'];
+  incomingHandoff: TabContentProps['incomingHandoff'];
+  onConsumeHandoff: TabContentProps['onConsumeHandoff'];
 }) {
   const latest = useRef(onHoldsChange);
   useEffect(() => {
@@ -173,7 +192,15 @@ function ReportingScreen({
   });
   useEffect(() => () => latestActivity.current?.('idle'), []);
 
-  return <Screen onHoldsChange={onHoldsChange} onActivityChange={onActivityChange} />;
+  return (
+    <Screen
+      onHoldsChange={onHoldsChange}
+      onActivityChange={onActivityChange}
+      onHandoffFiles={onHandoffFiles}
+      incomingHandoff={incomingHandoff}
+      onConsumeHandoff={onConsumeHandoff}
+    />
+  );
 }
 
 /**
@@ -181,7 +208,15 @@ function ReportingScreen({
  * that failed stays failed in React, so [다시 불러오기] makes a new one, which
  * asks for the files again, inside a new boundary.
  */
-export function TabContent({ source, fallback, onHoldsChange, onActivityChange }: TabContentProps) {
+export function TabContent({
+  source,
+  fallback,
+  onHoldsChange,
+  onActivityChange,
+  onHandoffFiles,
+  incomingHandoff,
+  onConsumeHandoff,
+}: TabContentProps) {
   const [attempt, setAttempt] = useState(0);
   const [Screen, setScreen] = useState(() => lazy(source.load));
   // Numbers the tab components. A tab stays mounted while the tab moves to
@@ -210,6 +245,9 @@ export function TabContent({ source, fallback, onHoldsChange, onActivityChange }
           Screen={Screen}
           onHoldsChange={onHoldsChange}
           onActivityChange={onActivityChange}
+          onHandoffFiles={onHandoffFiles}
+          incomingHandoff={incomingHandoff}
+          onConsumeHandoff={onConsumeHandoff}
         />
       </Suspense>
     </TabErrorBoundary>

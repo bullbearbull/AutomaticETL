@@ -1,18 +1,10 @@
 import { AppError, fileTooLargeError, unsupportedFileError } from '../../lib/errors.ts';
 import { checkFile, fileExtension, formatBytes, MAX_UPLOAD_BYTES } from '../../lib/files.ts';
+import { suggestTabForExtension, TAB_EXTENSIONS } from '../../lib/tabFormats.ts';
 import { searchErrorCopy } from './copy.ts';
 
 /** Supported document formats for `/api/docindex/build` (`supported_extensions()`). */
-export const SEARCH_EXTENSIONS = [
-  '.doc',
-  '.docx',
-  '.hwp',
-  '.hwpx',
-  '.pdf',
-  '.ppt',
-  '.pptx',
-  '.xlsx',
-] as const;
+export const SEARCH_EXTENSIONS = TAB_EXTENSIONS.search;
 
 export const SUPPORTED_DOCUMENTS_LABEL =
   'PDF · 한글(HWP·HWPX) · 워드(DOC·DOCX) · 파워포인트(PPT·PPTX) · 엑셀(XLSX)';
@@ -29,6 +21,7 @@ export function checkSearchFile(file: { name: string; size: number }): AppError 
     if (checked.reason === 'extension') {
       const base = unsupportedFileError(checked.extension, {
         supported: SUPPORTED_DOCUMENTS_LABEL,
+        suggestedTab: suggestTabForExtension(checked.extension, 'search'),
         detail: `${file.name} (${checked.extension || '확장자 없음'})`,
       });
       return new AppError({
@@ -70,9 +63,12 @@ export function buildRejectedSearchFilesError(
       return trimmedWhy.includes(r.name) ? trimmedWhy : `${r.name}: ${trimmedWhy}`;
     })
     .join(' / ');
+  const suggestedTab = rejected.find(
+    (r) => suggestTabForExtension(fileExtension(r.name), 'search') !== null,
+  );
   const how = hasXls
     ? '구형 엑셀(.xls)은 엑셀에서 .xlsx로 다시 저장한 뒤 넣어 주세요. 다른 파일로 바꾸려면 [다른 파일 넣기]를 눌러 주세요.'
-    : first.error.how;
+    : (suggestedTab?.error.how ?? first.error.how);
   const detail = rejected
     .map((r) => `[${r.name}] ${r.error.what} — ${r.error.why}${r.error.detail ? ` (${r.error.detail})` : ''}`)
     .join('\n');

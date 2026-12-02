@@ -1,8 +1,16 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import type { TabProps } from '../../app/TabContent.tsx';
 import { StatusBar, StepIndicator, Workspace, type AppTabStatus } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
+import {
+  consumeHandoffTarget,
+  createHandoffState,
+  type HandoffOffer,
+  type HandoffState,
+  type RejectedFileWithSource,
+} from '../../lib/tabFormats.ts';
 import {
   buildDocIndex,
   queryDocIndex,
@@ -39,12 +47,10 @@ import styles from './SearchTab.module.css';
 
 type FocusTarget = 'result' | 'start';
 
-export interface SearchTabProps {
-  /** Told whether this tab holds something a refresh or a closed tab would discard. */
-  onHoldsChange?: (holds: boolean) => void;
-  /** Told this tab's current background status badge. */
-  onActivityChange?: (activity: AppTabStatus) => void;
-}
+export type SearchTabProps = Pick<
+  TabProps,
+  'onHoldsChange' | 'onActivityChange' | 'onHandoffFiles' | 'incomingHandoff' | 'onConsumeHandoff'
+>;
 
 const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
 
@@ -59,8 +65,15 @@ const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
  * - No bottom export bar: results have nothing to download as a file; copy lives
  *   in the 근거 panel and tables.
  */
-export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTabProps = {}) {
+export default function SearchTab({
+  onHoldsChange,
+  onActivityChange,
+  onHandoffFiles,
+  incomingHandoff = null,
+  onConsumeHandoff,
+}: Readonly<SearchTabProps> = {}) {
   const [state, dispatch] = useReducer(searchReducer, initialSearchState);
+  const [handoffState, setHandoffState] = useState<HandoffState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [queryInput, setQueryInput] = useState('');
@@ -275,15 +288,16 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     return promise;
   };
 
+  const consumedHandoffId = useRef<number | null>(null);
   const addFiles = (incoming: File[], focus?: FocusTarget) => {
     if (incoming.length === 0) return;
 
     const validIncoming: File[] = [];
-    const rejected: Array<{ name: string; error: AppError }> = [];
+    const rejected: RejectedFileWithSource[] = [];
     for (const file of incoming) {
       const fileError = checkSearchFile(file);
       if (fileError) {
-        rejected.push({ name: file.name, error: fileError });
+        rejected.push({ file, name: file.name, error: fileError });
       } else {
         validIncoming.push(file);
       }
@@ -292,7 +306,9 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     if (validIncoming.length === 0) {
       const err =
         rejected.length > 1 ? buildRejectedSearchFilesError(rejected, 0) : rejected[0]!.error;
+      const source = stateRef.current.index ? 'notice' : 'error';
       if (!stateRef.current.index) pendingFocus.current = 'result';
+      setHandoffState(createHandoffState(source, rejected, 0, 'search'));
       dispatch({ type: 'setValidationError', error: err });
       return;
     }
@@ -312,6 +328,7 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     const totalError = checkCombinedUploadSize(combined);
     if (totalError) {
       if (!stateRef.current.index) pendingFocus.current = 'result';
+      setHandoffState(null);
       dispatch({ type: 'setValidationError', error: totalError });
       return;
     }
@@ -320,15 +337,53 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const skippedNotice =
       rejected.length > 0 ? buildRejectedSearchFilesError(rejected, validIncoming.length) : null;
+    setHandoffState(
+      rejected.length > 0
+        ? createHandoffState('skipped', rejected, validIncoming.length, 'search')
+        : null,
+    );
     const prevDocFilterId = stateRef.current.docFilterId;
     expiredRebuildRef.current = null;
     resetSubViews();
     setActiveTab('results');
     dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
-    void buildIndexForFiles(combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId });
+    buildIndexForFiles(combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId });
+  };
+
+  useEffect(() => {
+    if (!incomingHandoff || incomingHandoff.id === consumedHandoffId.current) return;
+    consumedHandoffId.current = incomingHandoff.id;
+    onConsumeHandoff?.(incomingHandoff.id);
+    addFiles(incomingHandoff.files, 'result');
+  }, [incomingHandoff, onConsumeHandoff]);
+
+  const handleHandoffOffer = (offer: HandoffOffer) => {
+    if (!onHandoffFiles || offer.files.length === 0) return;
+    const { nextState, remaining, acceptedCount } = consumeHandoffTarget(handoffState, offer.targetTab);
+    const prevSource = handoffState?.source ?? 'error';
+    setHandoffState(nextState);
+    if (remaining.length > 0) {
+      const updatedErr =
+        acceptedCount === 0 && remaining.length === 1
+          ? remaining[0]!.error
+          : buildRejectedSearchFilesError(remaining, acceptedCount);
+      if (prevSource === 'skipped') {
+        dispatch({ type: 'setSkippedNotice', notice: updatedErr });
+      } else {
+        dispatch({ type: 'setValidationError', error: updatedErr });
+      }
+    } else if (prevSource === 'skipped') {
+      dispatch({ type: 'dismissSkippedNotice' });
+    } else if (prevSource === 'notice') {
+      dispatch({ type: 'dismissNoticeError' });
+    } else if (stateRef.current.files.length === 0) {
+      dispatch({ type: 'clearAll' });
+    }
+    onHandoffFiles(offer.targetTab, offer.files);
   };
 
   const removeFile = (id: string) => {
+    setHandoffState(null);
     const remaining = stateRef.current.files.filter((f) => f.id !== id);
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const prevDocFilterId = stateRef.current.docFilterId;
@@ -765,9 +820,18 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
               docFilterId={state.docFilterId}
               error={state.error}
               noticeError={state.noticeError}
-              onDismissNotice={() => dispatch({ type: 'dismissNoticeError' })}
+              onDismissNotice={() => {
+                if (handoffState?.source === 'notice') setHandoffState(null);
+                dispatch({ type: 'dismissNoticeError' });
+              }}
               skippedFilesNotice={state.skippedFilesNotice}
-              onDismissSkippedNotice={() => dispatch({ type: 'dismissSkippedNotice' })}
+              onDismissSkippedNotice={() => {
+                if (handoffState?.source === 'skipped') setHandoffState(null);
+                dispatch({ type: 'dismissSkippedNotice' });
+              }}
+              handoffOffers={handoffState?.offers}
+              handoffSource={handoffState?.source ?? null}
+              onHandoff={onHandoffFiles ? handleHandoffOffer : undefined}
               onPickOther={(files) => addFiles(files, 'result')}
               onRetryBuild={() => void buildIndexForFiles(state.files, state.fileRevision)}
               queryInput={queryInput}
