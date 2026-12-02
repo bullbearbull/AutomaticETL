@@ -21,9 +21,8 @@ _REFERENCE_SUFFIX = re.compile(
     r"^(?:에|에서|의|은|는|을|를|과|와|로|으로|까지|부터|및|또는|내지"
     r"|(?:참조|참고)(?:한다|하다|했다)?)(?=\s|[.,!?。;]|$)"
 )
-_SUPPLEMENT_HEADING = re.compile(
-    r"부\s*칙(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015))*"
-)
+_SUPPLEMENT_WORD = re.compile(r"부\s*칙")
+_SUPPLEMENT_NOTE = re.compile(r"\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015)")
 _ENFORCEMENT_CUE = re.compile(r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;]|$))")
 _NON_HEADING_KINDS = frozenset(
     {
@@ -68,6 +67,20 @@ def _lines_with_block_kinds(document: DocumentInput) -> Iterator[tuple[str, Elem
         for raw in text.splitlines():
             if line := raw.strip():
                 yield line, kind
+
+
+def _is_supplement_heading(line: str) -> bool:
+    """Return whether the whole line is a supplement heading with optional bracketed notes."""
+    match = _SUPPLEMENT_WORD.match(line)
+    if match is None:
+        return False
+    position = match.end()
+    while position < len(line):
+        note = _SUPPLEMENT_NOTE.match(line, position)
+        if note is None:
+            return False
+        position = note.end()
+    return True
 
 
 def document_lines(document: DocumentInput, *, include_code: bool = True) -> tuple[str, ...]:
@@ -161,7 +174,7 @@ def detect_document_type(
         line = unicodedata.normalize("NFKC", original)
         if (article := article_heading(original, line)) is not None:
             articles.add(article[0])
-        has_supplement = has_supplement or _SUPPLEMENT_HEADING.fullmatch(line) is not None
+        has_supplement = has_supplement or _is_supplement_heading(line)
         has_enforcement_cue = has_enforcement_cue or _ENFORCEMENT_CUE.search(line) is not None
 
     ratio = len(articles) / line_count if line_count else 0.0
