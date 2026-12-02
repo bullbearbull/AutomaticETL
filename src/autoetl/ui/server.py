@@ -2171,7 +2171,7 @@ def _open_browser_without_exposing_url(login_url: str) -> str | None:
     redirect_html = (
         '<!doctype html><html><head><meta charset="utf-8">'
         f'<meta http-equiv="refresh" content="0;url={html.escape(login_url, quote=True)}">'
-        f"<script>location.replace({html.escape(json.dumps(login_url))});</script>"
+        f"<script>location.replace({json.dumps(login_url)});</script>"
         "</head><body></body></html>"
     )
     try:

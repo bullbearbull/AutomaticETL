@@ -232,7 +232,10 @@ def test_browser_open_passes_file_uri_without_token(monkeypatch: pytest.MonkeyPa
         assert opened[0].startswith("file:")
         assert _TOKEN not in opened[0]
         assert opened[0] == Path(path).as_uri()
-        assert login_url in Path(path).read_text(encoding="utf-8")
+        content = Path(path).read_text(encoding="utf-8")
+        assert login_url in content
+        assert f'location.replace("{login_url}")' in content
+        assert "&quot;" not in content
     finally:
         server._remove_quietly(path)
 
