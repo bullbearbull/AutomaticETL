@@ -1,8 +1,16 @@
+<div align="center">
+
 # AutoETL
+
+**A local ETL tool that turns documents and spreadsheets into databases**
+
+Extract text and tables from PDF, Hancom (HWP/HWPX) and Office files, design and load databases from many Excel/CSV files, and search original text without a vector DB.<br>
+Everything runs on your own PC by default. When reading documents, only regions that code cannot read, such as scans and charts, go to an AI model you choose.
 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
+![Version](https://img.shields.io/badge/version-0.2.0--beta.4-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -14,16 +22,65 @@
 [![Duplicated Lines (%)](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=duplicated_lines_density)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=coverage)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 
-[한국어](README.md) · [Parser Details](src/autoetl/parser/README.md) · [Changelog](CHANGELOG.md)
+[한국어](README.md) · [Quick Start](#quick-start) · [Usage](#usage) · [Parser Details](src/autoetl/parser/README.md) · [Changelog](CHANGELOG.md)
+
+<img src="assets/screenshot-extract.png" alt="The Extract text and tables tab of the new web screen, showing two tables read page by page from a PDF report." width="880">
+
+<sub>The <b>Extract text &amp; tables</b> tab of the new web screen (<code>autoetl ui</code> → <code>/next/</code>), shown in Korean. Each table in a PDF report is read page by page, ready to copy into Excel or save as a ZIP.</sub>
+
+</div>
+
+## At a Glance
 
 A local document parser and ETL tool that runs in a single Python process.  
 Deterministic code extracts digital text and native tables from PDF, Microsoft Office, and Korean Hancom (HWP/HWPX) documents first, and only routes cropped visual regions (scanned pages, charts, diagrams, formulas) to optional AI models (ONNX layout detection + OCR/VLM).
+
+| Feature | Input | Output |
+| --- | --- | --- |
+| **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV/XLSX, RAG chunks, routing report |
+| **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL |
+| **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents |
+
+All three run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
+
+<details>
+<summary><b>Current status and feature details</b> (<code>v0.2.0-beta.4</code>)</summary>
 
 > Status: **`v0.2.0-beta.4`** (installable from Git; not yet on PyPI).
 > - **Document parser (`parse`, `ui`, `doctor`)**: ready to use across 8 formats, with RAG chunking, folder batching, a local web UI, and optional ONNX layout / OCR-VLM backends.
 > - **Deterministic Structured ETL (`analyze`, `ui`)**: zero-AI (0MB) multi-file CSV/TSV/XLSX analysis — missing values, 10-role column classification, structured string pattern decomposition, cross-table FKs (including hidden string-slot FKs), optimal PK selection, verified PostgreSQL DDL, Mermaid ERD, and topological Load Plan.
 > - **Original-Text Document Index & Retrieval (`index`, `query`)**: VectorDB-free, LLM-free **SQLite FTS5 (Korean 2-gram) + outline tree + sandboxed DuckDB table SQL** (0MB default) plus optional **ultra-lightweight CPU ONNX Cross-Encoder reranker** (100M–280M) returning full unbroken original-text `EvidencePack`s and agent/MCP tool schemas.
 > - **New web screen preview (`autoetl ui` → `/next/`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps. The current screen at `/` keeps working as before.
+
+</details>
+
+## Screens
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="assets/screenshot-database.png" alt="The Build a DB from Excel/CSV tab, showing the column structure of a customer table and columns that look like personal data."><br><sub><b>Build a DB from Excel/CSV</b>. Finds column roles and links between tables, and flags columns that look like personal data.</sub></td>
+<td width="50%" valign="top"><img src="assets/screenshot-search.png" alt="The Search documents tab, showing three matches for a retention-period query with the original passage as evidence."><br><sub><b>Search documents</b>. Shows each match with its document name, page, and place in the outline.</sub></td>
+</tr>
+</table>
+
+<sub>The screen is in Korean. All files and values shown are made-up practice examples.</sub>
+
+## Quick Start
+
+```bash
+# Install (Python 3.10+, Windows · macOS · Linux)
+pip install git+https://github.com/bullbearbull/AutomaticETL.git
+
+# Open the web screen (the new screen is at http://127.0.0.1:8765/next/)
+autoetl ui
+
+# Or use the command line
+autoetl parse report.pdf --out ./out                # extract text and tables
+autoetl analyze ./sales_data --out ./etl_plan       # design a DB from Excel/CSV
+autoetl load ./sales_data --db ./warehouse.sqlite   # load into a DB
+autoetl index ./docs --out ./doc_index.sqlite       # index documents
+autoetl query ./doc_index.sqlite "retention period" # search original text
+```
 
 ---
 
@@ -67,7 +124,10 @@ uv sync
 
 ## Usage
 
-### 1. Multi-table deterministic ETL analysis & DB load planning (0MB AI)
+Click an item to expand its commands and outputs.
+
+<details>
+<summary><b>1. Multi-table deterministic ETL analysis & DB load planning (0MB AI)</b></summary>
 
 Pass multiple CSV/TSV/XLSX files or a directory to inspect column roles, missingness, structured string decompositions (literal parts vs variable slots), cross-table FKs (including hidden FKs inside string slots), optimal PKs, verified PostgreSQL DDL, and a topological Load Plan:
 
@@ -141,7 +201,10 @@ Keep the backup somewhere safe and separate. Export only writes a new file and s
 
 In the web UI, the new screen's **Build a DB from Excel/CSV** tab (on the result screen or under its detailed settings) has a **비밀 키 백업 파일 저장하기** (save secret key backup file) button that downloads the same backup file.
 
-### 2. Parse a single document (default offline mode)
+</details>
+
+<details>
+<summary><b>2. Parse a single document (default offline mode)</b></summary>
 
 ```bash
 autoetl parse report.pdf --out ./out
@@ -171,7 +234,10 @@ autoetl parse report.pdf --format markdown # Markdown to stdout
 autoetl parse report.pdf --format chunks   # JSONL chunks to stdout
 ```
 
-### 3. Attach AI models for scanned pages & charts
+</details>
+
+<details>
+<summary><b>3. Attach AI models for scanned pages & charts</b></summary>
 
 ```bash
 # Recommended 2-stage local stack: PP-DocLayoutV2 (ONNX) → PaddleOCR-VL-1.6
@@ -191,7 +257,10 @@ autoetl parse report.pdf --vision openai-compat --vision-model gpt-4o \
   --allow-external-vision --out ./out
 ```
 
-### 4. Batch-parse a folder
+</details>
+
+<details>
+<summary><b>4. Batch-parse a folder</b></summary>
 
 Pass a directory to recursively discover and parse all supported files:
 
@@ -203,13 +272,16 @@ autoetl parse ./docs --out ./batch_out --workers 4 --resume
 - `--resume` skips files whose SHA-256 already succeeded in a prior run.
 - Produces `batch_summary.md`, `batch_manifest.json`, and a merged `all_chunks.jsonl`.
 
-### 5. Local web UI
+</details>
+
+<details>
+<summary><b>5. Local web UI</b></summary>
 
 ```bash
 autoetl ui
 ```
 
-Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only by default and rejects requests sent from other sites.
+Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only and rejects processing requests (POST) sent from other sites.
 
 **Current screen** (`http://127.0.0.1:8765/`)  
 Switch between **Document Parser**, **Multi-Table ETL Analysis**, and **Original-Text Document Index & Retrieval (VectorDB-free)** to inspect parsed documents, column roles, PK/FK graphs, verified DDL/ERD, full-section FTS5/ONNX search, heading outlines, and sandboxed DuckDB table SQL, and download ZIP bundles or `.sqlite` indexes.
@@ -224,7 +296,10 @@ Every tab follows the same **Add → Review & adjust → Export** steps. Each ta
 | **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, search with synonyms, and optionally use a local reranker model |
 | **Settings** (설정) | – | See which features work on this PC and which programs are worth installing |
 
-### 6. VectorDB-free original-text document index & retrieval (0MB default + optional CPU ONNX reranker)
+</details>
+
+<details>
+<summary><b>6. VectorDB-free original-text document index & retrieval (0MB default + optional CPU ONNX reranker)</b></summary>
 
 Index parsed bundles (`parsed.json`) or raw documents into a single SQLite file (FTS5 with Korean 2-gram + heading outline tree + extracted tables) and retrieve complete, unbroken original sections (`EvidencePack`):
 
@@ -238,7 +313,10 @@ autoetl query ./doc_index.sqlite "encryption retention policy" \
   --reranker onnx --reranker-model ./models/jina_v2_int8/onnx/model_int8.onnx --format json
 ```
 
-### 7. Python API
+</details>
+
+<details>
+<summary><b>7. Python API</b></summary>
 
 ```python
 import autoetl
@@ -261,13 +339,18 @@ manifest = autoetl.export_bundle(doc, "./out_hwp")
 batch = autoetl.parse_batch("./docs", "./batch_out", workers=4, resume=True)
 ```
 
-### 8. Environment check
+</details>
+
+<details>
+<summary><b>8. Environment check</b></summary>
 
 ```bash
 autoetl doctor
 ```
 
 Shows all 8 built-in formats and which optional backends (LibreOffice, PDF renderer, ONNX, Tesseract) are available in your environment.
+
+</details>
 
 ---
 
