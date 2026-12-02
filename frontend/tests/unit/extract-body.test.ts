@@ -454,6 +454,53 @@ test('a note line whose rest is only whitespace is still dropped', () => {
   }
 });
 
+test('a note line whose rest is only a line separator is still dropped', () => {
+  // The old trailing `\s*$` read a U+2028/U+2029 after `-->` as whitespace, so
+  // the line was a note there though the old `.` never had to cross it.
+  const notes = ['<!-- note -->', ' <!-- note -->', '<!-- p002_v01: x via y -->'];
+  const separators = ['\u2028', '\u2029'];
+  for (const note of notes) {
+    for (const separator of separators) {
+      const line = `${note}${separator}`;
+      const body = buildBody({
+        markdown: ['앞 문단', '', line, '', '뒤 문단'].join('\n'),
+        tables: [],
+        visuals: [{ id: 'p002_v01', kind: 'figure_image', caption: null }],
+        unit: 'page',
+      });
+      const isFigure = note === '<!-- p002_v01: x via y -->';
+      const expected = isFigure ? '앞 문단\n\n[그림]\n\n뒤 문단' : '앞 문단\n\n뒤 문단';
+      assert.equal(body.copyText, expected, JSON.stringify({ line, copyText: body.copyText }));
+      if (isFigure) {
+        assert.deepEqual(
+          body.segments.map((segment) => segment.kind),
+          ['text', 'visual', 'text'],
+          JSON.stringify(line),
+        );
+      }
+    }
+  }
+});
+
+test('a comment line whose separator is inside it stays in the body', () => {
+  // The old `.*` could not cross a U+2028/U+2029 there, so the line was text.
+  const lines = ['<!-- no\u2028te -->', '<!-- note \u2029 -->', '<!-- p002_v01: x via y\u2028z -->'];
+  for (const line of lines) {
+    const body = buildBody({
+      markdown: ['앞 문단', '', line, '', '뒤 문단'].join('\n'),
+      tables: [],
+      visuals: [{ id: 'p002_v01', kind: 'figure_image', caption: null }],
+      unit: 'page',
+    });
+    assert.ok(body.copyText.includes(line), JSON.stringify({ line, copyText: body.copyText }));
+    assert.deepEqual(
+      body.segments.map((segment) => segment.kind),
+      ['text'],
+      JSON.stringify(line),
+    );
+  }
+});
+
 test('a page 1 heading right after its comment is skipped as before', () => {
   const withHeading = buildBody({
     markdown: '<!-- Page 1 -->\n## Page 1 (표 중심 · 격자선 표 복원)\n\n본문',

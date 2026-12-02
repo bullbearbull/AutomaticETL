@@ -193,6 +193,24 @@ function isPlainPageComment(line: string): boolean {
 }
 
 /**
+ * Whether the comment pattern matched `line` only because of a line break.
+ *
+ * A line break after the last `-->` sits in the trailing `\s*` of the old
+ * pattern, which read it as whitespace, so such a line was a comment there.
+ * Only a line break before that `-->` (inside the comment or before `<!--`)
+ * sits where the old `.` would not go. The tail is therefore not compared
+ * when it is whitespace on its own.
+ */
+function commentLineBreakDecided(line: string, flat: string): boolean {
+  if (!HTML_COMMENT.test(flat)) return false;
+  const close = line.lastIndexOf('-->');
+  if (close < 0) return true;
+  const end = close + '-->'.length;
+  if (isWhitespaceToEnd(line, end)) return false;
+  return !HTML_COMMENT.test(line.slice(0, end));
+}
+
+/**
  * Whether a processing-note scan matched only because of a U+2028/U+2029,
  * which the old patterns' `.` did not cross. Such a line is kept as text.
  *
@@ -211,7 +229,7 @@ function onlyLineBreakLetItMatch(line: string): boolean {
   if (!line.includes('\u2028') && !line.includes('\u2029')) return false;
   if (isPlainPageComment(line)) return false;
   const flat = withoutLineBreaks(line);
-  if (HTML_COMMENT.test(flat)) return true;
+  if (commentLineBreakDecided(line, flat)) return true;
   if (VISION_COMMENT_START.test(flat) && visionCommentId(line) === null) return true;
   return SUB_LINE_START.test(flat) && !isSubLine(line) && isSubLine(flat);
 }
