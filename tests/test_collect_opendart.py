@@ -23,6 +23,7 @@ from autoetl.collect.presets.opendart import (
     KEY_ENV_VAR,
     STATUS_CODES,
     OpenDartClient,
+    _int_field,
     _optional_params,
     collect_opendart,
 )
@@ -428,6 +429,29 @@ def test_disclosures_reads_a_string_total_page() -> None:
     rows = _client(transport).disclosures(corp_code="00000001")
     assert len(rows) == 1
     assert len(transport.urls) == 2
+
+
+def test_int_field_ignores_a_boolean_total_page() -> None:
+    assert _int_field({"total_page": True}, "total_page") is None
+
+
+def test_int_field_reads_only_ascii_digits() -> None:
+    assert _int_field({"total_page": "²"}, "total_page") is None
+    assert _int_field({"total_page": "2"}, "total_page") == 2
+    assert _int_field({"total_page": 2}, "total_page") == 2
+
+
+def test_disclosures_ignores_a_superscript_total_page() -> None:
+    payload = {
+        "status": "000",
+        "message": "정상",
+        "total_page": "²",
+        "list": [_disclosure("가나다전자")],
+    }
+    transport = FakeTransport({"list.json": [_json_response(payload)]})
+    rows = _client(transport).disclosures(corp_code="00000001")
+    assert len(rows) == 1
+    assert len(transport.urls) == 1
 
 
 def test_disclosures_returns_empty_list_without_a_list_field() -> None:

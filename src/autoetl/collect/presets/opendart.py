@@ -254,14 +254,16 @@ def _text(value: Any) -> str:
 
 
 def _int_field(payload: Mapping[str, Any], name: str) -> int | None:
-    """JSON 값에서 정수를 꺼낸다. 정수나 숫자 문자열이 아니면 `None`."""
+    """JSON 값에서 정수를 꺼낸다. 정수나 ASCII 숫자 문자열이 아니면 `None`."""
     value = payload.get(name)
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
+    if isinstance(value, str):
+        token = value.strip()
+        if token.isascii() and token.isdigit():
+            return int(token)
     return None
 
 

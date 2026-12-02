@@ -52,7 +52,7 @@ def _query(url: str) -> dict[str, list[str]]:
     return urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
 
 
-def _xml_page(rows: list[str], total: int, code: str = "00") -> bytes:
+def _xml_page(rows: list[str], total: int | str, code: str = "00") -> bytes:
     items = "".join(f"<item>{row}</item>" for row in rows)
     xml = (
         "<response><header>"
@@ -362,6 +362,19 @@ def test_get_items_reads_a_string_total_count() -> None:
 
 def test_int_field_ignores_a_boolean_total_count() -> None:
     assert _int_field({"totalCount": True}, "totalCount") is None
+
+
+def test_int_field_reads_only_ascii_digits() -> None:
+    assert _int_field({"totalCount": "²"}, "totalCount") is None
+    assert _int_field({"totalCount": "2"}, "totalCount") == 2
+    assert _int_field({"totalCount": 2}, "totalCount") == 2
+
+
+def test_get_items_ignores_a_superscript_total_count() -> None:
+    body = _xml_page([], total="²")
+    transport = FakeTransport([(200, body)])
+    assert _client(transport).get_items(PATH, {}) == []
+    assert len(transport.urls) == 1
 
 
 def test_get_items_rejects_an_ok_code_on_an_http_error() -> None:

@@ -336,14 +336,14 @@ def _text(value: object) -> str:
 
 
 def _int_field(payload: Mapping[str, Any], name: str) -> int | None:
-    """JSON 값에서 0 이상의 정수를 꺼낸다. 정수나 숫자 문자열이 아니면 `None`."""
+    """JSON 값에서 0 이상의 정수를 꺼낸다. 정수나 ASCII 숫자 문자열이 아니면 `None`."""
     value = payload.get(name)
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
+    if isinstance(value, str):
+        return _ascii_int(value.strip())
     return None
 
 
@@ -355,8 +355,12 @@ def _element_text(node: ElementTree.Element | None, name: str) -> str:
 
 
 def _element_int(node: ElementTree.Element | None, name: str) -> int | None:
-    """XML 요소의 자식 글자를 정수로 꺼낸다. 숫자가 아니면 `None`."""
-    text = _element_text(node, name)
-    if not text.isdigit():
+    """XML 요소의 자식 글자를 정수로 꺼낸다. ASCII 숫자가 아니면 `None`."""
+    return _ascii_int(_element_text(node, name))
+
+
+def _ascii_int(token: str) -> int | None:
+    """ASCII 숫자로만 된 문자열을 정수로 바꾼다. 아니면 `None`(`"²"` 같은 글자 방지)."""
+    if not token.isascii() or not token.isdigit():
         return None
-    return int(text)
+    return int(token)
