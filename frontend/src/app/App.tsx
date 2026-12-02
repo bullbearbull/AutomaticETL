@@ -4,9 +4,11 @@ import type { AppError } from '../lib/errors.ts';
 import { confirmLeaving } from '../lib/leaveGuard.ts';
 import {
   checkHandoffCapacity,
+  consumePendingHandoff,
   enqueueHandoff,
   hasPendingTabHandoffs,
   isFileTabId,
+  isValidSingleFileForTab,
   mergeIncomingFileItems,
   type FileTabId,
   type TabHandoff,
@@ -97,7 +99,9 @@ export function App() {
   const handleHandoffFiles = useCallback((targetTab: FileTabId, files: File[]): boolean => {
     if (files.length === 0) return false;
     const existing = uploadFilesRef.current[targetTab] ?? [];
-    const queued = pendingHandoffsRef.current[targetTab]?.files ?? [];
+    const queued = (pendingHandoffsRef.current[targetTab]?.files ?? []).filter((file) =>
+      isValidSingleFileForTab(file, targetTab),
+    );
     const { combined: existingAndPending } = mergeIncomingFileItems(
       existing,
       queued,
@@ -119,12 +123,10 @@ export function App() {
     return true;
   }, []);
   const handleConsumeHandoff = useCallback((tabId: FileTabId, handoffId: number) => {
-    setPendingHandoffs((current) => {
-      const next =
-        current[tabId]?.id === handoffId ? { ...current, [tabId]: undefined } : current;
-      pendingHandoffsRef.current = next;
-      return next;
-    });
+    const next = consumePendingHandoff(pendingHandoffsRef.current, tabId, handoffId);
+    if (next === pendingHandoffsRef.current) return;
+    pendingHandoffsRef.current = next;
+    setPendingHandoffs(next);
   }, []);
   const [memoryResetVersion, setMemoryResetVersion] = useState(0);
   const handleClearTabMemory = useCallback((): boolean => {

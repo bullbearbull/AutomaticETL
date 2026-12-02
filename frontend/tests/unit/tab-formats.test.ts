@@ -9,6 +9,7 @@ import {
   buildCombinedSizeRejection,
   checkHandoffCapacity,
   consumeHandoffTarget,
+  consumePendingHandoff,
   createHandoffState,
   enqueueHandoff,
   hasPendingTabHandoffs,
@@ -371,4 +372,41 @@ test('checkHandoffCapacity pre-checks target combined size and skips extract per
     checkHandoffCapacity('search', [{ name: 'existing.csv', size: 9 }], [incomingReplaced], 10),
     null,
   );
+
+  // Per-file failures (> maxBytes, empty, unsupported extension) do not inflate combined pre-check size.
+  const oversized = fakeBlobFile('huge.csv', '12345678901'); // 11 bytes (> 10)
+  const empty = fakeBlobFile('empty.csv', '');
+  const unsupported = fakeBlobFile('note.pdf', '1234567890');
+  assert.equal(
+    checkHandoffCapacity(
+      'database',
+      [{ name: 'existing.csv', size: 5 }],
+      [oversized, empty, unsupported, incomingSmall],
+      10,
+    ),
+    null,
+  );
+  assert.equal(
+    checkHandoffCapacity('database', [{ name: 'existing.csv', size: 5 }], [oversized], 10),
+    null,
+  );
+});
+
+test('consumePendingHandoff clears only matching handoffId and preserves newer queued entries', () => {
+  const first = fakeBlobFile('first.csv');
+  const second = fakeBlobFile('second.csv');
+  let queue = enqueueHandoff({}, 'database', [first], 1);
+  // Mismatched handoffId leaves queue untouched by reference.
+  assert.equal(consumePendingHandoff(queue, 'database', 2), queue);
+  assert.equal(consumePendingHandoff(queue, 'search', 1), queue);
+
+  // Matching handoffId clears the slot synchronously.
+  const cleared = consumePendingHandoff(queue, 'database', 1);
+  assert.equal(cleared.database, undefined);
+
+  // Newer handoff on the same tab replaces id=1 -> consuming old id=1 must not drop id=2.
+  queue = enqueueHandoff(queue, 'database', [second], 2);
+  const afterStaleConsume = consumePendingHandoff(queue, 'database', 1);
+  assert.equal(afterStaleConsume, queue);
+  assert.equal(afterStaleConsume.database?.files.length, 2);
 });

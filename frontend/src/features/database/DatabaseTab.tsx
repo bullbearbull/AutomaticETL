@@ -75,6 +75,7 @@ import {
   isAnalysisOutOfSync,
   isAnalysisStale,
   planPendingDatabaseEffects,
+  shouldRevalidateAfterRejectedHandoff,
   statusFor,
   stepFor,
   type DatabaseAction,
@@ -133,7 +134,10 @@ export default function DatabaseTab({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
   const [piiDialogOpen, setPiiDialogOpen] = useState(false);
+  const [autoDownloadingDb, setAutoDownloadingDb] = useState(false);
   const [redownloadingDb, setRedownloadingDb] = useState(false);
+  const [zipDownloading, setZipDownloading] = useState(false);
+  const zipDownloadingRef = useRef(false);
   const [downloadState, setDownloadState] = useState<{
     status: DbDownloadState;
     filename: string | null;
@@ -556,6 +560,7 @@ export default function DatabaseTab({
     setHandoffState(batch.handoffState);
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
+    setAutoDownloadingDb(false);
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
@@ -616,6 +621,7 @@ export default function DatabaseTab({
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
+    setAutoDownloadingDb(false);
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
@@ -654,8 +660,12 @@ export default function DatabaseTab({
     );
   };
 
-  const revalidateForSettings = (latest: DatabaseState) => {
+  const revalidateForSettings = (
+    latest: DatabaseState,
+    options?: { preserveNoticeError?: boolean },
+  ) => {
     if (latest.files.length === 0) return;
+    const preserveNoticeError = Boolean(options?.preserveNoticeError);
     const nextAnalysisRevision = latest.analysisRevision;
     if (latest.phase === 'analyzing' || isAnalysisStale(latest)) {
       // An initial/replacement upload analysis is still running or failed: re-upload with new settings.
@@ -668,9 +678,17 @@ export default function DatabaseTab({
         latest.analysis,
         [],
         nextAnalysisRevision,
+        preserveNoticeError,
       ).catch(() => undefined);
     } else if (latest.analysis) {
-      runSessionRevalidate(latest.overrides, latest.settings, nextAnalysisRevision).catch(() => undefined);
+      runSessionRevalidate(
+        latest.overrides,
+        latest.settings,
+        nextAnalysisRevision,
+        latest.analysis,
+        latest.analyzedFileRevision,
+        preserveNoticeError,
+      ).catch(() => undefined);
     }
   };
 
@@ -696,7 +714,8 @@ export default function DatabaseTab({
     applyDatabaseSettings(patch, true);
   };
 
-  const isDownloadingDb = redownloadingDb || downloadState.status === 'downloading';
+  const isDownloadingDb =
+    autoDownloadingDb || redownloadingDb || zipDownloading || downloadState.status === 'downloading';
 
   useEffect(() => {
     const cur = stateRef.current;
@@ -709,7 +728,7 @@ export default function DatabaseTab({
       hasPendingReset && didAnalysisSettingsChange(cur.settings, DEFAULT_DATABASE_SETTINGS);
     const plan = planPendingDatabaseEffects({
       savingDb: state.savingDb,
-      downloadingDb: isDownloadingDb || downloadBusyRef.current,
+      downloadingDb: isDownloadingDb || downloadBusyRef.current || zipDownloadingRef.current,
       isActive,
       hasFiles: cur.files.length > 0,
       hasPendingReset,
@@ -728,8 +747,15 @@ export default function DatabaseTab({
       consumedHandoffId.current = incomingHandoff.id;
       onConsumeHandoff?.(incomingHandoff.id);
       const accepted = addFiles(incomingHandoff.files, 'result', { fromHandoff: true });
-      if (!accepted && plan.applyMemoryReset && analysisSettingsChanged) {
-        revalidateForSettings(stateRef.current);
+      if (
+        !accepted &&
+        shouldRevalidateAfterRejectedHandoff(
+          stateRef.current,
+          plan.applyMemoryReset,
+          analysisSettingsChanged,
+        )
+      ) {
+        revalidateForSettings(stateRef.current, { preserveNoticeError: true });
       }
     }
   }, [incomingHandoff, memoryResetVersion, state.savingDb, isDownloadingDb, isActive, onConsumeHandoff]);
@@ -915,6 +941,7 @@ export default function DatabaseTab({
     window.clearTimeout(debounceTimer.current);
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
+    setAutoDownloadingDb(false);
     saveController.current?.abort();
     redownloadController.current?.abort();
     redownloadController.current = null;
@@ -998,6 +1025,7 @@ export default function DatabaseTab({
         resolvedOutcome.loadResult.status !== 'failed' && Boolean(resolvedOutcome.downloadToken);
       if (willAutoDownload) {
         downloadBusyRef.current = true;
+        setAutoDownloadingDb(true);
       }
       dispatchSynced({
         type: 'saveDbSucceeded',
@@ -1041,6 +1069,7 @@ export default function DatabaseTab({
         } finally {
           if (myDlSeq === downloadSeq.current) {
             downloadBusyRef.current = false;
+            setAutoDownloadingDb(false);
           }
         }
         if (myDlSeq !== downloadSeq.current) return;
@@ -1409,6 +1438,10 @@ export default function DatabaseTab({
                   )
                 }
                 onJumpToInvalidColumn={handleJumpToInvalidColumn}
+                onZipDownloadingChange={(downloading) => {
+                  zipDownloadingRef.current = downloading;
+                  setZipDownloading(downloading);
+                }}
               />
             ) : undefined
           }

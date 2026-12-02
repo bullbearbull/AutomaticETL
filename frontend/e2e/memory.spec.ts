@@ -178,10 +178,14 @@ test('clearing remembered settings while Database tab is hidden defers re-analys
   expect(analyzeCalls).toBe(callsBeforeClear);
 
   // Returning to Database tab applies the reset and refreshes analysis once for default settings.
+  const reanalyzeResponse = page.waitForResponse(
+    (res) => res.url().includes('/api/analyze-tables') && res.request().method() === 'POST',
+  );
   await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  await reanalyzeResponse;
   await expect(
     dbPanel.getByRole('radio', { name: new RegExp(dbPurposeCopy.options[0].label) }),
   ).toBeChecked();
-  await expect.poll(() => analyzeCalls).toBe(callsBeforeClear + 1);
   await expect(dbPanel.getByRole('button', { name: /DB 파일로 저장하기/ })).toBeEnabled();
+  expect(analyzeCalls).toBe(callsBeforeClear + 1);
 });

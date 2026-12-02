@@ -45,8 +45,13 @@ export interface SearchState {
   indexedFileRevision: number | null;
   /** Blocking error shown when no built index is available. */
   error: AppError | null;
-  /** Blocking error/phase captured before a validation error temporarily overlaid `error`. */
-  errorBeforeValidation: { error: AppError | null; buildPhase: BuildPhase } | null;
+  /** Blocking error/phase/timestamps captured before a validation error temporarily overlaid `error`. */
+  errorBeforeValidation: {
+    error: AppError | null;
+    buildPhase: BuildPhase;
+    startedAt: number | null;
+    endedAt: number | null;
+  } | null;
   /** Non-blocking banner shown while keeping the previous index visible. */
   noticeError: AppError | null;
   /** True when the latest search request itself failed (not a build, table or validation notice). */
@@ -166,6 +171,8 @@ function applySearchValidationError(state: SearchState, error: AppError): Search
     errorBeforeValidation: state.errorBeforeValidation ?? {
       error: state.error,
       buildPhase: state.buildPhase,
+      startedAt: state.startedAt,
+      endedAt: state.endedAt,
     },
     startedAt: null,
     endedAt: null,
@@ -184,6 +191,8 @@ function dismissSearchValidationError(state: SearchState): SearchState {
     error: restoredError,
     errorBeforeValidation: null,
     buildPhase: restoredPhase,
+    startedAt: prev ? prev.startedAt : state.startedAt,
+    endedAt: prev ? prev.endedAt : state.endedAt,
   };
 }
 

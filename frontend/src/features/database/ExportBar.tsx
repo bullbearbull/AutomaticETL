@@ -26,6 +26,7 @@ export interface ExportBarProps {
   onBundleMissing: () => void;
   onReanalyze: () => void;
   onJumpToInvalidColumn: (table: string, sourceColumn: string) => void;
+  onZipDownloadingChange?: (downloading: boolean) => void;
 }
 
 /**
@@ -53,7 +54,8 @@ export function ExportBar({
   onBundleMissing,
   onReanalyze,
   onJumpToInvalidColumn,
-}: ExportBarProps) {
+  onZipDownloadingChange,
+}: Readonly<ExportBarProps>) {
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const [savingZip, setSavingZip] = useState(false);
   const timer = useRef<number | undefined>(undefined);
@@ -61,20 +63,28 @@ export function ExportBar({
   const messageLine = useRef<HTMLParagraphElement>(null);
   const latestRevRef = useRef({ fileRevision, editRevision });
   latestRevRef.current = { fileRevision, editRevision };
+  const onZipDownloadingChangeRef = useRef(onZipDownloadingChange);
+  onZipDownloadingChangeRef.current = onZipDownloadingChange;
 
   useEffect(
     () => () => {
       window.clearTimeout(timer.current);
       request.current?.abort();
+      onZipDownloadingChangeRef.current?.(false);
     },
     [],
   );
+
+  useEffect(() => {
+    onZipDownloadingChangeRef.current?.(savingZip);
+  }, [savingZip]);
 
   // Cancel any in-flight ZIP download whenever files or edits change.
   useEffect(() => {
     request.current?.abort();
     request.current = null;
     setSavingZip(false);
+    onZipDownloadingChangeRef.current?.(false);
   }, [fileRevision, editRevision]);
 
   useEffect(() => {
@@ -103,13 +113,19 @@ export function ExportBar({
     window.clearTimeout(timer.current);
     setMessage(null);
     setSavingZip(true);
-    const outcome = await fetchDownloadFile(
-      analysis.bundleId,
-      'autoetl_plan_bundle.zip',
-      controller.signal,
-    );
-    if (request.current === controller) request.current = null;
-    setSavingZip(false);
+    onZipDownloadingChangeRef.current?.(true);
+    let outcome: Awaited<ReturnType<typeof fetchDownloadFile>>;
+    try {
+      outcome = await fetchDownloadFile(
+        analysis.bundleId,
+        'autoetl_plan_bundle.zip',
+        controller.signal,
+      );
+    } finally {
+      if (request.current === controller) request.current = null;
+      setSavingZip(false);
+      onZipDownloadingChangeRef.current?.(false);
+    }
     if (
       latestRevRef.current.fileRevision !== startFileRev ||
       latestRevRef.current.editRevision !== startEditRev

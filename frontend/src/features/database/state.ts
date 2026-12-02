@@ -64,8 +64,13 @@ export interface DatabaseState {
   editRevision: number;
   /** Blocking error shown when no analysis result is available. */
   error: AppError | null;
-  /** Blocking error/phase captured before a validation error temporarily overlaid `error`. */
-  errorBeforeValidation: { error: AppError | null; phase: AnalyzePhase } | null;
+  /** Blocking error/phase/timestamps captured before a validation error temporarily overlaid `error`. */
+  errorBeforeValidation: {
+    error: AppError | null;
+    phase: AnalyzePhase;
+    startedAt: number | null;
+    endedAt: number | null;
+  } | null;
   /** Non-blocking alert banner shown while keeping an existing analysis on screen. */
   noticeError: AppError | null;
   /** Non-blocking alert for skipped files out of a mixed upload; persists across analyze. */
@@ -277,6 +282,19 @@ export function planPendingDatabaseEffects(
   };
 }
 
+export function shouldRevalidateAfterRejectedHandoff(
+  state: Pick<DatabaseState, 'analysis' | 'files'>,
+  appliedMemoryReset: boolean,
+  analysisSettingsChanged: boolean,
+): boolean {
+  return (
+    appliedMemoryReset &&
+    analysisSettingsChanged &&
+    state.analysis !== null &&
+    state.files.length > 0
+  );
+}
+
 function applyDbValidationError(state: DatabaseState, error: AppError): DatabaseState {
   if (state.analysis) {
     return { ...state, noticeError: error, endedAt: Date.now() };
@@ -288,6 +306,8 @@ function applyDbValidationError(state: DatabaseState, error: AppError): Database
     errorBeforeValidation: state.errorBeforeValidation ?? {
       error: state.error,
       phase: state.phase,
+      startedAt: state.startedAt,
+      endedAt: state.endedAt,
     },
     startedAt: null,
     endedAt: null,
@@ -306,6 +326,8 @@ function dismissDbValidationError(state: DatabaseState): DatabaseState {
     error: restoredError,
     errorBeforeValidation: null,
     phase: restoredPhase,
+    startedAt: prev ? prev.startedAt : state.startedAt,
+    endedAt: prev ? prev.endedAt : state.endedAt,
   };
 }
 

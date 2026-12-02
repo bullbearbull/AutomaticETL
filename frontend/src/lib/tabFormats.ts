@@ -192,6 +192,16 @@ export function consumeHandoffTarget(
   };
 }
 
+/** Removes `tabId`'s queued handoff only if its `id` matches `handoffId`. */
+export function consumePendingHandoff(
+  current: Partial<Record<FileTabId, TabHandoff>>,
+  tabId: FileTabId,
+  handoffId: number,
+): Partial<Record<FileTabId, TabHandoff>> {
+  if (current[tabId]?.id !== handoffId) return current;
+  return { ...current, [tabId]: undefined };
+}
+
 /** Appends incoming handoff files onto any unconsumed handoff queued for `targetTab`. */
 export function enqueueHandoff(
   current: Partial<Record<FileTabId, TabHandoff>>,
@@ -423,9 +433,18 @@ export interface UploadFileMeta {
   size: number;
 }
 
+export function isValidSingleFileForTab(
+  file: { name: string; size: number },
+  targetTab: FileTabId,
+  maxBytes: number = MAX_UPLOAD_BYTES,
+): boolean {
+  return file.size > 0 && checkFile(file, { allowedExtensions: TAB_EXTENSIONS[targetTab], maxBytes }).ok;
+}
+
 /**
  * Checks whether adding `incoming` files to `existing` files on `targetTab` fits within the
- * target tab's combined upload limit, returning an AppError if blocked or `null` when allowed.
+ * target tab's combined upload limit (ignoring files that fail per-file validation on target),
+ * returning an AppError if blocked or `null` when allowed.
  */
 export function checkHandoffCapacity(
   targetTab: FileTabId,
@@ -434,13 +453,15 @@ export function checkHandoffCapacity(
   maxBytes: number = MAX_UPLOAD_BYTES,
 ): AppError | null {
   if (targetTab === 'extract' || incoming.length === 0) return null;
-  const { combined } = mergeIncomingFileItems(existing, incoming, (file) => ({
+  const validIncoming = incoming.filter((file) => isValidSingleFileForTab(file, targetTab, maxBytes));
+  if (validIncoming.length === 0) return null;
+  const { combined } = mergeIncomingFileItems(existing, validIncoming, (file) => ({
     name: file.name,
     size: file.size,
   }));
   const baseError = checkTotalUploadBytes(combined, maxBytes);
   if (!baseError) return null;
-  const names = incoming.map((file) => file.name);
+  const names = validIncoming.map((file) => file.name);
   const nameSummary = formatFileNameSummary(names);
   return new AppError({
     kind: baseError.kind,

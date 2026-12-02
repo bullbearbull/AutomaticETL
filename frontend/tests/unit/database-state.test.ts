@@ -12,6 +12,7 @@ import {
   isAnalysisOutOfSync,
   isAnalysisStale,
   planPendingDatabaseEffects,
+  shouldRevalidateAfterRejectedHandoff,
   statusFor,
   stepFor,
 } from '../../src/features/database/state.ts';
@@ -722,24 +723,41 @@ test('planPendingDatabaseEffects coordinates saving/downloading, concurrent hand
   );
 });
 
-test('dismissValidationError restores prior blocking analyze error or returns cleanly to idle/ready', () => {
+test('dismissValidationError restores prior blocking analyze error, timestamps, or returns cleanly to idle/ready', () => {
   const analyzeErr = new AppError({ kind: 'unreadable', what: 'broken csv', why: 'bad', how: 'fix' });
   const hwpxErr = new AppError({ kind: 'unsupportedFile', what: 'hwpx', why: 'unsupported', how: 'move' });
   const pdfErr = new AppError({ kind: 'unsupportedFile', what: 'pdf', why: 'unsupported', how: 'move' });
 
-  // Prior analyze error on existing file is preserved across consecutive validation errors and restored on dismiss.
+  // Prior analyze error on existing file is preserved with startedAt/endedAt across consecutive validation errors.
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
     items: [{ id: 'f1', file: fakeFile('broken.csv'), name: 'broken.csv', size: 100 }],
   });
-  state = databaseReducer(state, { type: 'analyzeFailed', error: analyzeErr, now: 10 });
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 1000 });
+  state = databaseReducer(state, { type: 'analyzeFailed', error: analyzeErr, now: 1250 });
   state = databaseReducer(state, { type: 'setValidationError', error: hwpxErr });
   state = databaseReducer(state, { type: 'setValidationError', error: pdfErr });
   assert.equal(state.error, pdfErr);
+  assert.equal(state.startedAt, null);
+  assert.equal(state.endedAt, null);
   state = databaseReducer(state, { type: 'dismissValidationError' });
   assert.equal(state.phase, 'error');
   assert.equal(state.error, analyzeErr);
+  assert.equal(state.startedAt, 1000);
+  assert.equal(state.endedAt, 1250);
   assert.equal(state.errorBeforeValidation, null);
+
+  // In-flight analyzing state restores phase: 'analyzing' with startedAt intact and endedAt null.
+  let analyzingState = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1b', file: fakeFile('in_flight.csv'), name: 'in_flight.csv', size: 100 }],
+  });
+  analyzingState = databaseReducer(analyzingState, { type: 'startAnalyze', mode: 'initial', now: 2000 });
+  analyzingState = databaseReducer(analyzingState, { type: 'setValidationError', error: hwpxErr });
+  analyzingState = databaseReducer(analyzingState, { type: 'dismissValidationError' });
+  assert.equal(analyzingState.phase, 'analyzing');
+  assert.equal(analyzingState.startedAt, 2000);
+  assert.equal(analyzingState.endedAt, null);
 
   // When existing files were idle (e.g. restored before analysis), dismissing clears validation error without analyze.
   let idleWithFile = databaseReducer(initialDatabaseState, {
@@ -766,4 +784,61 @@ test('dismissValidationError restores prior blocking analyze error or returns cl
   withAnalysis = databaseReducer(withAnalysis, { type: 'setValidationError', error: hwpxErr });
   assert.equal(withAnalysis.noticeError, hwpxErr);
   assert.equal(withAnalysis.errorBeforeValidation, null);
+});
+
+test('shouldRevalidateAfterRejectedHandoff skips when analysis is null and preserves rejection notice when revalidating', () => {
+  const emptyCsvErr = new AppError({
+    kind: 'unreadable',
+    what: 'empty csv',
+    why: 'empty.csv: header only',
+    how: 'pick another file',
+  });
+  const fileItem = { id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 };
+
+  // Without existing analysis: skip fallback revalidate so blocking handoff rejection error & offer stay visible.
+  assert.equal(
+    shouldRevalidateAfterRejectedHandoff({ analysis: null, files: [fileItem] }, true, true),
+    false,
+  );
+  // With existing analysis & files: revalidate with preserveNoticeError: true so noticeError remains visible.
+  let state = databaseReducer(initialDatabaseState, { type: 'mergeFiles', items: [fileItem] });
+  state = databaseReducer(state, {
+    type: 'setSettings',
+    patch: { purpose: 'analytics' },
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 10,
+  });
+  assert.equal(shouldRevalidateAfterRejectedHandoff(state, false, true), false);
+  assert.equal(shouldRevalidateAfterRejectedHandoff(state, true, false), false);
+  assert.equal(shouldRevalidateAfterRejectedHandoff(state, true, true), true);
+
+  // Simulate memory reset + rejected handoff + preserveNoticeError revalidate in one pass.
+  state = databaseReducer(state, { type: 'setSettings', patch: DEFAULT_DATABASE_SETTINGS });
+  state = databaseReducer(state, { type: 'setValidationError', error: emptyCsvErr });
+  assert.equal(state.noticeError, emptyCsvErr);
+
+  state = databaseReducer(state, {
+    type: 'startAnalyze',
+    mode: 'revalidate',
+    now: 20,
+    preserveNoticeError: true,
+  });
+  assert.equal(state.noticeError, emptyCsvErr);
+
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    preserveNoticeError: true,
+    now: 30,
+  });
+  assert.equal(state.noticeError, emptyCsvErr);
+  assert.equal(canSaveDatabase(state), true);
+  assert.equal(state.settings.purpose, DEFAULT_DATABASE_SETTINGS.purpose);
 });
