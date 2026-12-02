@@ -1,12 +1,14 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { tabErrorCopy } from '../copy/common.ts';
-import { Button, ErrorNotice } from '../components/index.ts';
+import { Button, ErrorNotice, type AppTabStatus } from '../components/index.ts';
 
 type TabModule = { default: ComponentType<TabProps> };
 
 export interface TabProps {
   /** Shared by every tab module; only the three tabs with results report. */
   onHoldsChange?: ((holds: boolean) => void) | undefined;
+  /** Activity indicator reported to the tab bar when this tab sits in the background. */
+  onActivityChange?: ((activity: AppTabStatus) => void) | undefined;
 }
 
 /** One tab's entry module and the name of its files in the build. */
@@ -133,6 +135,8 @@ export interface TabContentProps {
   fallback: ReactNode;
   /** Told whether the tab holds a result or a file the user would lose by leaving. */
   onHoldsChange?: (holds: boolean) => void;
+  /** Told the tab's current activity (`idle` | `busy` | `done` | `error`). */
+  onActivityChange?: (activity: AppTabStatus) => void;
 }
 
 /**
@@ -151,16 +155,25 @@ export interface TabContentProps {
 function ReportingScreen({
   Screen,
   onHoldsChange,
+  onActivityChange,
 }: {
   Screen: ComponentType<TabProps>;
   onHoldsChange: TabContentProps['onHoldsChange'];
+  onActivityChange: TabContentProps['onActivityChange'];
 }) {
   const latest = useRef(onHoldsChange);
   useEffect(() => {
     latest.current = onHoldsChange;
   });
   useEffect(() => () => latest.current?.(false), []);
-  return <Screen onHoldsChange={onHoldsChange} />;
+
+  const latestActivity = useRef(onActivityChange);
+  useEffect(() => {
+    latestActivity.current = onActivityChange;
+  });
+  useEffect(() => () => latestActivity.current?.('idle'), []);
+
+  return <Screen onHoldsChange={onHoldsChange} onActivityChange={onActivityChange} />;
 }
 
 /**
@@ -168,7 +181,7 @@ function ReportingScreen({
  * that failed stays failed in React, so [다시 불러오기] makes a new one, which
  * asks for the files again, inside a new boundary.
  */
-export function TabContent({ source, fallback, onHoldsChange }: TabContentProps) {
+export function TabContent({ source, fallback, onHoldsChange, onActivityChange }: TabContentProps) {
   const [attempt, setAttempt] = useState(0);
   const [Screen, setScreen] = useState(() => lazy(source.load));
   // Numbers the tab components. A tab stays mounted while the tab moves to
@@ -177,6 +190,10 @@ export function TabContent({ source, fallback, onHoldsChange }: TabContentProps)
   const [generation, setGeneration] = useState(0);
   // The tab reported what it holds, and a screen that unmounts clears it.
   const reportNoHolds = () => onHoldsChange?.(false);
+  const reportReset = () => {
+    reportNoHolds();
+    onActivityChange?.('idle');
+  };
 
   const retry = () => {
     const next = attempt + 1;
@@ -186,9 +203,14 @@ export function TabContent({ source, fallback, onHoldsChange }: TabContentProps)
   };
 
   return (
-    <TabErrorBoundary key={attempt} onRetry={retry} onError={reportNoHolds}>
+    <TabErrorBoundary key={attempt} onRetry={retry} onError={reportReset}>
       <Suspense fallback={fallback}>
-        <ReportingScreen key={generation} Screen={Screen} onHoldsChange={onHoldsChange} />
+        <ReportingScreen
+          key={generation}
+          Screen={Screen}
+          onHoldsChange={onHoldsChange}
+          onActivityChange={onActivityChange}
+        />
       </Suspense>
     </TabErrorBoundary>
   );

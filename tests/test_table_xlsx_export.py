@@ -1,4 +1,4 @@
-"""추출한 표를 엑셀 파일(`tables.xlsx`)로 내보내는 경로 테스트.
+"""추출한 표를 엑셀 파일(`tables_<만든 시각>.xlsx`)로 내보내는 경로 테스트.
 
 수식처럼 보이는 칸이 `'` 없이 글자 칸으로 남는지, 숫자 기준이 CSV와 같은지,
 번들·CLI·폴더 탐색이 함께 맞물리는지를 본다.
@@ -30,7 +30,6 @@ from autoetl.parser import (
 )
 from autoetl.parser.exporters import (
     TABLES_XLSX_NAME,
-    export_parse_bundle,
     export_tables_xlsx,
     is_bundle_tables_workbook,
 )
@@ -44,6 +43,8 @@ from autoetl.parser.xlsx_writer import (
     write_xlsx_workbook,
 )
 
+# 번들 속 표 엑셀 파일 이름: tables_YYYYMMDD_HHMMSS.xlsx(같은 초에 겹치면 _2 등).
+_TIMESTAMPED_XLSX_RE = re.compile(r"tables_\d{8}_\d{6}(?:_\d+)?\.xlsx")
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 _FIXTURE = Path(__file__).parent / "fixtures" / "spreadsheet_formula_cells.json"
 _CASES: list[tuple[str, str]] = [
@@ -374,14 +375,16 @@ def _write_formula_docx(path: Path) -> Path:
 def test_bundle_and_cli_write_tables_xlsx(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`parse_and_export`(화면 ZIP과 같은 경로)와 CLI가 CSV 옆에 `tables.xlsx`를 함께 만든다."""
+    """`parse_and_export`(화면 ZIP과 같은 경로)와 CLI가 CSV 옆에 표 엑셀 파일을 함께 만든다."""
     docx = _write_formula_docx(tmp_path / "in" / "표.docx")
     out_dir = tmp_path / "out"
 
     doc, manifest = parse_and_export(docx, out_dir)
 
     assert len(doc.tables) == 1
-    assert manifest.tables_xlsx == out_dir / TABLES_XLSX_NAME
+    assert manifest.tables_xlsx is not None
+    assert manifest.tables_xlsx.parent == out_dir
+    assert _TIMESTAMPED_XLSX_RE.fullmatch(manifest.tables_xlsx.name)
     assert manifest.xlsx_skipped_table_ids == ()
     assert len(manifest.table_csv_paths) == 1
     # CSV는 그대로 '를 붙인다.
@@ -402,12 +405,15 @@ def test_bundle_and_cli_write_tables_xlsx(
     assert main(["parse", str(docx), "--out", str(cli_out)]) == 0
     printed = capsys.readouterr().out
     assert "추출 표 CSV/JSON: 1개" in printed
-    assert f"추출 표 엑셀 파일: {cli_out / TABLES_XLSX_NAME}" in printed
-    assert (cli_out / TABLES_XLSX_NAME).read_bytes() == manifest.tables_xlsx.read_bytes()
+    [cli_xlsx] = sorted(cli_out.glob("tables_*.xlsx"))
+    assert _TIMESTAMPED_XLSX_RE.fullmatch(cli_xlsx.name)
+    assert f"추출 표 엑셀 파일: {cli_xlsx}" in printed
+    # 이름(만든 시각)만 다르고 내용은 같다.
+    assert cli_xlsx.read_bytes() == manifest.tables_xlsx.read_bytes()
 
 
 def test_ui_zip_download_holds_tables_xlsx(tmp_path: Path) -> None:
-    """화면의 `/api/parse` → ZIP 내려받기에도 CSV와 함께 `tables.xlsx`가 들어 있다."""
+    """화면의 `/api/parse` → ZIP 내려받기에도 CSV와 함께 표 엑셀 파일이 들어 있다."""
     docx = _write_formula_docx(tmp_path / "표.docx")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     payload = json.dumps(
@@ -432,9 +438,10 @@ def test_ui_zip_download_holds_tables_xlsx(tmp_path: Path) -> None:
     table_id = parsed["tables"][0]["table_id"]
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         names = set(zf.namelist())
-        assert {TABLES_XLSX_NAME, f"tables/table_{table_id}.csv"} <= names
-        (tmp_path / TABLES_XLSX_NAME).write_bytes(zf.read(TABLES_XLSX_NAME))
-    cells = _read_workbook(tmp_path / TABLES_XLSX_NAME)[table_id]
+        assert f"tables/table_{table_id}.csv" in names
+        [xlsx_name] = [n for n in names if _TIMESTAMPED_XLSX_RE.fullmatch(n)]
+        (tmp_path / xlsx_name).write_bytes(zf.read(xlsx_name))
+    cells = _read_workbook(tmp_path / xlsx_name)[table_id]
     assert (cells["A2"].kind, cells["A2"].value) == ("text", "=1+1")
     assert (cells["B2"].kind, cells["B2"].value) == ("number", "-1234")
 
@@ -450,21 +457,24 @@ def test_bundle_without_tables_writes_no_workbook(tmp_path: Path) -> None:
             "</w:body></w:document>",
         )
 
-    # 같은 출력 폴더에 이전 문서의 표 파일이 남아 있던 경우.
-    stale = tmp_path / "out" / TABLES_XLSX_NAME
-    stale.parent.mkdir()
-    stale.write_bytes(b"old")
+    # 같은 출력 폴더에 이전 실행의 표 엑셀 파일이 남아 있던 경우: 지우지 않는다.
+    out = tmp_path / "out"
+    out.mkdir()
+    earlier = [out / TABLES_XLSX_NAME, out / "tables_20261128_090000.xlsx"]
+    for old in earlier:
+        old.write_bytes(b"old")
 
-    _doc, manifest = parse_and_export(path, tmp_path / "out")
+    _doc, manifest = parse_and_export(path, out)
 
     assert manifest.tables_xlsx is None
-    assert not stale.exists()
+    assert all(old.read_bytes() == b"old" for old in earlier)
+    assert sorted(out.glob("*.xlsx")) == sorted(earlier)
 
 
-def test_export_never_overwrites_or_removes_the_source_workbook(
+def test_export_never_overwrites_the_source_workbook(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """입력이 출력 폴더의 `tables.xlsx` 자신이면 그 파일을 그대로 두고 엑셀 내보내기만 건너뛴다."""
+    """입력이 출력 폴더의 `tables.xlsx`여도 그 파일은 그대로 두고 새 이름으로 내보낸다."""
     work = tmp_path / "work"
     source = work / TABLES_XLSX_NAME
     # 다시 내보낸 결과와 구별되도록 시트 이름과 칸 형식을 다르게 쓴다.
@@ -475,25 +485,15 @@ def test_export_never_overwrites_or_removes_the_source_workbook(
     doc, manifest = parse_and_export(source, work)
 
     assert len(doc.tables) == 1
-    assert manifest.tables_xlsx is None
-    assert manifest.xlsx_blocked_by_source
+    assert manifest.tables_xlsx is not None
+    assert manifest.tables_xlsx != source
+    assert _TIMESTAMPED_XLSX_RE.fullmatch(manifest.tables_xlsx.name)
     assert len(manifest.table_csv_paths) == 1
     assert source.read_bytes() == original
 
     assert main(["parse", str(source), "--out", str(work)]) == 0
-    printed = capsys.readouterr().out
-    assert "추출 표 엑셀 파일: 만들지 않음" in printed
+    capsys.readouterr()
     assert source.read_bytes() == original
-
-    # 표가 없는 문서를 내보낼 때도 원본 자리의 파일은 지우지 않는다.
-    empty_doc = doc.model_copy(update={"tables": []})
-    blocked = export_parse_bundle(empty_doc, work, source_file=source)
-    assert blocked.xlsx_blocked_by_source
-    assert source.read_bytes() == original
-    # 원본이 다른 파일이면 보통대로 쓴다.
-    other = export_parse_bundle(doc, tmp_path / "elsewhere", source_file=source)
-    assert other.tables_xlsx == tmp_path / "elsewhere" / TABLES_XLSX_NAME
-    assert not other.xlsx_blocked_by_source
 
 
 def test_exported_workbook_reads_back_with_the_xlsx_parser(tmp_path: Path) -> None:
@@ -511,23 +511,40 @@ def test_exported_workbook_reads_back_with_the_xlsx_parser(tmp_path: Path) -> No
 
 
 def test_folder_scans_skip_the_bundle_workbook(tmp_path: Path) -> None:
-    """폴더를 훑는 parse·analyze 입력 탐색이 번들 속 `tables.xlsx`를 다시 읽지 않는다."""
+    """폴더를 훑는 parse·analyze 입력 탐색이 번들 속 표 엑셀 파일을 다시 읽지 않는다."""
     in_dir = tmp_path / "docs"
     docx = _write_formula_docx(in_dir / "표.docx")
     bundle = in_dir / "out"
-    parse_and_export(docx, bundle)
-    assert is_bundle_tables_workbook(bundle / TABLES_XLSX_NAME)
+    _doc, manifest = parse_and_export(docx, bundle)
+    workbook = manifest.tables_xlsx
+    assert workbook is not None
+    assert is_bundle_tables_workbook(workbook)
+    # 같은 번들에 다시 내보낸 두 번째 파일(_2 등)과 예전 이름 tables.xlsx도 번들 파일이다.
+    second = bundle / f"{workbook.stem}_2.xlsx"
+    legacy = bundle / TABLES_XLSX_NAME
+    for extra in (second, legacy):
+        extra.write_bytes(workbook.read_bytes())
+        assert is_bundle_tables_workbook(extra)
 
     # 번들이 아닌 곳의 같은 이름 파일은 보통 입력이다.
-    loose = in_dir / "mine" / TABLES_XLSX_NAME
-    loose.parent.mkdir()
-    loose.write_bytes((bundle / TABLES_XLSX_NAME).read_bytes())
-    assert not is_bundle_tables_workbook(loose)
+    loose_dir = in_dir / "mine"
+    loose_dir.mkdir()
+    for name in (TABLES_XLSX_NAME, workbook.name):
+        loose = loose_dir / name
+        loose.write_bytes(workbook.read_bytes())
+        assert not is_bundle_tables_workbook(loose)
+    # 비슷하지만 우리가 만드는 이름이 아니면 번들 폴더 안이어도 입력이다.
+    lookalike = bundle / "tables_2026.xlsx"
+    lookalike.write_bytes(workbook.read_bytes())
+    assert not is_bundle_tables_workbook(lookalike)
 
+    loose_names = sorted(f"mine/{n}" for n in (TABLES_XLSX_NAME, workbook.name))
     batch_found = [p.relative_to(in_dir).as_posix() for p in discover_batch_files(in_dir)]
-    assert batch_found == ["mine/tables.xlsx", "표.docx"]
+    assert batch_found == sorted([*loose_names, "out/tables_2026.xlsx", "표.docx"])
 
     table_found = [p.relative_to(in_dir).as_posix() for p in discover_table_sources(in_dir)]
-    assert table_found == ["mine/tables.xlsx", "out/tables/table_p001_t01.csv"]
+    assert table_found == sorted(
+        [*loose_names, "out/tables/table_p001_t01.csv", "out/tables_2026.xlsx"]
+    )
     # 파일을 직접 가리키면 그대로 받는다.
-    assert discover_table_sources(bundle / TABLES_XLSX_NAME) == [bundle / TABLES_XLSX_NAME]
+    assert discover_table_sources(workbook) == [workbook]

@@ -11,13 +11,13 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from duckdb import DuckDBPyConnection
 from sqlglot import exp
@@ -41,6 +41,7 @@ from autoetl.contracts import (
     MultiTableAnalysisBundle,
     MultiTableLoadPlan,
     MultiTableRelationAnalysis,
+    NameStyle,
     NullHandling,
     NumericStats,
     PhysicalType,
@@ -62,6 +63,7 @@ from autoetl.contracts import (
     StringSegmentKind,
     TableLoadStrategy,
     TableProfileBundle,
+    TableSourceInfo,
     TableSourceKind,
     TargetColumn,
     TargetTable,
@@ -78,6 +80,9 @@ from autoetl.core.ddl.postgres import (
     resolve_postgres_column_types,
     verify_ddl,
 )
+from autoetl.core.errors import InputError
+from autoetl.core.naming import MAX_IDENT_BYTES, ascii_lower, original_ident
+from autoetl.core.naming_english import english_ident
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity, masking_recommendation
@@ -85,10 +90,13 @@ from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity, maskin
 if TYPE_CHECKING:
     from autoetl.core.multi_context import MultiTableContext
 
-_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
-_NON_IDENT_RE = re.compile(r"[^a-z0-9]+")
 _VARCHAR_LEN_RE = re.compile(r"^VARCHAR\((\d+)\)$", re.IGNORECASE)
 _NUMERIC_PS_RE = re.compile(r"^NUMERIC\((\d+),\s*(\d+)\)$", re.IGNORECASE)
+
+# 이전 버전이 쓰던 ASCII 전용 식별자 정리 규칙. 저장된 계약의 표·열 이름을
+# 새 이름으로 이어 주는 별칭을 만들 때만 쓴다.
+_LEGACY_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
+_LEGACY_NON_IDENT_RE = re.compile(r"[^a-z0-9]+")
 
 _KOREAN_DATE_RE = re.compile(r"^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일$")
 _KEY_INTEGER_RE = re.compile(r"[+-]?\d+")
@@ -137,10 +145,60 @@ _LEVEL_RANK = {
 }
 
 
-def _to_sql_ident(raw: str, *, used: set[str], fallback_prefix: str = "col") -> str:
-    """임의 칼럼/테이블명을 PostgreSQL 호환 `^[a-z][a-z0-9_]*$` 식별자로 결정론적 변환한다."""
-    step1 = _CAMEL_RE.sub(r"\1_\2", raw.strip()).lower()
-    cleaned = _NON_IDENT_RE.sub("_", step1).strip("_")
+def _to_sql_ident(
+    raw: str,
+    *,
+    used: set[str],
+    fallback_prefix: str = "col",
+    kind: Literal["table", "column"] = "column",
+    name_style: NameStyle | str = NameStyle.ORIGINAL,
+) -> str:
+    """임의 칼럼/테이블명을 PostgreSQL 안전 식별자로 변환한다.
+
+    기본값(``original``)은 ``original_ident``를 써서 한글 등 유니코드 문자를 그대로
+    남긴다. ``english``이면 ``english_ident``로 사전·로마자 표기 영어 이름을 만든다.
+    ``kind``가 ``"table"``이면 테이블 규칙(숫자 시작 시 ``t_``, 대체 이름 형식)을
+    쓴다. ``used``는 이 함수가 직접 갱신해 이후 호출이 충돌을 피하게 한다.
+    ``fallback_prefix``는 호환용으로 남겨 두었으며 두 이름 생성기의 대체 이름 규칙이
+    우선한다.
+    """
+    del fallback_prefix  # 이름 생성기가 대체 이름을 결정한다.
+    if NameStyle(name_style) is NameStyle.ENGLISH:
+        return english_ident(raw, kind=kind, used=used)
+    candidate = original_ident(raw, kind=kind, used=used)
+    used.add(candidate)
+    return candidate
+
+
+def _reserve_ident(raw: str, *, used: set[str]) -> str:
+    """이미 검증된 사용자 지정 이름을 그대로 예약하되 충돌하면 유일화한다.
+
+    ``ColumnOverride.target_column``은 계약 검증(문자로 시작, 문자·숫자·밑줄,
+    63바이트 이하)을 이미 통과했으므로 사용자가 고른 이름을 그대로 보존한다.
+    SQLite·DuckDB와 호환되도록 ASCII 대문자만 소문자로 바꾼 뒤 이름이 같은 경우
+    충돌로 판단하며, 충돌 시 원래 대소문자를 유지하면서 ``_2``, ``_3``, ... 접미사를
+    붙인다.
+    """
+    taken = {ascii_lower(name) for name in used}
+    candidate = raw
+    suffix = 2
+    while ascii_lower(candidate) in taken:
+        tail = f"_{suffix}"
+        max_base_bytes = MAX_IDENT_BYTES - len(tail.encode("utf-8"))
+        base = raw.encode("utf-8")[:max_base_bytes].decode("utf-8", errors="ignore")
+        candidate = f"{base}{tail}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def _legacy_sql_ident(raw: str, *, used: set[str], fallback_prefix: str) -> str:
+    """이전 버전의 ASCII 전용 식별자 변환 규칙을 그대로 재현한다.
+
+    저장된 계약이 참조하는 옛 표·열 이름을 찾기 위한 별칭 계산에만 쓴다.
+    """
+    step1 = _LEGACY_CAMEL_RE.sub(r"\1_\2", raw.strip()).lower()
+    cleaned = _LEGACY_NON_IDENT_RE.sub("_", step1).strip("_")
     if not cleaned:
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:6]
         cleaned = f"{fallback_prefix}_{digest}"
@@ -157,6 +215,249 @@ def _to_sql_ident(raw: str, *, used: set[str], fallback_prefix: str = "col") -> 
         suffix += 1
     used.add(candidate)
     return candidate
+
+
+def _legacy_table_ident(raw: str, *, index: int, used: set[str]) -> str:
+    """이전 버전의 표 이름 정리 규칙(ASCII 전용, ``table_N`` 대체)을 재현한다."""
+    cleaned = "".join(ch if ch.isascii() and ch.isalnum() else "_" for ch in raw.lower())
+    parts = [part for part in cleaned.split("_") if part]
+    base = "_".join(parts)
+    if not base or not base[0].isalpha():
+        base = f"table_{index + 1}"
+    base = base[:54].rstrip("_") or f"table_{index + 1}"
+
+    candidate = base
+    suffix = 2
+    while candidate in used:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def _legacy_raw_table_names(source: TableSourceInfo) -> list[str]:
+    """옛 표 이름을 계산할 때 쓰던 원본 표시명 후보를 돌려준다."""
+    if source.source_kind in {TableSourceKind.CSV, TableSourceKind.TSV}:
+        return [Path(source.display_name).stem]
+    if source.source_kind is TableSourceKind.XLSX_SHEET:
+        sheet = source.display_name.removeprefix(f"{source.source_path}::")
+        stem = Path(source.source_path).stem
+        # 단일 XLSX 모드에서는 시트 이름만, 여러 파일 모드에서는 파일명이 붙는다.
+        return [sheet, f"{stem}_{sheet}"]
+    return [source.display_name]
+
+
+def _slot_table_names(
+    bundles: Sequence[TableProfileBundle],
+    make: Callable[[str, int, set[str]], str],
+) -> list[list[str]]:
+    """표마다 같은 슬롯의 원본 이름 후보를 ``make``로 변환한 이름 목록을 만든다.
+
+    모든 표를 같은 방식(단일 파일/다중 파일)으로 계산하며, 후보가 여러 개면
+    각각의 이름 목록을 따로 만든다. 후보 슬롯과 유일화 순서는 이름 방식과
+    무관하게 같다.
+    """
+    variants: list[list[str]] = [[] for _ in bundles]
+    candidate_count = max((len(_legacy_raw_table_names(b.source)) for b in bundles), default=0)
+    for slot in range(candidate_count):
+        used: set[str] = set()
+        for index, bundle in enumerate(bundles):
+            raws = _legacy_raw_table_names(bundle.source)
+            raw = raws[slot] if slot < len(raws) else raws[0]
+            candidate = make(raw, index, used)
+            used.add(candidate)
+            variants[index].append(candidate)
+    return variants
+
+
+def _legacy_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
+    """표마다 이전 버전이 만들었을 표 이름 별칭 후보를 계산한다."""
+    return _slot_table_names(
+        bundles, lambda raw, index, used: _legacy_table_ident(raw, index=index, used=used)
+    )
+
+
+def _original_style_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
+    """표마다 `original` 이름 방식이 만들었을 표 이름 별칭 후보를 재현한다.
+
+    `english` 방식에서도 원본 방식 이름을 별칭으로 받기 위해 쓴다.
+    """
+    return _slot_table_names(
+        bundles, lambda raw, _index, used: original_ident(raw, kind="table", used=used)
+    )
+
+
+def _english_style_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
+    """표마다 `english` 이름 방식이 만들었을 표 이름 별칭 후보를 재현한다."""
+    return _slot_table_names(
+        bundles, lambda raw, _index, used: english_ident(raw, kind="table", used=used)
+    )
+
+
+def _is_legacy_unicode_kept_char(ch: str) -> bool:
+    """이전 `naming._is_kept_char`처럼 한글·ASCII 글자·숫자만 남긴다."""
+    if ch.isascii() and ch.isalnum():
+        return True
+    code = ord(ch)
+    return 0xAC00 <= code <= 0xD7A3 or 0x1100 <= code <= 0x11FF or 0x3130 <= code <= 0x318F
+
+
+def _truncate_utf8(text: str, limit: int) -> str:
+    if len(text.encode("utf-8")) <= limit:
+        return text
+    budget = limit
+    kept: list[str] = []
+    for ch in text:
+        size = len(ch.encode("utf-8"))
+        if size > budget:
+            break
+        kept.append(ch)
+        budget -= size
+    return "".join(kept)
+
+
+def _legacy_unicode_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]) -> str:
+    """영문자 아닌 유니코드 글자를 `_`로 바꾸던 옛 원본 이름 규칙을 재현한다."""
+    split: list[str] = []
+    for index, ch in enumerate(raw):
+        if "A" <= ch <= "Z":
+            prev = raw[index - 1] if index > 0 else ""
+            nxt = raw[index + 1] if index + 1 < len(raw) else ""
+            if (
+                ("a" <= prev <= "z")
+                or ("0" <= prev <= "9")
+                or (("A" <= prev <= "Z") and ("a" <= nxt <= "z"))
+            ):
+                split.append("_")
+            split.append(ch.lower())
+        else:
+            split.append(ch)
+    replaced = "".join(ch if _is_legacy_unicode_kept_char(ch) else "_" for ch in "".join(split))
+    parts = [part for part in replaced.split("_") if part]
+    cleaned = "_".join(parts)
+    if not cleaned:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:6]
+        cleaned = f"table_{digest}" if kind == "table" else f"c{digest}"
+    elif not cleaned[0].isalpha():
+        cleaned = f"{'t' if kind == 'table' else 'c'}_{cleaned}"
+
+    base = _truncate_utf8(cleaned, MAX_IDENT_BYTES).rstrip("_")
+    taken = {ascii_lower(name) for name in used}
+    candidate = base
+    suffix = 2
+    while ascii_lower(candidate) in taken:
+        tail = f"_{suffix}"
+        trimmed = _truncate_utf8(base, MAX_IDENT_BYTES - len(tail)).rstrip("_")
+        if not trimmed:
+            digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:6]
+            trimmed = _truncate_utf8(
+                f"table_{digest}" if kind == "table" else f"c{digest}",
+                MAX_IDENT_BYTES - len(tail),
+            )
+        candidate = f"{trimmed}{tail}"
+        suffix += 1
+    return candidate
+
+
+def _legacy_unicode_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
+    """표마다 한글·ASCII만 남기던 옛 원본 이름 방식의 별칭 후보를 재현한다."""
+    return _slot_table_names(
+        bundles, lambda raw, _index, used: _legacy_unicode_ident(raw, kind="table", used=used)
+    )
+
+
+def _legacy_sql_columns(bundle: TableProfileBundle) -> dict[str, str]:
+    used: set[str] = set()
+    return {
+        col.name: _legacy_sql_ident(col.name, used=used, fallback_prefix=f"c{col.index}")
+        for col in bundle.ingest.columns
+    }
+
+
+def _original_style_columns(bundle: TableProfileBundle) -> dict[str, str]:
+    used: set[str] = set()
+    mapping: dict[str, str] = {}
+    for col in bundle.ingest.columns:
+        candidate = original_ident(col.name, kind="column", used=used)
+        used.add(candidate)
+        mapping[col.name] = candidate
+    return mapping
+
+
+def _english_style_columns(bundle: TableProfileBundle) -> dict[str, str]:
+    used: set[str] = set()
+    return {
+        col.name: english_ident(col.name, kind="column", used=used) for col in bundle.ingest.columns
+    }
+
+
+def _legacy_unicode_columns(bundle: TableProfileBundle) -> dict[str, str]:
+    used: set[str] = set()
+    mapping: dict[str, str] = {}
+    for col in bundle.ingest.columns:
+        candidate = _legacy_unicode_ident(col.name, kind="column", used=used)
+        used.add(candidate)
+        mapping[col.name] = candidate
+    return mapping
+
+
+@dataclass(frozen=True)
+class ProtectionNameAliases:
+    """현재 대상 표·열 이름에서 같은 원본을 가리키던 이전 이름 후보."""
+
+    tables: dict[str, set[str]]
+    columns: dict[tuple[str, str], set[str]]
+
+
+def protection_name_aliases(
+    bundles: Sequence[TableProfileBundle],
+    table_plans: Sequence[TableLoadStrategy],
+) -> ProtectionNameAliases:
+    """적재 계획의 표·열마다 보호 이력을 이어 볼 이전 이름 별칭을 모은다."""
+    current_table = {tp.source_table: tp.target_table for tp in table_plans}
+    plan_by_source = {tp.source_table: tp for tp in table_plans}
+    tables: dict[str, set[str]] = {}
+    columns: dict[tuple[str, str], set[str]] = {}
+
+    table_variants = [
+        _legacy_table_names(bundles),
+        _original_style_table_names(bundles),
+        _english_style_table_names(bundles),
+        _legacy_unicode_table_names(bundles),
+    ]
+    for variants in table_variants:
+        for index, bundle in enumerate(bundles):
+            target = current_table.get(bundle.source.table_name, bundle.source.table_name)
+            for alias in variants[index]:
+                if alias != target:
+                    tables.setdefault(target, set()).add(alias)
+
+    column_variants = [
+        _legacy_sql_columns,
+        _original_style_columns,
+        _english_style_columns,
+        _legacy_unicode_columns,
+    ]
+    for bundle in bundles:
+        plan = plan_by_source.get(bundle.source.table_name)
+        if plan is None:
+            continue
+        source_to_targets: dict[str, list[str]] = {}
+        for mapping in plan.column_mappings:
+            if mapping.source_column == "__surrogate__":
+                continue
+            source_to_targets.setdefault(mapping.source_column, []).append(mapping.target_column)
+        variant_maps = [maker(bundle) for maker in column_variants]
+        for source_column, targets in source_to_targets.items():
+            for variant in variant_maps:
+                column_alias = variant.get(source_column)
+                if column_alias is None:
+                    continue
+                for target in targets:
+                    if column_alias != target:
+                        columns.setdefault((plan.target_table, target), set()).add(column_alias)
+
+    return ProtectionNameAliases(tables=tables, columns=columns)
 
 
 def _decimal_precision_scale(
@@ -328,6 +629,7 @@ def _build_candidate(
     omit_derivations: bool,
     analytics_mode: bool,
     overrides: SchemaOverrideSpec | None = None,
+    name_style: NameStyle | str = NameStyle.ORIGINAL,
 ) -> _BuiltCandidate:
     """단일 후보 SchemaCandidate와 변환/원본 매핑 메타데이터를 결정론적으로 조립한다."""
     pk_map = relations.primary_keys
@@ -346,19 +648,25 @@ def _build_candidate(
         mapping: dict[str, str] = {}
         pk_rec = pk_map.get(t_name)
         if pk_rec is not None and pk_rec.recommend_surrogate and pk_rec.surrogate_column_name:
-            _to_sql_ident(pk_rec.surrogate_column_name, used=used, fallback_prefix="id")
+            _to_sql_ident(
+                pk_rec.surrogate_column_name,
+                used=used,
+                fallback_prefix="id",
+                name_style=name_style,
+            )
         # 사용자가 명시적으로 지정한 영문 컬럼명을 우선 배정해 불필요한 _2 접미 충돌을 방지한다.
         for col_info in bundle.ingest.columns:
             ov = override_by_col.get((t_name, col_info.name))
             if ov is not None and ov.target_column:
-                mapping[col_info.name] = _to_sql_ident(
-                    ov.target_column, used=used, fallback_prefix=f"c{col_info.index}"
-                )
+                mapping[col_info.name] = _reserve_ident(ov.target_column, used=used)
         for col_info in bundle.ingest.columns:
             if col_info.name in mapping:
                 continue
             mapping[col_info.name] = _to_sql_ident(
-                col_info.name, used=used, fallback_prefix=f"c{col_info.index}"
+                col_info.name,
+                used=used,
+                fallback_prefix=f"c{col_info.index}",
+                name_style=name_style,
             )
         col_sql_map[t_name] = mapping
         used_cols_by_table[t_name] = used
@@ -432,9 +740,13 @@ def _build_candidate(
         if table_pk is not None and table_pk.recommend_surrogate:
             raw_surr = table_pk.surrogate_column_name or f"{t_name}_id"
             surr_used: set[str] = set()
-            surr_sql = _to_sql_ident(raw_surr, used=surr_used, fallback_prefix="surr")
+            surr_sql = _to_sql_ident(
+                raw_surr, used=surr_used, fallback_prefix="surr", name_style=name_style
+            )
             if surr_sql in col_sql_map[t_name].values():
-                surr_sql = _to_sql_ident(f"{t_name}_surrogate_id", used=used_cols)
+                surr_sql = _to_sql_ident(
+                    f"{t_name}_surrogate_id", used=used_cols, name_style=name_style
+                )
             surrogate_tables.add(t_name)
             target_cols.append(
                 TargetColumn(
@@ -567,7 +879,9 @@ def _build_candidate(
                         preferred_name = (
                             p_col_sql if p_col_sql not in used_cols else f"{sql_col}_{p_col_sql}"
                         )
-                        slot_sql_col = _to_sql_ident(preferred_name, used=used_cols)
+                        slot_sql_col = _to_sql_ident(
+                            preferred_name, used=used_cols, name_style=name_style
+                        )
                         slot_fk_spec = f"{p_table}({p_col_sql})"
                         slot_phys = p_phys
                         slot_desc = (
@@ -575,7 +889,9 @@ def _build_candidate(
                             f"{p_table}({p_col_sql})"
                         )
                     else:
-                        slot_sql_col = _to_sql_ident(f"{sql_col}_{seg.slot_name}", used=used_cols)
+                        slot_sql_col = _to_sql_ident(
+                            f"{sql_col}_{seg.slot_name}", used=used_cols, name_style=name_style
+                        )
                         slot_fk_spec = None
                         slot_phys = seg.slot_physical_type or PhysicalType.STRING
                         slot_desc = (
@@ -1976,6 +2292,8 @@ def plan_multi_table_load(
     decompose_strings: bool = True,
     mctx: MultiTableContext | None = None,
     overrides: SchemaOverrideSpec | None = None,
+    name_style: NameStyle | str = NameStyle.ORIGINAL,
+    overrides_resolved: bool = False,
 ) -> MultiTableLoadPlan:
     """Milestone E4 통합 실행: PII 탐지 → 후보 합성 → DDL+DuckDB 시험 적재 채점 → 플랜·ERD."""
     return build_multi_table_load_plan(
@@ -1985,6 +2303,8 @@ def plan_multi_table_load(
         decompose_strings=decompose_strings,
         mctx=mctx,
         overrides=overrides,
+        name_style=name_style,
+        overrides_resolved=overrides_resolved,
     ).plan
 
 
@@ -1992,15 +2312,25 @@ def resolve_column_overrides(
     bundles: Sequence[TableProfileBundle],
     relations: MultiTableRelationAnalysis,
     overrides: SchemaOverrideSpec,
+    *,
+    name_style: NameStyle | str = NameStyle.ORIGINAL,
 ) -> tuple[SchemaOverrideSpec, list[str]]:
     """원본 표시명·정리된 이름을 원본 열과 표준 표 이름으로 연결한다."""
     if not overrides.columns:
         return overrides, []
 
+    style = NameStyle(name_style)
     by_name = {bundle.source.table_name: bundle for bundle in bundles}
+    legacy_table_names = _legacy_table_names(bundles)
+    # 어느 이름 방식을 쓰든 저장된 계약이 참조할 수 있는 다른 방식의 이름도 별칭으로 받는다.
+    original_table_names = _original_style_table_names(bundles)
+    english_table_names = _english_style_table_names(bundles)
+    legacy_unicode_table_names = _legacy_unicode_table_names(bundles)
     aliases: dict[str, set[str]] = {}
     column_names: dict[str, dict[str, str]] = {}
-    for table, bundle in by_name.items():
+    ambiguous_columns: dict[str, set[str]] = {}
+    for index, bundle in enumerate(bundles):
+        table = bundle.source.table_name
         source = bundle.source
         original_names = {source.display_name}
         if source.source_kind in {TableSourceKind.CSV, TableSourceKind.TSV}:
@@ -2010,36 +2340,145 @@ def resolve_column_overrides(
             original_names.update({sheet, f"{Path(source.source_path).stem}_{sheet}"})
             if source.sheet_name is not None:
                 original_names.add(source.sheet_name)
+        # 이전 버전이 만든 ASCII 이름·`table_N` 대체 이름도 같은 표의 별칭으로 받는다.
+        original_names.update(legacy_table_names[index])
+        original_names.update(original_table_names[index])
+        original_names.update(english_table_names[index])
+        original_names.update(legacy_unicode_table_names[index])
         for name in original_names:
             aliases.setdefault(name, set()).add(table)
 
         used: set[str] = set()
         pk = relations.primary_keys.get(table)
         if pk is not None and pk.recommend_surrogate and pk.surrogate_column_name:
-            _to_sql_ident(pk.surrogate_column_name, used=used, fallback_prefix="id")
-        names = {
-            _to_sql_ident(col.name, used=used, fallback_prefix=f"c{col.index}"): col.name
+            _to_sql_ident(
+                pk.surrogate_column_name,
+                used=used,
+                fallback_prefix="id",
+                name_style=style,
+            )
+
+        legacy_used: set[str] = set()
+        if pk is not None and pk.recommend_surrogate and pk.surrogate_column_name:
+            _legacy_sql_ident(pk.surrogate_column_name, used=legacy_used, fallback_prefix="id")
+        legacy_columns = {
+            col.name: _legacy_sql_ident(col.name, used=legacy_used, fallback_prefix=f"c{col.index}")
             for col in bundle.ingest.columns
         }
-        # 원본 열 이름은 다른 열을 정리한 결과와 겹쳐도 기존과 같이 우선한다.
-        names.update({col.name: col.name for col in bundle.ingest.columns})
+
+        style_columns = {
+            _to_sql_ident(
+                col.name,
+                used=used,
+                fallback_prefix=f"c{col.index}",
+                name_style=style,
+            ): col.name
+            for col in bundle.ingest.columns
+        }
+
+        # 어느 이름 방식을 쓰든 다른 방식으로 만든 컬럼 이름도 같은 열의 별칭으로 받는다.
+        original_style_columns: dict[str, str] = {}
+        original_used: set[str] = set()
+        if pk is not None and pk.recommend_surrogate and pk.surrogate_column_name:
+            candidate = original_ident(pk.surrogate_column_name, kind="column", used=original_used)
+            original_used.add(candidate)
+        for col in bundle.ingest.columns:
+            candidate = original_ident(col.name, kind="column", used=original_used)
+            original_used.add(candidate)
+            original_style_columns[col.name] = candidate
+
+        english_style_columns = _english_style_columns(bundle)
+        legacy_unicode_columns = _legacy_unicode_columns(bundle)
+
+        # 원본 열 이름과 겹치는 별칭은 어느 열을 뜻하는지 정할 수 없으므로 모호하게 남긴다.
+        exact_columns = {col.name for col in bundle.ingest.columns}
+        # 대소문자만 다른 이름이 여럿이면 집합 순회 순서에 기대지 않도록 모두 모아 둔다.
+        exact_by_lower: dict[str, set[str]] = {}
+        for name in exact_columns:
+            exact_by_lower.setdefault(ascii_lower(name), set()).add(name)
+        # 같은 이름을 두 개 이상의 열이 서로 다른 경로(영어/원본 생성 이름, 옛 별칭)로
+        # 주장하면 어느 열을 뜻하는지 정할 수 없으므로 모호한 별칭으로 남긴다.
+        alias_claims: dict[str, set[str]] = {}
+        for alias, source_column in style_columns.items():
+            alias_claims.setdefault(alias, set()).add(source_column)
+        for mapping in (
+            original_style_columns,
+            english_style_columns,
+            legacy_columns,
+            legacy_unicode_columns,
+        ):
+            for source_column, alias in mapping.items():
+                alias_claims.setdefault(alias, set()).add(source_column)
+
+        names: dict[str, str] = {name: name for name in exact_columns}
+        ambiguous: set[str] = set()
+        for alias, claimants in alias_claims.items():
+            if alias in exact_columns:
+                # 별칭이 원본 열 이름과 똑같이 있으면 그 열을 정확 일치로 먼저 본다.
+                # 다른 열이 같은 별칭을 함께 주장하면 어느 열인지 정할 수 없다.
+                if claimants <= {alias}:
+                    names[alias] = alias
+                else:
+                    ambiguous.add(alias)
+                continue
+            folded = exact_by_lower.get(ascii_lower(alias), set())
+            if folded:
+                # 대소문자만 다른 별칭은 접힌 이름이 같은 원본 열이 하나뿐이고,
+                # 그 열만 별칭을 주장할 때만 그 열로 받는다. 후보가 여럿이면
+                # 집합 순회 순서와 무관하게 항상 모호하다.
+                if len(folded) == 1 and claimants == folded:
+                    names[alias] = next(iter(folded))
+                else:
+                    ambiguous.add(alias)
+                    ambiguous.update(folded)
+                continue
+            if len(claimants) == 1:
+                names[alias] = next(iter(claimants))
+            else:
+                ambiguous.add(alias)
         column_names[table] = names
+        ambiguous_columns[table] = ambiguous
 
     resolved: list[ColumnOverride] = []
     warnings: list[str] = []
+    unresolved_masking: list[str] = []
     for override in overrides.columns:
-        table = override.table
+        requested_table = override.table
+        # 표 이름은 직접 일치와 모든 별칭 후보를 함께 본다. 서로 다른 표를 가리키면
+        # 하나로 정해지지 않은 것으로 본다(영어 이름과 다른 표의 원본 이름 충돌).
+        table_candidates: set[str] = set()
+        direct = by_name.get(requested_table)
+        if direct is not None:
+            table_candidates.add(direct.source.table_name)
+        table_candidates.update(aliases.get(requested_table, set()))
+        table = ""
         issue = "적용 대상을 찾지 못했습니다."
-        if table not in by_name:
-            matches = aliases.get(table, set())
-            if len(matches) > 1:
-                issue = "적용 대상이 하나로 정해지지 않았습니다."
-            table = next(iter(matches)) if len(matches) == 1 else ""
-        column = column_names.get(table, {}).get(override.source_column)
+        if len(table_candidates) > 1:
+            issue = "적용 대상이 하나로 정해지지 않았습니다."
+        elif len(table_candidates) == 1:
+            table = next(iter(table_candidates))
+
+        column: str | None = None
+        if table:
+            ambiguous_names = {ascii_lower(name) for name in ambiguous_columns.get(table, set())}
+            if ascii_lower(override.source_column) in ambiguous_names:
+                issue = "적용 대상 열이 하나로 정해지지 않았습니다."
+            else:
+                column = column_names[table].get(override.source_column)
         if column is None:
-            warnings.append(f"오버라이드 {issue} {override.table!r}.{override.source_column!r}")
+            message = f"오버라이드 {issue} {override.table!r}.{override.source_column!r}"
+            if override.masking is not MaskingPolicy.NONE:
+                unresolved_masking.append(message)
+            else:
+                warnings.append(message)
             continue
         resolved.append(override.model_copy(update={"table": table, "source_column": column}))
+
+    if unresolved_masking:
+        raise InputError(
+            "개인정보 보호(mask/hash) 오버라이드가 적용 대상 열을 찾지 못해 적재를 "
+            "중단했습니다: " + "; ".join(unresolved_masking)
+        )
 
     return overrides.model_copy(update={"columns": resolved}), warnings
 
@@ -2059,13 +2498,25 @@ def build_multi_table_load_plan(
     decompose_strings: bool,
     mctx: MultiTableContext | None,
     overrides: SchemaOverrideSpec | None,
+    name_style: NameStyle | str = NameStyle.ORIGINAL,
+    overrides_resolved: bool = False,
 ) -> LoadPlanningResult:
-    """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다."""
+    """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다.
+
+    ``overrides_resolved``가 참이면 ``overrides``가 이미 표준 표 이름과 원본 열
+    이름으로 확정된 것으로 보고 다시 해석하지 않는다. 한 번 확정한 결과는 표준
+    이름이 다른 표의 별칭과 겹칠 수 있어 재해석하면 모호해지기 때문이다.
+    """
     override_warnings: list[str] = []
     masking: dict[tuple[str, str], MaskingPolicy] = {}
     if overrides is not None:
-        overrides, override_warnings = resolve_column_overrides(bundles, relations, overrides)
-        masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
+        if overrides_resolved:
+            masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
+        else:
+            overrides, override_warnings = resolve_column_overrides(
+                bundles, relations, overrides, name_style=name_style
+            )
+            masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
     protected_sources = {key for key, policy in masking.items() if policy is not MaskingPolicy.NONE}
     fk_relations = relations
     if protected_sources:
@@ -2145,6 +2596,7 @@ def build_multi_table_load_plan(
         omit_derivations=False,
         analytics_mode=False,
         overrides=overrides,
+        name_style=name_style,
     )
     built_candidates.append(c1)
 
@@ -2165,6 +2617,7 @@ def build_multi_table_load_plan(
             omit_derivations=True,
             analytics_mode=False,
             overrides=overrides,
+            name_style=name_style,
         )
         built_candidates.append(c2)
 
@@ -2184,6 +2637,7 @@ def build_multi_table_load_plan(
             omit_derivations=False,
             analytics_mode=False,
             overrides=overrides,
+            name_style=name_style,
         )
         built_candidates.append(c2_raw)
 
@@ -2203,6 +2657,7 @@ def build_multi_table_load_plan(
         omit_derivations=False,
         analytics_mode=True,
         overrides=overrides,
+        name_style=name_style,
     )
     built_candidates.append(c3)
 

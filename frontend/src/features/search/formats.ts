@@ -103,6 +103,16 @@ export function baseFileName(sourcePath: string): string {
   return name || sourcePath;
 }
 
+/** True for reflowable Word formats whose page numbers are estimated. */
+export function isApproxPageFormat(formatOrName: string): boolean {
+  const cleaned = formatOrName.startsWith('.')
+    ? formatOrName.slice(1).toLowerCase()
+    : formatOrName.includes('.')
+      ? fileExtension(formatOrName).slice(1).toLowerCase()
+      : formatOrName.toLowerCase();
+  return cleaned === 'doc' || cleaned === 'docx';
+}
+
 /** Returns the human-readable page unit matching the document format or file extension. */
 export function pageUnitFor(formatOrName: string): SearchPageUnit {
   const cleaned = formatOrName.startsWith('.')
@@ -115,9 +125,15 @@ export function pageUnitFor(formatOrName: string): SearchPageUnit {
   return '쪽';
 }
 
-/** Formats a single page (`3쪽`) or span (`3–5쪽`). */
-export function formatPageRange(start: number, end: number, unit: SearchPageUnit = '쪽'): string {
+/** Formats a single page (`3쪽`, `약 3쪽`) or span (`3–5쪽`, `약 3–5쪽`). */
+export function formatPageRange(
+  start: number,
+  end: number,
+  unit: SearchPageUnit = '쪽',
+  approximate = false,
+): string {
   const safeStart = Math.max(1, Math.trunc(start));
   const safeEnd = Math.max(safeStart, Math.trunc(end));
-  return safeEnd > safeStart ? `${safeStart}–${safeEnd}${unit}` : `${safeStart}${unit}`;
+  const range = safeEnd > safeStart ? `${safeStart}–${safeEnd}${unit}` : `${safeStart}${unit}`;
+  return approximate ? `약 ${range}` : range;
 }

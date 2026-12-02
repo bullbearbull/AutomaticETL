@@ -2,10 +2,14 @@ import type { AnalyzeResult, ColumnMappingInfo, ColumnOverrideSpec, MaskingPolic
 import type { DatabaseSettings } from './state.ts';
 
 /**
- * Matches the backend `ColumnOverride.target_column` Pydantic constraint
- * (`^[a-z][a-z0-9_]*$`).
+ * Matches the backend `ColumnOverride.target_column` constraint
+ * (`^[\p{L}][\p{L}\p{Nd}_]*$` plus a 63-byte UTF-8 limit in
+ * `autoetl.contracts.names.validate_name`).
  */
-export const IDENTIFIER_PATTERN = /^[a-z][a-z0-9_]*$/;
+export const IDENTIFIER_PATTERN = /^\p{L}[\p{L}\p{Nd}_]*$/u;
+
+/** PostgreSQL `NAMEDATALEN - 1` (UTF-8 bytes), matching the backend. */
+export const IDENTIFIER_MAX_BYTES = 63;
 
 export interface ColumnOverrideDraft {
   /** Edited DB target column name, or undefined if untouched. */
@@ -63,11 +67,12 @@ export function getOverrideDraft(
   return drafts[overrideKey(table, sourceColumn)] ?? {};
 }
 
-/** Empty string means "keep automatic name"; non-empty must match `IDENTIFIER_PATTERN`. */
+/** Empty string means "keep automatic name"; non-empty must match the backend name rule. */
 export function isValidTargetColumnName(value: string): boolean {
   const trimmed = value.trim();
   if (trimmed === '') return true;
-  return IDENTIFIER_PATTERN.test(trimmed);
+  if (!IDENTIFIER_PATTERN.test(trimmed)) return false;
+  return new TextEncoder().encode(trimmed).length <= IDENTIFIER_MAX_BYTES;
 }
 
 function editableColumnSet(analysis: AnalyzeResult): Map<string, Set<string>> {
@@ -90,7 +95,7 @@ export interface InvalidTargetColumnInfo {
 }
 
 /**
- * Lists every active edited DB column name that violates `IDENTIFIER_PATTERN`,
+ * Lists every active edited DB column name that violates the backend name rule,
  * enriched with the user-facing file `displayName`.
  */
 export function findInvalidTargetColumns(
@@ -177,10 +182,11 @@ export function setOverrideDraft(
   return { ...drafts, [key]: next };
 }
 
-/** Counts how many columns have at least one user override set. */
+/** Counts how many columns have at least one user override set, optionally scoped to `tableName`. */
 export function countActiveOverrides(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
   analysis: AnalyzeResult | null = null,
+  tableName?: string,
 ): number {
   const editableMap = analysis ? editableColumnSet(analysis) : null;
   let total = 0;
@@ -190,10 +196,11 @@ export function countActiveOverrides(
       draft.unique !== undefined ||
       draft.masking !== undefined;
     if (!hasValue) continue;
+    const sep = key.indexOf('\0');
+    const table = sep > 0 ? key.slice(0, sep) : '';
+    if (tableName !== undefined && table !== tableName) continue;
     if (editableMap) {
-      const sep = key.indexOf('\0');
       if (sep <= 0) continue;
-      const table = key.slice(0, sep);
       const col = key.slice(sep + 1);
       if (!editableMap.get(table)?.has(col)) continue;
     }

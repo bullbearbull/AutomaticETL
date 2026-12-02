@@ -20,6 +20,7 @@
 .tab {
   display: flex;
   align-items: center;
+  gap: var(--space-1);
   min-height: 2.75rem;
   padding: var(--space-1) 0;
   border-bottom: var(--border-width-strong) solid transparent;
@@ -27,6 +28,24 @@
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
   cursor: pointer;
+}
+
+.statusBadge {
+  font-size: var(--font-size-tiny);
+  font-weight: var(--font-weight-strong);
+  line-height: 1;
+}
+
+.statusBadge[data-status='done'] {
+  color: var(--color-status-done);
+}
+
+.statusBadge[data-status='error'] {
+  color: var(--color-status-error);
+}
+
+.statusBadge[data-status='busy'] {
+  color: var(--color-text);
 }
 
 .tab[data-hovered] {

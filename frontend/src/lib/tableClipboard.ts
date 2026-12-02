@@ -39,21 +39,24 @@ function copyCellText(cell: TableCell): string {
 }
 
 /**
- * Rows → TSV. A cell that holds a tab, a line break or a double quote is
- * wrapped in double quotes with inner quotes doubled, which Excel reads back
- * as one cell. Lines end with CRLF, as Excel writes them.
+ * One row → TSV. A cell that holds a tab, a line break or a double quote is
+ * wrapped in double quotes with inner quotes doubled, after formula-neutralizing
+ * the raw cell text so starting quotes never mask a leading `=`, `+`, `-`, or `@`.
+ */
+export function rowToTsvLine(row: readonly TableCell[]): string {
+  return row
+    .map((cell) => {
+      const text = copyCellText(cell).replace(/\r\n?/g, '\n');
+      return /[\t\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    })
+    .join('\t');
+}
+
+/**
+ * Rows → TSV. Lines end with CRLF, as Excel writes them.
  */
 export function rowsToTsv(rows: TableRows): string {
-  return rows
-    .map((row) =>
-      row
-        .map((cell) => {
-          const text = copyCellText(cell).replace(/\r\n?/g, '\n');
-          return /[\t\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-        })
-        .join('\t'),
-    )
-    .join('\r\n');
+  return rows.map(rowToTsvLine).join('\r\n');
 }
 
 export function escapeHtml(text: string): string {

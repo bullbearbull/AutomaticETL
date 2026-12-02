@@ -71,6 +71,11 @@ a {
   outline-offset: 2px;
 }
 
+[role='tabpanel']:focus-visible,
+[role='tabpanel'][data-focus-visible] {
+  outline-offset: -2px;
+}
+
 ::selection {
   background: var(--color-text);
   color: var(--color-text-inverse);
@@ -78,6 +83,33 @@ a {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media (forced-colors: active) {
+  :focus-visible,
+  [data-focus-visible] {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  [role='tabpanel']:focus-visible,
+  [role='tabpanel'][data-focus-visible] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  [role='tab'][aria-selected='true'],
+  [role='tab'][data-selected] {
+    border-bottom-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  [role='option'][aria-selected='true'],
+  [role='option'][data-selected] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

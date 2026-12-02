@@ -12,6 +12,8 @@ import { unmaskedPiiColumns } from './pii.ts';
 
 /** Matches StatusBar `tone` and StepIndicator `current` without pulling JSX into unit tests. */
 export type StatusTone = 'idle' | 'busy' | 'done' | 'warning' | 'error';
+export type TabActivity = 'idle' | 'busy' | 'done' | 'error';
+export type DownloadActivityStatus = 'idle' | 'downloading' | 'downloaded' | 'missing' | 'failed';
 export type StepNumber = 1 | 2 | 3;
 
 export interface DatabaseFileItem {
@@ -114,7 +116,7 @@ export type DatabaseAction =
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<DatabaseSettings> }
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
-  | { type: 'resetOverrides' }
+  | { type: 'resetOverrides'; tableName?: string }
   | { type: 'selectTable'; tableName: string }
   | { type: 'startAnalyze'; mode: 'initial' | 'revalidate'; now: number; preserveNoticeError?: boolean }
   | {
@@ -300,10 +302,13 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         savedUnmaskedCount: 0,
         exported: false,
       };
-    case 'resetOverrides':
+    case 'resetOverrides': {
+      const nextOverrides = action.tableName
+        ? pruneOverridesForTables(state.overrides, new Set([action.tableName]))
+        : {};
       return {
         ...state,
-        overrides: {},
+        overrides: nextOverrides,
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         noticeError: null,
@@ -312,6 +317,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         savedUnmaskedCount: 0,
         exported: false,
       };
+    }
     case 'selectTable':
       return { ...state, selectedTable: action.tableName };
     case 'startAnalyze':
@@ -546,4 +552,23 @@ export function statusFor(state: DatabaseState): DatabaseStatusSummary {
     startedAt: null,
     endedAt: null,
   };
+}
+
+/** Background activity badge for the database tab, including post-build DB download failures. */
+export function activityFor(
+  state: DatabaseState,
+  downloadStatus: DownloadActivityStatus = 'idle',
+): TabActivity {
+  const busy = state.phase === 'analyzing' || state.phase === 'revalidating' || state.savingDb;
+  if (busy) return 'busy';
+  const hasErr =
+    state.error !== null ||
+    state.revalidationFailed ||
+    state.noticeError !== null ||
+    state.loadOutcome?.loadResult.status === 'failed' ||
+    downloadStatus === 'failed' ||
+    downloadStatus === 'missing';
+  if (hasErr) return 'error';
+  const done = state.analysis !== null || state.loadOutcome !== null;
+  return done ? 'done' : 'idle';
 }

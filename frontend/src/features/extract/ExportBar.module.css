@@ -7,8 +7,15 @@
   min-width: 0;
 }
 
-.contents {
+.info {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 16rem;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.contents {
   min-width: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-small);
@@ -37,6 +44,13 @@
   line-height: var(--line-height-small);
 }
 
+.zipList {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
 .message {
   display: flex;
   align-items: center;
@@ -49,4 +63,8 @@
 
 .warn {
   color: var(--color-status-warning);
+}
+
+.errorNotice {
+  flex-basis: 100%;
 }

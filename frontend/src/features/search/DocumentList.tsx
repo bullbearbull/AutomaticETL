@@ -4,7 +4,7 @@ import { Button, FileDropZone } from '../../components/index.ts';
 import { formatBytes } from '../../lib/files.ts';
 import type { DocIndexBuildResult } from './api.ts';
 import { listCopy } from './copy.ts';
-import { baseFileName, pageUnitFor } from './formats.ts';
+import { baseFileName, isApproxPageFormat, pageUnitFor } from './formats.ts';
 import type { SearchFileItem } from './state.ts';
 import styles from './DocumentList.module.css';
 
@@ -66,15 +66,18 @@ export function DocumentList({
         {
           id: ALL_DOCS_KEY,
           name: listCopy.allDocumentsLabel(index.documents.length),
-          meta: listCopy.allDocumentsOption(index.documents.length, index.sections.length),
+          meta: listCopy.allDocumentsOption(index.sections.length),
         },
         ...index.documents.map((doc) => {
           const name = baseFileName(doc.sourcePath) || doc.title || doc.docId;
           const unit = pageUnitFor(doc.format || name);
+          const pageLabel = isApproxPageFormat(doc.format || name)
+            ? `약 ${doc.pageCount}${unit}`
+            : `${doc.pageCount}${unit}`;
           return {
             id: doc.docId,
             name,
-            meta: listCopy.documentMeta(`${doc.pageCount}${unit}`, doc.sectionCount, doc.tableCount),
+            meta: listCopy.documentMeta(pageLabel, doc.sectionCount, doc.tableCount),
           };
         }),
       ]

@@ -19,7 +19,7 @@ export function withCopula(phrase: string): string {
 export const startCopy = {
   title: 'PDF·한글·오피스 문서에서 글과 표를 뽑아요',
   lead: '파일을 넣으면 본문·표·그림을 정리해요. 파일은 내 PC 밖으로 나가지 않아요.',
-  formats: 'PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀(XLSX)',
+  formats: 'PDF · 한글(HWP·HWPX) · 워드(DOC·DOCX) · 파워포인트(PPT·PPTX) · 엑셀(XLSX)',
   limits: '파일 하나에 50MB까지 · 여러 개를 한 번에 넣어도 돼요',
 } as const;
 
@@ -35,6 +35,7 @@ export const statusText = {
   doneSome: (total: number, done: number, failed: number) =>
     `파일 ${total}개 중 ${done}개를 다 읽었어요 · ${failed}개는 읽지 못했어요`,
   failedAll: (total: number) => `파일 ${total}개를 모두 읽지 못했어요`,
+  autoSwitchedTail: '새로 넣은 파일을 보여 줘요',
 } as const;
 
 export const formatCopy = {
@@ -67,7 +68,7 @@ export const unitCopy = {
     where: (n: number) => `${n}쪽`,
     range: (text: string) => `${text}쪽`,
     many: (text: string, count: number) => `${text} 등 ${count}쪽`,
-    count: (n: number) => `${n}쪽`,
+    count: (n: number) => `${n}개 쪽`,
     body: (n: number) => `본문 ${n}쪽`,
     ofTotal: (n: number) => `전체 ${n}쪽 중`,
     noText: '이 쪽에서는 읽을 글을 찾지 못했어요.',
@@ -100,6 +101,7 @@ export const routingCopy = {
     digitalTextPdf: '글자가 든 PDF',
     multiColumn: (noun: string) => `글이 여러 단으로 나뉜 ${noun}`,
     tableHeavy: (noun: string) => `표가 많은 ${noun}`,
+    hasTables: (noun: string) => `표가 들어 있는 ${noun}`,
     scannedPdf: '스캔한 쪽',
     imageOnly: (noun: string) => `그림으로만 된 ${noun}`,
     hybrid: (noun: string) => `글과 그림이 섞인 ${noun}`,
@@ -137,6 +139,7 @@ export const listCopy = {
   unsupported: '읽을 수 없어요',
   failed: '읽지 못했어요',
   tables: (count: number) => `표 ${count}개`,
+  onlyRead: (pages: string) => `${pages}만 읽음`,
 } as const;
 
 export const settingsCopy = {
@@ -220,6 +223,12 @@ export const evidenceCopy = {
   notes: '참고할 점',
   notesLead: (count: number) => `읽으면서 남긴 알림이 ${count}개 있어요.`,
   notesDetails: '자세히 (알림 원문)',
+  headerFooter: '본문에서 뺀 줄',
+  headerFooterRemoved: (count: number, unitLabel: string) =>
+    unitLabel === 'slide'
+      ? `슬라이드마다 되풀이되는 머리글·바닥글 ${count}줄은 본문에서 뺐어요.`
+      : `쪽마다 되풀이되는 머리글·바닥글 ${count}줄은 본문에서 뺐어요.`,
+  headerFooterDetails: '자세히 (뺀 줄 예시)',
   report: '자세히 (처리 기록)',
   pending: '다 읽으면 쪽마다 어떻게 읽었는지 여기에 알려 드려요.',
   supportedTitle: '읽을 수 있는 파일',
@@ -227,12 +236,21 @@ export const evidenceCopy = {
 
 export const exportCopy = {
   contents: (parts: readonly string[]) => `ZIP 안: ${parts.join(' · ')}`,
+  zipFilesSummary: '자세히 (ZIP 안 파일 이름)',
   parts: {
     body: '본문',
     tables: '표(CSV·엑셀)',
     images: '그림',
     chunks: 'AI용 문단',
     report: '처리 기록',
+  },
+  zipFiles: {
+    body: '본문 (document.md)',
+    tables: '표 (tables 폴더, tables.xlsx)',
+    images: '그림 (crops 폴더)',
+    chunks: 'AI용 문단 (chunks.jsonl)',
+    report: '처리 기록 (routing_report.md, routing_report.json)',
+    parsed: '전체 결과 (parsed.json)',
   },
   copyBody: '본문 복사하기',
   saveZip: 'ZIP으로 저장하기',
@@ -243,6 +261,8 @@ export const exportCopy = {
   expired: '이 파일의 ZIP은 더 이상 남아 있지 않아요. 다시 읽으면 새로 만들어요.',
   zipMissing: 'ZIP 파일이 남아 있지 않아 저장하지 못했어요.',
   zipFailed: 'ZIP 파일을 받지 못했어요. AutoETL이 켜져 있는지 확인하고 다시 눌러 주세요.',
+  zipFailedRetry: '다시 저장하기',
+  zipFailedStatus: 'ZIP 파일을 저장하지 못했어요. 안내를 확인해 주세요',
 } as const;
 
 /** Errors only this tab raises. Each has 무슨 일 · 왜 · 어떻게. */
@@ -281,8 +301,13 @@ export const extractErrorCopy = {
   detail: {
     extension: (name: string, extension: string, allowed: string) =>
       `파일 이름: ${name}\n확장자: ${extension || '(없음)'}\n읽을 수 있는 확장자: ${allowed}`,
-    size: (name: string, size: number, maxBytes: number) =>
-      `파일 이름: ${name}\n파일 크기: ${size}바이트\n한도: ${maxBytes}바이트`,
+    size: (name: string, size: number, maxBytes: number, sizeText?: string, limitText?: string) => {
+      const formattedSize = `${size.toLocaleString('ko-KR')}바이트`;
+      const formattedMax = `${maxBytes.toLocaleString('ko-KR')}바이트`;
+      const sizeDisplay = sizeText ? `${sizeText} (${formattedSize})` : formattedSize;
+      const maxDisplay = limitText ? `${limitText} (${formattedMax})` : formattedMax;
+      return `파일 이름: ${name}\n파일 크기: ${sizeDisplay}\n한도: ${maxDisplay}`;
+    },
     empty: (name: string) => `파일 이름: ${name}\n파일 크기: 0바이트`,
     noBundleId: 'POST /api/parse: 응답에 bundle_id가 없어요.',
   },

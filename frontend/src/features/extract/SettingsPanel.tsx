@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import {
   Checkbox,
   CheckboxButton,
@@ -36,12 +36,10 @@ export interface SettingsPanelProps {
  * to files read from now on; the tab offers [다시 읽기] for a file already read.
  */
 export function SettingsPanel({ settings, onChange, isExpanded, onExpandedChange }: SettingsPanelProps) {
-  // Show a page-list problem once the user leaves the field, not while typing.
-  const [showPagesError, setShowPagesError] = useState(false);
   const set = <K extends keyof ExtractSettings>(key: K, value: ExtractSettings[K]) =>
     onChange({ ...settings, [key]: value });
   const pages = parsePageSpec(settings.pages);
-  const pagesError = showPagesError && !pages.ok ? settingsCopy.pagesInvalid(pages.token) : null;
+  const pagesError = !pages.ok ? settingsCopy.pagesInvalid(pages.token) : null;
   const changed = changedSettingsCount(settings);
 
   const settleCount = (key: 'chunkMaxChars' | 'chunkOverlap', range: CountRange) => {
@@ -83,11 +81,7 @@ export function SettingsPanel({ settings, onChange, isExpanded, onExpandedChange
 
         <TextField
           value={settings.pages}
-          onChange={(value) => {
-            setShowPagesError(false);
-            set('pages', value);
-          }}
-          onBlur={() => setShowPagesError(true)}
+          onChange={(value) => set('pages', value)}
           isInvalid={pagesError !== null}
           validationBehavior="aria"
           className={styles.field}

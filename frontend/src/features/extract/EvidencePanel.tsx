@@ -1,6 +1,7 @@
 import { Details } from '../../components/index.ts';
 import { evidenceCopy, formatCopy } from './copy.ts';
 import { errorAction } from './errors.ts';
+import { unitForFormat } from './formats.ts';
 import { foundSummary, methodSentences } from './routing.ts';
 import type { ExtractEntry } from './state.ts';
 import styles from './EvidencePanel.module.css';
@@ -9,6 +10,15 @@ import styles from './EvidencePanel.module.css';
 export function hasEvidence(entry: ExtractEntry): boolean {
   if (entry.status !== 'error') return true;
   return entry.error !== null && errorAction(entry.error.kind) === 'pickOther';
+}
+
+function keyedItems(items: readonly string[]): { key: string; text: string }[] {
+  const seen = new Map<string, number>();
+  return items.map((text) => {
+    const count = (seen.get(text) ?? 0) + 1;
+    seen.set(text, count);
+    return { key: `${text}:${count}`, text };
+  });
 }
 
 /**
@@ -42,6 +52,7 @@ export function EvidencePanel({ entry }: { entry: ExtractEntry }) {
 
   const { result } = entry;
   const sentences = methodSentences(result.pages, result.document.format);
+  const unit = unitForFormat(result.document.format);
   return (
     <div className={styles.root}>
       <h2 className={styles.title}>{evidenceCopy.title}</h2>
@@ -59,14 +70,29 @@ export function EvidencePanel({ entry }: { entry: ExtractEntry }) {
         <h3 className={styles.subtitle}>{evidenceCopy.found}</h3>
         <p>{foundSummary(result, entry.settings?.includeChunks ?? true)}</p>
       </section>
+      {result.headerFooter.removedCount > 0 ? (
+        <section className={styles.section}>
+          <h3 className={styles.subtitle}>{evidenceCopy.headerFooter}</h3>
+          <p>{evidenceCopy.headerFooterRemoved(result.headerFooter.removedCount, unit)}</p>
+          {result.headerFooter.samples.length > 0 ? (
+            <Details summary={evidenceCopy.headerFooterDetails}>
+              <ul className={styles.rawList}>
+                {keyedItems(result.headerFooter.samples).map((item) => (
+                  <li key={item.key}>{item.text}</li>
+                ))}
+              </ul>
+            </Details>
+          ) : null}
+        </section>
+      ) : null}
       {result.warnings.length > 0 ? (
         <section className={styles.section}>
           <h3 className={styles.subtitle}>{evidenceCopy.notes}</h3>
           <p>{evidenceCopy.notesLead(result.warnings.length)}</p>
           <Details summary={evidenceCopy.notesDetails}>
             <ul className={styles.rawList}>
-              {result.warnings.map((warning, index) => (
-                <li key={index}>{warning}</li>
+              {keyedItems(result.warnings).map((item) => (
+                <li key={item.key}>{item.text}</li>
               ))}
             </ul>
           </Details>

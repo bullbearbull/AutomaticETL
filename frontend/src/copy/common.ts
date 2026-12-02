@@ -66,6 +66,12 @@ export const statusCopy = {
   done: '완료',
 } as const;
 
+export const appTabStatusCopy = {
+  busy: '진행 중',
+  done: '완료',
+  error: '오류',
+} as const;
+
 export const tableCopy = {
   copied: (tableName: string) => `${withParticle(tableName, '을/를')} 복사했어요. 엑셀에 붙여 넣으면 돼요.`,
   copyFailed: (tableName: string) =>
@@ -120,7 +126,7 @@ export const errorCopy = {
   tooLarge: {
     what: '파일이 너무 커서 읽을 수 없어요',
     why: '한 번에 넣을 수 있는 크기는 50MB까지예요.',
-    how: '필요한 쪽만 따로 저장해 나눠 넣어 주세요.',
+    how: '필요한 부분(쪽·슬라이드·시트)만 따로 저장해 나눠 넣어 주세요.',
   },
   expired: {
     what: '분석 결과가 더 이상 남아 있지 않아요',
@@ -164,6 +170,6 @@ export const errorCopy = {
     what: '파일이 너무 커서 읽을 수 없어요',
     why: (sizeText: string, limitText: string) =>
       `이 파일은 ${sizeText}이고, 한 번에 넣을 수 있는 크기는 ${limitText}까지예요.`,
-    how: '필요한 쪽만 따로 저장해 나눠 넣어 주세요.',
+    how: '필요한 부분(쪽·슬라이드·시트)만 따로 저장해 나눠 넣어 주세요.',
   },
 } as const;

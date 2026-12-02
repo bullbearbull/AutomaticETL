@@ -40,10 +40,19 @@ export interface ExtractState {
   selectedId: string | null;
   /** How many ZIPs this tab has had the server make. */
   zipCount: number;
+  /** Newly added queued entries that should claim focus once finished reading. */
+  pendingBatchIds: string[];
+  /** Entry id automatically selected upon finishing from a subsequent add batch. */
+  autoSwitchedId: string | null;
 }
 
 export type ExtractAction =
-  | { type: 'add'; files: { id: string; file: Blob; name: string; size: number; error: AppError | null }[] }
+  | {
+      type: 'add';
+      files: { id: string; file: Blob; name: string; size: number; error: AppError | null }[];
+      /** Replaces an existing entry in-place (used by [다른 파일 넣기] on an error entry). */
+      replaceId?: string;
+    }
   | { type: 'start'; id: string; settings: ExtractSettings; now: number }
   | { type: 'succeed'; id: string; result: ParseResult; now: number }
   | { type: 'fail'; id: string; error: AppError; now: number }
@@ -54,7 +63,13 @@ export type ExtractAction =
   | { type: 'zipFetched'; id: string }
   | { type: 'zipMissing'; id: string };
 
-export const initialState: ExtractState = { entries: [], selectedId: null, zipCount: 0 };
+export const initialState: ExtractState = {
+  entries: [],
+  selectedId: null,
+  zipCount: 0,
+  pendingBatchIds: [],
+  autoSwitchedId: null,
+};
 
 /**
  * The server keeps the last 10 ZIPs it made (`_MAX_CACHED_BUNDLES`) and drops
@@ -75,84 +90,160 @@ function update(state: ExtractState, id: string, change: (entry: ExtractEntry) =
   return found ? { ...state, entries } : state;
 }
 
+type AddAction = Extract<ExtractAction, { type: 'add' }>;
+type StartAction = Extract<ExtractAction, { type: 'start' }>;
+type SucceedAction = Extract<ExtractAction, { type: 'succeed' }>;
+type FailAction = Extract<ExtractAction, { type: 'fail' }>;
+
+function toAddedEntry(file: AddAction['files'][number]): ExtractEntry {
+  return {
+    id: file.id,
+    file: file.file,
+    name: file.name,
+    size: file.size,
+    status: file.error ? 'error' : 'queued',
+    startedAt: null,
+    endedAt: null,
+    settings: null,
+    result: null,
+    error: file.error,
+    exported: false,
+    zipMark: 0,
+    zipGone: false,
+  };
+}
+
+function mergeAddedEntries(
+  entries: readonly ExtractEntry[],
+  added: readonly ExtractEntry[],
+  replaceIndex: number,
+): ExtractEntry[] {
+  if (replaceIndex < 0) return [...entries, ...added];
+  return [...entries.slice(0, replaceIndex), ...added, ...entries.slice(replaceIndex + 1)];
+}
+
+function addEntries(state: ExtractState, action: AddAction): ExtractState {
+  if (action.files.length === 0) return state;
+  const added = action.files.map(toAddedEntry);
+  const replaceIndex =
+    action.replaceId === undefined ? -1 : state.entries.findIndex((entry) => entry.id === action.replaceId);
+  const entries = mergeAddedEntries(state.entries, added, replaceIndex);
+  const selected = state.entries.find((entry) => entry.id === state.selectedId);
+  const replacedSelected = replaceIndex >= 0 && state.selectedId === action.replaceId;
+  // Keep showing a result the user is looking at while reading; switch to each new file as it finishes.
+  const selectNew = !selected || selected.status === 'error' || replacedSelected;
+  const existingPending =
+    replaceIndex >= 0
+      ? state.pendingBatchIds.filter((id) => id !== action.replaceId)
+      : state.pendingBatchIds;
+  const queuedIds = added.filter((entry) => entry.status === 'queued').map((entry) => entry.id);
+  const pendingBatchIds =
+    queuedIds.length > 0 ? [...new Set([...existingPending, ...queuedIds])] : existingPending;
+  const clearAutoSwitched =
+    queuedIds.length > 0 || (replaceIndex >= 0 && state.autoSwitchedId === action.replaceId);
+  return {
+    ...state,
+    entries,
+    selectedId: selectNew ? (added[0]?.id ?? state.selectedId) : state.selectedId,
+    pendingBatchIds,
+    autoSwitchedId: clearAutoSwitched ? null : state.autoSwitchedId,
+  };
+}
+
+function startEntry(state: ExtractState, action: StartAction): ExtractState {
+  return update(state, action.id, (entry) => ({
+    ...entry,
+    status: 'reading',
+    startedAt: action.now,
+    endedAt: null,
+    settings: action.settings,
+    result: null,
+    error: null,
+    exported: false,
+  }));
+}
+
+function succeedEntry(state: ExtractState, action: SucceedAction): ExtractState {
+  if (!state.entries.some((entry) => entry.id === action.id)) return state;
+  const zipCount = state.zipCount + 1;
+  const next = update(state, action.id, (entry) => ({
+    ...entry,
+    status: 'done',
+    endedAt: action.now,
+    result: action.result,
+    error: null,
+    zipMark: zipCount,
+    zipGone: false,
+  }));
+  const inBatch = state.pendingBatchIds.includes(action.id);
+  const pendingBatchIds = state.pendingBatchIds.filter((id) => id !== action.id);
+  const movedFromOther = state.entries.length > 1 && state.selectedId !== action.id;
+  return {
+    ...next,
+    zipCount,
+    selectedId: inBatch ? action.id : state.selectedId,
+    pendingBatchIds,
+    autoSwitchedId: inBatch && movedFromOther ? action.id : state.autoSwitchedId,
+  };
+}
+
+function failEntry(state: ExtractState, action: FailAction): ExtractState {
+  const next = update(state, action.id, (entry) => ({
+    ...entry,
+    status: 'error',
+    endedAt: action.now,
+    result: null,
+    error: action.error,
+  }));
+  const pendingBatchIds = state.pendingBatchIds.filter((id) => id !== action.id);
+  return pendingBatchIds.length === state.pendingBatchIds.length
+    ? next
+    : { ...next, pendingBatchIds };
+}
+
+function retryEntry(state: ExtractState, id: string): ExtractState {
+  const next = update(state, id, (entry) =>
+    entry.status === 'reading' || entry.status === 'queued' ? entry : { ...entry, status: 'queued', error: null },
+  );
+  return state.autoSwitchedId === id ? { ...next, autoSwitchedId: null } : next;
+}
+
+function removeEntry(state: ExtractState, id: string): ExtractState {
+  const index = state.entries.findIndex((entry) => entry.id === id);
+  if (index < 0) return state;
+  const entries = state.entries.filter((entry) => entry.id !== id);
+  let selectedId = state.selectedId;
+  if (selectedId === id) {
+    // The next file takes its place; at the end of the list, the one before.
+    selectedId = (entries[index] ?? entries[index - 1])?.id ?? null;
+  }
+  return {
+    ...state,
+    entries,
+    selectedId,
+    pendingBatchIds: state.pendingBatchIds.filter((pendingId) => pendingId !== id),
+    autoSwitchedId: state.autoSwitchedId === id ? null : state.autoSwitchedId,
+  };
+}
+
 export function extractReducer(state: ExtractState, action: ExtractAction): ExtractState {
   switch (action.type) {
-    case 'add': {
-      if (action.files.length === 0) return state;
-      const added: ExtractEntry[] = action.files.map((file) => ({
-        id: file.id,
-        file: file.file,
-        name: file.name,
-        size: file.size,
-        status: file.error ? 'error' : 'queued',
-        startedAt: null,
-        endedAt: null,
-        settings: null,
-        result: null,
-        error: file.error,
-        exported: false,
-        zipMark: 0,
-        zipGone: false,
-      }));
-      const selected = state.entries.find((entry) => entry.id === state.selectedId);
-      // Keep showing a result the user is looking at; otherwise show the new file.
-      const selectNew = !selected || selected.status === 'error';
-      return {
-        ...state,
-        entries: [...state.entries, ...added],
-        selectedId: selectNew ? (added[0]?.id ?? state.selectedId) : state.selectedId,
-      };
-    }
+    case 'add':
+      return addEntries(state, action);
     case 'start':
-      return update(state, action.id, (entry) => ({
-        ...entry,
-        status: 'reading',
-        startedAt: action.now,
-        endedAt: null,
-        settings: action.settings,
-        result: null,
-        error: null,
-        exported: false,
-      }));
-    case 'succeed': {
-      if (!state.entries.some((entry) => entry.id === action.id)) return state;
-      const zipCount = state.zipCount + 1;
-      const next = update(state, action.id, (entry) => ({
-        ...entry,
-        status: 'done',
-        endedAt: action.now,
-        result: action.result,
-        error: null,
-        zipMark: zipCount,
-        zipGone: false,
-      }));
-      return { ...next, zipCount };
-    }
+      return startEntry(state, action);
+    case 'succeed':
+      return succeedEntry(state, action);
     case 'fail':
-      return update(state, action.id, (entry) => ({
-        ...entry,
-        status: 'error',
-        endedAt: action.now,
-        result: null,
-        error: action.error,
-      }));
+      return failEntry(state, action);
     case 'retry':
-      return update(state, action.id, (entry) =>
-        entry.status === 'reading' || entry.status === 'queued' ? entry : { ...entry, status: 'queued', error: null },
-      );
-    case 'remove': {
-      const index = state.entries.findIndex((entry) => entry.id === action.id);
-      if (index < 0) return state;
-      const entries = state.entries.filter((entry) => entry.id !== action.id);
-      let selectedId = state.selectedId;
-      if (selectedId === action.id) {
-        // The next file takes its place; at the end of the list, the one before.
-        selectedId = (entries[index] ?? entries[index - 1])?.id ?? null;
-      }
-      return { ...state, entries, selectedId };
-    }
+      return retryEntry(state, action.id);
+    case 'remove':
+      return removeEntry(state, action.id);
     case 'select':
-      return state.entries.some((entry) => entry.id === action.id) ? { ...state, selectedId: action.id } : state;
+      return state.entries.some((entry) => entry.id === action.id)
+        ? { ...state, selectedId: action.id, autoSwitchedId: null }
+        : state;
     case 'exported':
       return update(state, action.id, (entry) => (entry.exported ? entry : { ...entry, exported: true }));
     case 'zipFetched':
@@ -232,10 +323,21 @@ export function statusFor(state: ExtractState): StatusLine {
     }
     return { message: statusText.failedOne(only.name), tone: 'error', startedAt: null, endedAt: null };
   }
-  if (failed === 0) return { message: statusText.doneAll(entries.length), tone: 'done', startedAt: null, endedAt: null };
+  const switchedNote =
+    state.autoSwitchedId !== null && state.autoSwitchedId === state.selectedId
+      ? ` · ${statusText.autoSwitchedTail}`
+      : '';
+  if (failed === 0) {
+    return {
+      message: `${statusText.doneAll(entries.length)}${switchedNote}`,
+      tone: 'done',
+      startedAt: null,
+      endedAt: null,
+    };
+  }
   if (done.length === 0) return { message: statusText.failedAll(entries.length), tone: 'error', startedAt: null, endedAt: null };
   return {
-    message: statusText.doneSome(entries.length, done.length, failed),
+    message: `${statusText.doneSome(entries.length, done.length, failed)}${switchedNote}`,
     tone: 'warning',
     startedAt: null,
     endedAt: null,

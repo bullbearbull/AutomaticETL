@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from autoetl.contracts import NameStyle
 from autoetl.doctor import collect_doctor_report
 from autoetl.parser.adapters import ParseOptions, ParserInputError
 from autoetl.parser.chunker import ChunkOptions, chunk_document
@@ -82,6 +83,24 @@ _HISTORY_POST_HANDLERS: dict[str, str] = {
 def _sanitize_load_warning(warning: str) -> str:
     """적재 경고에 포함된 로컬 비밀 키 파일 경로를 제거해 응답/UI 노출을 막는다."""
     return _MASKING_KEY_PATH_WARNING_RE.sub(r"\1", warning)
+
+
+def _parse_name_style_options(options: dict[str, Any]) -> NameStyle:
+    """요청 옵션의 `name_style`을 검증해 `NameStyle`로 바꾼다.
+
+    키가 없을 때만 기본값(`original`)을 쓰고, 키가 있으면 문자열 `original`·
+    `english`만 받는다. `false`·`0`·`""`·`[]`처럼 거짓인 값이 기본값으로 조용히
+    바뀌지 않도록 `ValueError`를 낸다(값은 예외 메시지에 담는다).
+    """
+    if "name_style" not in options:
+        return NameStyle.ORIGINAL
+    raw = options["name_style"]
+    if isinstance(raw, str):
+        try:
+            return NameStyle(raw)
+        except ValueError:
+            pass
+    raise ValueError(repr(raw))
 
 
 def _parse_host_header(raw: str | None) -> str | None:
@@ -979,8 +998,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
                 {
                     "error": (
-                        "DB 저장 항목 이름은 영문 소문자·숫자·밑줄(_)만 사용할 수 있으며 "
-                        "영문 소문자로 시작해야 합니다(예: customer_id)."
+                        "DB 저장 항목 이름은 문자로 시작하고 문자·숫자·밑줄(_)만 사용할 수 "
+                        "있으며 UTF-8 63바이트 이하여야 합니다(예: customer_id, 고객번호)."
                     )
                 },
             )
@@ -1006,6 +1025,14 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
         decompose_strings = bool(opts_in.get("decompose_strings", True))
+        try:
+            name_style = _parse_name_style_options(opts_in)
+        except ValueError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"지원하지 않는 이름 방식(`name_style`)이다: {exc}"},
+            )
+            return
 
         overrides_spec = self._parse_schema_overrides(req.get("overrides"))
         if overrides_spec is False:
@@ -1096,6 +1123,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     decompose_strings=decompose_strings,
                     overrides=overrides_spec,
                     out_dir=bundle_dir,
+                    name_style=name_style,
                 )
                 mgmt_ddl = render_management_tables_ddl("postgres")
                 (bundle_dir / "management_tables.sql").write_text(mgmt_ddl, encoding="utf-8")
@@ -1665,6 +1693,14 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
         decompose_strings = bool(opts_in.get("decompose_strings", True))
+        try:
+            name_style = _parse_name_style_options(opts_in)
+        except ValueError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": f"지원하지 않는 이름 방식(`name_style`)이다: {exc}"},
+            )
+            return
         notes = str(req.get("notes", "") or "").strip()[:300]
 
         overrides_spec = self._parse_schema_overrides(req.get("overrides"))
@@ -1689,6 +1725,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     decompose_strings=decompose_strings,
                     overrides=overrides_spec,
                     notes=notes,
+                    name_style=name_style,
                 )
                 catalog = inspect_db_catalog(db_file, engine=db_engine, limit=50)
                 download_token = (
@@ -1843,13 +1880,37 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                         "strategy": t.strategy.value,
                         "row_count": t.row_count,
                         "col_count": t.col_count,
+                        "header_row_count": t.header_row_count,
+                        "has_merged_cells": t.has_merged_cells,
                         "headers": t.headers,
                         "rows": t.rows,
+                        "cells": [
+                            {
+                                "row": c.row,
+                                "col": c.col,
+                                "row_span": c.row_span,
+                                "col_span": c.col_span,
+                                "text": c.text,
+                                "is_header": c.is_header,
+                            }
+                            for c in t.cells
+                        ],
                         "csv": _table_to_csv_text(t.headers, t.rows),
                         "markdown": render_table_markdown(t),
                     }
                     for t in doc.tables
                 ]
+
+                hf_count = 0
+                hf_samples: list[str] = []
+                hf_seen: set[str] = set()
+                for parsed_page in doc.pages:
+                    for blk in parsed_page.header_footer_blocks:
+                        hf_count += 1
+                        cleaned = " ".join(blk.text.split()).strip()
+                        if cleaned and cleaned not in hf_seen:
+                            hf_seen.add(cleaned)
+                            hf_samples.append(cleaned)
 
                 visuals_out: list[dict[str, Any]] = []
                 for v in doc.visual_regions:
@@ -1886,6 +1947,10 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     "tables": tables_out,
                     "chunks": [c.model_dump(mode="json") for c in chunks],
                     "visuals": visuals_out,
+                    "header_footer": {
+                        "removed_count": hf_count,
+                        "samples": hf_samples[:5],
+                    },
                     "warnings": list(doc.warnings),
                 }
 

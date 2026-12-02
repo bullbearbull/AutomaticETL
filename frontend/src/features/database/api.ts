@@ -359,6 +359,29 @@ export function downloadPath(token: string): string {
   return `/api/download/${encodeURIComponent(token)}`;
 }
 
+/**
+ * Appends `_masked` or `_unmasked` before the file extension so saved DB files
+ * are distinguishable on disk without overwriting either variant.
+ */
+export function buildDbDownloadFilename(
+  baseFilename: string,
+  options: { maskedCount: number; unmaskedPiiCount: number },
+): string {
+  const dot = baseFilename.lastIndexOf('.');
+  const stem = dot > 0 ? baseFilename.slice(0, dot) : baseFilename;
+  const ext = dot > 0 ? baseFilename.slice(dot) : '';
+  const suffix =
+    options.unmaskedPiiCount > 0
+      ? '_unmasked'
+      : options.maskedCount > 0
+        ? '_masked'
+        : '';
+  if (!suffix || stem.endsWith('_masked') || stem.endsWith('_unmasked')) {
+    return baseFilename;
+  }
+  return `${stem}${suffix}${ext}`;
+}
+
 function baseName(name: string): string {
   return (name.split(/[\\/]/).pop() ?? '').trim();
 }

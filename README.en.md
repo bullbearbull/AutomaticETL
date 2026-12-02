@@ -13,6 +13,7 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 > - **Document parser (`parse`, `ui`, `doctor`)**: ready to use across 8 formats, with RAG chunking, folder batching, a local web UI, and optional ONNX layout / OCR-VLM backends.
 > - **Deterministic Structured ETL (`analyze`, `ui`)**: zero-AI (0MB) multi-file CSV/TSV/XLSX analysis — missing values, 10-role column classification, structured string pattern decomposition, cross-table FKs (including hidden string-slot FKs), optimal PK selection, verified PostgreSQL DDL, Mermaid ERD, and topological Load Plan.
 > - **Original-Text Document Index & Retrieval (`index`, `query`)**: VectorDB-free, LLM-free **SQLite FTS5 (Korean 2-gram) + outline tree + sandboxed DuckDB table SQL** (0MB default) plus optional **ultra-lightweight CPU ONNX Cross-Encoder reranker** (100M–280M) returning full unbroken original-text `EvidencePack`s and agent/MCP tool schemas.
+> - **New web screen preview (`autoetl ui` → `/next/`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps. The current screen at `/` keeps working as before.
 
 ---
 
@@ -89,6 +90,47 @@ None of these 6 files, nor the `--format json` / `report` output, contains indiv
 
 Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback.
 
+#### DB table and column naming rules
+
+When loading into a DB, table and column names default to the original name (`original`). Korean names are preserved, and single-table loads and multi-table loads use the same rules.
+
+- Unicode letters (Korean, Latin, and others) and ASCII digits (`0`–`9`) are kept. Everything else, including spaces, symbols, and emoji, becomes `_`. Unicode digit characters (for example `Ⅷ`) are not kept.
+- Consecutive `_` characters are collapsed into one, and leading/trailing `_` are removed. Latin text is split at case boundaries and lowercased to snake_case (for example `CustomerName` → `customer_name`). Korean text is left as is.
+- If the result starts with a digit, tables get a `t_` prefix and columns get a `c_` prefix (for example `2023년 매출` → `t_2023년_매출`).
+- Names longer than 63 bytes in UTF-8 are truncated at a character boundary.
+- If a name collides with one already used after lowercasing ASCII uppercase letters only, `_2`, `_3`, … suffixes are appended. The comparison ignores case for ASCII characters only, so `Email` and `email` collide but `Å` and `å` remain distinct.
+- If no letters or digits remain, a fallback name is used: `table_<6 hex>` for tables or `c<6 hex>` for columns.
+
+To generate English identifiers, pass `--name-style english`.
+
+| Interface | Option |
+| --- | --- |
+| CLI | `autoetl analyze ... --name-style english`, `autoetl load ... --name-style english` |
+| Python | `analyze_tables([...], name_style="english")`, `load_tables([...], db_path=..., name_style="english")` |
+| Server API | `options.name_style` in the request body (`"original"` or `"english"`) |
+
+```bash
+autoetl load ./sales_data --db ./warehouse.sqlite --name-style english
+```
+
+For example, `고객` becomes `customer`, `고객목록` becomes `customer_list`, and `주문일자` becomes `order_date`.
+
+> **Note:** Re-loading the same file into a database created by an older version can create a separate table under the new name. Re-loading after changing the name style has the same effect. After the naming rules or name style change, load into a fresh database. Continuing with an existing database by matching its table and column names is not supported yet (column names also change, and protection history may not carry over).
+
+#### Back up and move the ETL masking key
+
+Use the same key wherever you need key-based masked values to match. The default key file is `$XDG_CONFIG_HOME/autoetl/masking_key.json` on Linux (`~/.config/autoetl/masking_key.json` when the variable is not set), `~/Library/Application Support/autoetl/masking_key.json` on macOS, and `%APPDATA%\autoetl\masking_key.json` on Windows. Set `AUTOETL_MASKING_KEY_FILE` to use another location.
+
+```bash
+autoetl key status --db ./warehouse.sqlite
+autoetl key export ./masking_key.backup.json
+autoetl key import ./masking_key.backup.json
+```
+
+Keep the backup somewhere safe and separate. Export only writes a new file and sets its permissions to `0600` on POSIX. Importing the same key keeps the existing file. To switch to a different key, run `autoetl key import ./masking_key.backup.json --replace`; the previous key is kept in a backup file next to it. If a database still holds hashes from the old scheme, or existing key hashes have no normalization record, load the data again into a new database.
+
+In the web UI, the new screen's **Build a DB from Excel/CSV** tab (on the result screen or under its detailed settings) has a **비밀 키 백업 파일 저장하기** (save secret key backup file) button that downloads the same backup file.
+
 ### 2. Parse a single document (default offline mode)
 
 ```bash
@@ -105,9 +147,11 @@ out/
 ├── routing_report.md   # per-page/sheet structural diagnosis and routing plan
 ├── routing_report.json
 ├── tables/             # extracted tables as .csv and .json
-├── tables.xlsx         # all extracted tables in one Excel file, one sheet per table
+├── tables_20261201_170941.xlsx  # all extracted tables in one Excel file, one sheet per table (name holds creation time)
 └── crops/              # cropped figures, charts, diagrams, and scan regions
 ```
+
+CSV files under `tables/` are written as UTF-8 with a BOM so Excel shows Korean text correctly. A text cell that starts with `=`, `+`, `-` or `@` gets a leading `'` in the CSV and is stored as a text cell in the Excel workbook, so Excel never runs it as a formula. Plain numbers such as `-1,234` or `+5%` stay as they are, and the original values remain unchanged in `parsed.json` and the per-table `.json` files.
 
 You can also stream directly to stdout without writing a directory:
 
@@ -155,7 +199,20 @@ autoetl parse ./docs --out ./batch_out --workers 4 --resume
 autoetl ui
 ```
 
-Starts a stdlib-only web UI on `http://127.0.0.1:8765` (loopback only by default). Switch between **Document Parser**, **Multi-Table ETL Analysis**, and **Original-Text Document Index & Retrieval (VectorDB-free)** to inspect parsed documents, column roles, PK/FK graphs, verified DDL/ERD, full-section FTS5/ONNX search, heading outlines, and sandboxed DuckDB table SQL, and download ZIP bundles or `.sqlite` indexes.
+Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only by default and rejects requests sent from other sites.
+
+**Current screen** (`http://127.0.0.1:8765/`)  
+Switch between **Document Parser**, **Multi-Table ETL Analysis**, and **Original-Text Document Index & Retrieval (VectorDB-free)** to inspect parsed documents, column roles, PK/FK graphs, verified DDL/ERD, full-section FTS5/ONNX search, heading outlines, and sandboxed DuckDB table SQL, and download ZIP bundles or `.sqlite` indexes.
+
+**New screen preview** (`http://127.0.0.1:8765/next/`)  
+Every tab follows the same **Add → Review & adjust → Export** steps. Each tab has its own address (`/next/#extract`, `#database`, `#search`, `#settings`), and the browser asks before a reload or close while files or results are on screen. The screen text is in Korean.
+
+| Tab | Input | What you can do |
+| --- | --- | --- |
+| **Extract text & tables** (문서 글·표 추출) | PDF · Hangul (HWP, HWPX) · Word (DOC, DOCX) · PowerPoint (PPT, PPTX) · Excel (XLSX) | See body text, tables and figures and how each page was read, copy a table for pasting into Excel, save the result as a ZIP (including table CSVs and the Excel workbook) |
+| **Build a DB from Excel/CSV** (엑셀·CSV로 DB 만들기) | Several CSV · TSV · Excel (XLSX) files | Pick a purpose (service, statistics/analysis, or archive), review column roles, table links and columns that look like personal data, then save a design ZIP or a SQLite (`.sqlite`) / DuckDB (`.duckdb`) file. Mask or hash personal columns, and save a backup of this PC's secret key here |
+| **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, search with synonyms, and optionally use a local reranker model |
+| **Settings** (설정) | – | See which features work on this PC and which programs are worth installing |
 
 ### 6. VectorDB-free original-text document index & retrieval (0MB default + optional CPU ONNX reranker)
 

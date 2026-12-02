@@ -3,7 +3,10 @@ import { buttonCopy, tableCopy } from '../../copy/common.ts';
 import { copyTable, type TableCell, type TableRows } from '../../lib/tableClipboard.ts';
 import { Button } from '../Button/Button.tsx';
 import { Icon } from '../Icon/Icon.tsx';
+import { buildTableGrid, type DataTableSpanCell } from './tableGrid.ts';
 import styles from './DataTable.module.css';
+
+export type { DataTableSpanCell };
 
 export interface DataTableProps {
   /** Visible name, also used in messages: "표 1". */
@@ -12,6 +15,10 @@ export interface DataTableProps {
   columns?: readonly TableCell[];
   /** Body rows. A missing cell renders empty. */
   rows: TableRows;
+  /** Optional cell span geometry for merged or multi-row headers. */
+  cells?: readonly DataTableSpanCell[];
+  /** Number of leading header rows when `cells` is provided. */
+  headerRowCount?: number;
   /** Show [엑셀용으로 복사하기]. Defaults to true. */
   copyable?: boolean;
   /** Called after a copy, with which clipboard path worked. */
@@ -25,26 +32,33 @@ const MESSAGE_MS = 6000;
  * table, so Excel keeps the cells; the result is announced politely. Wide
  * tables scroll inside their own focusable box, never the whole page.
  */
-export function DataTable({ name, columns, rows, copyable = true, onCopied }: DataTableProps) {
+export function DataTable({
+  name,
+  columns,
+  rows,
+  cells,
+  headerRowCount,
+  copyable = true,
+  onCopied,
+}: Readonly<DataTableProps>) {
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const timer = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  const width = rows.reduce((widest, row) => Math.max(widest, row.length), columns?.length ?? 0);
-  const pad = (row: readonly TableCell[]) =>
-    Array.from({ length: width }, (_, index) => {
-      const cell = row[index];
-      return cell === null || cell === undefined ? '' : String(cell);
-    });
+  const grid = buildTableGrid({
+    rows,
+    ...(columns ? { columns } : {}),
+    ...(cells ? { cells } : {}),
+    ...(headerRowCount !== undefined ? { headerRowCount } : {}),
+  });
 
   const handleCopy = async () => {
     // Clear the last message, so the same message after this copy is read out again.
     window.clearTimeout(timer.current);
     setMessage(null);
     try {
-      const all = columns ? [columns, ...rows] : rows;
-      const result = await copyTable(all, { headerRows: columns ? 1 : 0 });
+      const result = await copyTable(grid.copyRows, { headerRows: grid.headerRows });
       setMessage({ text: tableCopy.copied(name), ok: true });
       onCopied?.(result);
     } catch {
@@ -73,27 +87,42 @@ export function DataTable({ name, columns, rows, copyable = true, onCopied }: Da
           </>
         ) : null}
       </p>
-      {width === 0 ? (
+      {grid.width === 0 ? (
         <p className={styles.empty}>{tableCopy.empty}</p>
       ) : (
         <div className={styles.scroll} role="region" aria-label={tableCopy.scrollRegion(name)} tabIndex={0}>
           <table className={`${styles.table} tabular-nums`}>
-            {columns ? (
+            {grid.headRowEntries.length > 0 ? (
               <thead>
-                <tr>
-                  {pad(columns).map((cell, index) => (
-                    <th key={index} scope="col">
-                      {cell}
-                    </th>
-                  ))}
-                </tr>
+                {grid.headRowEntries.map((row) => (
+                  <tr key={row.key}>
+                    {row.cells.map((cell) => (
+                      <th
+                        key={cell.key}
+                        scope={cell.colSpan > 1 ? 'colgroup' : 'col'}
+                        colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
+                        rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                        className={cell.col > 0 ? styles.innerCol : undefined}
+                      >
+                        {cell.text}
+                      </th>
+                    ))}
+                  </tr>
+                ))}
               </thead>
             ) : null}
             <tbody>
-              {rows.map((row, rowIndex) => (
-                <tr key={rowIndex}>
-                  {pad(row).map((cell, index) => (
-                    <td key={index}>{cell}</td>
+              {grid.bodyRowEntries.map((row) => (
+                <tr key={row.key}>
+                  {row.cells.map((cell) => (
+                    <td
+                      key={cell.key}
+                      colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
+                      rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                      className={cell.col > 0 ? styles.innerCol : undefined}
+                    >
+                      {cell.text}
+                    </td>
                   ))}
                 </tr>
               ))}

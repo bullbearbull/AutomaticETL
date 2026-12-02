@@ -51,6 +51,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
             purpose=Purpose(args.purpose),
             decompose_strings=not args.no_decompose_strings,
             recursive=not args.no_recursive,
+            name_style=args.name_style,
         )
     except UnicodeDecodeError:
         print(
@@ -117,6 +118,8 @@ def _run_analyze(args: argparse.Namespace) -> int:
 def _run_load(args: argparse.Namespace) -> int:
     import json
 
+    from pydantic import ValidationError
+
     from autoetl.contracts import OrphanPolicy, SchemaOverrideSpec
     from autoetl.core.db_loader import load_tables
 
@@ -132,7 +135,16 @@ def _run_load(args: argparse.Namespace) -> int:
                 print(f"오버라이드 JSON 파일이 없다: {args.overrides}", file=sys.stderr)
                 return 2
             raw_ov = json.loads(args.overrides.read_text(encoding="utf-8"))
-            spec = SchemaOverrideSpec.model_validate(raw_ov)
+            try:
+                spec = SchemaOverrideSpec.model_validate(raw_ov)
+            except ValidationError as exc:
+                print(
+                    "오버라이드 계약을 적용할 수 없다. 저장 이름은 문자로 시작하고 "
+                    "문자·숫자·밑줄만 쓸 수 있으며 UTF-8 63바이트 이하여야 한다: "
+                    f"{exc}",
+                    file=sys.stderr,
+                )
+                return 2
         else:
             spec = SchemaOverrideSpec()
 
@@ -155,6 +167,7 @@ def _run_load(args: argparse.Namespace) -> int:
             force_reload=args.force,
             recursive=not args.no_recursive,
             notes=args.notes,
+            name_style=args.name_style,
         )
     except InputError as exc:
         print(f"DB 적재를 진행할 수 없다: {exc}", file=sys.stderr)
@@ -532,15 +545,6 @@ def _run_parse(args: argparse.Namespace) -> int:
                 if manifest.xlsx_skipped_table_ids:
                     skipped_ids = ", ".join(manifest.xlsx_skipped_table_ids)
                     print(f"  엑셀 시트 한도를 넘어 CSV로만 저장한 표: {skipped_ids}")
-                if manifest.xlsx_overwrote_foreign:
-                    print("  같은 이름의 기존 파일을 덮어썼다 (이 번들에서 만든 파일이 아님)")
-            elif manifest.xlsx_blocked_by_source:
-                print(
-                    "- 추출 표 엑셀 파일: 만들지 않음 "
-                    f"(같은 자리의 입력 파일 {args.file}을 덮어쓰지 않았다)"
-                )
-            elif manifest.xlsx_deleted_existing:
-                print("- 추출 표 엑셀 파일: 이전 tables.xlsx 삭제 (이번 문서에 표가 없음)")
             if manifest.crop_paths:
                 crops_dir = manifest.out_dir / "crops"
                 print(f"- 시각 영역 크롭: {len(manifest.crop_paths)}개 ({crops_dir})")
@@ -768,6 +772,12 @@ def main(argv: list[str] | None = None) -> int:
         help="DB 적재 용도(기본: oltp — 채점 가중치·인덱스·파티셔닝 기준)",
     )
     analyze.add_argument(
+        "--name-style",
+        choices=["original", "english"],
+        default="original",
+        help="테이블·컬럼 이름 생성 방식(기본: original — 한글 등 원본 유지)",
+    )
+    analyze.add_argument(
         "--out",
         type=Path,
         default=None,
@@ -814,7 +824,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help=(
             "결과물 번들(parsed.json, document.md, chunks.jsonl, routing_report.*, "
-            "tables/, tables.xlsx, crops/) 또는 배치 결과 저장 폴더"
+            "tables/, tables_<만든 시각>.xlsx, crops/) 또는 배치 결과 저장 폴더"
         ),
     )
     parse.add_argument(
@@ -1172,6 +1182,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=[purpose.value for purpose in Purpose],
         default=Purpose.OLTP.value,
         help="DB 적재 용도(기본: oltp)",
+    )
+    load_cmd.add_argument(
+        "--name-style",
+        choices=["original", "english"],
+        default="original",
+        help="테이블·컬럼 이름 생성 방식(기본: original — 한글 등 원본 유지)",
     )
     load_cmd.add_argument(
         "--mask-pii",
