@@ -80,7 +80,7 @@ def test_old_unicode_substituted_alias_inherits_mask_history(tmp_path: Path, eng
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
-def test_name_style_change_inherits_protection_and_duplicate_detection(
+def test_name_style_change_inherits_protection_and_stops_alias_reload(
     tmp_path: Path, engine: str
 ) -> None:
     source = tmp_path / "고객목록.csv"
@@ -116,13 +116,75 @@ def test_name_style_change_inherits_protection_and_duplicate_detection(
             force_reload=True,
         )
 
-    _, duplicate = load_tables([source], db_path=database, engine=engine, name_style="original")
-    assert duplicate.status == "skipped_duplicate"
-    assert duplicate.total_rows_loaded == 0
+    # 별칭으로만 이어지는 같은 원본은 보호 수준을 낮추는 근거가 되지 않는다.
+    with pytest.raises(InputError, match="보호 정책"):
+        load_tables([source], db_path=database, engine=engine, name_style="original")
 
     with closing(_DbAdapter(database, engine, read_only=True)) as adapter:
         assert adapter.table_exists("customer_list")
         assert not adapter.table_exists("고객목록")
+
+
+_ALIAS_CUSTOMER_CSV = "고객번호,이름\n1001,가온\n1002,나래\n"
+_ALIAS_ORDER_CSV = "주문번호,고객번호,금액\n10,1001,1500\n"
+
+
+def _write_alias_duplicate_sources(tmp_path: Path) -> tuple[Path, Path]:
+    customer = tmp_path / "고객.csv"
+    order = tmp_path / "주문.csv"
+    customer.write_text(_ALIAS_CUSTOMER_CSV, encoding="utf-8")
+    order.write_text(_ALIAS_ORDER_CSV, encoding="utf-8")
+    return customer, order
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+@pytest.mark.parametrize("force_reload", [False, True])
+def test_alias_only_duplicate_source_stops_before_load(
+    tmp_path: Path, engine: str, force_reload: bool
+) -> None:
+    customer, order = _write_alias_duplicate_sources(tmp_path)
+    database = tmp_path / f"alias-duplicate.{engine}"
+    _, first = load_tables([customer, order], db_path=database, engine=engine, name_style="english")
+    assert first.status == "succeeded"
+    assert {outcome.target_table for outcome in first.tables} == {"customer", "order"}
+
+    order.write_text(_ALIAS_ORDER_CSV + "11,1002,2500\n", encoding="utf-8")
+    with closing(_DbAdapter(database, engine, read_only=True)) as adapter:
+        batches_before = adapter.fetchone('SELECT COUNT(*) FROM "_etl_load_batches"')
+        customer_rows_before = adapter.fetchone('SELECT COUNT(*) FROM "customer"')
+    assert batches_before is not None
+    assert customer_rows_before is not None
+
+    with pytest.raises(InputError, match="이전 이름 `customer`로 이미 적재된 원본입니다"):
+        load_tables(
+            [customer, order],
+            db_path=database,
+            engine=engine,
+            name_style="original",
+            force_reload=force_reload,
+        )
+
+    with closing(_DbAdapter(database, engine, read_only=True)) as adapter:
+        assert adapter.fetchone('SELECT COUNT(*) FROM "_etl_load_batches"') == batches_before
+        assert adapter.fetchone('SELECT COUNT(*) FROM "customer"') == customer_rows_before
+        assert not adapter.table_exists("고객")
+        assert not adapter.table_exists("주문")
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_exact_name_duplicate_source_still_skips(tmp_path: Path, engine: str) -> None:
+    customer, order = _write_alias_duplicate_sources(tmp_path)
+    database = tmp_path / f"exact-duplicate.{engine}"
+    _, first = load_tables([customer, order], db_path=database, engine=engine, name_style="english")
+    assert first.status == "succeeded"
+
+    _, duplicate = load_tables(
+        [customer, order], db_path=database, engine=engine, name_style="english"
+    )
+
+    assert duplicate.status == "skipped_duplicate"
+    assert duplicate.total_rows_loaded == 0
+    assert all(outcome.skipped_duplicate_file for outcome in duplicate.tables)
 
 
 def test_contract_table_alias_colliding_with_another_table_stops_before_load(

@@ -30,6 +30,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -1127,16 +1128,24 @@ def _require_matching_masking_key(database_id: str, local_id: str | None) -> Non
         )
 
 
-def _has_loaded_source(
+class _LoadedSourceMatch(Enum):
+    """`_etl_datasets`에 남은 표 이름이 현재 대상 이름과 어떤 관계인지 구분한다."""
+
+    EXACT_NAME = "exact_name"
+    ALIAS_NAME = "alias_name"
+
+
+def _match_loaded_source(
     adapter: _DbAdapter,
     table: str,
     source_sha: str,
     *,
     table_aliases: _TableAliases | None = None,
     source_name: str | None = None,
-) -> bool:
+) -> tuple[_LoadedSourceMatch, str] | None:
+    """이 원본을 이미 적재한 표 이름과, 현재 이름과의 관계를 찾는다."""
     if not adapter.table_exists("_etl_datasets"):
-        return False
+        return None
     p = adapter.placeholder
     rows = adapter.fetchall(
         f'SELECT d."target_table", d."source_name" FROM "_etl_datasets" d '
@@ -1150,19 +1159,57 @@ def _has_loaded_source(
         _name_key(adapter, alias)
         for alias in (table_aliases.get(table, ()) if table_aliases else ())
     }
+    alias_hit: str | None = None
     for target, stored_source_name in rows:
         target_key = _name_key(adapter, target)
         if target_key == table_key:
             # 같은 표 이름으로 적재한 이력은 지금처럼 SHA만으로 중복을 판단한다.
-            return True
+            return _LoadedSourceMatch.EXACT_NAME, str(target)
         if (
             target_key in alias_keys
             and source_name is not None
             and stored_source_name == source_name
         ):
-            # 별칭으로만 이어지는 표는 같은 원본을 다시 적재했을 때만 중복으로 본다.
-            return True
-    return False
+            # 별칭으로만 이어지는 표는 같은 원본을 다시 적재했을 때만 별칭 이력으로 본다.
+            alias_hit = str(target)
+    if alias_hit is not None:
+        return _LoadedSourceMatch.ALIAS_NAME, alias_hit
+    return None
+
+
+def _has_loaded_source(adapter: _DbAdapter, table: str, source_sha: str) -> bool:
+    """같은 표 이름으로 적재한 이력만 중복으로 본다."""
+    match = _match_loaded_source(adapter, table, source_sha)
+    return match is not None and match[0] is _LoadedSourceMatch.EXACT_NAME
+
+
+def _reject_alias_source_reload(
+    adapter: _DbAdapter,
+    source_hashes: Mapping[str, str | None],
+    source_names: Mapping[str, str],
+    *,
+    table_aliases: _TableAliases | None = None,
+) -> None:
+    """이전 이름에만 적재 이력이 있는 원본을 다른 이름의 표에 이어 적재하지 않는다."""
+    for table in sorted(source_hashes):
+        source_sha = source_hashes[table]
+        if source_sha is None:
+            continue
+        match = _match_loaded_source(
+            adapter,
+            table,
+            source_sha,
+            table_aliases=table_aliases,
+            source_name=source_names.get(table),
+        )
+        if match is None or match[0] is not _LoadedSourceMatch.ALIAS_NAME:
+            continue
+        source_label = source_names.get(table) or table
+        raise InputError(
+            f"`{source_label}`은 이전 이름 `{match[1]}`로 이미 적재된 원본입니다. "
+            "이름 규칙이나 이름 방식을 바꿔 기존 DB에 이어 적재하는 것은 아직 지원하지 않습니다. "
+            "새 DB에 적재하거나 예전 이름 방식으로 적재해 주세요."
+        )
 
 
 def _verify_unhashed_columns(
@@ -1172,7 +1219,6 @@ def _verify_unhashed_columns(
     *,
     table_aliases: _TableAliases | None = None,
     column_aliases: _ColumnAliases | None = None,
-    source_names: Mapping[str, str] | None = None,
 ) -> None:
     """기존에 기록된 열의 보호 정책을 실제 적재에서 약화하지 않는다.
 
@@ -1239,13 +1285,7 @@ def _verify_unhashed_columns(
         if not downgraded:
             continue
         source_sha = duplicate_sources.get(table)
-        if source_sha is not None and _has_loaded_source(
-            adapter,
-            table,
-            source_sha,
-            table_aliases=table_aliases,
-            source_name=source_names.get(table) if source_names else None,
-        ):
+        if source_sha is not None and _has_loaded_source(adapter, table, source_sha):
             continue
         for column, policy in downgraded:
             action = f"{policy.value}를 다시 지정"
@@ -1268,7 +1308,6 @@ def _read_existing_hash_state(
     duplicate_sources: Mapping[str, str],
     table_aliases: _TableAliases | None = None,
     column_aliases: _ColumnAliases | None = None,
-    source_names: Mapping[str, str] | None = None,
 ) -> str | None:
     adapter = _DbAdapter(db_path, engine, read_only=read_only)
     try:
@@ -1296,7 +1335,6 @@ def _read_existing_hash_state(
             duplicate_sources,
             table_aliases=table_aliases,
             column_aliases=column_aliases,
-            source_names=source_names,
         )
         return database_id
     finally:
@@ -1313,7 +1351,6 @@ def _prepare_masking_key(
     duplicate_sources: Mapping[str, str],
     table_aliases: _TableAliases | None = None,
     column_aliases: _ColumnAliases | None = None,
-    source_names: Mapping[str, str] | None = None,
 ) -> tuple[MaskingKey | None, bool]:
     database_id = None
     if engine == "postgres" or (str(db_path) != ":memory:" and Path(db_path).exists()):
@@ -1328,7 +1365,6 @@ def _prepare_masking_key(
                 duplicate_sources=duplicate_sources,
                 table_aliases=table_aliases,
                 column_aliases=column_aliases,
-                source_names=source_names,
             )
         except (sqlite3.Error, duckdb.Error):
             # 읽기 전용으로 열 수 없는 파일(복구할 롤백 저널이 남은 SQLite, 같은 프로세스가
@@ -1343,7 +1379,6 @@ def _prepare_masking_key(
                 duplicate_sources=duplicate_sources,
                 table_aliases=table_aliases,
                 column_aliases=column_aliases,
-                source_names=source_names,
             )
 
     if not hash_columns:
@@ -2838,7 +2873,6 @@ def load_tables(
             duplicate_sources=duplicate_sources,
             table_aliases=name_aliases.tables,
             column_aliases=name_aliases.columns,
-            source_names=source_names,
         )
         note_overrides: dict[str, str] = {}
         if masking_key is not None:
@@ -2881,7 +2915,12 @@ def load_tables(
                 duplicate_sources,
                 table_aliases=name_aliases.tables,
                 column_aliases=name_aliases.columns,
-                source_names=source_names,
+            )
+            _reject_alias_source_reload(
+                adapter,
+                source_hashes,
+                source_names,
+                table_aliases=name_aliases.tables,
             )
             if masking_key is not None:
                 _register_masking_key(
@@ -2953,13 +2992,7 @@ def load_tables(
                 if spec.include_management_tables and adapter.table_exists("_etl_datasets"):
                     p = adapter.placeholder
                     if src_sha and t_name in duplicate_sources:
-                        duplicate_hit = _has_loaded_source(
-                            adapter,
-                            t_name,
-                            src_sha,
-                            table_aliases=name_aliases.tables,
-                            source_name=source_names.get(t_name),
-                        )
+                        duplicate_hit = _has_loaded_source(adapter, t_name, src_sha)
                         if duplicate_hit:
                             load_warnings.append(
                                 f"`{t_name}` ({tb.source.display_name}): 동일 파일(SHA-256 일치)이 "
