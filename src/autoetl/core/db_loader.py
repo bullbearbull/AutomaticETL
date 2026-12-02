@@ -478,6 +478,9 @@ class _DbAdapter:
                     "추가 설치 없이 저장하려면 --engine sqlite 또는 duckdb를 선택하세요."
                 ) from exc
             self._conn = psycopg.connect(self.target_str, autocommit=False)
+            # 서버 기본 격리 수준이 REPEATABLE READ여도 잠금을 기다린 뒤의 이력 재확인이
+            # 먼저 커밋된 적재를 보도록 스냅샷을 문장마다 새로 잡는다.
+            self._conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
             if read_only:
                 self._conn.read_only = True
 
@@ -506,6 +509,34 @@ class _DbAdapter:
             for name in table_names
         }
         # 해시 충돌이 있어도 잠금 자체의 번호 순서로 획득하면 교착되지 않는다.
+        for key in sorted(keys):
+            self.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+
+    def lock_postgres_source_hashes(self, source_hashes: Sequence[str]) -> None:
+        """원본 SHA-256 단위로 잠가 같은 원본이 두 이름 규칙으로 동시에 적재되지 않게 한다.
+
+        표 이름 잠금은 이번 적재가 쓰는 이름만 덮으므로, 이름 규칙이 다른 두 적재는
+        서로 다른 표를 잠근다. 정렬한 원본 해시를 함께 잠그면 두 적재가 직렬화되어
+        서로의 적재 이력을 볼 수 있다. 스키마를 번호에 넣어 스키마가 다른 같은 원본은
+        서로 기다리지 않게 한다.
+        """
+        if self.engine != "postgres":
+            return
+        digests = sorted({digest for digest in source_hashes if digest})
+        if not digests:
+            return
+        row = self.fetchone("SELECT current_schema()")
+        if row is None or row[0] is None:
+            raise InputError("PostgreSQL 적재 대상 스키마를 확인할 수 없습니다.")
+        keys = {
+            int.from_bytes(
+                hashlib.sha256(f"autoetl:source:{row[0]}:{digest}".encode()).digest()[:8],
+                "big",
+                signed=True,
+            )
+            for digest in digests
+        }
+        # 적재마다 같은 순서로 번호를 잡아 여러 원본을 함께 잠가도 교착되지 않는다.
         for key in sorted(keys):
             self.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
 
@@ -3047,11 +3078,26 @@ def load_tables(
                 # 잠그면 권한 오류나 무관한 표의 쓰기 차단을 부를 수 있다.
                 targets = sorted(column_policies)
                 adapter.lock_postgres_target_names(targets)
+                # 이름 규칙이 다른 동시 적재는 표 이름이 겹치지 않으므로 원본 해시도
+                # 잠가야 한 원본이 두 표에 함께 적재되는 것을 막을 수 있다. 관리 테이블을
+                # 끄면 적재 이력을 남기지 않으므로 원본 잠금도 잡지 않는다.
+                if spec.include_management_tables:
+                    adapter.lock_postgres_source_hashes(
+                        [sha for sha in source_hashes.values() if sha]
+                    )
                 for lock_tbl in targets:
                     if adapter.table_exists(lock_tbl):
                         adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
                         locked_targets.add(lock_tbl)
 
+            # 잠금을 잡은 뒤 별칭 이력을 다시 확인한다. 동시 적재가 먼저 이력을
+            # 남겼다면 위의 사전 확인은 통과했더라도 여기서 중단한다.
+            _reject_alias_history_sources(
+                adapter,
+                source_hashes,
+                source_names,
+                name_aliases.tables,
+            )
             _verify_unhashed_columns(
                 adapter,
                 column_policies,
