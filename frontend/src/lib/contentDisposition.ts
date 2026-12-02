@@ -61,7 +61,7 @@ export function baseName(name: string): string {
  */
 export function utf8ExtendedName(header: string): string | null {
   const extended = extendedFileName(header);
-  if (!extended || extended.charset.trim().toLowerCase() !== 'utf-8') return null;
+  if (extended?.charset.trim().toLowerCase() !== 'utf-8') return null;
   try {
     const name = baseName(decodeURIComponent(extended.value.trim()));
     return name || null;

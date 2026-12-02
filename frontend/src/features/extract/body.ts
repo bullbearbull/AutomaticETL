@@ -87,15 +87,15 @@ function isWordChar(char: string | undefined): boolean {
   return char === '_';
 }
 
-/** Whether the text from `start` is only spaces and tabs up to the end of the line. */
-function restOfLineIsBlank(line: string, start: number): boolean {
-  let index = start;
-  while (index < line.length && !isLineSeparator(line[index])) {
-    const char = line[index] as string;
-    if (char !== ' ' && char !== '\t') return false;
-    index += 1;
-  }
-  return true;
+/**
+ * Whether the text from `start` holds only JS whitespace up to the end of the
+ * string, the way the old trailing `\s*$` read it. `trim` drops the same
+ * characters as `\s` (NBSP, U+2028 and U+2029 included), so a line separator
+ * in the rest does not end the check early: the text after it still has to be
+ * whitespace, and a non-blank text there keeps the line.
+ */
+function isWhitespaceToEnd(line: string, start: number): boolean {
+  return line.slice(start).trim() === '';
 }
 
 /** `\d+` read at `start`: the number's text and the index after it, or null. */
@@ -154,7 +154,7 @@ function visionCommentId(line: string): string | null {
   if (close < start[0].length) return null;
   const middle = line.slice(start[0].length, close);
   if (/[\n\r\u2028\u2029]/.test(middle)) return null;
-  return restOfLineIsBlank(line, close + 3) ? (start[1] as string) : null;
+  return isWhitespaceToEnd(line, close + 3) ? (start[1] as string) : null;
 }
 
 /** Whether `line` is `> **[<label> · <id>]** …`; returns the id when it is. */
@@ -231,7 +231,7 @@ function isSubLine(line: string): boolean {
   const inner = line.slice(start[0].length, end);
   // The old `.*` could not cross a `\n`, `\r`, U+2028 or U+2029.
   if (/[\n\r\u2028\u2029]/.test(inner)) return false;
-  return restOfLineIsBlank(line, end + SUB_LINE_END.length);
+  return isWhitespaceToEnd(line, end + SUB_LINE_END.length);
 }
 
 function stripClosingHashes(body: string): string {

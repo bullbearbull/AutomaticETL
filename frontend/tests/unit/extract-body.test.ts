@@ -393,6 +393,67 @@ test('a plain <sub> line is dropped as before', () => {
   }
 });
 
+test('a note line whose rest holds a line separator and text stays in the body', () => {
+  // The old trailing `\s*$` read the whole rest: a U+2028/U+2029 there is
+  // whitespace, so a note followed by one and then text did not match it and
+  // the line stayed plain text. Dropping the line would also lose that text.
+  const notes = [
+    '<!-- p002_v01: x via y -->',
+    '<sub>a</sub>',
+  ];
+  const separators = ['\u2028', '\u2029'];
+  for (const note of notes) {
+    for (const separator of separators) {
+      const line = `${note}${separator}본문`;
+      const markdown = ['앞 문단', '', line, '', '뒤 문단'].join('\n');
+      const body = buildBody({
+        markdown,
+        tables: [],
+        visuals: [{ id: 'p002_v01', kind: 'figure_image', caption: null }],
+        unit: 'page',
+      });
+      assert.ok(body.copyText.includes(line), JSON.stringify({ line, copyText: body.copyText }));
+      assert.deepEqual(
+        texts(body.segments).join('\n'),
+        `앞 문단\n\n${line}\n\n뒤 문단`,
+        JSON.stringify(line),
+      );
+    }
+  }
+});
+
+test('a note line whose rest is only whitespace is still dropped', () => {
+  const dropped = [
+    '<sub>a</sub>   \u2028  ',
+    '<sub>a</sub>\u2029  \t',
+    '<sub>a</sub>\u00a0',
+    '<sub>a</sub>  \u2028',
+    '<sub>a</sub>\u2029',
+  ];
+  for (const line of dropped) {
+    const body = buildBody({
+      markdown: ['앞 문단', '', line, '', '뒤 문단'].join('\n'),
+      tables: [],
+      visuals: [],
+      unit: 'page',
+    });
+    assert.equal(body.copyText, '앞 문단\n\n뒤 문단', JSON.stringify({ line, copyText: body.copyText }));
+  }
+
+  // A vision comment is a note for its figure, so a kept one still leaves the
+  // figure's own line; the note line itself leaves no plain text.
+  for (const tail of ['\u00a0', '\u000b', '  \u000b  ']) {
+    const line = `<!-- p002_v01: x via y -->${tail}`;
+    const body = buildBody({
+      markdown: ['앞 문단', '', line, '', '뒤 문단'].join('\n'),
+      tables: [],
+      visuals: [{ id: 'p002_v01', kind: 'figure_image', caption: null }],
+      unit: 'page',
+    });
+    assert.equal(body.copyText, '앞 문단\n\n[그림]\n\n뒤 문단', JSON.stringify({ line, copyText: body.copyText }));
+  }
+});
+
 test('a page 1 heading right after its comment is skipped as before', () => {
   const withHeading = buildBody({
     markdown: '<!-- Page 1 -->\n## Page 1 (표 중심 · 격자선 표 복원)\n\n본문',
