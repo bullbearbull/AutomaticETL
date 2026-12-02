@@ -173,6 +173,8 @@ def test_scrub_event_keeps_only_allowed_fields() -> None:
         "breadcrumbs": {"values": [{"message": SECRET_CELL}]},
         "extra": {"sys.argv": ["autoetl", "analyze", SECRET_PATH]},
         "modules": {"duckdb": "1.5.6"},
+        "tags": {"where": "cli.analyze", "file": SECRET_PATH},
+        "fingerprint": ["{{ default }}", SECRET_CELL],
         "contexts": {
             "runtime": {"name": "CPython", "version": "3.13.1", "build": "x"},
             "device": {"hostname": "hong-macbook"},
@@ -216,8 +218,9 @@ def test_scrub_event_keeps_only_allowed_fields() -> None:
 
     cleaned = error_reporting.scrub_event(raw)
 
-    assert set(cleaned) == {"event_id", "level", "server_name", "contexts", "exception"}
+    assert set(cleaned) == {"event_id", "level", "server_name", "contexts", "exception", "tags"}
     assert cleaned["server_name"] == "autoetl"
+    assert cleaned["tags"] == {"where": "cli.analyze"}
     assert cleaned["contexts"] == {"runtime": {"name": "CPython", "version": "3.13.1"}}
     (exc,) = cleaned["exception"]["values"]
     assert exc["value"] == error_reporting.REDACTED

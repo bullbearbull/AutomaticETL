@@ -11,7 +11,8 @@
 - 호스트 이름(`server_name`은 고정값 `autoetl`)
 
 남는 것은 예외 종류, 스택(모듈·파일 이름·함수·줄 번호, autoetl 코드 줄), autoetl 버전,
-Python 버전, 실행 환경 이름(`AUTOETL_SENTRY_ENVIRONMENT`, 기본 `development`)이다.
+Python 버전, 실행 환경 이름(`AUTOETL_SENTRY_ENVIRONMENT`, 기본 `development`), 보고 위치
+태그(`where`)다. 다른 태그와 fingerprint는 지운다.
 
 앱은 내부 오류의 상세 원문을 사용자에게 숨기고 일반 문구만 보여 준다. 그 자리에서
 `report_current_exception()`을 불러 처리 중인 예외를 보낸다. 보고가 실패해도 앱 동작은 그대로다.
@@ -51,10 +52,9 @@ _KEPT_EVENT_KEYS = frozenset(
         "release",
         "environment",
         "exception",
-        "tags",
-        "fingerprint",
     }
 )
+_KEPT_TAG_KEYS = ("where",)
 _KEPT_RUNTIME_KEYS = ("name", "version")
 _KEPT_MECHANISM_KEYS = frozenset(
     {"type", "handled", "exception_id", "parent_id", "source", "is_exception_group"}
@@ -194,6 +194,10 @@ def scrub_event(event: Mapping[str, Any]) -> dict[str, Any]:
     kept_runtime = {k: runtime[k] for k in _KEPT_RUNTIME_KEYS if isinstance(runtime.get(k), str)}
     if kept_runtime:
         cleaned["contexts"] = {"runtime": kept_runtime}
+    tags = _mapping(event.get("tags"))
+    kept_tags = {k: tags[k] for k in _KEPT_TAG_KEYS if isinstance(tags.get(k), str)}
+    if kept_tags:
+        cleaned["tags"] = kept_tags
     exception = _mapping(event.get("exception"))
     values = exception.get("values")
     if isinstance(values, list):
