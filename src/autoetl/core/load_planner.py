@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
@@ -247,11 +247,15 @@ def _legacy_raw_table_names(source: TableSourceInfo) -> list[str]:
     return [source.display_name]
 
 
-def _legacy_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
-    """표마다 이전 버전이 만들었을 표 이름 별칭 후보를 계산한다.
+def _slot_table_names(
+    bundles: Sequence[TableProfileBundle],
+    make: Callable[[str, int, set[str]], str],
+) -> list[list[str]]:
+    """표마다 같은 슬롯의 원본 이름 후보를 ``make``로 변환한 이름 목록을 만든다.
 
     모든 표를 같은 방식(단일 파일/다중 파일)으로 계산하며, 후보가 여러 개면
-    각각의 이름 목록을 따로 만든다. 별칭이 서로 겹치면 호출한 쪽에서 무시한다.
+    각각의 이름 목록을 따로 만든다. 후보 슬롯과 유일화 순서는 이름 방식과
+    무관하게 같다.
     """
     variants: list[list[str]] = [[] for _ in bundles]
     candidate_count = max((len(_legacy_raw_table_names(b.source)) for b in bundles), default=0)
@@ -260,40 +264,34 @@ def _legacy_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]
         for index, bundle in enumerate(bundles):
             raws = _legacy_raw_table_names(bundle.source)
             raw = raws[slot] if slot < len(raws) else raws[0]
-            variants[index].append(_legacy_table_ident(raw, index=index, used=used))
-    return variants
-
-
-def _original_style_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
-    """표마다 `original` 이름 방식이 만들었을 표 이름 별칭 후보를 재현한다.
-
-    `english` 방식에서도 원본 방식 이름을 별칭으로 받기 위해 쓴다. 후보 슬롯과
-    유일화 순서는 `_legacy_table_names`와 같다.
-    """
-    variants: list[list[str]] = [[] for _ in bundles]
-    candidate_count = max((len(_legacy_raw_table_names(b.source)) for b in bundles), default=0)
-    for slot in range(candidate_count):
-        used: set[str] = set()
-        for index, bundle in enumerate(bundles):
-            raws = _legacy_raw_table_names(bundle.source)
-            raw = raws[slot] if slot < len(raws) else raws[0]
-            candidate = original_ident(raw, kind="table", used=used)
+            candidate = make(raw, index, used)
             used.add(candidate)
             variants[index].append(candidate)
     return variants
 
 
+def _legacy_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
+    """표마다 이전 버전이 만들었을 표 이름 별칭 후보를 계산한다."""
+    return _slot_table_names(
+        bundles, lambda raw, index, used: _legacy_table_ident(raw, index=index, used=used)
+    )
+
+
+def _original_style_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
+    """표마다 `original` 이름 방식이 만들었을 표 이름 별칭 후보를 재현한다.
+
+    `english` 방식에서도 원본 방식 이름을 별칭으로 받기 위해 쓴다.
+    """
+    return _slot_table_names(
+        bundles, lambda raw, _index, used: original_ident(raw, kind="table", used=used)
+    )
+
+
 def _english_style_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
     """표마다 `english` 이름 방식이 만들었을 표 이름 별칭 후보를 재현한다."""
-    variants: list[list[str]] = [[] for _ in bundles]
-    candidate_count = max((len(_legacy_raw_table_names(b.source)) for b in bundles), default=0)
-    for slot in range(candidate_count):
-        used: set[str] = set()
-        for index, bundle in enumerate(bundles):
-            raws = _legacy_raw_table_names(bundle.source)
-            raw = raws[slot] if slot < len(raws) else raws[0]
-            variants[index].append(english_ident(raw, kind="table", used=used))
-    return variants
+    return _slot_table_names(
+        bundles, lambda raw, _index, used: english_ident(raw, kind="table", used=used)
+    )
 
 
 def _is_legacy_unicode_kept_char(ch: str) -> bool:
@@ -363,17 +361,9 @@ def _legacy_unicode_ident(raw: str, *, kind: Literal["table", "column"], used: s
 
 def _legacy_unicode_table_names(bundles: Sequence[TableProfileBundle]) -> list[list[str]]:
     """표마다 한글·ASCII만 남기던 옛 원본 이름 방식의 별칭 후보를 재현한다."""
-    variants: list[list[str]] = [[] for _ in bundles]
-    candidate_count = max((len(_legacy_raw_table_names(b.source)) for b in bundles), default=0)
-    for slot in range(candidate_count):
-        used: set[str] = set()
-        for index, bundle in enumerate(bundles):
-            raws = _legacy_raw_table_names(bundle.source)
-            raw = raws[slot] if slot < len(raws) else raws[0]
-            candidate = _legacy_unicode_ident(raw, kind="table", used=used)
-            used.add(candidate)
-            variants[index].append(candidate)
-    return variants
+    return _slot_table_names(
+        bundles, lambda raw, _index, used: _legacy_unicode_ident(raw, kind="table", used=used)
+    )
 
 
 def _legacy_sql_columns(bundle: TableProfileBundle) -> dict[str, str]:
@@ -2402,7 +2392,10 @@ def resolve_column_overrides(
 
         # 원본 열 이름과 겹치는 별칭은 어느 열을 뜻하는지 정할 수 없으므로 모호하게 남긴다.
         exact_columns = {col.name for col in bundle.ingest.columns}
-        exact_by_lower = {ascii_lower(name): name for name in exact_columns}
+        # 대소문자만 다른 이름이 여럿이면 집합 순회 순서에 기대지 않도록 모두 모아 둔다.
+        exact_by_lower: dict[str, set[str]] = {}
+        for name in exact_columns:
+            exact_by_lower.setdefault(ascii_lower(name), set()).add(name)
         # 같은 이름을 두 개 이상의 열이 서로 다른 경로(영어/원본 생성 이름, 옛 별칭)로
         # 주장하면 어느 열을 뜻하는지 정할 수 없으므로 모호한 별칭으로 남긴다.
         alias_claims: dict[str, set[str]] = {}
@@ -2420,15 +2413,24 @@ def resolve_column_overrides(
         names: dict[str, str] = {name: name for name in exact_columns}
         ambiguous: set[str] = set()
         for alias, claimants in alias_claims.items():
-            exact_match = exact_by_lower.get(ascii_lower(alias))
-            if exact_match is not None:
-                if claimants == {exact_match}:
-                    # 대소문자만 다른 별칭은 그 열 하나만 주장하므로 같은 열로 받는다.
-                    names[alias] = exact_match
+            if alias in exact_columns:
+                # 별칭이 원본 열 이름과 똑같이 있으면 그 열을 정확 일치로 먼저 본다.
+                # 다른 열이 같은 별칭을 함께 주장하면 어느 열인지 정할 수 없다.
+                if claimants <= {alias}:
+                    names[alias] = alias
                 else:
-                    # 옛 별칭이 다른 열의 현재 이름과 겹치면 정확 일치로 조용히 고르지 않는다.
                     ambiguous.add(alias)
-                    ambiguous.add(exact_match)
+                continue
+            folded = exact_by_lower.get(ascii_lower(alias), set())
+            if folded:
+                # 대소문자만 다른 별칭은 접힌 이름이 같은 원본 열이 하나뿐이고,
+                # 그 열만 별칭을 주장할 때만 그 열로 받는다. 후보가 여럿이면
+                # 집합 순회 순서와 무관하게 항상 모호하다.
+                if len(folded) == 1 and claimants == folded:
+                    names[alias] = next(iter(folded))
+                else:
+                    ambiguous.add(alias)
+                    ambiguous.update(folded)
                 continue
             if len(claimants) == 1:
                 names[alias] = next(iter(claimants))

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import textwrap
 from contextlib import closing
 from pathlib import Path
 
@@ -12,11 +16,24 @@ from autoetl.core.db_loader import (
     _DbAdapter,
     _has_legacy_hash_values,
     _index_name,
+    _legacy_index_name,
     load_tables,
 )
 from autoetl.core.errors import InputError
 from autoetl.core.multi_analyze import analyze_tables
 from autoetl.core.multi_context import NamedTableInput
+
+
+def _index_names(adapter: _DbAdapter, table: str) -> set[str]:
+    """표에 붙은 사용자 인덱스 이름을 엔진별 카탈로그에서 모은다."""
+    if adapter.engine == "sqlite":
+        rows = adapter.fetchall(f'PRAGMA index_list("{table}")')
+        return {str(row[1]) for row in rows if not str(row[1]).startswith("sqlite_autoindex_")}
+    p = adapter.placeholder
+    rows = adapter.fetchall(
+        f"SELECT index_name FROM duckdb_indexes() WHERE table_name={p}", (table,)
+    )
+    return {str(row[0]) for row in rows}
 
 
 def _seed_registry(database: Path, engine: str, rows: list[tuple[str, str, str]]) -> None:
@@ -218,3 +235,85 @@ def test_existing_hash_targets_match_unicode_and_ascii_case(tmp_path: Path, engi
 
         assert _has_legacy_hash_values(adapter, {"고객": ["이메일"]})
         assert _has_legacy_hash_values(adapter, {"members": ["email"]})
+
+
+def test_case_only_alias_decision_does_not_depend_on_hash_seed() -> None:
+    """`Email`과 `email`이 함께 있으면 집합 순회 순서와 무관하게 항상 모호하다."""
+    script = textwrap.dedent(
+        """
+        from autoetl.contracts import ColumnOverride, MaskingPolicy, SchemaOverrideSpec
+        from autoetl.core.errors import InputError
+        from autoetl.core.multi_analyze import analyze_tables
+        from autoetl.core.multi_context import NamedTableInput
+
+        source = NamedTableInput(
+            "members",
+            ("Email", "email"),
+            (("first@example.invalid", "second@example.invalid"),),
+        )
+        overrides = SchemaOverrideSpec(
+            columns=[
+                ColumnOverride(
+                    table="members",
+                    source_column="email",
+                    masking=MaskingPolicy.MASK,
+                )
+            ]
+        )
+        try:
+            analyze_tables(extra_tables=[source], overrides=overrides)
+        except InputError:
+            print("ambiguous")
+        else:
+            print("resolved")
+        """
+    )
+    outputs: list[str] = []
+    for seed in ("0", "1", "12345"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            check=True,
+            env=env,
+            text=True,
+        )
+        outputs.append(result.stdout.strip())
+
+    assert outputs == ["ambiguous", "ambiguous", "ambiguous"]
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_reload_keeps_legacy_named_long_index(tmp_path: Path, engine: str) -> None:
+    """옛 이름의 긴 인덱스가 있는 DB에 다시 적재해도 인덱스가 늘지 않는다."""
+    table = "customer_event_history_archive_table_for_region_" + "x" * 10
+    column = "event_recorded_at_timestamp_utc"
+    source = NamedTableInput(
+        table,
+        ("customer_code", column),
+        (("A-1", "2024-01-02"), ("A-2", "2024-01-03")),
+    )
+    database = tmp_path / f"legacy-index.{engine}"
+
+    _, first = load_tables(extra_tables=[source], db_path=database, engine=engine)
+    assert first.status == "succeeded"
+
+    legacy_name = _legacy_index_name("idx", table, [column], 0)
+    new_name = _index_name("idx", table, [column], 0)
+    assert legacy_name != new_name
+
+    # 이 브랜치 이전에 만들어진 DB처럼 새 해시 이름 대신 옛 이름 인덱스를 남긴다.
+    with closing(_DbAdapter(database, engine)) as adapter:
+        assert _index_names(adapter, table) == {new_name}
+        adapter.execute(f'DROP INDEX "{new_name}"')
+        adapter.execute(f'CREATE INDEX "{legacy_name}" ON "{table}" ("{column}")')
+        assert adapter.index_exists(table, legacy_name)
+
+    _, second = load_tables(
+        extra_tables=[source], db_path=database, engine=engine, force_reload=True
+    )
+    assert second.status == "succeeded"
+
+    with closing(_DbAdapter(database, engine, read_only=True)) as adapter:
+        assert _index_names(adapter, table) == {legacy_name}
+        assert not adapter.index_exists(table, new_name)

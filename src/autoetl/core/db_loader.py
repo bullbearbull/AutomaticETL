@@ -566,6 +566,28 @@ class _DbAdapter:
         )
         return [str(r[0]) for r in rows]
 
+    def index_exists(self, table_name: str, index_name: str) -> bool:
+        """표에 지정한 이름의 인덱스가 이미 있는지 엔진별 카탈로그로 확인한다."""
+        p = self.placeholder
+        if self.engine == "sqlite":
+            row = self.fetchone(
+                f"SELECT 1 FROM sqlite_master WHERE type='index' AND name={p} AND tbl_name={p}",
+                (index_name, table_name),
+            )
+            return row is not None
+        if self.engine == "duckdb":
+            row = self.fetchone(
+                f"SELECT 1 FROM duckdb_indexes() WHERE index_name={p} AND table_name={p}",
+                (index_name, table_name),
+            )
+            return row is not None
+        row = self.fetchone(
+            "SELECT 1 FROM pg_indexes "
+            f"WHERE schemaname=current_schema() AND indexname={p} AND tablename={p}",
+            (index_name, table_name),
+        )
+        return row is not None
+
     def list_user_tables(self) -> list[str]:
         if self.engine == "sqlite":
             rows = self.fetchall(
@@ -1503,6 +1525,20 @@ def _build_business_table_ddl(
     return f"CREATE TABLE{if_not_exists} {_qi(target_table.name)} (\n    {body}\n)"
 
 
+def _index_name_base(prefix: str, table: str, columns: Sequence[str], position: int) -> str:
+    """인덱스 이름의 표시 부분을 만든다(해시 접미사 계산 전)."""
+    return f"{prefix}_{table}_{'_'.join(columns)}_{position}"
+
+
+def _legacy_index_name(prefix: str, table: str, columns: Sequence[str], position: int) -> str:
+    """해시 입력을 구분자로 나누기 전에 쓰던 인덱스 이름을 재현한다.
+
+    이 이름으로 이미 만들어진 인덱스가 있으면 같은 열 묶음에 새 이름의 인덱스를
+    더 만들지 않기 위해 쓴다.
+    """
+    return shorten_identifier(_index_name_base(prefix, table, columns, position))
+
+
 def _index_name(prefix: str, table: str, columns: Sequence[str], position: int) -> str:
     """인덱스 이름을 UTF-8 63바이트 이하로 만들되 서로 다른 인덱스는 겹치지 않게 한다.
 
@@ -1511,7 +1547,7 @@ def _index_name(prefix: str, table: str, columns: Sequence[str], position: int) 
     바이트 길이가 긴 표·열 이름이 많아도 서로 다른 인덱스가 같은 이름으로
     잘려 두 번째 ``CREATE UNIQUE INDEX IF NOT EXISTS``가 무시되지 않는다.
     """
-    base = f"{prefix}_{table}_{'_'.join(columns)}_{position}"
+    base = _index_name_base(prefix, table, columns, position)
     # 표·열 이름에 `_`가 들어 있어도 조각 경계가 겹치지 않도록 NUL로 구분한다.
     hash_source = "\x00".join([prefix, table, *columns, str(position)])
     return shorten_identifier(base, hash_source=hash_source)
@@ -2826,7 +2862,13 @@ def load_tables(
             locked_targets: set[str] = set()
             if norm_engine == "postgres":
                 # 존재하지 않는 표도 적재·롤백에서 같은 순서로 이름을 먼저 잠근다.
-                targets = sorted(column_policies)
+                # 중복 확인·보호 수준 하향 확인은 별칭 표의 이력도 보므로, 동시 적재나
+                # 롤백이 별칭 표를 바꾸지 못하도록 현재 표와 별칭 표를 이름순으로
+                # 중복 없이 모두 잠근다.
+                lock_names = set(column_policies)
+                for lock_table in column_policies:
+                    lock_names.update(name_aliases.tables.get(lock_table, ()))
+                targets = sorted(lock_names)
                 adapter.lock_postgres_target_names(targets)
                 for lock_tbl in targets:
                     if adapter.table_exists(lock_tbl):
@@ -2995,6 +3037,14 @@ def load_tables(
                 for idx_i, idx_rec in enumerate(tp.recommended_indexes):
                     prefix = "uq" if idx_rec.unique else "idx"
                     idx_name = _index_name(prefix, t_name, idx_rec.columns, idx_i)
+                    # 이 브랜치 이전에 만든 긴 인덱스 이름이 남아 있으면 같은 열 묶음에
+                    # 해시 이름 인덱스를 하나 더 만들지 않는다. `IF NOT EXISTS`는 새
+                    # 이름만 보므로 옛 이름을 따로 확인해야 중복 인덱스가 생기지 않는다.
+                    legacy_idx_name = _legacy_index_name(prefix, t_name, idx_rec.columns, idx_i)
+                    if legacy_idx_name != idx_name and adapter.index_exists(
+                        t_name, legacy_idx_name
+                    ):
+                        continue
                     uq_kw = "UNIQUE " if idx_rec.unique else ""
                     idx_cols_sql = ", ".join(_qi(c) for c in idx_rec.columns)
                     adapter.execute(
