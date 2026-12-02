@@ -318,12 +318,12 @@ def _text(value: Any) -> str:
 
 
 def _int_field(payload: dict[str, Any], name: str) -> int | None:
-    """JSON 값에서 정수를 꺼낸다. 참·거짓과 숫자가 아닌 값은 `None`."""
+    """JSON 값에서 정수를 꺼낸다. 참·거짓과 ASCII 숫자가 아닌 값은 `None`."""
     value = payload.get(name)
     token = value.strip() if isinstance(value, str) else None
     if isinstance(value, int) and not isinstance(value, bool):
         return value
-    return int(token) if token and token.isdigit() else None
+    return int(token) if token and token.isascii() and token.isdigit() else None
 
 
 def _rows(value: Any) -> list[dict[str, Any]]:

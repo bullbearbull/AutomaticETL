@@ -184,6 +184,20 @@ def test_search_ignores_a_boolean_total_count() -> None:
     assert len(transport.urls) == 1
 
 
+def test_int_field_reads_only_ascii_digits() -> None:
+    assert ecos._int_field({"list_total_count": "²"}, "list_total_count") is None
+    assert ecos._int_field({"list_total_count": "2"}, "list_total_count") == 2
+    assert ecos._int_field({"list_total_count": 2}, "list_total_count") == 2
+
+
+def test_search_ignores_a_superscript_total_count() -> None:
+    payload = {"StatisticSearch": {"list_total_count": "²", "row": [_row()]}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    rows = _client(transport).statistic_search("722Y001", "M", "202401", "202401")
+    assert len(rows) == 1
+    assert len(transport.urls) == 1
+
+
 def test_search_skips_entries_that_are_not_objects() -> None:
     payload = {"StatisticSearch": {"list_total_count": 2, "row": ["값", 1]}}
     transport = FakeTransport({"StatisticSearch": [_json(payload)]})
