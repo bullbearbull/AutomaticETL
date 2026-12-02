@@ -321,3 +321,161 @@ test('empty structured table grids fall back to Markdown pipe-table copy lines',
   });
   assert.equal(body.copyText, 'A\nB');
 });
+
+// The page-comment, vision-comment, figure-note and `<sub>` patterns used to
+// scan a whole line with a trailing `.*`. The scanners below replace them; the
+// old patterns stay here, with the old loop reduced to one line, so both read
+// the same lines to the same page or figure.
+const OLD_PAGE_COMMENT_RE = /^<!--\s*Page\s+(\d+)\b.*-->\s*$/;
+const OLD_PAGE_HEADING_RE = /^##\s+Page\s+(\d+)\b.*$/;
+const OLD_VISION_COMMENT_RE = /^<!--\s*([^\s:]+):\s*\S+\s+via\b.*-->\s*$/;
+const OLD_VISUAL_NOTE_RE = /^>\s*\*\*\[[^\]·]*·\s*([^\]\s]+)\s*\]\*\*/;
+const OLD_SUB_LINE_RE = /^\s*<sub>.*<\/sub>\s*$/;
+
+function oldLineMarker(line: string): string {
+  const pageComment = OLD_PAGE_COMMENT_RE.exec(line);
+  if (pageComment) return `page:${Number(pageComment[1])}`;
+  const pageHeading = OLD_PAGE_HEADING_RE.exec(line);
+  if (pageHeading) return `page:${Number(pageHeading[1])}`;
+  const visionComment = OLD_VISION_COMMENT_RE.exec(line);
+  if (visionComment) return `visual:${visionComment[1]}`;
+  if (OLD_SUB_LINE_RE.test(line)) return `text:${line}`;
+  const visualNote = OLD_VISUAL_NOTE_RE.exec(line);
+  if (visualNote) return `visual:${visualNote[1]}`;
+  return `text:${line}`;
+}
+
+const MARKER_VISUALS = ['p0', 'p002_v01', 'p003_v02', 'p004_v03', 'p005_v04'].map((id) => ({
+  id,
+  page: 1,
+  kind: 'figure_image',
+  reason: '',
+  caption: null,
+  cropStatus: 'ok',
+  imageDataUrl: null,
+}));
+
+/**
+ * The page or figure the body takes from `line`. A blank line sits above it so
+ * a page comment is never paired with a heading, and a body line below it
+ * flushes the last segment.
+ */
+function newLineMarker(line: string): string {
+  const { segments } = buildBody({
+    markdown: `\n${line}\n다음`,
+    tables: [],
+    visuals: MARKER_VISUALS,
+    unit: 'page',
+  });
+  const kinds = segments.map((segment) => segment.kind as string);
+  const page = segments.find((segment) => segment.kind === 'page');
+  const visual = OLD_VISION_COMMENT_RE.exec(line)?.[1] ?? OLD_VISUAL_NOTE_RE.exec(line)?.[1];
+  const oldPage = OLD_PAGE_COMMENT_RE.exec(line)?.[1] ?? OLD_PAGE_HEADING_RE.exec(line)?.[1];
+  if (kinds.includes('visual') && visual !== undefined) return `visual:${visual}`;
+  if (page?.kind === 'page') return `page:${page.page}`;
+  // Page 1 opens the document without a mark.
+  if (oldPage !== undefined) return `page:${Number(oldPage)}`;
+  return `text:${line}`;
+}
+
+test('a plain <sub> line is dropped as before', () => {
+  const lines = [
+    '<sub>a</sub>',
+    '  <sub>a</sub>  ',
+    '<sub>a</sub> 뒤',
+    '<sub>a',
+    '<sub></sub>',
+    '<sub>a</sub>b</sub>',
+    '<sub>a</sub></sub>',
+    '<sub></sub></sub>',
+    '<sub>a</sub></sub> 뒤',
+  ];
+  for (const line of lines) {
+    const copy = buildBody({ markdown: `\n${line}\n\n다음`, tables: [], visuals: [], unit: 'page' }).copyText;
+    assert.equal(!copy.includes('<sub>'), OLD_SUB_LINE_RE.test(line), JSON.stringify(line));
+  }
+});
+
+test('a page 1 heading right after its comment is skipped as before', () => {
+  const withHeading = buildBody({
+    markdown: '<!-- Page 1 -->\n## Page 1 (표 중심 · 격자선 표 복원)\n\n본문',
+    tables: [],
+    visuals: [],
+    unit: 'page',
+  });
+  const withoutHeading = buildBody({ markdown: '본문', tables: [], visuals: [], unit: 'page' });
+  assert.deepEqual(withHeading.segments, withoutHeading.segments);
+  assert.equal(withHeading.copyText, withoutHeading.copyText);
+
+  // The same pair on page 2 leaves one page mark, not two.
+  const pageTwo = buildBody({
+    markdown: '<!-- Page 1 -->\n\n첫 쪽\n\n<!-- Page 2 -->\n## Page 2 (디지털 · 텍스트)\n\n둘째 쪽',
+    tables: [],
+    visuals: [],
+    unit: 'page',
+  });
+  assert.deepEqual(pageTwo.segments.map((segment) => segment.kind), ['text', 'page', 'text']);
+});
+
+function seededRandom2(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 0x1_0000_0000;
+  };
+}
+
+test('page, vision and figure markers keep the old recognition', () => {
+  const lines = [
+    '<!-- Page 1 -->',
+    '<!-- Page 1 | category=table_heavy | strategy=ruled_table -->',
+    '<!--Page 2-->',
+    '<!--  Page   3   -->',
+    '<!-- Page 4',
+    '<!-- Page -->',
+    '<!-- Page 1x -->',
+    '<!-- Page 1 --->',
+    '<!-- Page 1 --> <!-- Page 2 -->',
+    '<!-- 페이지 1 -->',
+    '## Page 1 (표 중심 · 격자선 표 복원)',
+    '## Page 7',
+    '## Page 8x',
+    '## Page x',
+    '##  Page 9',
+    '### Page 1',
+    '<!-- p002_v01: figure_image via vision -->',
+    '<!-- p002_v01: figure_image viavision -->',
+    '<!-- p002_v01: figure_image via -->',
+    '<!-- p002_v01:figure_image via x -->',
+    '<!-- p002 v01: figure_image via x -->',
+    '<!-- p003_v02: figure_image -->',
+    '<!-- p0: x via y -->',
+    '<sub>a</sub>',
+    '  <sub>a</sub>  ',
+    '> **[FIGURE_IMAGE · p002_v01]** 권장 전략: 표',
+    '> **[FIGURE_IMAGE ·  p003_v02  ]** x',
+    '> **[FIGURE_IMAGE·p004_v03]** x',
+    '>  **[FIGURE_IMAGE · p003_v02]** x',
+    '> **[a]b · p002_v01]** x',
+    '> **[가·나 · p004_v03]** x',
+    '> **[가·나·다 · p005_v04]** x',
+    '> **[FIGURE_IMAGE · ]** x',
+    '> **[FIGURE_IMAGE · p005_v04]**',
+    '그냥 본문',
+  ];
+  const random = seededRandom2(66);
+  const heads = ['<!-- Page ', '## Page ', '<!-- ', '> **[', '<sub>', '', '<!-- Page 1 -->'];
+  const alphabet = 'ab :·>][*-\t가1';
+  for (let count = 0; count < 400; count += 1) {
+    let line = heads[Math.floor(random() * heads.length)] as string;
+    const length = Math.floor(random() * 13);
+    for (let index = 0; index < length; index += 1) {
+      line += alphabet[Math.floor(random() * alphabet.length)];
+    }
+    lines.push(line);
+  }
+
+  for (const line of lines) {
+    assert.equal(newLineMarker(line), oldLineMarker(line), JSON.stringify(line));
+  }
+});

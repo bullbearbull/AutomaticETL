@@ -128,6 +128,35 @@ export function downloadPath(bundleId: string): string {
 /** The name a saved ZIP gets when the server sends none. */
 export const ZIP_FALLBACK_NAME = 'autoetl_bundle.zip';
 
+/**
+ * The part after `filename*=` (`RFC 6266` extended value), or null when absent.
+ * A malformed first occurrence is skipped and a later one is read, the way the
+ * old pattern could start again at a following `;`.
+ */
+function extendedFileName(header: string): { charset: string; value: string } | null {
+  const marker = /(?:^|;)\s*filename\*\s*=\s*/gi;
+  for (let found = marker.exec(header); found; found = marker.exec(header)) {
+    const parsed = extendedValue(header.slice(found.index + found[0].length));
+    if (parsed) return parsed;
+    marker.lastIndex = found.index + 1;
+  }
+  return null;
+}
+
+/** `charset'language'value` read from the start of `rest`. */
+function extendedValue(rest: string): { charset: string; value: string } | null {
+  const firstQuote = rest.indexOf("'");
+  if (firstQuote < 0) return null;
+  const charset = rest.slice(0, firstQuote);
+  if (charset.includes(';')) return null;
+  const secondQuote = rest.indexOf("'", firstQuote + 1);
+  if (secondQuote < 0) return null;
+  const language = rest.slice(firstQuote + 1, secondQuote);
+  if (language.includes(';')) return null;
+  const end = rest.indexOf(';', secondQuote + 1);
+  return { charset, value: end < 0 ? rest.slice(secondQuote + 1) : rest.slice(secondQuote + 1, end) };
+}
+
 /** The last part of a path, so a name can never point into a folder. */
 function baseName(name: string): string {
   return (name.split(/[\\/]/).pop() ?? '').trim();
@@ -139,10 +168,10 @@ function baseName(name: string): string {
  */
 export function zipFileName(contentDisposition: string | null): string {
   const header = contentDisposition ?? '';
-  const extended = /(?:^|;)\s*filename\*\s*=\s*([^';]*)'[^';]*'([^;]*)/i.exec(header);
-  if (extended && (extended[1] ?? '').trim().toLowerCase() === 'utf-8') {
+  const extended = extendedFileName(header);
+  if (extended && extended.charset.trim().toLowerCase() === 'utf-8') {
     try {
-      const name = baseName(decodeURIComponent((extended[2] ?? '').trim()));
+      const name = baseName(decodeURIComponent(extended.value.trim()));
       if (name) return name;
     } catch {
       // A broken %-escape: use the plain name below.

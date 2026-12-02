@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { statusCopy } from '../../copy/common.ts';
+import { hasSecondsInMessage } from '../../lib/elapsedMessage.ts';
 import { Icon, type IconName } from '../Icon/Icon.tsx';
 import { VisuallyHidden } from '../VisuallyHidden/VisuallyHidden.tsx';
 import styles from './StatusBar.module.css';
@@ -52,8 +53,8 @@ export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = 
 
   const elapsed =
     startedAt === null ? null : Math.max(0, Math.floor(((endedAt ?? now) - startedAt) / 1000));
-  const showElapsed =
-    elapsed !== null && (running || (elapsed > 0 && !/\d+(?:\.\d+)?\s*초/.test(message)));
+  const elapsedInMessage = elapsed !== null && elapsed > 0 ? hasSecondsInMessage(message) : false;
+  const showElapsed = elapsed !== null && (running || (elapsed > 0 && !elapsedInMessage));
   const icon = toneIcon[tone];
   const word = toneWord[tone];
 

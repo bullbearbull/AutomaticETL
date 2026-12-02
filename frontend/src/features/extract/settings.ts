@@ -48,34 +48,69 @@ const DASHES = /[~～〜–—−‐-]/g;
 const SEPARATORS = /[,，、;\s]+/;
 
 /**
+ * The part of `text` from `start` with each `-` and the spaces around it
+ * collapsed into a bare `-`, like the whitespace-stripping around ranges.
+ */
+function joinRangeDashes(text: string, start: number): string {
+  let out = text.slice(0, start);
+  let index = start;
+  for (let dash = text.indexOf('-', index); dash >= 0; dash = text.indexOf('-', index)) {
+    let before = dash;
+    while (before > index && /\s/.test(text[before - 1] as string)) before -= 1;
+    let after = dash + 1;
+    while (after < text.length && /\s/.test(text[after] as string)) after += 1;
+    out += `${text.slice(index, before)}-`;
+    index = after;
+  }
+  return out + text.slice(index);
+}
+
+/**
  * Reads a page list the way people type it: "1-3, 5", "1~3 5", "2–4".
  * Returns the server's form ("1-3,5"), `null` for an empty field, or the
  * first part that is not a page number. A range typed backwards ("5-3") is
  * turned around.
  */
 export function parsePageSpec(input: string): PageSpecResult {
-  const normalized = input.replace(DASHES, '-').replace(/\s*-\s*/g, '-').trim();
+  const dashed = input.replace(DASHES, '-');
+  const normalized = joinRangeDashes(dashed, 0).trim();
   if (normalized === '') return { ok: true, spec: null };
   const parts: string[] = [];
   for (const token of normalized.split(SEPARATORS)) {
     if (token === '') continue;
-    const single = /^\d+$/.exec(token);
-    const range = /^(\d+)-(\d+)$/.exec(token);
-    if (single) {
-      const page = Number(token);
-      if (page < 1 || page > MAX_PAGE_NUMBER) return { ok: false, token };
-      parts.push(String(page));
-    } else if (range) {
-      let start = Number(range[1]);
-      let end = Number(range[2]);
-      if (start > end) [start, end] = [end, start];
-      if (start < 1 || end > MAX_PAGE_NUMBER) return { ok: false, token };
-      parts.push(start === end ? String(start) : `${start}-${end}`);
-    } else {
-      return { ok: false, token };
-    }
+    const parsed = parsePageToken(token);
+    if (parsed === null) return { ok: false, token };
+    parts.push(parsed);
   }
   return { ok: true, spec: parts.length > 0 ? parts.join(',') : null };
+}
+
+/** `12` or the range `3-5` in the server's form; null for anything else. */
+function parsePageToken(token: string): string | null {
+  const dash = token.indexOf('-');
+  if (dash < 0) {
+    if (!isDigits(token)) return null;
+    const page = Number(token);
+    return page >= 1 && page <= MAX_PAGE_NUMBER ? String(page) : null;
+  }
+  const startText = token.slice(0, dash);
+  const endText = token.slice(dash + 1);
+  if (endText.includes('-') || !isDigits(startText) || !isDigits(endText)) return null;
+  const first = Number(startText);
+  const second = Number(endText);
+  const start = Math.min(first, second);
+  const end = Math.max(first, second);
+  if (start < 1 || end > MAX_PAGE_NUMBER) return null;
+  return start === end ? String(start) : `${start}-${end}`;
+}
+
+function isDigits(text: string): boolean {
+  if (text === '') return false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] as string;
+    if (char < '0' || char > '9') return false;
+  }
+  return true;
 }
 
 /**

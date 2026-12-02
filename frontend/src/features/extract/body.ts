@@ -48,21 +48,114 @@ export interface BodyInput {
 }
 
 const PAGE_COMMENT = /^<!--\s*Page\s+(\d+)\b.*-->\s*$/;
-const PAGE_HEADING = /^##\s+Page\s+(\d+)\b.*$/;
+const PAGE_HEADING_START = /^##\s+Page\s+/;
 const HTML_COMMENT = /^\s*<!--.*-->\s*$/;
 /** A figure the vision step already described: `<!-- p002_v01: figure_image via … -->`. */
-const VISION_COMMENT = /^<!--\s*([^\s:]+):\s*\S+\s+via\b.*-->\s*$/;
+const VISION_COMMENT_START = /^<!--\s*([^\s:]+):\s*\S+\s+via\b/;
 /** A figure note: `> **[FIGURE_IMAGE · p002_v01]** 권장 전략: …`, followed by more `>` lines. */
-const VISUAL_NOTE = /^>\s*\*\*\[[^\]·]*·\s*([^\]\s]+)\s*\]\*\*/;
+const VISUAL_NOTE_START = /^>\s*\*\*\[/;
+const VISUAL_NOTE_MARK = '·';
+const VISUAL_NOTE_CLOSE = ']**';
 const SOURCE_LINE = /^>\s*출처:/;
-const SUB_LINE = /^\s*<sub>.*<\/sub>\s*$/;
+const SUB_LINE_START = /^\s*<sub>/;
+const SUB_LINE_END = '</sub>';
 const EMPTY_PAGE = /^\*\(추출된 본문 블록이 없는 페이지\)\*\s*$/;
 const CONTINUED_NOTE = /^\*\(이전 페이지 표 `[^`]*`에서 이어짐\)\*\s*$/;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^( {0,3})(#{1,6})(?=[ \t]|$)/;
-const TITLE = /^#[ \t]+(.*?)[ \t]*$/;
+const TITLE_PREFIX = /^#[ \t]+/;
 
 const ATX_HEADING = /^ {0,3}#{1,6}[ \t]+/;
+
+/** `/\d+/` read at the start of `text`: the number's text, or null. */
+function leadingDigits(text: string, start: number): { digits: string; next: number } | null {
+  let end = start;
+  while (end < text.length) {
+    const char = text.charCodeAt(end);
+    if (char < 48 || char > 57) break;
+    end += 1;
+  }
+  return end === start ? null : { digits: text.slice(start, end), next: end };
+}
+
+/** The text of a `# Title` line, without its trailing spaces and tabs. */
+function titleText(line: string): string | null {
+  const prefix = TITLE_PREFIX.exec(line);
+  if (!prefix) return null;
+  let end = line.length;
+  while (end > prefix[0].length) {
+    const char = line[end - 1];
+    if (char !== ' ' && char !== '\t') break;
+    end -= 1;
+  }
+  return line.slice(prefix[0].length, end);
+}
+
+/** The page number of `<!-- Page N … -->`, or null when the line is not one. */
+function pageCommentNumber(line: string): number | null {
+  const start = PAGE_COMMENT.exec(line);
+  return start ? Number(start[1]) : null;
+}
+
+/** The page number of `## Page N …`, or null when the line is not one. */
+function pageHeadingNumber(line: string): number | null {
+  const start = PAGE_HEADING_START.exec(line);
+  if (!start) return null;
+  const digits = leadingDigits(line, start[0].length);
+  // The old `(\d+)\b` needs a non-word character (or the end) after the digits.
+  if (!digits || isWordChar(line[digits.next])) return null;
+  return Number(digits.digits);
+}
+
+/** `[A-Za-z0-9_]`, the characters that stop a `\b` after digits. */
+function isWordChar(char: string | undefined): boolean {
+  if (char === undefined) return false;
+  if (char >= '0' && char <= '9') return true;
+  if (char >= 'a' && char <= 'z') return true;
+  if (char >= 'A' && char <= 'Z') return true;
+  return char === '_';
+}
+
+/** The figure id of a vision comment (`<!-- p002_v01: … via … -->`), or null. */
+function visionCommentId(line: string): string | null {
+  const start = VISION_COMMENT_START.exec(line);
+  if (!start) return null;
+  const close = line.lastIndexOf('-->');
+  const tail = line.slice(close + 3);
+  if (close < start[0].length || tail.trim() !== '') return null;
+  return start[1] as string;
+}
+
+/** Whether `line` is `> **[<label> · <id>]** …`; returns the id when it is. */
+function visualNoteId(line: string): string | null {
+  const start = VISUAL_NOTE_START.exec(line);
+  if (!start) return null;
+  const mark = line.indexOf(VISUAL_NOTE_MARK, start[0].length);
+  if (mark < 0) return null;
+  // The label before `·` cannot hold `]` (`[^\]·]*` in the old pattern).
+  if (line.slice(start[0].length, mark).includes(']')) return null;
+  let idStart = mark + VISUAL_NOTE_MARK.length;
+  while (idStart < line.length && /\s/.test(line[idStart] as string)) idStart += 1;
+  let idEnd = idStart;
+  while (idEnd < line.length) {
+    const char = line[idEnd] as string;
+    if (/\s/.test(char) || char === ']') break;
+    idEnd += 1;
+  }
+  if (idEnd === idStart) return null;
+  let close = idEnd;
+  while (close < line.length && /\s/.test(line[close] as string)) close += 1;
+  return line.startsWith(VISUAL_NOTE_CLOSE, close) ? line.slice(idStart, idEnd) : null;
+}
+
+/** Whether `line` is `\s*<sub>…</sub>\s*`; the last closing tag ends it. */
+function isSubLine(line: string): boolean {
+  const start = SUB_LINE_START.exec(line);
+  if (!start) return false;
+  const end = line.lastIndexOf(SUB_LINE_END);
+  if (end < start[0].length) return false;
+  return line.slice(end + SUB_LINE_END.length).trim() === '';
+}
 
 function stripClosingHashes(body: string): string {
   const trimmed = body.trimEnd();
@@ -449,7 +542,7 @@ function endsPage(lines: readonly string[], index: number): boolean {
   for (let next = index + 1; next < lines.length; next += 1) {
     const line = lines[next] as string;
     if (line.trim() === '') continue;
-    return PAGE_COMMENT.test(line) || PAGE_HEADING.test(line);
+    return pageCommentNumber(line) !== null || pageHeadingNumber(line) !== null;
   }
   return true;
 }
@@ -625,15 +718,16 @@ export function buildBody(input: BodyInput): BodyModel {
       continue;
     }
 
-    const pageComment = PAGE_COMMENT.exec(line);
-    if (pageComment) {
-      if (PAGE_HEADING.test(lines[index + 1] ?? '')) index += 1;
-      pageBreak(Number(pageComment[1]));
+    const pageComment = pageCommentNumber(line);
+    if (pageComment !== null) {
+      const headingAfter = pageHeadingNumber(lines[index + 1] ?? '');
+      if (headingAfter !== null) index += 1;
+      pageBreak(pageComment);
       continue;
     }
-    const pageHeading = PAGE_HEADING.exec(line);
-    if (pageHeading) {
-      pageBreak(Number(pageHeading[1]));
+    const pageHeading = pageHeadingNumber(line);
+    if (pageHeading !== null) {
+      pageBreak(pageHeading);
       continue;
     }
     if (!pageSeen && SOURCE_LINE.test(line)) continue;
@@ -643,16 +737,16 @@ export function buildBody(input: BodyInput): BodyModel {
       continue;
     }
 
-    const visionComment = VISION_COMMENT.exec(line);
-    if (visionComment) {
-      addVisual(visionComment[1] as string);
+    const visionComment = visionCommentId(line);
+    if (visionComment !== null) {
+      addVisual(visionComment);
       continue;
     }
-    if (HTML_COMMENT.test(line) || SUB_LINE.test(line)) continue;
-    const visualNote = VISUAL_NOTE.exec(line);
-    if (visualNote) {
+    if (HTML_COMMENT.test(line) || isSubLine(line)) continue;
+    const visualNote = visualNoteId(line);
+    if (visualNote !== null) {
       while (index + 1 < lines.length && (lines[index + 1] as string).startsWith('>')) index += 1;
-      addVisual(visualNote[1] as string);
+      addVisual(visualNote);
       continue;
     }
 
@@ -672,7 +766,7 @@ export function buildBody(input: BodyInput): BodyModel {
       continue;
     }
 
-    if (!pageSeen && input.fileName !== undefined && TITLE.exec(line)?.[1] === input.fileName) {
+    if (!pageSeen && input.fileName !== undefined && titleText(line) === input.fileName) {
       continue;
     }
     text.push(shiftHeading(line));
