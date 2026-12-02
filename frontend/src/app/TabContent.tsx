@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { tabErrorCopy } from '../copy/common.ts';
 import { Button, ErrorNotice, type AppTabStatus } from '../components/index.ts';
-import type { FileTabId, TabHandoff } from '../lib/tabFormats.ts';
+import type { FileTabId, TabHandoff, UploadFileMeta } from '../lib/tabFormats.ts';
 
 type TabModule = { default: ComponentType<TabProps> };
 
@@ -10,8 +10,8 @@ export interface TabProps {
   onHoldsChange?: (holds: boolean) => void;
   /** Activity indicator reported to the tab bar when this tab sits in the background. */
   onActivityChange?: (activity: AppTabStatus) => void;
-  /** Sends files that belong to another tab and switches to that tab. */
-  onHandoffFiles?: (targetTab: FileTabId, files: File[]) => void;
+  /** Sends files that belong to another tab and switches to that tab; returns false when blocked. */
+  onHandoffFiles?: (targetTab: FileTabId, files: File[]) => boolean;
   /** Files queued for this tab after clicking a handoff button on another tab. */
   incomingHandoff?: TabHandoff | null;
   /** Marks `handoffId` as received so the tab does not re-ingest it on re-render. */
@@ -20,6 +20,10 @@ export interface TabProps {
   memoryResetVersion?: number;
   /** Clears remembered tab settings across tabs (passed to the Settings tab). */
   onClearTabMemory?: () => boolean;
+  /** True when this tab is the currently selected active tab. */
+  isActive?: boolean;
+  /** Reports currently loaded file names/sizes for capacity pre-checks before handoff. */
+  onUploadFilesChange?: (files: ReadonlyArray<UploadFileMeta>) => void;
 }
 
 /** One tab's entry module and the name of its files in the build. */
@@ -148,8 +152,8 @@ export interface TabContentProps {
   onHoldsChange?: (holds: boolean) => void;
   /** Told the tab's current activity (`idle` | `busy` | `done` | `error`). */
   onActivityChange?: (activity: AppTabStatus) => void;
-  /** Sends unsupported files to another file tab. */
-  onHandoffFiles?: (targetTab: FileTabId, files: File[]) => void;
+  /** Sends unsupported files to another file tab; returns false when blocked. */
+  onHandoffFiles?: (targetTab: FileTabId, files: File[]) => boolean;
   /** Files sent to this tab by a handoff action. */
   incomingHandoff?: TabHandoff | null;
   /** Clears an incoming handoff once consumed. */
@@ -158,6 +162,10 @@ export interface TabContentProps {
   memoryResetVersion?: number;
   /** Clears remembered tab settings across tabs (passed to Settings tab). */
   onClearTabMemory?: () => boolean;
+  /** True when this tab is currently selected. */
+  isActive?: boolean;
+  /** Reports currently held upload file metadata for capacity pre-checks before handoff. */
+  onUploadFilesChange?: (files: ReadonlyArray<UploadFileMeta>) => void;
 }
 
 /**
@@ -182,7 +190,9 @@ function ReportingScreen({
   onConsumeHandoff,
   memoryResetVersion,
   onClearTabMemory,
-}: {
+  isActive,
+  onUploadFilesChange,
+}: Readonly<{
   Screen: ComponentType<TabProps>;
   onHoldsChange: TabContentProps['onHoldsChange'];
   onActivityChange: TabContentProps['onActivityChange'];
@@ -191,7 +201,9 @@ function ReportingScreen({
   onConsumeHandoff: TabContentProps['onConsumeHandoff'];
   memoryResetVersion: TabContentProps['memoryResetVersion'];
   onClearTabMemory: TabContentProps['onClearTabMemory'];
-}) {
+  isActive: TabContentProps['isActive'];
+  onUploadFilesChange: TabContentProps['onUploadFilesChange'];
+}>) {
   const latest = useRef(onHoldsChange);
   useEffect(() => {
     latest.current = onHoldsChange;
@@ -204,6 +216,12 @@ function ReportingScreen({
   });
   useEffect(() => () => latestActivity.current?.('idle'), []);
 
+  const latestUploadFiles = useRef(onUploadFilesChange);
+  useEffect(() => {
+    latestUploadFiles.current = onUploadFilesChange;
+  });
+  useEffect(() => () => latestUploadFiles.current?.([]), []);
+
   return (
     <Screen
       onHoldsChange={onHoldsChange}
@@ -213,6 +231,8 @@ function ReportingScreen({
       onConsumeHandoff={onConsumeHandoff}
       memoryResetVersion={memoryResetVersion}
       onClearTabMemory={onClearTabMemory}
+      isActive={isActive}
+      onUploadFilesChange={onUploadFilesChange}
     />
   );
 }
@@ -232,6 +252,8 @@ export function TabContent({
   onConsumeHandoff,
   memoryResetVersion,
   onClearTabMemory,
+  isActive,
+  onUploadFilesChange,
 }: Readonly<TabContentProps>) {
   const [attempt, setAttempt] = useState(0);
   const [Screen, setScreen] = useState(() => lazy(source.load));
@@ -244,6 +266,7 @@ export function TabContent({
   const reportReset = () => {
     reportNoHolds();
     onActivityChange?.('idle');
+    onUploadFilesChange?.([]);
   };
 
   const retry = () => {
@@ -266,6 +289,8 @@ export function TabContent({
           onConsumeHandoff={onConsumeHandoff}
           memoryResetVersion={memoryResetVersion}
           onClearTabMemory={onClearTabMemory}
+          isActive={isActive}
+          onUploadFilesChange={onUploadFilesChange}
         />
       </Suspense>
     </TabErrorBoundary>

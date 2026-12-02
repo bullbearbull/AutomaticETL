@@ -2,6 +2,7 @@
  * Central table of file extensions accepted by each file-handling tab and pure
  * helpers for routing unsupported files across tabs.
  */
+import { tabLabels } from '../copy/common.ts';
 import { AppError, fileTooLargeError, unsupportedFileError } from './errors.ts';
 import { checkFile, fileExtension, formatBytes, MAX_UPLOAD_BYTES } from './files.ts';
 
@@ -232,7 +233,7 @@ export type HandoffFollowupAction =
   | { type: 'updateError'; notice: AppError }
   | { type: 'dismissSkipped' }
   | { type: 'dismissNotice' }
-  | { type: 'retryFiles' }
+  | { type: 'dismissValidationError' }
   | { type: 'clearAll' };
 
 /** Resolves updated handoff state and notice/error cleanup after routing one target tab. */
@@ -256,7 +257,7 @@ export function planHandoffFollowup(
   }
   if (prevSource === 'skipped') return { nextState, action: { type: 'dismissSkipped' } };
   if (prevSource === 'notice') return { nextState, action: { type: 'dismissNotice' } };
-  return { nextState, action: hasFiles ? { type: 'retryFiles' } : { type: 'clearAll' } };
+  return { nextState, action: hasFiles ? { type: 'dismissValidationError' } : { type: 'clearAll' } };
 }
 
 /** Shared single-file upload validator producing consistent cross-tab guidance and empty-file errors. */
@@ -299,6 +300,10 @@ export function validateTabUploadFile(
   return null;
 }
 
+function formatFileNameSummary(names: readonly string[]): string {
+  return names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} 외 ${names.length - 2}개`;
+}
+
 /** Shared summary builder for files skipped out of a mixed upload batch. */
 export function summarizeRejectedUploadFiles(
   rejected: ReadonlyArray<{ name: string; error: AppError }>,
@@ -311,8 +316,7 @@ export function summarizeRejectedUploadFiles(
   const first = rejected[0]!;
   const names = rejected.map((r) => r.name);
   const hasXls = rejected.some((r) => fileExtension(r.name).toLowerCase() === '.xls');
-  const nameSummary =
-    names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} 외 ${names.length - 2}개`;
+  const nameSummary = formatFileNameSummary(names);
   const what =
     acceptedCount > 0
       ? options.skippedWhat(rejected.length, nameSummary, acceptedCount)
@@ -398,9 +402,7 @@ export function buildCombinedSizeRejection(
   const names = validIncoming.map((file) => file.name);
   let error = baseError;
   if (options.fromHandoff && names.length > 0) {
-    const extraCount = names.length - 2;
-    const nameSummary =
-      names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} 외 ${extraCount}개`;
+    const nameSummary = formatFileNameSummary(names);
     error = new AppError({
       kind: baseError.kind,
       what: baseError.what,
@@ -414,6 +416,39 @@ export function buildCombinedSizeRejection(
       ? createHandoffState(options.source, rejected, 0, options.currentTab, error)
       : null;
   return { error, handoffState };
+}
+
+export interface UploadFileMeta {
+  name: string;
+  size: number;
+}
+
+/**
+ * Checks whether adding `incoming` files to `existing` files on `targetTab` fits within the
+ * target tab's combined upload limit, returning an AppError if blocked or `null` when allowed.
+ */
+export function checkHandoffCapacity(
+  targetTab: FileTabId,
+  existing: ReadonlyArray<UploadFileMeta>,
+  incoming: readonly File[],
+  maxBytes: number = MAX_UPLOAD_BYTES,
+): AppError | null {
+  if (targetTab === 'extract' || incoming.length === 0) return null;
+  const { combined } = mergeIncomingFileItems(existing, incoming, (file) => ({
+    name: file.name,
+    size: file.size,
+  }));
+  const baseError = checkTotalUploadBytes(combined, maxBytes);
+  if (!baseError) return null;
+  const names = incoming.map((file) => file.name);
+  const nameSummary = formatFileNameSummary(names);
+  return new AppError({
+    kind: baseError.kind,
+    what: baseError.what,
+    why: `넘길 파일(${nameSummary})과 '${tabLabels[targetTab]}' 탭의 파일을 합치면 한도를 넘어요. ${baseError.why}`,
+    how: '대상 탭의 파일을 일부 지운 뒤 다시 넘기기 버튼을 눌러 주세요.',
+    detail: names.join('\n'),
+  });
 }
 
 /** True when any tab still has an unconsumed incoming file handoff queued. */

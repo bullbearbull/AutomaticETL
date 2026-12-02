@@ -82,6 +82,7 @@ export type SearchTabProps = Pick<
   | 'incomingHandoff'
   | 'onConsumeHandoff'
   | 'memoryResetVersion'
+  | 'onUploadFilesChange'
 >;
 
 const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
@@ -104,6 +105,7 @@ export default function SearchTab({
   incomingHandoff = null,
   onConsumeHandoff,
   memoryResetVersion = 0,
+  onUploadFilesChange,
 }: Readonly<SearchTabProps> = {}) {
   const [state, dispatch] = useReducer(searchReducer, undefined, () => ({
     ...initialSearchState,
@@ -156,6 +158,12 @@ export default function SearchTab({
   useEffect(() => {
     onHoldsChange?.(searchHolds(state));
   }, [onHoldsChange, state.files.length, state.index]);
+
+  const onUploadFilesChangeRef = useRef(onUploadFilesChange);
+  onUploadFilesChangeRef.current = onUploadFilesChange;
+  useEffect(() => {
+    onUploadFilesChangeRef.current?.(state.files.map((f) => ({ name: f.name, size: f.size })));
+  }, [state.files]);
 
   useEffect(() => {
     const busy = state.buildPhase === 'building' || state.searching;
@@ -363,6 +371,7 @@ export default function SearchTab({
 
   const handleHandoffOffer = (offer: HandoffOffer) => {
     if (!onHandoffFiles || offer.files.length === 0) return;
+    if (onHandoffFiles(offer.targetTab, offer.files) === false) return;
     const { nextState, action } = planHandoffFollowup(
       handoffState,
       offer.targetTab,
@@ -383,18 +392,13 @@ export default function SearchTab({
       case 'dismissNotice':
         dispatch({ type: 'dismissNoticeError' });
         break;
-      case 'retryFiles':
-        if (stateRef.current.files.length > 0 && !stateRef.current.index) {
-          buildIndexForFiles(stateRef.current.files, stateRef.current.fileRevision, {
-            preferredDocFilterId: stateRef.current.docFilterId,
-          }).catch(() => undefined);
-        }
+      case 'dismissValidationError':
+        dispatch({ type: 'dismissValidationError' });
         break;
       case 'clearAll':
         dispatch({ type: 'clearAll' });
         break;
     }
-    onHandoffFiles(offer.targetTab, offer.files);
   };
 
   const removeFile = (id: string) => {
@@ -742,8 +746,7 @@ export default function SearchTab({
   }, [memoryResetVersion]);
 
   const updateSearchSettings = (patch: Partial<SearchSettings>) => {
-    const nextSettings = { ...stateRef.current.settings, ...patch };
-    saveRememberedSearchSettings(nextSettings);
+    saveRememberedSearchSettings(patch);
     if (
       patch.reranker === 'none' ||
       (patch.rerankerModel !== undefined && patch.rerankerModel.trim() !== '')

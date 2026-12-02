@@ -45,6 +45,8 @@ export interface SearchState {
   indexedFileRevision: number | null;
   /** Blocking error shown when no built index is available. */
   error: AppError | null;
+  /** Blocking error/phase captured before a validation error temporarily overlaid `error`. */
+  errorBeforeValidation: { error: AppError | null; buildPhase: BuildPhase } | null;
   /** Non-blocking banner shown while keeping the previous index visible. */
   noticeError: AppError | null;
   /** True when the latest search request itself failed (not a build, table or validation notice). */
@@ -72,6 +74,7 @@ export const initialSearchState: SearchState = {
   fileRevision: 0,
   indexedFileRevision: null,
   error: null,
+  errorBeforeValidation: null,
   noticeError: null,
   lastSearchFailed: false,
   skippedFilesNotice: null,
@@ -91,6 +94,7 @@ export type SearchAction =
   | { type: 'removeFile'; id: string }
   | { type: 'clearAll' }
   | { type: 'setValidationError'; error: AppError }
+  | { type: 'dismissValidationError' }
   | { type: 'dismissNoticeError' }
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSkippedNotice'; notice: AppError | null }
@@ -151,6 +155,38 @@ export function shouldRerunSearchOnScopeChange(state: SearchState): boolean {
   );
 }
 
+function applySearchValidationError(state: SearchState, error: AppError): SearchState {
+  if (state.index) {
+    return { ...state, noticeError: error, endedAt: Date.now() };
+  }
+  return {
+    ...state,
+    buildPhase: 'error',
+    error,
+    errorBeforeValidation: state.errorBeforeValidation ?? {
+      error: state.error,
+      buildPhase: state.buildPhase,
+    },
+    startedAt: null,
+    endedAt: null,
+  };
+}
+
+function dismissSearchValidationError(state: SearchState): SearchState {
+  const prev = state.errorBeforeValidation;
+  const restoredError = prev?.error ?? null;
+  let restoredPhase: BuildPhase = 'idle';
+  if (state.index) restoredPhase = 'ready';
+  else if (restoredError) restoredPhase = 'error';
+  else if (prev?.buildPhase === 'building') restoredPhase = 'building';
+  return {
+    ...state,
+    error: restoredError,
+    errorBeforeValidation: null,
+    buildPhase: restoredPhase,
+  };
+}
+
 export function searchReducer(state: SearchState, action: SearchAction): SearchState {
   switch (action.type) {
     case 'mergeFiles':
@@ -159,6 +195,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         files: mergeFileLists(state.files, action.items),
         fileRevision: state.fileRevision + 1,
         error: null,
+        errorBeforeValidation: null,
         noticeError: null,
         lastSearchFailed: false,
         skippedFilesNotice: action.skippedNotice ?? null,
@@ -184,6 +221,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         files: remaining,
         fileRevision: state.fileRevision + 1,
         error: null,
+        errorBeforeValidation: null,
         noticeError: null,
         lastSearchFailed: false,
         skippedFilesNotice: null,
@@ -202,9 +240,9 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         fileRevision: state.fileRevision + 1,
       };
     case 'setValidationError':
-      return state.index
-        ? { ...state, noticeError: action.error, endedAt: Date.now() }
-        : { ...state, buildPhase: 'error', error: action.error, startedAt: null, endedAt: null };
+      return applySearchValidationError(state, action.error);
+    case 'dismissValidationError':
+      return dismissSearchValidationError(state);
     case 'dismissNoticeError':
       return { ...state, noticeError: null, lastSearchFailed: false };
     case 'dismissSkippedNotice':
@@ -243,6 +281,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         ...state,
         buildPhase: 'building',
         error: null,
+        errorBeforeValidation: null,
         noticeError: null,
         startedAt: action.now,
         endedAt: null,
@@ -255,6 +294,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         indexedFileRevision: action.fileRevision,
         buildPhase: 'ready',
         error: null,
+        errorBeforeValidation: null,
         noticeError: null,
         docFilterId: action.result.documents.some((d) => d.docId === state.docFilterId)
           ? state.docFilterId
@@ -267,6 +307,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         return {
           ...state,
           buildPhase: 'error',
+          errorBeforeValidation: null,
           indexedFileRevision: null,
           noticeError: action.error,
           endedAt: action.now,
@@ -276,6 +317,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         ...state,
         buildPhase: 'error',
         error: action.error,
+        errorBeforeValidation: null,
         endedAt: action.now,
       };
     case 'startSearch':

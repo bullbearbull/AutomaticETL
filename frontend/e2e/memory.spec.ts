@@ -126,3 +126,56 @@ test('tabs stay fully usable when browser storage throws SecurityError', async (
 
   expect(errors).toEqual([]);
 });
+
+test('clearing remembered settings while Database tab is hidden defers re-analysis until tab is opened', async ({
+  page,
+}) => {
+  let analyzeCalls = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/api/analyze-tables') && req.method() === 'POST') {
+      analyzeCalls += 1;
+    }
+  });
+
+  await openApp(page);
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+
+  // Switch to Database tab, choose analytics, and upload a small CSV.
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  const dbPanel = tabPanel(page, tabLabels.database);
+  await dbPanel.getByText('통계·분석용', { exact: true }).click();
+  await expect(dbPanel.getByRole('radio', { name: /통계·분석용/ })).toBeChecked();
+
+  const chooserPromise = page.waitForEvent('filechooser');
+  await dbPanel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({
+    name: 'sales.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('id,amount\n1,100\n2,200\n', 'utf-8'),
+  });
+  await expect(dbPanel.getByRole('button', { name: /DB 파일로 저장하기/ })).toBeEnabled();
+  const callsBeforeClear = analyzeCalls;
+  expect(callsBeforeClear).toBeGreaterThanOrEqual(1);
+
+  // Clear remembered settings while Database tab is hidden in the background.
+  await tabList.getByRole('tab', { name: tabLabels.settings }).click();
+  const settingsPanel = tabPanel(page, tabLabels.settings);
+  await settingsPanel.getByRole('button', { name: appSettingsCopy.memory.clearButton }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: appSettingsCopy.memory.dialogConfirm }).click();
+  await expect(
+    settingsPanel.getByRole('status').filter({ hasText: appSettingsCopy.memory.clearedNotice }),
+  ).toBeVisible();
+
+  // Wait briefly to confirm zero background /api/analyze-tables calls while Database tab stays hidden.
+  await page.waitForTimeout(300);
+  expect(analyzeCalls).toBe(callsBeforeClear);
+
+  // Returning to Database tab applies the reset and refreshes analysis once for default settings.
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  await expect(
+    dbPanel.getByRole('radio', { name: new RegExp(dbPurposeCopy.options[0].label) }),
+  ).toBeChecked();
+  await expect.poll(() => analyzeCalls).toBe(callsBeforeClear + 1);
+  await expect(dbPanel.getByRole('button', { name: /DB 파일로 저장하기/ })).toBeEnabled();
+});

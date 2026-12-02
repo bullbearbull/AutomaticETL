@@ -11,6 +11,7 @@ import {
   initialDatabaseState,
   isAnalysisOutOfSync,
   isAnalysisStale,
+  planPendingDatabaseEffects,
   statusFor,
   stepFor,
 } from '../../src/features/database/state.ts';
@@ -605,4 +606,164 @@ test('no-op and engine-only setSettings keep analysis in sync consistently', () 
   assert.equal(isAnalysisOutOfSync(afterEngineOnly), false);
   assert.equal(canSaveDatabase(afterEngineOnly), true);
   assert.equal(didAnalysisSettingsChange(afterEngineOnly.settings, DEFAULT_DATABASE_SETTINGS), false);
+});
+
+test('planPendingDatabaseEffects coordinates saving/downloading, concurrent handoff+reset, and hidden tab deferral', () => {
+  // 1. Both save and download block reset & handoff consumption.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: true,
+      downloadingDb: false,
+      isActive: true,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: true,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    },
+  );
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: true,
+      isActive: true,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: true,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    },
+  );
+
+  // 2. Concurrent handoff + memory reset after save settles: apply reset without stale revalidate, then consume handoff.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: false,
+      isActive: true,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: true,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: true,
+      revalidateAfterReset: false,
+      consumeHandoff: true,
+    },
+  );
+
+  // 3. Hidden tab with files: defer reset until user returns to Database tab.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: false,
+      isActive: false,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: false,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: true,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    },
+  );
+
+  // 4. Hidden tab without files: reset settings locally without revalidating.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: false,
+      isActive: false,
+      hasFiles: false,
+      hasPendingReset: true,
+      hasPendingHandoff: false,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: true,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    },
+  );
+
+  // 5. Active tab with files and analysis-affecting reset: apply reset and trigger single revalidate.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: false,
+      isActive: true,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: false,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: true,
+      revalidateAfterReset: true,
+      consumeHandoff: false,
+    },
+  );
+});
+
+test('dismissValidationError restores prior blocking analyze error or returns cleanly to idle/ready', () => {
+  const analyzeErr = new AppError({ kind: 'unreadable', what: 'broken csv', why: 'bad', how: 'fix' });
+  const hwpxErr = new AppError({ kind: 'unsupportedFile', what: 'hwpx', why: 'unsupported', how: 'move' });
+  const pdfErr = new AppError({ kind: 'unsupportedFile', what: 'pdf', why: 'unsupported', how: 'move' });
+
+  // Prior analyze error on existing file is preserved across consecutive validation errors and restored on dismiss.
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('broken.csv'), name: 'broken.csv', size: 100 }],
+  });
+  state = databaseReducer(state, { type: 'analyzeFailed', error: analyzeErr, now: 10 });
+  state = databaseReducer(state, { type: 'setValidationError', error: hwpxErr });
+  state = databaseReducer(state, { type: 'setValidationError', error: pdfErr });
+  assert.equal(state.error, pdfErr);
+  state = databaseReducer(state, { type: 'dismissValidationError' });
+  assert.equal(state.phase, 'error');
+  assert.equal(state.error, analyzeErr);
+  assert.equal(state.errorBeforeValidation, null);
+
+  // When existing files were idle (e.g. restored before analysis), dismissing clears validation error without analyze.
+  let idleWithFile = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f2', file: fakeFile('waiting.csv'), name: 'waiting.csv', size: 100 }],
+  });
+  idleWithFile = databaseReducer(idleWithFile, { type: 'setValidationError', error: hwpxErr });
+  assert.equal(idleWithFile.phase, 'error');
+  idleWithFile = databaseReducer(idleWithFile, { type: 'dismissValidationError' });
+  assert.equal(idleWithFile.phase, 'idle');
+  assert.equal(idleWithFile.error, null);
+
+  // With existing analysis, setValidationError writes to noticeError leaving errorBeforeValidation untouched.
+  let withAnalysis = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f3', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+  });
+  withAnalysis = databaseReducer(withAnalysis, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: withAnalysis.fileRevision,
+    now: 20,
+  });
+  withAnalysis = databaseReducer(withAnalysis, { type: 'setValidationError', error: hwpxErr });
+  assert.equal(withAnalysis.noticeError, hwpxErr);
+  assert.equal(withAnalysis.errorBeforeValidation, null);
 });

@@ -28,3 +28,7 @@
   flex: 1;
   min-width: 0;
 }
+
+.handoffNotice {
+  margin-bottom: var(--space-4, 16px);
+}

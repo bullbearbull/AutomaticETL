@@ -1,15 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { appCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
+import { appCopy, buttonCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
+import type { AppError } from '../lib/errors.ts';
 import { confirmLeaving } from '../lib/leaveGuard.ts';
 import {
+  checkHandoffCapacity,
   enqueueHandoff,
   hasPendingTabHandoffs,
   isFileTabId,
+  mergeIncomingFileItems,
   type FileTabId,
   type TabHandoff,
+  type UploadFileMeta,
 } from '../lib/tabFormats.ts';
 import { clearTabMemory } from '../lib/tabMemory.ts';
-import { AppTabs, StatusBar, TrustBadge, type AppTabItem, type AppTabStatus } from '../components/index.ts';
+import {
+  AppTabs,
+  Button,
+  ErrorNotice,
+  StatusBar,
+  TrustBadge,
+  type AppTabItem,
+  type AppTabStatus,
+} from '../components/index.ts';
 import styles from './App.module.css';
 import { TabContent, type TabSource } from './TabContent.tsx';
 import { hashForTab, tabFromHash, titleForTab } from './tabAddress.ts';
@@ -76,18 +88,43 @@ export function App() {
   }, []);
   const handoffSeq = useRef(0);
   const [pendingHandoffs, setPendingHandoffs] = useState<Partial<Record<FileTabId, TabHandoff>>>({});
-  const handleHandoffFiles = useCallback((targetTab: FileTabId, files: File[]) => {
-    if (files.length === 0) return;
+  const pendingHandoffsRef = useRef<Partial<Record<FileTabId, TabHandoff>>>({});
+  const uploadFilesRef = useRef<Partial<Record<FileTabId, ReadonlyArray<UploadFileMeta>>>>({});
+  const [handoffBlockedNotice, setHandoffBlockedNotice] = useState<AppError | null>(null);
+  const reportUploadFiles = useCallback((id: FileTabId, files: ReadonlyArray<UploadFileMeta>) => {
+    uploadFilesRef.current = { ...uploadFilesRef.current, [id]: files };
+  }, []);
+  const handleHandoffFiles = useCallback((targetTab: FileTabId, files: File[]): boolean => {
+    if (files.length === 0) return false;
+    const existing = uploadFilesRef.current[targetTab] ?? [];
+    const queued = pendingHandoffsRef.current[targetTab]?.files ?? [];
+    const { combined: existingAndPending } = mergeIncomingFileItems(
+      existing,
+      queued,
+      (file): UploadFileMeta => ({ name: file.name, size: file.size }),
+    );
+    const capacityError = checkHandoffCapacity(targetTab, existingAndPending, files);
+    if (capacityError) {
+      setHandoffBlockedNotice(capacityError);
+      return false;
+    }
+    setHandoffBlockedNotice(null);
     handoffSeq.current += 1;
     const id = handoffSeq.current;
-    setPendingHandoffs((current) => enqueueHandoff(current, targetTab, files, id));
+    const nextPending = enqueueHandoff(pendingHandoffsRef.current, targetTab, files, id);
+    pendingHandoffsRef.current = nextPending;
+    setPendingHandoffs(nextPending);
     fromAddress.current = false;
     setSelected(targetTab);
+    return true;
   }, []);
   const handleConsumeHandoff = useCallback((tabId: FileTabId, handoffId: number) => {
-    setPendingHandoffs((current) =>
-      current[tabId]?.id === handoffId ? { ...current, [tabId]: undefined } : current,
-    );
+    setPendingHandoffs((current) => {
+      const next =
+        current[tabId]?.id === handoffId ? { ...current, [tabId]: undefined } : current;
+      pendingHandoffsRef.current = next;
+      return next;
+    });
   }, []);
   const [memoryResetVersion, setMemoryResetVersion] = useState(0);
   const handleClearTabMemory = useCallback((): boolean => {
@@ -118,6 +155,7 @@ export function App() {
   const addressSettled = useRef(false);
   useEffect(() => {
     document.title = titleForTab(selected);
+    setHandoffBlockedNotice(null);
   }, [selected]);
 
   // A click on a tab adds one history entry, so the back button returns to the
@@ -186,6 +224,10 @@ export function App() {
         }
         memoryResetVersion={memoryResetVersion}
         onClearTabMemory={id === 'settings' ? handleClearTabMemory : undefined}
+        isActive={selected === id}
+        onUploadFilesChange={
+          isFileTabId(id) ? (files) => reportUploadFiles(id, files) : undefined
+        }
       />
     ),
   }));
@@ -197,6 +239,16 @@ export function App() {
         <TrustBadge />
       </header>
       <main className={styles.main}>
+        {handoffBlockedNotice ? (
+          <div className={styles.handoffNotice}>
+            <ErrorNotice
+              error={handoffBlockedNotice}
+              actions={
+                <Button onPress={() => setHandoffBlockedNotice(null)}>{buttonCopy.close}</Button>
+              }
+            />
+          </div>
+        ) : null}
         <AppTabs label={appCopy.tabListLabel} items={items} selectedId={selected} onSelectionChange={selectTab} />
       </main>
     </div>

@@ -74,10 +74,13 @@ import {
   initialDatabaseState,
   isAnalysisOutOfSync,
   isAnalysisStale,
+  planPendingDatabaseEffects,
   statusFor,
   stepFor,
+  type DatabaseAction,
   type DatabaseFileItem,
   type DatabaseSettings,
+  type DatabaseState,
 } from './state.ts';
 import { TableList } from './TableList.tsx';
 import styles from './DatabaseTab.module.css';
@@ -92,6 +95,8 @@ export type DatabaseTabProps = Pick<
   | 'incomingHandoff'
   | 'onConsumeHandoff'
   | 'memoryResetVersion'
+  | 'isActive'
+  | 'onUploadFilesChange'
 >;
 
 const REVALIDATE_DEBOUNCE_MS = 400;
@@ -116,6 +121,8 @@ export default function DatabaseTab({
   incomingHandoff = null,
   onConsumeHandoff,
   memoryResetVersion = 0,
+  isActive = true,
+  onUploadFilesChange,
 }: Readonly<DatabaseTabProps> = {}) {
   const [state, dispatch] = useReducer(databaseReducer, undefined, () => ({
     ...initialDatabaseState,
@@ -153,6 +160,7 @@ export default function DatabaseTab({
   const analyzeSeq = useRef(0);
   const saveSeq = useRef(0);
   const downloadSeq = useRef(0);
+  const downloadBusyRef = useRef(false);
   const pendingNameEditRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -164,11 +172,21 @@ export default function DatabaseTab({
 
   const stateRef = useRef(state);
   stateRef.current = state;
+  const dispatchSynced = (action: DatabaseAction) => {
+    stateRef.current = databaseReducer(stateRef.current, action);
+    dispatch(action);
+  };
 
   // App asks for the leave confirmation while this tab holds a file or a result.
   useEffect(() => {
     onHoldsChange?.(databaseHolds(state));
   }, [onHoldsChange, state.files.length, state.analysis]);
+
+  const onUploadFilesChangeRef = useRef(onUploadFilesChange);
+  onUploadFilesChangeRef.current = onUploadFilesChange;
+  useEffect(() => {
+    onUploadFilesChangeRef.current?.(state.files.map((f) => ({ name: f.name, size: f.size })));
+  }, [state.files]);
 
   useEffect(() => {
     setDownloadState((prev) =>
@@ -271,7 +289,7 @@ export default function DatabaseTab({
     analyzeController.current = controller;
     const seq = ++analyzeSeq.current;
 
-    dispatch({ type: 'startAnalyze', mode, now: Date.now(), preserveNoticeError });
+    dispatchSynced({ type: 'startAnalyze', mode, now: Date.now(), preserveNoticeError });
     try {
       let activeItems = [...items];
       const spec = buildSchemaOverrideSpec(overrides, settings, previousAnalysis);
@@ -304,7 +322,7 @@ export default function DatabaseTab({
           if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) {
             return false;
           }
-          dispatch({
+          dispatchSynced({
             type: 'analyzeSucceeded',
             result,
             fileRevision,
@@ -357,7 +375,7 @@ export default function DatabaseTab({
               activeItems.length,
             ),
           );
-          dispatch({
+          dispatchSynced({
             type: 'dropFailedFiles',
             fileNames: [offending.name],
             notice: rebuiltNotice,
@@ -368,8 +386,29 @@ export default function DatabaseTab({
     } catch (error) {
       if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return false;
       if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return false;
-      dispatch({ type: 'analyzeFailed', error: toAppError(error), now: Date.now() });
+      dispatchSynced({ type: 'analyzeFailed', error: toAppError(error), now: Date.now() });
       return false;
+    }
+  };
+
+  const recoverStaleRevalidate = (seq: number, startFileRev: number) => {
+    const latest = stateRef.current;
+    if (
+      seq === analyzeSeq.current &&
+      latest.fileRevision !== startFileRev &&
+      latest.files.length > 0 &&
+      isAnalysisStale(latest)
+    ) {
+      void runUploadAnalyze(
+        latest.files,
+        latest.settings,
+        latest.overrides,
+        latest.analysis ? 'revalidate' : 'initial',
+        latest.fileRevision,
+        latest.analysis,
+        [],
+        latest.analysisRevision,
+      );
     }
   };
 
@@ -393,7 +432,7 @@ export default function DatabaseTab({
     analyzeController.current = controller;
     const seq = ++analyzeSeq.current;
 
-    dispatch({
+    dispatchSynced({
       type: 'startAnalyze',
       mode: 'revalidate',
       now: Date.now(),
@@ -413,8 +452,11 @@ export default function DatabaseTab({
         },
         { signal: controller.signal },
       );
-      if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== startFileRev) return false;
-      dispatch({
+      if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== startFileRev) {
+        recoverStaleRevalidate(seq, startFileRev);
+        return false;
+      }
+      dispatchSynced({
         type: 'analyzeSucceeded',
         result,
         fileRevision: startFileRev,
@@ -460,8 +502,11 @@ export default function DatabaseTab({
           preserveNoticeError,
         );
       }
-      if (seq !== analyzeSeq.current || latest.fileRevision !== startFileRev) return false;
-      dispatch({ type: 'analyzeFailed', error: toAppError(error), now: Date.now() });
+      if (seq !== analyzeSeq.current || latest.fileRevision !== startFileRev) {
+        recoverStaleRevalidate(seq, startFileRev);
+        return false;
+      }
+      dispatchSynced({ type: 'analyzeFailed', error: toAppError(error), now: Date.now() });
       return false;
     }
   };
@@ -482,8 +527,8 @@ export default function DatabaseTab({
     incoming: File[],
     focus?: FocusTarget,
     options?: { fromHandoff?: boolean },
-  ) => {
-    if (incoming.length === 0 || stateRef.current.savingDb) return;
+  ): boolean => {
+    if (incoming.length === 0 || stateRef.current.savingDb) return false;
 
     const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
       currentTab: 'database',
@@ -501,8 +546,8 @@ export default function DatabaseTab({
     if (batch.kind === 'rejected') {
       if (batch.focusResult) pendingFocus.current = 'result';
       setHandoffState(batch.handoffState);
-      dispatch({ type: 'setValidationError', error: batch.error });
-      return;
+      dispatchSynced({ type: 'setValidationError', error: batch.error });
+      return false;
     }
 
     if (focus && batch.focusWhenEmpty) pendingFocus.current = focus;
@@ -510,11 +555,12 @@ export default function DatabaseTab({
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     setHandoffState(batch.handoffState);
     downloadSeq.current += 1;
+    downloadBusyRef.current = false;
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
     setDownloadState({ status: 'idle', filename: null, editRevision: null });
-    dispatch({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
+    dispatchSynced({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
     if (activeTab === 'saved') setActiveTab('schema');
     runUploadAnalyze(
       batch.combined,
@@ -526,19 +572,12 @@ export default function DatabaseTab({
       batch.rejected,
       nextAnalysisRevision,
     ).catch(() => undefined);
+    return true;
   };
-
-  useEffect(() => {
-    if (!incomingHandoff || incomingHandoff.id === consumedHandoffId.current || state.savingDb) {
-      return;
-    }
-    consumedHandoffId.current = incomingHandoff.id;
-    onConsumeHandoff?.(incomingHandoff.id);
-    addFiles(incomingHandoff.files, 'result', { fromHandoff: true });
-  }, [incomingHandoff, state.savingDb, onConsumeHandoff]);
 
   const handleHandoffOffer = (offer: HandoffOffer) => {
     if (!onHandoffFiles || offer.files.length === 0) return;
+    if (onHandoffFiles(offer.targetTab, offer.files) === false) return;
     const { nextState, action } = planHandoffFollowup(
       handoffState,
       offer.targetTab,
@@ -548,36 +587,24 @@ export default function DatabaseTab({
     setHandoffState(nextState);
     switch (action.type) {
       case 'updateSkipped':
-        dispatch({ type: 'dropFailedFiles', fileNames: [], notice: action.notice });
+        dispatchSynced({ type: 'dropFailedFiles', fileNames: [], notice: action.notice });
         break;
       case 'updateError':
-        dispatch({ type: 'setValidationError', error: action.notice });
+        dispatchSynced({ type: 'setValidationError', error: action.notice });
         break;
       case 'dismissSkipped':
-        dispatch({ type: 'dismissSkippedNotice' });
+        dispatchSynced({ type: 'dismissSkippedNotice' });
         break;
       case 'dismissNotice':
-        dispatch({ type: 'dismissNoticeError' });
+        dispatchSynced({ type: 'dismissNoticeError' });
         break;
-      case 'retryFiles':
-        if (!stateRef.current.savingDb && stateRef.current.files.length > 0 && !stateRef.current.analysis) {
-          runUploadAnalyze(
-            stateRef.current.files,
-            stateRef.current.settings,
-            stateRef.current.overrides,
-            'initial',
-            stateRef.current.fileRevision,
-            null,
-            [],
-            stateRef.current.analysisRevision,
-          ).catch(() => undefined);
-        }
+      case 'dismissValidationError':
+        dispatchSynced({ type: 'dismissValidationError' });
         break;
       case 'clearAll':
-        dispatch({ type: 'clearAll' });
+        dispatchSynced({ type: 'clearAll' });
         break;
     }
-    onHandoffFiles(offer.targetTab, offer.files);
   };
 
   const removeFile = (id: string) => {
@@ -588,6 +615,7 @@ export default function DatabaseTab({
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     downloadSeq.current += 1;
+    downloadBusyRef.current = false;
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
@@ -599,7 +627,7 @@ export default function DatabaseTab({
       saveController.current?.abort();
       pendingFocus.current = 'start';
       setActiveTab('schema');
-      dispatch({ type: 'removeFile', id });
+      dispatchSynced({ type: 'removeFile', id });
       return;
     }
 
@@ -612,7 +640,7 @@ export default function DatabaseTab({
       }
     }
 
-    dispatch({ type: 'removeFile', id });
+    dispatchSynced({ type: 'removeFile', id });
     if (activeTab === 'saved') setActiveTab('schema');
     void runUploadAnalyze(
       remaining,
@@ -626,32 +654,41 @@ export default function DatabaseTab({
     );
   };
 
-  const applyDatabaseSettings = (patch: Partial<DatabaseSettings>, persist: boolean): boolean => {
-    const cur = stateRef.current;
-    if (cur.savingDb) return false;
-    const nextSettings = { ...cur.settings, ...patch };
-    if (persist) saveRememberedDatabaseSettings(nextSettings);
-    dispatch({ type: 'setSettings', patch });
-
-    const affectsAnalysis = didAnalysisSettingsChange(cur.settings, patch);
-    if (!affectsAnalysis || cur.files.length === 0) return true;
-
-    const nextAnalysisRevision = cur.analysisRevision + 1;
-    if (cur.phase === 'analyzing' || isAnalysisStale(cur)) {
+  const revalidateForSettings = (latest: DatabaseState) => {
+    if (latest.files.length === 0) return;
+    const nextAnalysisRevision = latest.analysisRevision;
+    if (latest.phase === 'analyzing' || isAnalysisStale(latest)) {
       // An initial/replacement upload analysis is still running or failed: re-upload with new settings.
       runUploadAnalyze(
-        cur.files,
-        nextSettings,
-        cur.overrides,
-        cur.analysis ? 'revalidate' : 'initial',
-        cur.fileRevision,
-        cur.analysis,
+        latest.files,
+        latest.settings,
+        latest.overrides,
+        latest.analysis ? 'revalidate' : 'initial',
+        latest.fileRevision,
+        latest.analysis,
         [],
         nextAnalysisRevision,
       ).catch(() => undefined);
-    } else if (cur.analysis) {
-      runSessionRevalidate(cur.overrides, nextSettings, nextAnalysisRevision).catch(() => undefined);
+    } else if (latest.analysis) {
+      runSessionRevalidate(latest.overrides, latest.settings, nextAnalysisRevision).catch(() => undefined);
     }
+  };
+
+  const applyDatabaseSettings = (
+    patch: Partial<DatabaseSettings>,
+    persist: boolean,
+    options?: { skipRevalidate?: boolean },
+  ): boolean => {
+    const cur = stateRef.current;
+    if (cur.savingDb) return false;
+    if (persist) saveRememberedDatabaseSettings(patch);
+    dispatchSynced({ type: 'setSettings', patch });
+
+    if (options?.skipRevalidate) return true;
+    const affectsAnalysis = didAnalysisSettingsChange(cur.settings, patch);
+    if (!affectsAnalysis || cur.files.length === 0) return true;
+
+    revalidateForSettings(stateRef.current);
     return true;
   };
 
@@ -659,12 +696,43 @@ export default function DatabaseTab({
     applyDatabaseSettings(patch, true);
   };
 
+  const isDownloadingDb = redownloadingDb || downloadState.status === 'downloading';
+
   useEffect(() => {
-    if (appliedMemoryReset.current === memoryResetVersion || state.savingDb) return;
-    if (applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, false)) {
+    const cur = stateRef.current;
+    const hasPendingReset = appliedMemoryReset.current !== memoryResetVersion;
+    const hasPendingHandoff =
+      incomingHandoff !== null && incomingHandoff.id !== consumedHandoffId.current;
+    if (!hasPendingReset && !hasPendingHandoff) return;
+
+    const analysisSettingsChanged =
+      hasPendingReset && didAnalysisSettingsChange(cur.settings, DEFAULT_DATABASE_SETTINGS);
+    const plan = planPendingDatabaseEffects({
+      savingDb: state.savingDb,
+      downloadingDb: isDownloadingDb || downloadBusyRef.current,
+      isActive,
+      hasFiles: cur.files.length > 0,
+      hasPendingReset,
+      hasPendingHandoff,
+      analysisSettingsChanged,
+    });
+
+    if (plan.applyMemoryReset) {
       appliedMemoryReset.current = memoryResetVersion;
+      applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, false, {
+        skipRevalidate: !plan.revalidateAfterReset,
+      });
     }
-  }, [memoryResetVersion, state.savingDb]);
+
+    if (plan.consumeHandoff && incomingHandoff) {
+      consumedHandoffId.current = incomingHandoff.id;
+      onConsumeHandoff?.(incomingHandoff.id);
+      const accepted = addFiles(incomingHandoff.files, 'result', { fromHandoff: true });
+      if (!accepted && plan.applyMemoryReset && analysisSettingsChanged) {
+        revalidateForSettings(stateRef.current);
+      }
+    }
+  }, [incomingHandoff, memoryResetVersion, state.savingDb, isDownloadingDb, isActive, onConsumeHandoff]);
 
   const handleUpdateColumnName = (table: string, sourceColumn: string, targetColumn: string) => {
     const cur = stateRef.current;
@@ -730,6 +798,7 @@ export default function DatabaseTab({
     const startFileRev = stateRef.current.fileRevision;
     const startEditRev = stateRef.current.editRevision;
     const myDlSeq = ++downloadSeq.current;
+    downloadBusyRef.current = true;
     redownloadController.current?.abort();
     const controller = new AbortController();
     redownloadController.current = controller;
@@ -739,14 +808,21 @@ export default function DatabaseTab({
       filename: outcome.downloadFilename,
       editRevision: startEditRev,
     });
-    const dl = await fetchDownloadFile(
-      outcome.downloadToken,
-      outcome.downloadFilename,
-      controller.signal,
-    );
-    if (redownloadController.current === controller) {
-      redownloadController.current = null;
-      setRedownloadingDb(false);
+    let dl: Awaited<ReturnType<typeof fetchDownloadFile>>;
+    try {
+      dl = await fetchDownloadFile(
+        outcome.downloadToken,
+        outcome.downloadFilename,
+        controller.signal,
+      );
+    } finally {
+      if (myDlSeq === downloadSeq.current) {
+        downloadBusyRef.current = false;
+      }
+      if (redownloadController.current === controller) {
+        redownloadController.current = null;
+        setRedownloadingDb(false);
+      }
     }
     if (myDlSeq !== downloadSeq.current) return;
     const latest = stateRef.current;
@@ -838,6 +914,7 @@ export default function DatabaseTab({
     let saveSettled = false;
     window.clearTimeout(debounceTimer.current);
     downloadSeq.current += 1;
+    downloadBusyRef.current = false;
     saveController.current?.abort();
     redownloadController.current?.abort();
     redownloadController.current = null;
@@ -847,7 +924,7 @@ export default function DatabaseTab({
     );
     const controller = new AbortController();
     saveController.current = controller;
-    dispatch({ type: 'startSaveDb', now: Date.now() });
+    dispatchSynced({ type: 'startSaveDb', now: Date.now() });
 
     const runSaveWithSession = async (
       sessionId: string,
@@ -875,7 +952,7 @@ export default function DatabaseTab({
         afterLoad.editRevision !== expectedEditRevision
       ) {
         saveSettled = true;
-        dispatch({ type: 'cancelSaveDb', now: Date.now() });
+        dispatchSynced({ type: 'cancelSaveDb', now: Date.now() });
         if (
           shouldReanalyzeAfter &&
           !skipPostSaveRevalidate &&
@@ -917,7 +994,12 @@ export default function DatabaseTab({
         }));
         void fetchMaskingKeyStatus().then((st) => setMaskingKeyStatus(st)).catch(() => {});
       }
-      dispatch({
+      const willAutoDownload =
+        resolvedOutcome.loadResult.status !== 'failed' && Boolean(resolvedOutcome.downloadToken);
+      if (willAutoDownload) {
+        downloadBusyRef.current = true;
+      }
+      dispatchSynced({
         type: 'saveDbSucceeded',
         outcome: resolvedOutcome,
         unmaskedCount: savedUnmasked,
@@ -942,18 +1024,25 @@ export default function DatabaseTab({
         );
       }
 
-      if (resolvedOutcome.loadResult.status !== 'failed' && resolvedOutcome.downloadToken) {
+      if (willAutoDownload && resolvedOutcome.downloadToken) {
         const myDlSeq = ++downloadSeq.current;
         setDownloadState({
           status: 'downloading',
           filename: resolvedOutcome.downloadFilename,
           editRevision: expectedEditRevision,
         });
-        const dl = await fetchDownloadFile(
-          resolvedOutcome.downloadToken,
-          resolvedOutcome.downloadFilename,
-          controller.signal,
-        );
+        let dl: Awaited<ReturnType<typeof fetchDownloadFile>>;
+        try {
+          dl = await fetchDownloadFile(
+            resolvedOutcome.downloadToken,
+            resolvedOutcome.downloadFilename,
+            controller.signal,
+          );
+        } finally {
+          if (myDlSeq === downloadSeq.current) {
+            downloadBusyRef.current = false;
+          }
+        }
         if (myDlSeq !== downloadSeq.current) return;
         const afterDl = stateRef.current;
         if (
@@ -1060,11 +1149,11 @@ export default function DatabaseTab({
           ) {
             if (!controller.signal.aborted && saveSeq.current === mySaveSeq) {
               saveSettled = true;
-              dispatch({ type: 'cancelSaveDb', now: Date.now() });
+              dispatchSynced({ type: 'cancelSaveDb', now: Date.now() });
             }
             return;
           }
-          dispatch({
+          dispatchSynced({
             type: 'analyzeSucceeded',
             result: refreshed,
             fileRevision: startFileRev,
@@ -1074,7 +1163,7 @@ export default function DatabaseTab({
           refreshedForExpectedRevision = true;
           if (curAfterRefresh.editRevision !== expectedEditRevision) {
             saveSettled = true;
-            dispatch({ type: 'cancelSaveDb', now: Date.now() });
+            dispatchSynced({ type: 'cancelSaveDb', now: Date.now() });
             return;
           }
           await runSaveWithSession(refreshed.sessionId, refreshed, true);
@@ -1084,7 +1173,7 @@ export default function DatabaseTab({
             return;
           }
           saveSettled = true;
-          dispatch({
+          dispatchSynced({
             type: 'saveDbFailed',
             error: toAppError(retryError),
             fileRevision: startFileRev,
@@ -1096,7 +1185,7 @@ export default function DatabaseTab({
         }
       }
       saveSettled = true;
-      dispatch({
+      dispatchSynced({
         type: 'saveDbFailed',
         error: toAppError(error),
         fileRevision: startFileRev,
@@ -1106,7 +1195,7 @@ export default function DatabaseTab({
       revalidateAfterFailure();
     } finally {
       if (!saveSettled && saveSeq.current === mySaveSeq && !controller.signal.aborted) {
-        dispatch({ type: 'cancelSaveDb', now: Date.now() });
+        dispatchSynced({ type: 'cancelSaveDb', now: Date.now() });
       }
     }
   };

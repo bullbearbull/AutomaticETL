@@ -405,3 +405,37 @@ test('scope change re-runs the query only after a failed search, not after other
   assert.equal(state.lastSearchFailed, false);
   assert.equal(shouldRerunSearchOnScopeChange(state), false);
 });
+
+test('dismissValidationError restores prior build error or idle/ready buildPhase cleanly', () => {
+  const buildErr = new AppError({ kind: 'unreadable', what: 'broken doc', why: 'bad', how: 'fix' });
+  const csvErr = new AppError({ kind: 'unsupportedFile', what: 'csv', why: 'db tab', how: 'move' });
+
+  let state = searchReducer(initialSearchState, {
+    type: 'mergeFiles',
+    items: [{ id: 's1', file: fakeFile('broken.pdf'), name: 'broken.pdf', size: 100 }],
+  });
+  state = searchReducer(state, {
+    type: 'buildFailed',
+    error: buildErr,
+    fileRevision: state.fileRevision,
+    now: 10,
+  });
+  state = searchReducer(state, { type: 'setValidationError', error: csvErr });
+  assert.equal(state.buildPhase, 'error');
+  assert.equal(state.error, csvErr);
+
+  state = searchReducer(state, { type: 'dismissValidationError' });
+  assert.equal(state.buildPhase, 'error');
+  assert.equal(state.error, buildErr);
+  assert.equal(state.errorBeforeValidation, null);
+
+  let idleWithFile = searchReducer(initialSearchState, {
+    type: 'mergeFiles',
+    items: [{ id: 's2', file: fakeFile('doc.pdf'), name: 'doc.pdf', size: 100 }],
+  });
+  idleWithFile = searchReducer(idleWithFile, { type: 'setValidationError', error: csvErr });
+  assert.equal(idleWithFile.buildPhase, 'error');
+  idleWithFile = searchReducer(idleWithFile, { type: 'dismissValidationError' });
+  assert.equal(idleWithFile.buildPhase, 'idle');
+  assert.equal(idleWithFile.error, null);
+});

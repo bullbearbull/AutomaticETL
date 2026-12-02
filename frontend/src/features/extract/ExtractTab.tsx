@@ -246,12 +246,12 @@ export default function ExtractTab({
     const filesToSend = matching.map((entry) =>
       entry.file instanceof File ? entry.file : new File([entry.file], entry.name),
     );
+    if (onHandoffFiles(targetTab, filesToSend) === false) return;
     for (const entry of matching) {
       abortZipSave(entry.id);
       dispatch({ type: 'remove', id: entry.id });
     }
     pendingFocus.current = state.entries.length > matching.length ? 'result' : 'start';
-    onHandoffFiles(targetTab, filesToSend);
   };
 
   const rereadEntry = (id: string) => {

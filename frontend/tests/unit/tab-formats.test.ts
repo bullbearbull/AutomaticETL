@@ -7,6 +7,7 @@ import { checkSearchFile } from '../../src/features/search/formats.ts';
 import { AppError, fileTooLargeError, unsupportedFileError } from '../../src/lib/errors.ts';
 import {
   buildCombinedSizeRejection,
+  checkHandoffCapacity,
   consumeHandoffTarget,
   createHandoffState,
   enqueueHandoff,
@@ -146,7 +147,7 @@ test('mergeIncomingFileItems replaces same-named items and appends new ones', ()
   ]);
 });
 
-test('planHandoffFollowup triggers retryFiles when clearing blocking error with existing files', () => {
+test('planHandoffFollowup dismisses validation error without re-running remaining files', () => {
   const hwpx = fakeBlobFile('plan.hwpx');
   const err = checkDatabaseFile(hwpx)!;
   const state = createHandoffState('error', [{ file: hwpx, name: hwpx.name, error: err }], 0, 'database', err);
@@ -154,7 +155,7 @@ test('planHandoffFollowup triggers retryFiles when clearing blocking error with 
 
   const followup = planHandoffFollowup(state, 'extract', () => err, true);
   assert.equal(followup.nextState, null);
-  assert.deepEqual(followup.action, { type: 'retryFiles' });
+  assert.deepEqual(followup.action, { type: 'dismissValidationError' });
 });
 
 test('rebindSkippedHandoffState preserves extract handoff when empty-CSV retry rebuilds skipped notice', () => {
@@ -333,4 +334,41 @@ test('prepareTabUploadBatch covers zero-valid rejection, combined size block, an
     assert.ok(accepted.skippedNotice);
     assert.equal(accepted.handoffState?.source, 'skipped');
   }
+});
+
+test('checkHandoffCapacity pre-checks target combined size and skips extract per-file tabs', () => {
+  const incomingSmall = fakeBlobFile('next.csv', '12345'); // 5 bytes
+  const incomingReplaced = fakeBlobFile('existing.csv', '123456'); // 6 bytes
+
+  // Extract tab has no combined upload cap.
+  assert.equal(
+    checkHandoffCapacity('extract', [{ name: 'old.pdf', size: 100 }], [incomingSmall], 10),
+    null,
+  );
+  // Empty incoming list never blocks.
+  assert.equal(checkHandoffCapacity('database', [{ name: 'existing.csv', size: 10 }], [], 10), null);
+
+  // Within combined limit -> allowed.
+  assert.equal(
+    checkHandoffCapacity('database', [{ name: 'existing.csv', size: 5 }], [incomingSmall], 10),
+    null,
+  );
+
+  // Exceeds combined limit -> returns target-aware AppError.
+  const blocked = checkHandoffCapacity(
+    'database',
+    [{ name: 'existing.csv', size: 8 }],
+    [incomingSmall],
+    10,
+  );
+  assert.ok(blocked);
+  assert.equal(blocked.kind, 'tooLarge');
+  assert.ok(blocked.why.includes('next.csv'));
+  assert.ok(blocked.why.includes(tabLabels.database));
+
+  // Replacing a same-named file uses its new size instead of double-counting.
+  assert.equal(
+    checkHandoffCapacity('search', [{ name: 'existing.csv', size: 9 }], [incomingReplaced], 10),
+    null,
+  );
 });
