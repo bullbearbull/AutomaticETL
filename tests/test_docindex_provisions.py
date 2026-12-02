@@ -561,3 +561,96 @@ def test_unlinked_figures_follow_their_column_and_anchor_to_the_correct_article(
         "오른쪽 그림",
         "오른쪽 끝이다.",
     ]
+
+
+@pytest.mark.parametrize("connector", ["및", "또는", ","])
+def test_explicit_main_scope_carries_through_a_coordinated_list(connector: str) -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(본칙 첫째)",
+            "제2조(본칙 둘째)",
+            "부칙",
+            f"제1조(부칙 첫째) 본칙 제1조 {connector} 제2조를 따른다. 제2조를 다시 본다.",
+            "제2조(부칙 둘째)",
+        ]
+    )
+
+    assert [
+        (reference.raw_text, reference.target_seq)
+        for reference in find_provision_references(provisions)
+    ] == [
+        ("본칙 제1조", 1),
+        ("제2조", 2),
+        ("제2조", 5),
+    ]
+
+
+def test_coordinated_scope_is_replaced_by_a_supplement_scope_and_named_law() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(본칙 첫째) 본칙 제1조 및 부칙 제1조와 제2조, "
+            "「가상법」 제1조 및 제2조를 따른다.",
+            "제2조(본칙 둘째)",
+            "부칙",
+            "제1조(부칙 첫째)",
+            "제2조(부칙 둘째)",
+        ]
+    )
+
+    assert [
+        (reference.raw_text, reference.target_seq, reference.external_law)
+        for reference in find_provision_references(provisions)
+    ] == [
+        ("본칙 제1조", 1, None),
+        ("부칙 제1조", 4, None),
+        ("제2조", 5, None),
+        ("「가상법」 제1조", None, "가상법"),
+        ("제2조", None, "가상법"),
+    ]
+
+
+def test_coordinated_main_scope_keeps_the_previous_article_for_a_bare_paragraph() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(본칙 첫째)",
+            "① 첫째다.",
+            "② 둘째다.",
+            "제2조(본칙 둘째)",
+            "부칙",
+            "제1조(부칙 첫째) 본칙 제1조 제1항 및 제2항, 제2조를 따른다.",
+            "① 첫째다.",
+            "② 둘째다.",
+            "제2조(부칙 둘째)",
+        ]
+    )
+
+    assert [
+        (reference.raw_text, reference.target_label, reference.target_seq)
+        for reference in find_provision_references(provisions)
+    ] == [
+        ("본칙 제1조 제1항", "제1조제1항", 2),
+        ("제2항", "제1조제2항", 3),
+        ("제2조", "제2조", 4),
+    ]
+
+
+def test_main_scope_remains_after_a_coordinated_article_range() -> None:
+    phrase = "본칙 제1조부터 제2조까지"
+    provisions = parse_provisions(
+        [
+            "제1조(본칙 첫째)",
+            "제2조(본칙 둘째)",
+            "제3조(본칙 셋째)",
+            "부칙",
+            f"제1조(부칙 첫째) {phrase} 및 제3조를 따른다.",
+            "제2조(부칙 둘째)",
+            "제3조(부칙 셋째)",
+        ]
+    )
+
+    references = find_provision_references(provisions)
+    assert [(ref.raw_text, ref.target_seq) for ref in references] == [
+        (phrase, 1),
+        (phrase, 2),
+        ("제3조", 3),
+    ]

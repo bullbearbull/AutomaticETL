@@ -21,7 +21,9 @@ _REFERENCE_SUFFIX = re.compile(
     r"^(?:에|에서|의|은|는|을|를|과|와|로|으로|까지|부터|및|또는|내지"
     r"|(?:참조|참고)(?:한다|하다|했다)?)(?=\s|[.,!?。;]|$)"
 )
-_SUPPLEMENT_HEADING = re.compile(r"부\s*칙(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]))*")
+_SUPPLEMENT_HEADING = re.compile(
+    r"부\s*칙(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015))*"
+)
 _ENFORCEMENT_CUE = re.compile(r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;]|$))")
 _NON_HEADING_KINDS = frozenset(
     {
@@ -68,9 +70,13 @@ def _lines_with_block_kinds(document: DocumentInput) -> Iterator[tuple[str, Elem
                 yield line, kind
 
 
-def document_lines(document: DocumentInput) -> tuple[str, ...]:
-    """Return nonblank body lines in reading order with outer whitespace trimmed."""
-    return tuple(line for line, _ in _lines_with_block_kinds(document))
+def document_lines(document: DocumentInput, *, include_code: bool = True) -> tuple[str, ...]:
+    """Return trimmed body lines in reading order, optionally excluding code and formulas."""
+    return tuple(
+        line
+        for line, kind in _lines_with_block_kinds(document)
+        if include_code or kind is not ElementKind.FORMULA_OR_CODE
+    )
 
 
 def source_offset(line: str, normalized: str, end: int) -> int:

@@ -258,3 +258,19 @@ def test_spaced_particle_after_a_titled_citation_does_not_count_as_a_heading(tit
 
     assert result.article_count == 2
     assert result.doc_type == "general"
+
+
+@pytest.mark.parametrize("heading", ["부칙\u3014가상 안내\u3015", "부 칙 \ufe5d가상 안내\ufe5e"])
+def test_supplement_heading_accepts_tortoise_shell_brackets(heading: str) -> None:
+    result = detect_document_type((*_HEADS, heading))
+
+    assert result.doc_type == "provision"
+    assert result.has_supplement
+    assert any(provision.kind == "부칙" for provision in parse_provisions((*_HEADS, heading)))
+
+
+def test_supplement_article_citation_is_not_a_heading() -> None:
+    result = detect_document_type((*_HEADS, "부칙 제2조를 따른다."))
+
+    assert result.doc_type == "general"
+    assert not result.has_supplement
