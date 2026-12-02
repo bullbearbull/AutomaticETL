@@ -10,7 +10,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from autoetl.docindex.doc_type import article_heading, source_offset
+from autoetl.docindex.doc_type import article_heading, is_reference_continuation, source_offset
 from autoetl.parser.contracts import ElementKind, ExtractedTable, ParsedDocument, VisualRegion
 from autoetl.parser.exporters import render_table_markdown
 
@@ -140,6 +140,8 @@ def _heading(line: str) -> _Heading | None:
     if article := article_heading(line, normalized):
         return _Heading("조", *article)
     if found := _PARAGRAPH_HEAD.match(normalized):
+        if is_reference_continuation(normalized[found.end() :]):
+            return None
         end = source_offset(line, normalized, found.end())
         return _Heading("항", _number_label(found[1]), "", end)
     if found := _NUMBER_HEAD.match(normalized):

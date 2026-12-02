@@ -394,3 +394,27 @@ def test_explicit_internal_range_endpoint_ends_the_external_law_scope() -> None:
         ("「가상법」 제1조부터 본칙 제2조까지", "제2조", 2, None),
         ("제3조", "제3조", 3, None),
     ]
+
+
+@pytest.mark.parametrize(
+    "citation",
+    ["제2항 참조.", "제2항 제1호에 따라 처리한다.", "제2항 을 참고한다."],
+)
+@pytest.mark.parametrize("heading", ["제2항", "② 둘째 항."])
+def test_wrapped_explicit_paragraph_citations_remain_in_the_previous_paragraph(
+    citation: str, heading: str
+) -> None:
+    provisions = parse_provisions(["제1조(목적) ① 모형 규정은 아래를 정하며", citation, heading])
+    assert [provision.label for provision in provisions] == ["제1조", "제1항", "제2항"]
+    article, first, second = provisions
+    assert article.label == "제1조"
+    assert (first.label, first.parent) == ("제1항", article.seq)
+    assert (second.label, second.parent) == ("제2항", article.seq)
+    assert first.text.splitlines()[-1] == citation
+    assert second.text == heading
+
+    references = find_provision_references(provisions)
+    assert any(
+        reference.from_seq == first.seq and "제2항" in reference.raw_text
+        for reference in references
+    )

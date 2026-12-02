@@ -80,6 +80,14 @@ def _article_title(line: str, start: int) -> tuple[str, int]:
     return "", start
 
 
+def is_reference_continuation(tail: str, *, allow_number: bool = False) -> bool:
+    """Recognize citation syntax after a normalized article or paragraph number."""
+    body = tail.lstrip()
+    return _REFERENCE_SUFFIX.match(body) is not None or (
+        not allow_number and _REFERENCE_NUMBER.match(body) is not None
+    )
+
+
 def article_heading(line: str, normalized: str) -> tuple[str, str, int] | None:
     """Match an article heading and return its normalized label, title, and source offset."""
     article = _ARTICLE_NUMBER.match(normalized)
@@ -94,8 +102,8 @@ def article_heading(line: str, normalized: str) -> tuple[str, str, int] | None:
     number_end = source_offset(line, normalized, article.end())
     title, end = _article_title(line, number_end)
     # The body of a titled heading may start with a citation of its own.
-    body = (tail if end == number_end else unicodedata.normalize("NFKC", line[end:])).lstrip()
-    if _REFERENCE_SUFFIX.match(body) or (end == number_end and _REFERENCE_NUMBER.match(body)):
+    body = tail if end == number_end else unicodedata.normalize("NFKC", line[end:])
+    if is_reference_continuation(body, allow_number=end != number_end):
         return None
 
     number, suffix = article.groups()

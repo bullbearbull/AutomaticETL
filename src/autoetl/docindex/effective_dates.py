@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Literal
 
-from autoetl.docindex.doc_type import document_lines
+from autoetl.docindex.doc_type import article_heading, document_lines, source_offset
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
 
     from autoetl.docindex.doc_type import DocumentInput, DocumentType
     from autoetl.docindex.provisions import Provision
@@ -26,11 +27,12 @@ _DATE_TEXT = (
 _ARTICLE_TEXT = r"제\s*[0-9]+\s*조(?:\s*의\s*[0-9]+)?"
 _ARTICLE = re.compile(_ARTICLE_TEXT)
 _SUPPLEMENT = re.compile(
-    r"^부\s*칙(?=$|\s|[<(\[\uff08\u3014])"
-    r"(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\uff08[^\uff09]*\uff09|\u3014[^\u3015]*\u3015))*"
+    r"^부\s*칙(?=$|\s|[<(\[\u3014])"
+    r"(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015))*"
 )
 _ARTICLE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08][^)\uff09\n]*[)\uff09]\s*"
-_RULE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08]\s*(?:시행일|유효\s*기간)\s*[)\uff09]\s*"
+_RULE_TITLE = re.compile(r"시행일|유효\s*기간")
+_RULE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08]\s*(?:{_RULE_TITLE.pattern})\s*[)\uff09]\s*"
 _DOCUMENT_SUBJECT = r"이\s*(?:법(?:률)?|규정|규칙|조례|시행령)\s*(?:은|는)\s*"
 _QUOTED_TEXT = re.compile(
     r'"[^"]*"'
@@ -109,13 +111,14 @@ def _unquoted_lines(lines: Sequence[str]) -> tuple[str, ...]:
 
 
 def _supplementary_heading_tail(line: str) -> str | None:
-    heading = _SUPPLEMENT.match(line)
+    normalized = unicodedata.normalize("NFKC", line)
+    heading = _SUPPLEMENT.match(normalized)
     if heading is None:
         return None
-    tail = line[heading.end() :].strip()
+    tail = normalized[heading.end() :].strip()
     if _ARTICLE.match(tail) and not re.match(_ARTICLE_HEADING, tail):
         return None
-    return tail
+    return line[source_offset(line, normalized, heading.end()) :].strip()
 
 
 def _supplementary_lines(lines: Sequence[str]) -> tuple[str, ...] | None:
@@ -133,10 +136,27 @@ def _supplementary_lines(lines: Sequence[str]) -> tuple[str, ...] | None:
     return tuple(supplement) if has_heading else None
 
 
-def _rule_text(lines: Sequence[str]) -> str:
-    return "\n".join(
-        line if (tail := _supplementary_heading_tail(line)) is None else tail for line in lines
-    )
+def _expiry_sections(lines: Sequence[str]) -> Iterator[tuple[str, bool]]:
+    """Keep line breaks inside the article that determines whether bare expiry applies."""
+    section: list[str] = []
+    allows_bare = True
+    for line in lines:
+        supplement_tail = _supplementary_heading_tail(line)
+        if supplement_tail is not None:
+            line = supplement_tail
+        article = article_heading(line, unicodedata.normalize("NFKC", line))
+        if supplement_tail is not None or article is not None:
+            if section:
+                yield "\n".join(section), allows_bare
+                section.clear()
+            allows_bare = (
+                article is None
+                or _RULE_TITLE.fullmatch(unicodedata.normalize("NFKC", article[1])) is not None
+            )
+        if line:
+            section.append(line)
+    if section:
+        yield "\n".join(section), allows_bare
 
 
 def _resolve_dates(
@@ -158,13 +178,13 @@ def _resolve_dates(
     return None, first_evidence is not None, first_evidence
 
 
-def _promulgation_date(lines: Sequence[str]) -> date | None:
-    value, _, _ = _resolve_dates(
+def _promulgation_date(lines: Sequence[str]) -> tuple[date | None, bool]:
+    value, review, _ = _resolve_dates(
         (_date_from_text(match.group("after") or match.group("before")), match.group())
         for line in lines
         for match in _PROMULGATION.finditer(line)
     )
-    return value
+    return value, review
 
 
 def _start_value(match: re.Match[str], promulgation: date | None) -> date | None:
@@ -183,6 +203,18 @@ def _start_value(match: re.Match[str], promulgation: date | None) -> date | None
         return elapsed + timedelta(days=1)
     except (ValueError, OverflowError):
         return None
+
+
+def _resolve_starts(
+    rules: Iterable[re.Match[str]], promulgation: tuple[date | None, bool]
+) -> tuple[date | None, bool, str | None]:
+    promulgated_on, promulgation_review = promulgation
+    matches = list(rules)
+    value, review, evidence = _resolve_dates(
+        (_start_value(match, promulgated_on), match.group()) for match in matches
+    )
+    used_promulgation = any(match["date"] is None for match in matches)
+    return value, review or (used_promulgation and promulgation_review), evidence
 
 
 def _opening_start(lines: Sequence[str]) -> tuple[date | None, bool, str | None]:
@@ -207,12 +239,14 @@ def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> Do
         lines = _unquoted_lines(lines)
         supplement = _supplementary_lines(lines)
         rules = _START_RULE.finditer("\n".join(lines if supplement is None else supplement))
-        promulgation = _promulgation_date(lines)
-        value, review, evidence = _resolve_dates(
-            (_start_value(match, promulgation), match.group())
-            for match in rules
-            if match.group("targets") is None
-            and (supplement is not None or match.group("subject") or match.group("heading"))
+        value, review, evidence = _resolve_starts(
+            (
+                match
+                for match in rules
+                if match.group("targets") is None
+                and (supplement is not None or match.group("subject") or match.group("heading"))
+            ),
+            _promulgation_date(lines),
         )
     else:
         value, review, evidence = _opening_start(lines)
@@ -241,8 +275,9 @@ def _end_value(match: re.Match[str], start: date | None) -> date | None:
 def _document_end(lines: Sequence[str], start: date | None) -> tuple[date | None, bool]:
     value, review, _ = _resolve_dates(
         (_end_value(match, start), match.group())
-        for match in _END_RULE.finditer(_rule_text(lines))
-        if match.group("targets") is None
+        for section, allows_bare in _expiry_sections(lines)
+        for match in _END_RULE.finditer(section)
+        if match.group("targets") is None and (allows_bare or match.group("subject"))
     )
     return value, review or (start is not None and value is not None and value < start)
 
@@ -312,9 +347,7 @@ def detect_provision_dates(
     result: dict[str, ProvisionDates] = {}
     for label in dict.fromkeys((*labels, *starts, *ends)):
         if label in starts:
-            start, start_review, _ = _resolve_dates(
-                (_start_value(match, promulgation), match.group()) for match in starts[label]
-            )
+            start, start_review, _ = _resolve_starts(starts[label], promulgation)
         else:
             start, start_review = global_start, document_start.needs_review
         if label in ends:

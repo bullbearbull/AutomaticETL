@@ -304,3 +304,76 @@ def test_relative_expiry_without_document_start_needs_review() -> None:
     assert dates["제1조"].start_date is None
     assert dates["제1조"].end_date is None
     assert dates["제1조"].needs_review is True
+
+
+@pytest.mark.parametrize(
+    ("clause", "expected"),
+    [
+        ("제3조(확인서) 2032-12-31까지 효력을 가진다.", None),
+        ("제3조(확인서)\n2032-12-31까지 효력을 가진다.", None),
+        ("제3조(확인서)\n확인서를 발급한다.\n2032-12-31까지 효력을 가진다.", None),
+        ("제3조(확인서)\n이 규정은 2032-12-31까지 효력을 가진다.", "2032-12-31"),
+        ("제3조(확인서)\n부칙\n2032-12-31까지 효력을 가진다.", "2032-12-31"),
+        ("제3조(유효기간)\n2032-12-31까지 효력을 가진다.", "2032-12-31"),
+    ],
+)
+def test_document_expiry_preserves_article_context_across_lines(
+    clause: str, expected: str | None
+) -> None:
+    document = ["제1조(시행일) 이 규정은 2031-03-01부터 시행한다.", clause]
+    start = detect_document_start(document, "provision")
+
+    assert detect_document_end(document, start) == (expected, False)
+    dates = detect_provision_dates(document, parse_provisions(document), start)
+    assert dates["제1조"].end_date == expected
+
+
+@pytest.mark.parametrize(
+    "heading", ["부칙[가상 안내]", "부칙\uff3b가상 안내\uff3d", "부칙 \ufe5d가상 안내\ufe5e"]
+)
+def test_supplementary_heading_compatibility_does_not_change_exception_scope(
+    heading: str,
+) -> None:
+    document = [
+        "제1조(목적) 종이 모형을 보관한다.",
+        "제2조(보관) 모형에 종이 덮개를 씌운다.",
+        heading,
+        "이 규정은 2031-03-01부터 시행한다.",
+        "다만, 제2조는 2031-04-01부터 시행한다.",
+        "부칙 제２조는 2031-05-01부터 시행한다.",
+    ]
+    start = detect_document_start(document, "provision")
+    dates = detect_provision_dates(document, parse_provisions(document), start)
+
+    assert start.start_date == "2031-03-01"
+    assert (dates["제2조"].start_date, dates["제2조"].needs_review) == ("2031-04-01", False)
+
+
+@pytest.mark.parametrize(
+    ("wording", "expected", "needs_review"),
+    [
+        ("공포일부터", "2031-03-01", True),
+        ("공포 후 1개월이 경과한 날부터", "2031-04-02", True),
+        ("공포 후 2일이 경과한 날부터", "2031-03-04", True),
+        ("2031-06-01부터", "2031-06-01", False),
+    ],
+)
+def test_promulgation_review_only_follows_dates_that_use_it(
+    wording: str, expected: str, needs_review: bool
+) -> None:
+    header = [
+        "공포일: 2031-03-01",
+        "공포일: 2031-02-30",
+        "제1조(목적) 종이 모형을 보관한다.",
+        "부칙",
+    ]
+    start = detect_document_start([*header, f"이 규정은 {wording} 시행한다."], "provision")
+    assert (start.start_date, start.needs_review) == (expected, needs_review)
+
+    document = [
+        *header,
+        "이 규정은 2031-02-01부터 시행한다.",
+        f"다만, 제1조는 {wording} 시행한다.",
+    ]
+    article = detect_provision_dates(document, parse_provisions(document))["제1조"]
+    assert (article.start_date, article.needs_review) == (expected, needs_review)
