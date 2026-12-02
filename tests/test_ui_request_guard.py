@@ -238,14 +238,11 @@ def test_parse_host_header(raw: str | None, expected: str | None) -> None:
 
 
 def test_is_allowed_host_modes() -> None:
-    """기본 모드는 루프백 이름만, 비루프백 허용 모드는 IP 리터럴·바인딩 호스트도 허용한다."""
+    """루프백 이름만 허용하고 그 외 호스트(도메인·IP 리터럴)는 거절한다."""
     for name in ("127.0.0.1", "localhost", "::1"):
-        assert _is_allowed_host(name, allow_non_loopback=False, bind_host="127.0.0.1")
-    for name in ("192.0.2.10", "evil.example", "127.0.0.1.evil.example", "ui.lan"):
-        assert not _is_allowed_host(name, allow_non_loopback=False, bind_host="ui.lan")
-    for name in ("192.0.2.10", "2001:db8::1", "ui.lan"):
-        assert _is_allowed_host(name, allow_non_loopback=True, bind_host="ui.lan")
-    assert not _is_allowed_host("evil.example", allow_non_loopback=True, bind_host="ui.lan")
+        assert _is_allowed_host(name)
+    for name in ("192.0.2.10", "192.168.0.10", "2001:db8::1", "evil.example", "ui.lan"):
+        assert not _is_allowed_host(name)
 
 
 def test_get_allows_loopback_host_headers(ui_server: LocalParserUiServer) -> None:
@@ -274,13 +271,14 @@ def test_get_rejects_foreign_host_with_json_error(
         "127.0.0.1.evil.example",
         "localhost.evil.example",
         "192.0.2.10:{port}",
+        "192.168.0.10:{port}",
         "[localhost]:{port}",
         "",
         None,
     ],
 )
 def test_get_rejects_invalid_host_headers(ui_server: LocalParserUiServer, host: str | None) -> None:
-    """루프백 이름을 붙인 도메인, 기본 모드의 IP, 대괄호 속 이름, 빈 Host, Host 없음은 403이다."""
+    """루프백 이름을 붙인 도메인, IP 리터럴, 대괄호 속 이름, 빈 Host, Host 없음은 403이다."""
     port = ui_server.port
     sent = None if host is None else host.format(port=port)
     status, ctype, raw = _request(port, "GET", "/", host=sent)
@@ -352,19 +350,6 @@ def test_post_unknown_path_keeps_404(ui_server: LocalParserUiServer) -> None:
         status, error = _post_json(port, "/api/unknown", content_type=ctype)
         assert status == 404, ctype
         assert error == "알 수 없는 API 경로다."
-
-
-def test_non_loopback_mode_allows_ip_literal_hosts() -> None:
-    """`allow_non_loopback=True`이면 IP 리터럴 Host는 허용하되 다른 도메인 이름은 거절한다."""
-    with create_ui_server(host="127.0.0.1", port=0, allow_non_loopback=True) as srv:
-        port = srv.port
-        for host in (f"192.0.2.10:{port}", f"[2001:db8::1]:{port}"):
-            status, _, _ = _request(port, "GET", "/", host=host)
-            assert status == 200, host
-
-        status, ctype, raw = _request(port, "GET", "/", host=f"evil.example:{port}")
-        assert status == 403
-        assert _error_of(ctype, raw) == _HOST_ERROR
 
 
 def test_rejected_body_drain_limit_stays_small() -> None:
