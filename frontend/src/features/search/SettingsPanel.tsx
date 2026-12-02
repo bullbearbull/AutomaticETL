@@ -31,7 +31,7 @@ export function SettingsPanel({
   onSwitchToFastSearch,
   hasUnappliedChanges = false,
   onReSearch,
-}: SettingsPanelProps) {
+}: Readonly<SettingsPanelProps>) {
   const [topKDraft, setTopKDraft] = useState(String(settings.topK));
   const [topKClampedNote, setTopKClampedNote] = useState<string | null>(null);
   const lastCommittedTopKRef = useRef<number | null>(null);

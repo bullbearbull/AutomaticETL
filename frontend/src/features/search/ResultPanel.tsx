@@ -127,7 +127,7 @@ export function ResultPanel({
   onResetTable,
   onCopied,
   hasEvidencePrimaryAction,
-}: ResultPanelProps) {
+}: Readonly<ResultPanelProps>) {
   const [emptyQueryError, setEmptyQueryError] = useState(false);
   const queryInputId = useId();
   const tableSelectId = useId();

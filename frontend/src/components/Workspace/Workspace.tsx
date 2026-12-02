@@ -54,7 +54,7 @@ export function Workspace({
   evidenceToggleLabel = workspaceCopy.showEvidence,
   evidenceOpen,
   onEvidenceOpenChange,
-}: WorkspaceProps) {
+}: Readonly<WorkspaceProps>) {
   const wide = useMediaQuery('(min-width: 75em)');
   const medium = useMediaQuery('(min-width: 48em)') && !wide;
   const layout = wide ? 'wide' : medium ? 'medium' : 'narrow';

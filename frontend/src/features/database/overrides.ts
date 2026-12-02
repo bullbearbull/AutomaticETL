@@ -13,11 +13,11 @@ export const IDENTIFIER_MAX_BYTES = 63;
 
 export interface ColumnOverrideDraft {
   /** Edited DB target column name, or undefined if untouched. */
-  targetColumn?: string | undefined;
+  targetColumn?: string;
   /** Explicit UNIQUE constraint override, or undefined if untouched. */
-  unique?: boolean | undefined;
+  unique?: boolean;
   /** PII protection policy override, or undefined if untouched. */
-  masking?: MaskingPolicy | undefined;
+  masking?: MaskingPolicy;
 }
 
 export type MappingRowKind = 'editable' | 'surrogate' | 'decomposed';

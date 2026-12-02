@@ -14,7 +14,7 @@ export interface StartScreenProps {
  * (never filtering extensions in the picker so Task 5 `.xls` files get helpful
  * guidance), and folded search settings.
  */
-export function StartScreen({ headingRef, onFiles, settings }: StartScreenProps) {
+export function StartScreen({ headingRef, onFiles, settings }: Readonly<StartScreenProps>) {
   return (
     <div className={styles.root}>
       <div className={styles.inner}>

@@ -8,9 +8,9 @@ import { errorCopy } from '../copy/common.ts';
 
 export interface RequestOptions {
   /** Cancels the request; the promise then rejects with kind `aborted`. */
-  signal?: AbortSignal | undefined;
+  signal?: AbortSignal;
   /** Replaces the global fetch (tests). */
-  fetchImpl?: typeof fetch | undefined;
+  fetchImpl?: typeof fetch;
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' } as const;

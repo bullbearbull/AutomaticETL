@@ -22,7 +22,7 @@ export function PurposeSelector({
   onChange,
   compact = false,
   disabled = false,
-}: PurposeSelectorProps) {
+}: Readonly<PurposeSelectorProps>) {
   const archiveNoticeId = useId();
   const isArchive = value === 'archive';
 

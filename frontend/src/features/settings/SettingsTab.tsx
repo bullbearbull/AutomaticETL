@@ -117,7 +117,7 @@ function toAppError(error: unknown): AppError {
 }
 
 /** The loaded report, split into actions and others. */
-export function ReportView({ report, onRefresh }: { report: DoctorReport; onRefresh: () => void }) {
+export function ReportView({ report, onRefresh }: Readonly<{ report: DoctorReport; onRefresh: () => void }>) {
   const actions = report.checks.filter((check) => actionCopy[check.name] !== undefined);
   const others = report.checks.filter((check) => actionCopy[check.name] === undefined);
 
@@ -169,7 +169,7 @@ export function ReportView({ report, onRefresh }: { report: DoctorReport; onRefr
   );
 }
 
-function CheckList({ checks }: { checks: readonly DoctorCheck[] }) {
+function CheckList({ checks }: Readonly<{ checks: readonly DoctorCheck[] }>) {
   return (
     <ul className={styles.list}>
       {checks.map((check, index) => (
@@ -179,7 +179,7 @@ function CheckList({ checks }: { checks: readonly DoctorCheck[] }) {
   );
 }
 
-function CheckItem({ check }: { check: DoctorCheck }) {
+function CheckItem({ check }: Readonly<{ check: DoctorCheck }>) {
   const action = actionCopy[check.name];
   const tone = checkTone(check);
   const stateText =

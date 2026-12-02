@@ -12,7 +12,7 @@ export interface StartScreenProps {
 }
 
 /** Before any file: only the drop zone and the folded 세부 설정. Reading starts as soon as files arrive. */
-export function StartScreen({ headingRef, onFiles, settings }: StartScreenProps) {
+export function StartScreen({ headingRef, onFiles, settings }: Readonly<StartScreenProps>) {
   return (
     <div className={styles.root}>
       <div className={styles.inner}>

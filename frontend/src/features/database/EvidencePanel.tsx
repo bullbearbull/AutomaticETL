@@ -20,7 +20,7 @@ export interface EvidencePanelProps {
  *   shape mask — never raw cell values) + masked/hashed preview, plus primary
  *   key reasoning and trial-load validation status.
  */
-export function EvidencePanel({ analysis, selectedTable, overrides, error }: EvidencePanelProps) {
+export function EvidencePanel({ analysis, selectedTable, overrides, error }: Readonly<EvidencePanelProps>) {
   if (error && !analysis) {
     return (
       <div className={styles.root}>

@@ -52,7 +52,7 @@ export function EvidencePanel({
   sectionContent,
   selectedTable,
   onCopied,
-}: EvidencePanelProps) {
+}: Readonly<EvidencePanelProps>) {
   const [showFull, setShowFull] = useState(false);
   const [copyMessage, setCopyMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const timerRef = useRef<number | undefined>(undefined);

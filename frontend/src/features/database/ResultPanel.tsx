@@ -153,7 +153,7 @@ export function ResultPanel({
   backingUpKey,
   keyBackupFeedback,
   onBackupKey,
-}: ResultPanelProps) {
+}: Readonly<ResultPanelProps>) {
   const [ddlMessage, setDdlMessage] = useState<string | null>(null);
   const ddlTimer = useRef<number | undefined>(undefined);
   const columnInputRefs = useRef(new Map<string, HTMLInputElement>());

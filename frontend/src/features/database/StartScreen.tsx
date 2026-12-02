@@ -18,7 +18,7 @@ export interface StartScreenProps {
  * `원본 보관용` guidance), and folded 세부 설정. Analysis starts immediately
  * when files arrive.
  */
-export function StartScreen({ headingRef, onFiles, purpose, onPurposeChange, settings }: StartScreenProps) {
+export function StartScreen({ headingRef, onFiles, purpose, onPurposeChange, settings }: Readonly<StartScreenProps>) {
   return (
     <div className={styles.root}>
       <div className={styles.inner}>

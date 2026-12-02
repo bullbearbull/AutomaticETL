@@ -34,7 +34,7 @@ export function SettingsPanel({
   backingUpKey = false,
   keyBackupFeedback = null,
   onBackupKey,
-}: SettingsPanelProps) {
+}: Readonly<SettingsPanelProps>) {
   const engineId = useId();
   const engineDescId = useId();
   const orphanId = useId();
@@ -192,13 +192,13 @@ function ToggleOption({
   onChange,
   label,
   description,
-}: {
+}: Readonly<{
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
   label: string;
   description: string;
-}) {
+}>) {
   const descriptionId = useId();
   return (
     <div className={styles.toggleField}>
