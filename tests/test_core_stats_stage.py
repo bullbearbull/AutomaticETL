@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import datetime
+import io
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -65,8 +67,11 @@ def _stage(
 ) -> list[ColumnStats]:
     """작은 합성 CSV를 컨텍스트에 적재하고 S4 단계를 그대로 돌린다."""
     source = tmp_path / "sample.csv"
-    body = "\n".join([",".join(header), *(",".join(row) for row in rows)]) + "\n"
-    source.write_text(body, encoding="utf-8")
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(header)
+    writer.writerows(rows)
+    source.write_text(buffer.getvalue(), encoding="utf-8")
     with AnalysisContext(source, threads=1) as ctx:
         ingest = IngestManifest(
             files=[
@@ -230,7 +235,7 @@ def test_run_reports_numeric_distribution_decimal_digits_and_outliers(tmp_path: 
     assert numeric.p50 == pytest.approx(20.5)
     assert numeric.p75 == pytest.approx(30.75)
     assert numeric.skew == pytest.approx(1.498124)
-    # 값에서 읽은 실제 최대 소수 자릿수: 10.25는 2자리, 1000.00과 5.10은 0자리.
+    # 값에서 읽은 실제 최대 소수 자릿수: 10.25는 2자리, 20.50과 5.10은 1자리, 1000.00은 0자리.
     assert numeric.max_decimal_digits == 2
     assert numeric.outliers.count == 1
     assert numeric.outliers.rate == pytest.approx(0.2)
