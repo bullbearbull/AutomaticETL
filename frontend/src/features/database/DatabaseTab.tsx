@@ -75,6 +75,7 @@ import {
   isAnalysisOutOfSync,
   isAnalysisStale,
   planPendingDatabaseEffects,
+  resolveAppliedMemoryResetAfterUserEdit,
   shouldRevalidateAfterRejectedHandoff,
   statusFor,
   stepFor,
@@ -711,7 +712,12 @@ export default function DatabaseTab({
   };
 
   const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
-    applyDatabaseSettings(patch, true);
+    const applied = applyDatabaseSettings(patch, true);
+    appliedMemoryReset.current = resolveAppliedMemoryResetAfterUserEdit(
+      appliedMemoryReset.current,
+      memoryResetVersion,
+      applied,
+    );
   };
 
   const isDownloadingDb =

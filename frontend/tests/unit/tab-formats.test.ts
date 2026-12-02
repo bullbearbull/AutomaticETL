@@ -339,7 +339,8 @@ test('prepareTabUploadBatch covers zero-valid rejection, combined size block, an
 
 test('checkHandoffCapacity pre-checks target combined size and skips extract per-file tabs', () => {
   const incomingSmall = fakeBlobFile('next.csv', '12345'); // 5 bytes
-  const incomingReplaced = fakeBlobFile('existing.csv', '123456'); // 6 bytes
+  const incomingReplacedXlsx = fakeBlobFile('existing.xlsx', '123456'); // 6 bytes
+  const incomingExtraXlsx = fakeBlobFile('other.xlsx', '123456'); // 6 bytes
 
   // Extract tab has no combined upload cap.
   assert.equal(
@@ -367,10 +368,13 @@ test('checkHandoffCapacity pre-checks target combined size and skips extract per
   assert.ok(blocked.why.includes('next.csv'));
   assert.ok(blocked.why.includes(tabLabels.database));
 
-  // Replacing a same-named file uses its new size instead of double-counting.
+  // Replacing a same-named file valid for search (.xlsx) uses its new size (6 <= 10) instead of double-counting (9 + 6 > 10).
   assert.equal(
-    checkHandoffCapacity('search', [{ name: 'existing.csv', size: 9 }], [incomingReplaced], 10),
+    checkHandoffCapacity('search', [{ name: 'existing.xlsx', size: 9 }], [incomingReplacedXlsx], 10),
     null,
+  );
+  assert.ok(
+    checkHandoffCapacity('search', [{ name: 'existing.xlsx', size: 9 }], [incomingExtraXlsx], 10),
   );
 
   // Per-file failures (> maxBytes, empty, unsupported extension) do not inflate combined pre-check size.

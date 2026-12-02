@@ -254,12 +254,20 @@ export interface PendingDatabaseEffectsPlan {
 export function planPendingDatabaseEffects(
   input: PendingDatabaseEffectsInput,
 ): PendingDatabaseEffectsPlan {
-  if (input.savingDb || input.downloadingDb) {
+  if (input.savingDb) {
     return {
       deferResetUntilActive: false,
       applyMemoryReset: false,
       revalidateAfterReset: false,
       consumeHandoff: false,
+    };
+  }
+  if (input.downloadingDb) {
+    return {
+      deferResetUntilActive: false,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: input.hasPendingHandoff,
     };
   }
   if (input.hasPendingReset && !input.hasPendingHandoff && input.hasFiles && !input.isActive) {
@@ -280,6 +288,18 @@ export function planPendingDatabaseEffects(
     revalidateAfterReset,
     consumeHandoff,
   };
+}
+
+/**
+ * Marks any deferred memory reset as applied when a user settings change succeeds
+ * so finishing downloads do not overwrite newer user selections with defaults.
+ */
+export function resolveAppliedMemoryResetAfterUserEdit(
+  appliedMemoryReset: number,
+  memoryResetVersion: number,
+  editApplied: boolean,
+): number {
+  return editApplied ? memoryResetVersion : appliedMemoryReset;
 }
 
 export function shouldRevalidateAfterRejectedHandoff(

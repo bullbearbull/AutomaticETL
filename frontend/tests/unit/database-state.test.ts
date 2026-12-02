@@ -3,6 +3,11 @@ import { test } from 'node:test';
 import { normalizeAnalyzeResponse, normalizeLoadDbResponse } from '../../src/features/database/api.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
 import {
+  buildRejectedFilesError,
+  checkCombinedUploadSize,
+  checkDatabaseFile,
+} from '../../src/features/database/formats.ts';
+import {
   activityFor,
   canSaveDatabase,
   databaseReducer,
@@ -12,11 +17,13 @@ import {
   isAnalysisOutOfSync,
   isAnalysisStale,
   planPendingDatabaseEffects,
+  resolveAppliedMemoryResetAfterUserEdit,
   shouldRevalidateAfterRejectedHandoff,
   statusFor,
   stepFor,
 } from '../../src/features/database/state.ts';
 import { AppError } from '../../src/lib/errors.ts';
+import { checkHandoffCapacity, prepareTabUploadBatch } from '../../src/lib/tabFormats.ts';
 
 function fakeFile(name: string, size = 100): File {
   return new File([new Uint8Array(size)], name, { type: 'text/csv' });
@@ -628,6 +635,7 @@ test('planPendingDatabaseEffects coordinates saving/downloading, concurrent hand
       consumeHandoff: false,
     },
   );
+  // During active download: keep memory reset deferred, but consume incoming handoff right away.
   assert.deepEqual(
     planPendingDatabaseEffects({
       savingDb: false,
@@ -642,7 +650,7 @@ test('planPendingDatabaseEffects coordinates saving/downloading, concurrent hand
       deferResetUntilActive: false,
       applyMemoryReset: false,
       revalidateAfterReset: false,
-      consumeHandoff: false,
+      consumeHandoff: true,
     },
   );
 
@@ -841,4 +849,78 @@ test('shouldRevalidateAfterRejectedHandoff skips when analysis is null and prese
   assert.equal(state.noticeError, emptyCsvErr);
   assert.equal(canSaveDatabase(state), true);
   assert.equal(state.settings.purpose, DEFAULT_DATABASE_SETTINGS.purpose);
+});
+
+test('incoming 10MB handoff applies during download before a 5MB local upload without losing files in 40+10+5MB sequence', () => {
+  const existing40 = { id: 'f1', file: fakeFile('existing.csv', 40), name: 'existing.csv', size: 40 };
+  const handoff10 = fakeFile('handoff.csv', 10);
+  const local5 = fakeFile('local.csv', 5);
+  const maxBytes = 50;
+
+  // Step 1: Source tab pre-check allows 10MB handoff on top of 40MB DB files.
+  assert.equal(
+    checkHandoffCapacity('database', [existing40], [handoff10], maxBytes),
+    null,
+  );
+
+  // Step 2: Even while DB download is running, incoming handoff is applied immediately (not deferred).
+  const plan = planPendingDatabaseEffects({
+    savingDb: false,
+    downloadingDb: true,
+    isActive: true,
+    hasFiles: true,
+    hasPendingReset: false,
+    hasPendingHandoff: true,
+    analysisSettingsChanged: false,
+  });
+  assert.equal(plan.consumeHandoff, true);
+
+  const handoffBatch = prepareTabUploadBatch([handoff10], [existing40], {
+    currentTab: 'database',
+    hasActiveResult: true,
+    fromHandoff: true,
+    validateFile: checkDatabaseFile,
+    createItem: (file) => ({ id: 'f2', file, name: file.name, size: file.size }),
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: (files) => checkCombinedUploadSize(files, maxBytes),
+  });
+  assert.equal(handoffBatch.kind, 'accepted');
+  if (handoffBatch.kind !== 'accepted') return;
+  assert.deepEqual(
+    handoffBatch.combined.map((f) => f.name),
+    ['existing.csv', 'handoff.csv'],
+  );
+
+  // Step 3: Subsequent 5MB local upload sees the already-merged 50MB batch, rejects cleanly, and keeps both 40MB + 10MB files.
+  const localBatch = prepareTabUploadBatch([local5], handoffBatch.combined, {
+    currentTab: 'database',
+    hasActiveResult: true,
+    fromHandoff: false,
+    validateFile: checkDatabaseFile,
+    createItem: (file) => ({ id: 'f3', file, name: file.name, size: file.size }),
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: (files) => checkCombinedUploadSize(files, maxBytes),
+  });
+  assert.equal(localBatch.kind, 'rejected');
+  assert.equal(handoffBatch.combined.reduce((sum, f) => sum + f.size, 0), 50);
+});
+
+test('resolveAppliedMemoryResetAfterUserEdit cancels pending deferred reset after user changes settings during download', () => {
+  // While savingDb blocks edits (editApplied = false), deferred reset stays pending.
+  assert.equal(resolveAppliedMemoryResetAfterUserEdit(1, 2, false), 1);
+
+  // During download (editApplied = true), user editing DB settings marks reset v2 applied so later download finish keeps user choice.
+  const appliedVersion = resolveAppliedMemoryResetAfterUserEdit(1, 2, true);
+  assert.equal(appliedVersion, 2);
+
+  const planAfterDownload = planPendingDatabaseEffects({
+    savingDb: false,
+    downloadingDb: false,
+    isActive: true,
+    hasFiles: true,
+    hasPendingReset: appliedVersion !== 2,
+    hasPendingHandoff: false,
+    analysisSettingsChanged: true,
+  });
+  assert.equal(planAfterDownload.applyMemoryReset, false);
 });
