@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { defineConfig, devices } from '@playwright/test';
 import { ORIGIN, PORT } from './e2e/support/server.ts';
 
@@ -6,6 +7,11 @@ import { ORIGIN, PORT } from './e2e/support/server.ts';
  * the built screen from src/autoetl/ui/static/ at /next/. Run
  * `npm run build` first so the server has the current build.
  */
+
+// One token for this run: the server only accepts requests that carry it, so
+// the readiness check and the browser both send it (see use.extraHTTPHeaders).
+const ACCESS_TOKEN = randomUUID();
+
 export default defineConfig({
   testDir: './e2e',
   // The server keeps the last 10 ZIPs for all clients, so tests run one at a time.
@@ -18,6 +24,8 @@ export default defineConfig({
     baseURL: ORIGIN,
     trace: 'off',
     locale: 'ko-KR',
+    // Every request from the page passes the server's access check.
+    extraHTTPHeaders: { 'X-AutoETL-Token': ACCESS_TOKEN },
     // On Linux, Chromium encodes file names with the locale's character set.
     // In a C/POSIX locale a Korean download name falls back to "download",
     // so give the browser a UTF-8 character type, as a desktop session has.
@@ -33,6 +41,10 @@ export default defineConfig({
     stdout: 'pipe',
     stderr: 'pipe',
     // The server prints Korean. Keep its output UTF-8 whatever the locale.
-    env: { LANG: 'C.UTF-8', PYTHONIOENCODING: 'utf-8' },
+    env: {
+      LANG: 'C.UTF-8',
+      PYTHONIOENCODING: 'utf-8',
+      AUTOETL_UI_TOKEN: ACCESS_TOKEN,
+    },
   },
 });
