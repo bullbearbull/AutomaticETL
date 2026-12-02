@@ -133,6 +133,15 @@ export default function DatabaseTab({
     settings: loadRememberedDatabaseSettings(DEFAULT_DATABASE_SETTINGS),
   }));
   const appliedMemoryReset = useRef(memoryResetVersion);
+  const [appliedMemoryResetVersion, setAppliedMemoryResetVersion] = useState(memoryResetVersion);
+  const memoryResetVersionRef = useRef(memoryResetVersion);
+  memoryResetVersionRef.current = memoryResetVersion;
+  const syncAppliedMemoryReset = (version: number) => {
+    appliedMemoryReset.current = version;
+    setAppliedMemoryResetVersion(version);
+  };
+  const hasPendingMemoryReset = () => appliedMemoryReset.current !== memoryResetVersionRef.current;
+  const pendingMemoryReset = appliedMemoryResetVersion !== memoryResetVersion;
   const [handoffState, setHandoffState] = useState<HandoffState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
@@ -161,6 +170,7 @@ export default function DatabaseTab({
   const feedbackSeq = useRef(0);
   const analyzeController = useRef<AbortController | null>(null);
   const saveController = useRef<AbortController | null>(null);
+  const autoDownloadController = useRef<AbortController | null>(null);
   const redownloadController = useRef<AbortController | null>(null);
   const keyBackupController = useRef<AbortController | null>(null);
   const debounceTimer = useRef<number | undefined>(undefined);
@@ -222,7 +232,7 @@ export default function DatabaseTab({
 
   const status = statusFor(state);
   const stale = isAnalysisStale(state);
-  const canSave = canSaveDatabase(state);
+  const canSave = canSaveDatabase(state, pendingMemoryReset);
 
   const unmaskedPii = useMemo(
     () => unmaskedPiiColumns(state.analysis, state.overrides),
@@ -247,6 +257,7 @@ export default function DatabaseTab({
       window.clearTimeout(debounceTimer.current);
       analyzeController.current?.abort();
       saveController.current?.abort();
+      autoDownloadController.current?.abort();
       redownloadController.current?.abort();
       keyBackupController.current?.abort();
     };
@@ -275,6 +286,11 @@ export default function DatabaseTab({
   const pushFeedback = (text: string, ok: boolean) => {
     feedbackSeq.current += 1;
     setDbFeedback({ text, ok, seq: feedbackSeq.current });
+  };
+
+  const abortAutoDownload = () => {
+    autoDownloadController.current?.abort();
+    autoDownloadController.current = null;
   };
 
   const runUploadAnalyze = async (
@@ -572,6 +588,7 @@ export default function DatabaseTab({
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
     setAutoDownloadingDb(false);
+    abortAutoDownload();
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
@@ -633,6 +650,7 @@ export default function DatabaseTab({
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
     setAutoDownloadingDb(false);
+    abortAutoDownload();
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
@@ -722,14 +740,17 @@ export default function DatabaseTab({
   };
 
   const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
-    const hasPendingReset = appliedMemoryReset.current !== memoryResetVersion;
+    const hasPendingReset = hasPendingMemoryReset();
     const statePatch = resolveUserSettingsPatchWithPendingReset(patch, hasPendingReset);
     const applied = applyDatabaseSettings(statePatch, patch);
-    appliedMemoryReset.current = resolveAppliedMemoryResetAfterUserEdit(
+    const nextApplied = resolveAppliedMemoryResetAfterUserEdit(
       appliedMemoryReset.current,
       memoryResetVersion,
       applied,
     );
+    if (nextApplied !== appliedMemoryReset.current) {
+      syncAppliedMemoryReset(nextApplied);
+    }
   };
 
   const isDownloadingDb =
@@ -755,7 +776,7 @@ export default function DatabaseTab({
     });
 
     if (plan.applyMemoryReset) {
-      appliedMemoryReset.current = memoryResetVersion;
+      syncAppliedMemoryReset(memoryResetVersion);
       applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, null, {
         skipRevalidate: !plan.revalidateAfterReset,
       });
@@ -843,6 +864,7 @@ export default function DatabaseTab({
     const startEditRev = stateRef.current.editRevision;
     const myDlSeq = ++downloadSeq.current;
     downloadBusyRef.current = true;
+    abortAutoDownload();
     redownloadController.current?.abort();
     const controller = new AbortController();
     redownloadController.current = controller;
@@ -945,6 +967,7 @@ export default function DatabaseTab({
     const cur = stateRef.current;
     if (
       !cur.analysis ||
+      hasPendingMemoryReset() ||
       isAnalysisStale(cur) ||
       (!shouldReanalyzeAfter && isAnalysisOutOfSync(cur)) ||
       cur.savingDb
@@ -961,6 +984,7 @@ export default function DatabaseTab({
     downloadBusyRef.current = false;
     setAutoDownloadingDb(false);
     saveController.current?.abort();
+    abortAutoDownload();
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
@@ -1071,7 +1095,11 @@ export default function DatabaseTab({
       }
 
       if (willAutoDownload && resolvedOutcome.downloadToken) {
+        if (controller.signal.aborted) return;
         const myDlSeq = ++downloadSeq.current;
+        abortAutoDownload();
+        const dlController = new AbortController();
+        autoDownloadController.current = dlController;
         setDownloadState({
           status: 'downloading',
           filename: resolvedOutcome.downloadFilename,
@@ -1082,9 +1110,12 @@ export default function DatabaseTab({
           dl = await fetchDownloadFile(
             resolvedOutcome.downloadToken,
             resolvedOutcome.downloadFilename,
-            controller.signal,
+            dlController.signal,
           );
         } finally {
+          if (autoDownloadController.current === dlController) {
+            autoDownloadController.current = null;
+          }
           if (myDlSeq === downloadSeq.current) {
             downloadBusyRef.current = false;
             setAutoDownloadingDb(false);
@@ -1241,6 +1272,9 @@ export default function DatabaseTab({
       });
       revalidateAfterFailure();
     } finally {
+      if (saveController.current === controller) {
+        saveController.current = null;
+      }
       if (!saveSettled && saveSeq.current === mySaveSeq && !controller.signal.aborted) {
         dispatchSynced({ type: 'cancelSaveDb', now: Date.now() });
       }
@@ -1255,12 +1289,12 @@ export default function DatabaseTab({
       setActiveTab('schema');
       return;
     }
-    if (!canSaveDatabase(cur)) return;
+    if (!canSaveDatabase(cur, hasPendingMemoryReset())) return;
     if (pendingNameEditRef.current) {
       const ok = await runSessionRevalidate(cur.overrides, cur.settings);
       if (!ok) return;
       cur = stateRef.current;
-      if (!cur.analysis || !canSaveDatabase(cur)) return;
+      if (!cur.analysis || !canSaveDatabase(cur, hasPendingMemoryReset())) return;
     }
     const pendingPromptTargets =
       cur.settings.purpose === 'archive'
@@ -1281,7 +1315,7 @@ export default function DatabaseTab({
       setActiveTab('schema');
       return;
     }
-    if (!canSaveDatabase(cur)) return;
+    if (!canSaveDatabase(cur, hasPendingMemoryReset())) return;
     const targets = unmaskedPiiColumns(cur.analysis, cur.overrides);
     const maskedDrafts = applyMaskToUnmaskedColumns(cur.overrides, targets);
     const nextEditRevision = cur.editRevision + 1;
@@ -1292,7 +1326,7 @@ export default function DatabaseTab({
 
   const handleConfirmSaveAsIs = () => {
     const cur = stateRef.current;
-    if (!canSaveDatabase(cur)) return;
+    if (!canSaveDatabase(cur, hasPendingMemoryReset())) return;
     void executeSaveDb(cur.overrides, false, cur.editRevision, cur.analysisRevision);
   };
 
@@ -1404,6 +1438,7 @@ export default function DatabaseTab({
               savedUnmaskedCount={state.savedUnmaskedCount}
               onMaskAndResave={handleConfirmMaskAndSave}
               dbEngine={state.settings.dbEngine}
+              canSave={canSave}
               savingDb={state.savingDb}
               downloadState={effectiveDownloadStatus}
               downloadedFilename={effectiveDownloadedFilename}
@@ -1437,6 +1472,7 @@ export default function DatabaseTab({
                 revalidationFailed={state.revalidationFailed}
                 isAnalyzing={state.phase === 'analyzing' || state.phase === 'revalidating'}
                 savingDb={state.savingDb}
+                pendingMemoryReset={pendingMemoryReset}
                 bundleExpired={state.bundleExpired}
                 fileRevision={state.fileRevision}
                 editRevision={state.editRevision}

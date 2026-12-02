@@ -17,6 +17,7 @@ export interface ExportBarProps {
   revalidationFailed: boolean;
   isAnalyzing: boolean;
   savingDb: boolean;
+  pendingMemoryReset?: boolean;
   bundleExpired: boolean;
   fileRevision: number;
   editRevision: number;
@@ -27,6 +28,37 @@ export interface ExportBarProps {
   onReanalyze: () => void;
   onJumpToInvalidColumn: (table: string, sourceColumn: string) => void;
   onZipDownloadingChange?: (downloading: boolean) => void;
+}
+
+function exportSummaryText(options: {
+  isStale: boolean;
+  isAnalyzing: boolean;
+  firstInvalid?: InvalidTargetColumnInfo;
+  invalidCount: number;
+  invalidTables: number;
+  revalidationFailed: boolean;
+  pendingMemoryReset: boolean;
+  dbEngine: DbEngine;
+  tableCount: number;
+  unmaskedCount: number;
+}): string {
+  if (options.isStale) {
+    return options.isAnalyzing ? exportCopy.reanalyzingNotice : exportCopy.staleNotice;
+  }
+  if (options.firstInvalid) {
+    return exportCopy.invalidColumnsNotice(
+      options.firstInvalid.displayName,
+      options.invalidCount,
+      options.invalidTables,
+    );
+  }
+  if (options.revalidationFailed && !options.isAnalyzing) {
+    return exportCopy.revalidationFailedNotice;
+  }
+  if (options.pendingMemoryReset) {
+    return exportCopy.pendingMemoryResetNotice;
+  }
+  return exportCopy.summary(options.dbEngine, options.tableCount, options.unmaskedCount);
 }
 
 /**
@@ -45,6 +77,7 @@ export function ExportBar({
   revalidationFailed,
   isAnalyzing,
   savingDb,
+  pendingMemoryReset = false,
   bundleExpired,
   fileRevision,
   editRevision,
@@ -153,15 +186,18 @@ export function ExportBar({
   const invalidTables = new Set(invalidColumns.map((col) => col.table)).size;
   const firstInvalid = invalidColumns[0];
 
-  const summaryText = isStale
-    ? isAnalyzing
-      ? exportCopy.reanalyzingNotice
-      : exportCopy.staleNotice
-    : firstInvalid
-      ? exportCopy.invalidColumnsNotice(firstInvalid.displayName, invalidColumns.length, invalidTables)
-      : revalidationFailed && !isAnalyzing
-        ? exportCopy.revalidationFailedNotice
-        : exportCopy.summary(dbEngine, analysis.tables.length, unmaskedCount);
+  const summaryText = exportSummaryText({
+    isStale,
+    isAnalyzing,
+    firstInvalid,
+    invalidCount: invalidColumns.length,
+    invalidTables,
+    revalidationFailed,
+    pendingMemoryReset,
+    dbEngine,
+    tableCount: analysis.tables.length,
+    unmaskedCount,
+  });
 
   return (
     <div className={styles.bar}>

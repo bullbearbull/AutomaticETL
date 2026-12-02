@@ -217,11 +217,13 @@ export function didAnySettingsChange(
 
 /**
  * True only when `analysis` matches current `files`, `overrides`, and analysis
- * settings, analysis/revalidation is settled (`phase === 'ready'`), no save is
- * in flight, and no active DB column name has a syntax error.
+ * settings, no deferred memory reset is waiting to apply, analysis/revalidation
+ * is settled (`phase === 'ready'`), no save is in flight, and no active DB
+ * column name has a syntax error.
  */
-export function canSaveDatabase(state: DatabaseState): boolean {
+export function canSaveDatabase(state: DatabaseState, hasPendingMemoryReset = false): boolean {
   return (
+    !hasPendingMemoryReset &&
     state.analysis !== null &&
     !isAnalysisOutOfSync(state) &&
     state.phase === 'ready' &&
