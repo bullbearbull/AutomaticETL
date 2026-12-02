@@ -47,7 +47,8 @@ def test_string_pattern_decomposition_delimiter_charclass_and_fixed_width() -> N
     # 생성된 정규식이 원본 표본 전체와 정확히 매칭 + 캡처되는지 검증
     rx = re.compile(d1.regex_pattern)
     m = rx.fullmatch("ORD-2026-KR-00004")
-    assert m is not None and m.groups() == ("2026", "KR", "00004")
+    assert m is not None
+    assert m.groups() == ("2026", "KR", "00004")
 
     # 2. 구분자 없는 문자 클래스 경계 분할: PRJ2026KR001
     no_delim = [
@@ -62,7 +63,8 @@ def test_string_pattern_decomposition_delimiter_charclass_and_fixed_width() -> N
     assert d2.variable_slot_count == 3
     assert any(s.literal_value == "PRJ" for s in d2.segments)
     m2 = re.fullmatch(d2.regex_pattern, "PRJ2025US002")
-    assert m2 is not None and m2.groups() == ("2025", "US", "002")
+    assert m2 is not None
+    assert m2.groups() == ("2025", "US", "002")
 
     # 3. 고정폭 숫자 코드(YYYYMMDD + 순번): 202604010001
     fixed_codes = [
@@ -130,7 +132,8 @@ def test_fixed_width_year_and_sequence_accept_new_year_and_larger_sequence(
     for year, i in [("2026", 1), ("2027", 1), ("2026", 100)]:
         sequence = f"{sequence_base + i:06d}"
         match = re.fullmatch(decomposition.regex_pattern, f"{year}{sequence}")
-        assert match is not None and match.groups() == (year, sequence)
+        assert match is not None
+        assert match.groups() == (year, sequence)
 
 
 def test_fixed_width_year_and_sequence_merges_trailing_constant_digits() -> None:
@@ -148,7 +151,8 @@ def test_fixed_width_year_and_sequence_merges_trailing_constant_digits() -> None
     assert decomposition is not None
     assert decomposition.template == "{year}{seq}"
     match = re.fullmatch(decomposition.regex_pattern, "2027135001")
-    assert match is not None and match.groups() == ("2027", "135001")
+    assert match is not None
+    assert match.groups() == ("2027", "135001")
 
 
 def test_fixed_width_year_code_supports_camelcase_and_ignores_year_month_amount() -> None:

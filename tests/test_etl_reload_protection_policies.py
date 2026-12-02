@@ -69,7 +69,8 @@ def test_reload_report_lists_every_blocked_column_and_its_strongest_policy(tmp_p
     ):
         assert f"`{target}`에 {policy}를 다시 지정" in error
     assert error.count("`members.tag`") == 1
-    assert "removed_column" not in error and "archived" not in error
+    assert "removed_column" not in error
+    assert "archived" not in error
 
 
 def test_reload_allows_equal_or_stronger_policies_and_unrelated_targets(tmp_path: Path) -> None:

@@ -58,7 +58,8 @@ def test_top_level_sdk_entrypoints(tmp_path: Path) -> None:
     out_single = tmp_path / "single_out"
     manifest = autoetl.export_bundle(doc, out_single)
     assert manifest.document_markdown.is_file()
-    assert manifest.chunks_jsonl is not None and manifest.chunks_jsonl.is_file()
+    assert manifest.chunks_jsonl is not None
+    assert manifest.chunks_jsonl.is_file()
 
     out_batch = tmp_path / "batch_out"
     batch_manifest = autoetl.parse_batch(in_dir, out_batch)
