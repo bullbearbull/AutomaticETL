@@ -35,9 +35,13 @@ __all__ = ["BUILTIN_DETECTORS", "EXCEL_SERIAL_MAX", "EXCEL_SERIAL_MIN", "parse_d
 # ASCII만 받아 전각 숫자가 탐지기와 정규화에서 같게 취급된다.
 _UNSIGNED_INT = re.compile(r"^\d+$", re.ASCII)
 _SIGNED_INT = re.compile(r"^[+-]?\d+$", re.ASCII)
-_DECIMAL = re.compile(r"^[₩$\s]*[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?[원]?[\s]*$", re.ASCII)
+_DECIMAL = re.compile(r"^[₩$\s]*[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?원?[\s]*$", re.ASCII)
 _FLOAT = re.compile(r"^[+-]?\d+(\.\d+)?[eE][+-]?\d+$", re.ASCII)
-_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", re.ASCII)
+# The domain alternatives avoid overlapping repetitions while keeping the original language.
+_EMAIL = re.compile(
+    r"^[^@\s]+@(?:[^@\s]\.[^@\s]+|[^@\s][^@\s.]+\.[^@\s]+)$",
+    re.ASCII,
+)
 _URL = re.compile(r"^https?://\S+$", re.ASCII)
 _TIME = re.compile(r"^(\d{1,2}):(\d{2})(:(\d{2}))?$", re.ASCII)
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?$", re.ASCII)
