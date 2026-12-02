@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from autoetl.contracts import ColumnOverride, MaskingPolicy, SchemaOverrideSpec
+from autoetl.core import db_loader
 from autoetl.core.db_loader import (
     _DbAdapter,
     _has_legacy_hash_values,
@@ -123,6 +124,27 @@ def test_name_style_change_inherits_protection_and_duplicate_detection(
     with closing(_DbAdapter(database, engine, read_only=True)) as adapter:
         assert adapter.table_exists("customer_list")
         assert not adapter.table_exists("고객목록")
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_forced_reload_rechecks_alias_history_in_loop(
+    tmp_path: Path, engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "고객목록.csv"
+    source.write_text("고객번호,이메일\n1001,quartz@example.invalid\n", encoding="utf-8")
+    database = tmp_path / f"forced-alias-history.{engine}"
+    _, first = load_tables([source], db_path=database, engine=engine, name_style="english")
+    assert first.status == "succeeded"
+
+    monkeypatch.setattr(db_loader, "_reject_alias_history_sources", lambda *args, **kwargs: None)
+    with pytest.raises(InputError, match="이전 이름 `customer_list`로 이미 적재된 원본입니다"):
+        load_tables(
+            [source],
+            db_path=database,
+            engine=engine,
+            name_style="original",
+            force_reload=True,
+        )
 
 
 _ALIAS_CUSTOMER_CSV = "고객번호,이름\n1001,가온\n1002,나래\n"
@@ -426,6 +448,43 @@ def test_legacy_named_index_with_different_definition_is_recreated(
         assert adapter.index_exists(table, new_name)
 
 
+def test_partial_legacy_index_does_not_replace_full_index(tmp_path: Path) -> None:
+    table = "partial_index_legacy_collision_table"
+    column = "sample_code"
+    source = NamedTableInput(table, ("record_id", column), (("R-1", "A-1"), ("R-2", "A-2")))
+    overrides = SchemaOverrideSpec(
+        columns=[ColumnOverride(table=table, source_column=column, unique=True)]
+    )
+    database = tmp_path / "partial-legacy-index.sqlite"
+
+    _, first = load_tables(extra_tables=[source], db_path=database, overrides=overrides)
+    assert first.status == "succeeded"
+
+    legacy_name = _legacy_index_name("uq", table, [column], 0)
+    new_name = _index_name("uq", table, [column], 0)
+    with closing(_DbAdapter(database, "sqlite")) as adapter:
+        assert _index_names(adapter, table) == {new_name}
+        adapter.execute(f'DROP INDEX "{new_name}"')
+        adapter.execute(
+            f'CREATE UNIQUE INDEX "{legacy_name}" ON "{table}" ("{column}") '
+            f'WHERE "{column}" IS NOT NULL'
+        )
+        assert adapter.index_signature(table, legacy_name) is None
+
+    _, second = load_tables(
+        extra_tables=[source],
+        db_path=database,
+        overrides=overrides,
+        force_reload=True,
+    )
+    assert second.status == "succeeded"
+
+    with closing(_DbAdapter(database, "sqlite", read_only=True)) as adapter:
+        assert _index_names(adapter, table) == {legacy_name, new_name}
+        assert adapter.index_exists(table, legacy_name)
+        assert adapter.index_exists(table, new_name)
+
+
 def test_duckdb_index_exists_is_scoped_to_main_schema_and_database(tmp_path: Path) -> None:
     database = tmp_path / "index-scope.duckdb"
     other_database = tmp_path / "index-scope-other.duckdb"
@@ -436,7 +495,7 @@ def test_duckdb_index_exists_is_scoped_to_main_schema_and_database(tmp_path: Pat
         adapter.execute('CREATE INDEX "idx_scope" ON "other"."t" ("a")')
         assert not adapter.index_exists("t", "idx_scope")
 
-        adapter.execute("ATTACH ? AS other_db", (str(other_database),))
+        adapter.execute("ATTACH '" + str(other_database).replace("'", "''") + "' AS other_db")
         adapter.execute('CREATE TABLE "other_db"."t" ("a" INTEGER)')
         adapter.execute('CREATE INDEX "idx_scope" ON "other_db"."t" ("a")')
         assert not adapter.index_exists("t", "idx_scope")

@@ -659,6 +659,8 @@ class _DbAdapter:
             matched = next((r for r in rows if str(r[1]) == index_name), None)
             if matched is None:
                 return None
+            if bool(int(matched[4])):
+                return None
             unique = bool(int(matched[2]))
             info = self.fetchall(f"PRAGMA index_info({_qi(index_name)})")
             sqlite_columns = [r[2] for r in info]
@@ -688,7 +690,7 @@ class _DbAdapter:
             "LEFT JOIN pg_attribute a "
             "ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
             "WHERE n.nspname = current_schema() "
-            f"AND tc.relname = {p} AND ic.relname = {p} AND i.indisvalid "
+            f"AND tc.relname = {p} AND ic.relname = {p} AND i.indisvalid AND i.indpred IS NULL "
             "AND k.ord <= i.indnkeyatts "
             "ORDER BY k.ord",
             (table_name, index_name),
@@ -3126,7 +3128,7 @@ def load_tables(
                 schema_drift = False
                 if spec.include_management_tables and adapter.table_exists("_etl_datasets"):
                     p = adapter.placeholder
-                    if src_sha and t_name in duplicate_sources:
+                    if src_sha:
                         exact, alias_target = _loaded_source_match(
                             adapter,
                             t_name,
@@ -3137,7 +3139,7 @@ def load_tables(
                         if alias_target is not None:
                             # 사전 확인 뒤 동시 적재가 별칭 이력을 남긴 경우에도 건너뛰지 않는다.
                             raise _alias_history_error(tb.source.display_name, alias_target)
-                        duplicate_hit = exact
+                        duplicate_hit = t_name in duplicate_sources and exact
                         if duplicate_hit:
                             load_warnings.append(
                                 f"`{t_name}` ({tb.source.display_name}): 동일 파일(SHA-256 일치)이 "
