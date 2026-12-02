@@ -66,7 +66,7 @@ export function checkExtractFile(file: { name: string; size: number }): AppError
       // formatBytes rounds, so a file just over the limit would read "50MB".
       why: sizeText === limitText ? extractErrorCopy.tooLargeJustOver(limitText) : base.why,
       how: base.how,
-      detail: extractErrorCopy.detail.size(file.name, check.size, check.maxBytes),
+      detail: extractErrorCopy.detail.size(file.name, check.size, check.maxBytes, sizeText, limitText),
     });
   }
   if (file.size === 0) {

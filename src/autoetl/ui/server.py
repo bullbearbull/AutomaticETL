@@ -1880,13 +1880,37 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                         "strategy": t.strategy.value,
                         "row_count": t.row_count,
                         "col_count": t.col_count,
+                        "header_row_count": t.header_row_count,
+                        "has_merged_cells": t.has_merged_cells,
                         "headers": t.headers,
                         "rows": t.rows,
+                        "cells": [
+                            {
+                                "row": c.row,
+                                "col": c.col,
+                                "row_span": c.row_span,
+                                "col_span": c.col_span,
+                                "text": c.text,
+                                "is_header": c.is_header,
+                            }
+                            for c in t.cells
+                        ],
                         "csv": _table_to_csv_text(t.headers, t.rows),
                         "markdown": render_table_markdown(t),
                     }
                     for t in doc.tables
                 ]
+
+                hf_count = 0
+                hf_samples: list[str] = []
+                hf_seen: set[str] = set()
+                for parsed_page in doc.pages:
+                    for blk in parsed_page.header_footer_blocks:
+                        hf_count += 1
+                        cleaned = " ".join(blk.text.split()).strip()
+                        if cleaned and cleaned not in hf_seen:
+                            hf_seen.add(cleaned)
+                            hf_samples.append(cleaned)
 
                 visuals_out: list[dict[str, Any]] = []
                 for v in doc.visual_regions:
@@ -1923,6 +1947,10 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     "tables": tables_out,
                     "chunks": [c.model_dump(mode="json") for c in chunks],
                     "visuals": visuals_out,
+                    "header_footer": {
+                        "removed_count": hf_count,
+                        "samples": hf_samples[:5],
+                    },
                     "warnings": list(doc.warnings),
                 }
 

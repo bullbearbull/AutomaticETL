@@ -409,9 +409,14 @@ test('real-engine scoring keeps full matches primary, hides 2-gram fragments, sh
   await expect(result.getByRole('button', { name: /엑셀용으로 복사하기/ })).toHaveCount(0);
   const resetTableBtn = result.getByRole('button', { name: resultCopy.tables.resetTable }).first();
   await expect(resetTableBtn).toBeVisible();
+  // Switching to outline and back preserves the selected table error instead of resetting to table 1.
+  await result.getByRole('tab', { name: /목차/ }).click();
+  await result.getByRole('tab', { name: /문서 속 표/ }).click();
+  await expect(alert).toContainText(searchErrorCopy.sqlFailed.what);
   await page.unroute('**/api/docindex/table-sql');
   await resetTableBtn.click();
   await expect(result.getByRole('cell', { name: '정보보호팀' })).toBeVisible({ timeout: 10_000 });
+  await expect(tableSelect).toBeFocused();
 });
 
 test('cancels stale in-flight query on filter switch, clears old hits on failed re-search, and shares one rebuild on concurrent expiry', async ({

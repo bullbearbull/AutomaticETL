@@ -27,7 +27,41 @@ test('the server answer becomes a ParseResult', () => {
   assert.equal(result.chunks[1]?.pageEnd, 2);
   assert.equal(result.visuals[0]?.imageDataUrl, TINY_PNG);
   assert.equal(result.visuals[0]?.cropStatus, 'saved');
+  assert.deepEqual(result.headerFooter, { removedCount: 0, samples: [] });
   assert.deepEqual(result.warnings, []);
+});
+
+test('normalizeParseResponse reads header_footer summary and page metrics when provided', () => {
+  const result = normalizeParseResponse({
+    bundle_id: 'hf-1',
+    header_footer: { removed_count: 8, samples: ['Sample Header', ' ', 123] },
+    routing_plan: {
+      pages: [
+        {
+          page: 1,
+          category: 'table_heavy',
+          primary_strategy: 'ruled_table',
+          requires_vision: false,
+          metrics: { table_count: 1, table_area_ratio: 0.08, header_footer_line_count: 2 },
+        },
+      ],
+    },
+    tables: [
+      {
+        headers: ['A', 'B'],
+        rows: [['1', '2']],
+        header_row_count: 2,
+        has_merged_cells: true,
+        cells: [{ row: 0, col: 0, row_span: 2, col_span: 1, text: 'A', is_header: true }],
+      },
+    ],
+  });
+  assert.deepEqual(result.headerFooter, { removedCount: 8, samples: ['Sample Header'] });
+  assert.equal(result.pages[0]?.tableCount, 1);
+  assert.equal(result.pages[0]?.tableAreaRatio, 0.08);
+  assert.equal(result.tables[0]?.headerRowCount, 2);
+  assert.equal(result.tables[0]?.hasMergedCells, true);
+  assert.equal(result.tables[0]?.cells[0]?.rowSpan, 2);
 });
 
 test('odd or missing fields fall back to empty values', () => {

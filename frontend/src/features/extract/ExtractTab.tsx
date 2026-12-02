@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { StatusBar, StepIndicator, tabStatusHeight, Workspace, type AppTabStatus } from '../../components/index.ts';
+import { AppError, errorFromResponse, networkError } from '../../lib/errors.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
+import { fetchZip } from './api.ts';
 import { buildBody } from './body.ts';
 import { exportCopy } from './copy.ts';
 import { EvidencePanel, hasEvidence } from './EvidencePanel.tsx';
-import { ExportBar } from './ExportBar.tsx';
+import { ExportBar, saveBlob, type ZipNotice } from './ExportBar.tsx';
 import { FileList } from './FileList.tsx';
 import { checkExtractFile, formatFromName, unitForFormat } from './formats.ts';
 import { readEntry } from './reader.ts';
 import { ResultView, type ResultViewId } from './ResultView.tsx';
-import { DEFAULT_SETTINGS, sameReadSettings, type ExtractSettings } from './settings.ts';
+import { DEFAULT_SETTINGS, parsePageSpec, sameReadSettings, type ExtractSettings } from './settings.ts';
 import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
 import {
@@ -46,7 +48,9 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
   const [settings, setSettings] = useState<ExtractSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<ResultViewId>('body');
-  const [zipFailedEntryId, setZipFailedEntryId] = useState<string | null>(null);
+  const [zipSavingIds, setZipSavingIds] = useState<Record<string, boolean>>({});
+  const [zipErrorsById, setZipErrorsById] = useState<Record<string, AppError>>({});
+  const [zipNoticesById, setZipNoticesById] = useState<Record<string, ZipNotice>>({});
 
   // App asks for the leave confirmation while this tab holds a file or a result.
   useEffect(() => {
@@ -55,6 +59,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
 
   const nextId = useRef(0);
   const running = useRef<{ id: string; controller: AbortController } | null>(null);
+  const zipRequests = useRef<Map<string, AbortController>>(new Map());
   const rootRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
@@ -64,19 +69,19 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
 
   const selected = selectedEntry(state);
   const status = statusFor(state);
-  const effectiveStatus =
-    selected && zipFailedEntryId === selected.id
-      ? { message: exportCopy.zipFailedStatus, tone: 'error' as const, startedAt: null, endedAt: null }
-      : status;
+  const selectedZipError = selected ? (zipErrorsById[selected.id] ?? null) : null;
+  const effectiveStatus = selectedZipError
+    ? { message: exportCopy.zipFailedStatus, tone: 'error' as const, startedAt: null, endedAt: null }
+    : status;
 
   useEffect(() => {
     const anyBusy = state.entries.some((e) => e.status === 'reading' || e.status === 'queued');
     const anyDone = state.entries.some((e) => e.status === 'done');
     const anyError = state.entries.some((e) => e.status === 'error');
-    const hasFailure = (anyError && !anyDone) || (selected !== null && zipFailedEntryId === selected.id);
+    const hasFailure = (anyError && !anyDone) || selectedZipError !== null;
     const activity: AppTabStatus = anyBusy ? 'busy' : hasFailure ? 'error' : anyDone ? 'done' : 'idle';
     onActivityChange?.(activity);
-  }, [onActivityChange, state.entries, selected, zipFailedEntryId]);
+  }, [onActivityChange, state.entries, selectedZipError]);
 
   // Read the next waiting file once nothing else is being read.
   useEffect(() => {
@@ -98,8 +103,15 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
     });
   }, [state, settings]);
 
-  // Stop a read in progress when the tab goes away.
-  useEffect(() => () => running.current?.controller.abort(), []);
+  // Stop a read or ZIP download in progress when the tab goes away.
+  useEffect(
+    () => () => {
+      running.current?.controller.abort();
+      for (const controller of zipRequests.current.values()) controller.abort();
+      zipRequests.current.clear();
+    },
+    [],
+  );
 
   // A control scrolled into view by focus stays clear of the sticky status
   // line, whose height changes as its text wraps (see ExtractTab.module.css).
@@ -136,8 +148,30 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
     }
   });
 
-  const addFiles = (files: File[], focus?: FocusTarget) => {
+  const omitEntryKey = <T,>(map: Record<string, T>, id: string): Record<string, T> => {
+    if (!(id in map)) return map;
+    const next = { ...map };
+    delete next[id];
+    return next;
+  };
+
+  const clearZipError = (id: string) => setZipErrorsById((prev) => omitEntryKey(prev, id));
+  const clearZipNotice = (id: string) => setZipNoticesById((prev) => omitEntryKey(prev, id));
+
+  const abortZipSave = (id: string) => {
+    const controller = zipRequests.current.get(id);
+    if (controller) {
+      controller.abort();
+      zipRequests.current.delete(id);
+    }
+    setZipSavingIds((prev) => omitEntryKey(prev, id));
+    clearZipError(id);
+    clearZipNotice(id);
+  };
+
+  const addFiles = (files: File[], focus?: FocusTarget, replaceId?: string) => {
     if (files.length === 0) return;
+    if (replaceId !== undefined) abortZipSave(replaceId);
     if (focus) pendingFocus.current = focus;
     dispatch({
       type: 'add',
@@ -145,7 +179,45 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
         nextId.current += 1;
         return { id: `file-${nextId.current}`, file, name: file.name, size: file.size, error: checkExtractFile(file) };
       }),
+      ...(replaceId !== undefined ? { replaceId } : {}),
     });
+  };
+
+  const saveZipForEntry = async (entryId: string, bundleId: string) => {
+    if (zipRequests.current.has(entryId)) return;
+    const controller = new AbortController();
+    zipRequests.current.set(entryId, controller);
+    clearZipNotice(entryId);
+    clearZipError(entryId);
+    setZipSavingIds((prev) => ({ ...prev, [entryId]: true }));
+    const outcome = await fetchZip(bundleId, controller.signal);
+    if (zipRequests.current.get(entryId) === controller) {
+      zipRequests.current.delete(entryId);
+    }
+    setZipSavingIds((prev) => omitEntryKey(prev, entryId));
+    if (outcome.type === 'aborted') return;
+    switch (outcome.type) {
+      case 'ok':
+        saveBlob(outcome.blob, outcome.fileName);
+        dispatch({ type: 'zipFetched', id: entryId });
+        dispatch({ type: 'exported', id: entryId });
+        setZipNoticesById((prev) => ({
+          ...prev,
+          [entryId]: { text: exportCopy.saveStarted(outcome.fileName), ok: true },
+        }));
+        return;
+      case 'missing':
+        dispatch({ type: 'zipMissing', id: entryId });
+        setZipNoticesById((prev) => ({
+          ...prev,
+          [entryId]: { text: exportCopy.zipMissing, ok: false },
+        }));
+        return;
+      case 'failed': {
+        const mapped = outcome.status === null ? networkError() : errorFromResponse(outcome.status, '');
+        setZipErrorsById((prev) => ({ ...prev, [entryId]: mapped }));
+      }
+    }
   };
 
   const removeEntry = (id: string) => {
@@ -153,13 +225,17 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
       running.current.controller.abort();
       running.current = null;
     }
-    setZipFailedEntryId((cur) => (cur === id ? null : cur));
+    abortZipSave(id);
     pendingFocus.current = state.entries.length > 1 ? 'result' : 'start';
     dispatch({ type: 'remove', id });
   };
 
+  const pagesValid = parsePageSpec(settings.pages).ok;
+
   const rereadEntry = (id: string) => {
-    setZipFailedEntryId((cur) => (cur === id ? null : cur));
+    const target = state.entries.find((entry) => entry.id === id);
+    if (!pagesValid && target?.status === 'done') return;
+    abortZipSave(id);
     pendingFocus.current = 'result';
     dispatch({ type: 'retry', id });
   };
@@ -188,7 +264,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
 
   const rereadOffer =
     selected?.status === 'done' && selected.settings && !sameReadSettings(selected.settings, settings)
-      ? { name: selected.name, onReread: () => rereadEntry(selected.id) }
+      ? { name: selected.name, onReread: () => rereadEntry(selected.id), disabled: !pagesValid }
       : null;
 
   return (
@@ -220,7 +296,7 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
               view={view}
               onViewChange={setView}
               headingRef={resultHeading}
-              onPickOther={(files) => addFiles(files, 'result')}
+              onPickOther={(files) => addFiles(files, 'result', selected.id)}
               onRemove={() => removeEntry(selected.id)}
               onRetry={() => rereadEntry(selected.id)}
               onExported={() => dispatch({ type: 'exported', id: selected.id })}
@@ -236,10 +312,13 @@ export default function ExtractTab({ onHoldsChange, onActivityChange }: ExtractT
                 includeChunks={selected.settings?.includeChunks ?? true}
                 copyText={body.copyText}
                 expired={isZipExpired(state, selected)}
+                zipSaving={Boolean(zipSavingIds[selected.id])}
+                zipError={selectedZipError}
+                zipNotice={zipNoticesById[selected.id] ?? null}
                 onExported={() => dispatch({ type: 'exported', id: selected.id })}
-                onZipFetched={() => dispatch({ type: 'zipFetched', id: selected.id })}
-                onZipMissing={() => dispatch({ type: 'zipMissing', id: selected.id })}
-                onZipErrorChange={(hasError) => setZipFailedEntryId(hasError ? selected.id : null)}
+                onSaveZip={() => void saveZipForEntry(selected.id, selected.result!.bundleId)}
+                onClearZipNotice={() => clearZipNotice(selected.id)}
+                rereadDisabled={!pagesValid}
                 onReread={() => rereadEntry(selected.id)}
               />
             ) : undefined

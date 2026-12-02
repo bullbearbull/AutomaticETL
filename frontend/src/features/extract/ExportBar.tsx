@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, ErrorNotice, Icon } from '../../components/index.ts';
-import { AppError, errorFromResponse, networkError } from '../../lib/errors.ts';
-import { fetchZip, type ParseResult } from './api.ts';
+import { Button, Details, ErrorNotice, Icon } from '../../components/index.ts';
+import type { AppError } from '../../lib/errors.ts';
+import type { ParseResult } from './api.ts';
 import { exportCopy, rereadCopy } from './copy.ts';
-import { zipContents } from './routing.ts';
+import { zipContents, zipFileItems } from './routing.ts';
 import styles from './ExportBar.module.css';
 
 const MESSAGE_MS = 6000;
@@ -11,8 +11,13 @@ const MESSAGE_MS = 6000;
 /** How long the temporary link to a saved ZIP stays valid; the browser starts saving at once. */
 const REVOKE_MS = 10_000;
 
+export interface ZipNotice {
+  text: string;
+  ok: boolean;
+}
+
 /** Saves a blob under `fileName` through a temporary object URL and link. */
-function saveBlob(blob: Blob, fileName: string): void {
+export function saveBlob(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -29,26 +34,27 @@ export interface ExportBarProps {
   /** The settings the read used, for what the ZIP holds. */
   extractCrops: boolean;
   includeChunks: boolean;
-  /** Markdown for [본문 복사하기]. */
+  /** Plain text for [본문 복사하기]. */
   copyText: string;
   /** The server has surely dropped this ZIP; offer [다시 읽기] instead. */
   expired: boolean;
-  /** Called after a copy or a save started (step 3). */
+  /** Called after a copy (step 3). */
   onExported: () => void;
-  /** Called when the ZIP was fetched (the server keeps that ZIP longer). */
-  onZipFetched: () => void;
-  /** Called when the server answered that it no longer has the ZIP. */
-  onZipMissing: () => void;
-  onZipErrorChange?: (hasError: boolean) => void;
+  /** Controlled ZIP save state owned per entry by the parent tab. */
+  zipSaving: boolean;
+  zipError: AppError | null;
+  zipNotice: ZipNotice | null;
+  onSaveZip: () => void;
+  onClearZipNotice: () => void;
+  /** Disables expired [다시 읽기] when the current page specification is invalid. */
+  rereadDisabled?: boolean;
   onReread: () => void;
 }
 
 /**
  * The 내보내기 bar: what the ZIP holds, [본문 복사하기] and the one primary
- * action, [ZIP으로 저장하기]. The button fetches the ZIP before saving it,
- * so a ZIP the server no longer has turns the button into [다시 읽기]
- * instead of a failed download. The same button element stays, so focus
- * stays.
+ * action, [ZIP으로 저장하기]. Fetching the ZIP is owned by the parent tab so
+ * auto-switching to another completed file never aborts a started save.
  */
 export function ExportBar({
   result,
@@ -57,25 +63,20 @@ export function ExportBar({
   copyText,
   expired,
   onExported,
-  onZipFetched,
-  onZipMissing,
-  onZipErrorChange,
+  zipSaving,
+  zipError,
+  zipNotice,
+  onSaveZip,
+  onClearZipNotice,
+  rereadDisabled = false,
   onReread,
 }: ExportBarProps) {
-  const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
-  const [zipError, setZipError] = useState<AppError | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [copyMessage, setCopyMessage] = useState<ZipNotice | null>(null);
   const timer = useRef<number | undefined>(undefined);
-  const request = useRef<AbortController | null>(null);
   const messageLine = useRef<HTMLParagraphElement>(null);
+  const message = copyMessage ?? zipNotice;
 
-  useEffect(
-    () => () => {
-      window.clearTimeout(timer.current);
-      request.current?.abort();
-    },
-    [],
-  );
+  useEffect(() => () => window.clearTimeout(timer.current), []);
 
   // A new message (and the expired line above it) can land under the sticky
   // status line; bring it into view. The tab's scroll margin keeps it clear.
@@ -83,75 +84,55 @@ export function ExportBar({
     if (message) messageLine.current?.scrollIntoView({ block: 'nearest' });
   }, [message]);
 
-  const show = (text: string, ok: boolean) => {
+  const showCopy = (text: string, ok: boolean) => {
     window.clearTimeout(timer.current);
-    setMessage({ text, ok });
-    timer.current = window.setTimeout(() => setMessage(null), MESSAGE_MS);
+    setCopyMessage({ text, ok });
+    timer.current = window.setTimeout(() => setCopyMessage(null), MESSAGE_MS);
   };
 
   const copyBody = async () => {
     // Clear the last message, so the same message after this copy is read out again.
     window.clearTimeout(timer.current);
-    setMessage(null);
+    setCopyMessage(null);
+    onClearZipNotice();
     try {
       if (!navigator.clipboard) throw new Error('clipboard unavailable');
       await navigator.clipboard.writeText(copyText);
-      show(exportCopy.copied, true);
+      showCopy(exportCopy.copied, true);
       onExported();
     } catch {
-      show(exportCopy.copyFailed, false);
+      showCopy(exportCopy.copyFailed, false);
     }
   };
 
-  const saveZip = async () => {
-    if (request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    // Clear the last message, so the same message after this try is read out again.
+  const triggerSaveZip = () => {
     window.clearTimeout(timer.current);
-    setMessage(null);
-    setZipError(null);
-    onZipErrorChange?.(false);
-    setSaving(true);
-    const outcome = await fetchZip(result.bundleId, controller.signal);
-    request.current = null;
-    setSaving(false);
-    switch (outcome.type) {
-      case 'ok':
-        saveBlob(outcome.blob, outcome.fileName);
-        onZipFetched();
-        onExported();
-        show(exportCopy.saveStarted(outcome.fileName), true);
-        return;
-      case 'missing':
-        onZipMissing();
-        show(exportCopy.zipMissing, false);
-        return;
-      case 'failed': {
-        const mapped = outcome.status === null ? networkError() : errorFromResponse(outcome.status, '');
-        setZipError(mapped);
-        onZipErrorChange?.(true);
-        return;
-      }
-      default:
-        // Aborted: the bar is gone, nothing to show.
-        return;
-    }
+    setCopyMessage(null);
+    onSaveZip();
   };
 
   return (
     <div className={styles.bar}>
-      <p className={styles.contents}>{exportCopy.contents(zipContents(result, { extractCrops, includeChunks }))}</p>
+      <div className={styles.info}>
+        <p className={styles.contents}>{exportCopy.contents(zipContents(result, { extractCrops, includeChunks }))}</p>
+        <Details summary={exportCopy.zipFilesSummary}>
+          <ul className={styles.zipList}>
+            {zipFileItems(result, { extractCrops, includeChunks }).map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </Details>
+      </div>
       <div className={styles.actions}>
         <Button onPress={() => void copyBody()}>{exportCopy.copyBody}</Button>
         {/* One primary button in both states, so a missing ZIP keeps focus on it. */}
         {expired ? (
-          <Button variant="primary" onPress={onReread}>
+          <Button variant="primary" isDisabled={rereadDisabled} onPress={onReread}>
             {rereadCopy.button}
           </Button>
         ) : (
-          <Button variant="primary" isPending={saving} onPress={() => void saveZip()} className={styles.zip}>
-            {saving ? <Icon name="spinner" /> : null}
+          <Button variant="primary" isPending={zipSaving} onPress={triggerSaveZip} className={styles.zip}>
+            {zipSaving ? <Icon name="spinner" /> : null}
             {exportCopy.saveZip}
           </Button>
         )}
@@ -162,7 +143,7 @@ export function ExportBar({
           error={zipError}
           className={styles.errorNotice}
           actions={
-            <Button variant="primary" isDisabled={saving} onPress={() => void saveZip()}>
+            <Button variant="primary" isDisabled={zipSaving} onPress={triggerSaveZip}>
               {exportCopy.zipFailedRetry}
             </Button>
           }

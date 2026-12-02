@@ -53,16 +53,18 @@ export function spanLabel(start: number, end: number, unit: PageUnit): string {
 const VISION_STRATEGIES = new Set(['embedded_image_ocr', 'vlm_region', 'vlm_full_page']);
 
 /** Why the page was read this way, or `null` when there is nothing to add. */
-function whyPhrase(category: string, format: string, unit: PageUnit): string | null {
+function whyPhrase(page: RoutingPage, format: string, unit: PageUnit): string | null {
   const noun = unitCopy[unit].noun;
   const isPdf = format === 'pdf';
-  switch (category) {
+  switch (page.category) {
     case 'digital_text':
       return isPdf ? routingCopy.why.digitalTextPdf : null;
     case 'multi_column':
       return routingCopy.why.multiColumn(noun);
     case 'table_heavy':
-      return routingCopy.why.tableHeavy(noun);
+      return page.tableAreaRatio !== undefined && page.tableAreaRatio !== null && page.tableAreaRatio < 0.25
+        ? routingCopy.why.hasTables(noun)
+        : routingCopy.why.tableHeavy(noun);
     case 'scanned_image':
       return isPdf ? routingCopy.why.scannedPdf : routingCopy.why.imageOnly(noun);
     case 'hybrid_text_image':
@@ -107,7 +109,7 @@ function howPhrase(strategy: string, format: string, unit: PageUnit): readonly [
 
 /** The words after "N쪽은" for one page. */
 export function pagePhrase(page: RoutingPage, format: string, unit: PageUnit): string {
-  const why = whyPhrase(page.category, format, unit);
+  const why = whyPhrase(page, format, unit);
   if (page.category === 'blank') return routingCopy.phrase(why, routingCopy.blankHow);
   const [end, joining] = howPhrase(page.strategy, format, unit);
   const addsVisuals = page.requiresVision && joining !== null && !VISION_STRATEGIES.has(page.strategy);
@@ -144,10 +146,26 @@ export function foundSummary(result: ParseResult, includeChunks: boolean): strin
   return parts.join(' · ');
 }
 
-/** "2쪽 · 표 1개" under a file name in the list. */
+/** "2개 쪽 · 표 1개" (or "2쪽만 읽음 · 표 1개" for partial reads) under a file name in the list. */
 export function listMeta(result: ParseResult): string {
   const unit = unitForFormat(result.document.format);
-  return `${unitCopy[unit].count(result.summary.analyzedPages)} · ${listCopy.tables(result.tables.length)}`;
+  const { analyzedPages, totalPages } = result.summary;
+  const pageSummary =
+    totalPages > analyzedPages && result.pages.length > 0
+      ? listCopy.onlyRead(pagesLabel(result.pages.map((page) => page.page), unit))
+      : unitCopy[unit].count(analyzedPages);
+  return `${pageSummary} · ${listCopy.tables(result.tables.length)}`;
+}
+
+function zipFlags(result: ParseResult, options: { extractCrops: boolean; includeChunks: boolean }) {
+  const hasImages = result.visuals.some(
+    (visual) => visual.cropStatus === 'saved' || visual.cropStatus === 'embedded_extracted',
+  );
+  return {
+    tables: result.tables.length > 0,
+    images: options.extractCrops && hasImages,
+    chunks: options.includeChunks,
+  };
 }
 
 /**
@@ -155,13 +173,24 @@ export function listMeta(result: ParseResult): string {
  * `extractCrops` and `includeChunks` are the settings the read used.
  */
 export function zipContents(result: ParseResult, options: { extractCrops: boolean; includeChunks: boolean }): string[] {
+  const flags = zipFlags(result, options);
   const parts: string[] = [exportCopy.parts.body];
-  if (result.tables.length > 0) parts.push(exportCopy.parts.tables);
-  const hasImages = result.visuals.some(
-    (visual) => visual.cropStatus === 'saved' || visual.cropStatus === 'embedded_extracted',
-  );
-  if (options.extractCrops && hasImages) parts.push(exportCopy.parts.images);
-  if (options.includeChunks) parts.push(exportCopy.parts.chunks);
+  if (flags.tables) parts.push(exportCopy.parts.tables);
+  if (flags.images) parts.push(exportCopy.parts.images);
+  if (flags.chunks) parts.push(exportCopy.parts.chunks);
   parts.push(exportCopy.parts.report);
   return parts;
+}
+
+/**
+ * Detailed ZIP contents with actual bundle filenames for the folded details list.
+ */
+export function zipFileItems(result: ParseResult, options: { extractCrops: boolean; includeChunks: boolean }): string[] {
+  const flags = zipFlags(result, options);
+  const items: string[] = [exportCopy.zipFiles.body];
+  if (flags.tables) items.push(exportCopy.zipFiles.tables);
+  if (flags.images) items.push(exportCopy.zipFiles.images);
+  if (flags.chunks) items.push(exportCopy.zipFiles.chunks);
+  items.push(exportCopy.zipFiles.report, exportCopy.zipFiles.parsed);
+  return items;
 }

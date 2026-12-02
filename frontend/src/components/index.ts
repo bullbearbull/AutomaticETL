@@ -6,7 +6,7 @@ export { AppTabs, type AppTabItem, type AppTabsProps, type AppTabStatus } from '
 export { Button, type ButtonProps } from './Button/Button.tsx';
 export { ComingSoon, type ComingSoonProps } from './ComingSoon/ComingSoon.tsx';
 export { ConfirmDialog, type ConfirmAction, type ConfirmDialogProps } from './ConfirmDialog/ConfirmDialog.tsx';
-export { DataTable, type DataTableProps } from './DataTable/DataTable.tsx';
+export { DataTable, type DataTableProps, type DataTableSpanCell } from './DataTable/DataTable.tsx';
 export { Details, type DetailsProps } from './Details/Details.tsx';
 export { ErrorNotice, type ErrorNoticeContent, type ErrorNoticeProps } from './ErrorNotice/ErrorNotice.tsx';
 export { FileDropZone, type FileDropZoneProps } from './FileDropZone/FileDropZone.tsx';

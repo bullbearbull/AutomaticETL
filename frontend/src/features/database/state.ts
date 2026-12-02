@@ -12,6 +12,8 @@ import { unmaskedPiiColumns } from './pii.ts';
 
 /** Matches StatusBar `tone` and StepIndicator `current` without pulling JSX into unit tests. */
 export type StatusTone = 'idle' | 'busy' | 'done' | 'warning' | 'error';
+export type TabActivity = 'idle' | 'busy' | 'done' | 'error';
+export type DownloadActivityStatus = 'idle' | 'downloading' | 'downloaded' | 'missing' | 'failed';
 export type StepNumber = 1 | 2 | 3;
 
 export interface DatabaseFileItem {
@@ -550,4 +552,23 @@ export function statusFor(state: DatabaseState): DatabaseStatusSummary {
     startedAt: null,
     endedAt: null,
   };
+}
+
+/** Background activity badge for the database tab, including post-build DB download failures. */
+export function activityFor(
+  state: DatabaseState,
+  downloadStatus: DownloadActivityStatus = 'idle',
+): TabActivity {
+  const busy = state.phase === 'analyzing' || state.phase === 'revalidating' || state.savingDb;
+  if (busy) return 'busy';
+  const hasErr =
+    state.error !== null ||
+    state.revalidationFailed ||
+    state.noticeError !== null ||
+    state.loadOutcome?.loadResult.status === 'failed' ||
+    downloadStatus === 'failed' ||
+    downloadStatus === 'missing';
+  if (hasErr) return 'error';
+  const done = state.analysis !== null || state.loadOutcome !== null;
+  return done ? 'done' : 'idle';
 }
