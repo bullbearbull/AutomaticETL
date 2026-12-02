@@ -391,3 +391,5 @@ CI는 Windows, macOS, Linux × Python 3.10~3.13에서 테스트, 린트, strict 
 ## 라이선스
 
 [Apache-2.0](LICENSE) · [서드파티 오픈소스 고지 (`THIRD_PARTY_NOTICES.md`)](THIRD_PARTY_NOTICES.md)
+
+<sub>Hancom과 한/글은 (주)한글과컴퓨터의, Microsoft·Office·Word·PowerPoint·Excel은 Microsoft Corporation의 상표 또는 등록상표입니다. 이 프로젝트는 두 회사와 관계가 없으며, 지원하는 파일 형식을 설명하려고 이 이름을 씁니다.</sub>
