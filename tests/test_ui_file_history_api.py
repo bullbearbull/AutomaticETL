@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import http.client
 import json
-import socket
 from collections.abc import Iterator
 from datetime import date, timedelta
 from pathlib import Path
@@ -32,26 +31,6 @@ def isolated_ui_server(
     monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
     with create_ui_server(host="127.0.0.1", port=0) as srv:
         yield srv, history_dir, key_path
-
-
-def _post_declared_only(port: int, path: str, declared_length: int) -> tuple[int, bytes]:
-    """Send POST headers that declare a body but send none of it, then read the reply.
-
-    The server refuses such a request by its Content-Length without reading the body.
-    Writing the whole body would race with that early close (macOS resets the socket
-    while the client is still sending), so only the headers go out.
-    """
-    head = (
-        f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
-        f"Content-Type: application/json\r\nContent-Length: {declared_length}\r\n\r\n"
-    )
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
-        sock.sendall(head.encode("ascii"))
-        chunks: list[bytes] = []
-        while chunk := sock.recv(65536):
-            chunks.append(chunk)
-    status_line, _, rest = b"".join(chunks).partition(b"\r\n")
-    return int(status_line.split(b" ", 2)[1]), rest.partition(b"\r\n\r\n")[2]
 
 
 def _request(
@@ -437,87 +416,6 @@ def test_history_api_enforces_host_and_origin(
         body=b"{}",
     )
     assert st == 403
-
-
-def test_history_api_blocked_when_allow_non_loopback_enabled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """원격 접속 허용 모드에서는 파일 이력 API 전체를 403으로 막고 원본을 돌려주지 않는다."""
-    history_dir = tmp_path / "history"
-    key_path = tmp_path / "isolated_masking_key.json"
-    monkeypatch.setenv("AUTOETL_HISTORY_DIR", str(history_dir))
-    monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
-    marker = base64.b64encode(b"secret-original-bytes").decode("ascii")
-    history_dir.mkdir()
-    (history_dir / "files").mkdir()
-    (history_dir / "index.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "names": {
-                    "secret.csv": [
-                        {
-                            "version_id": "v1",
-                            "name": "secret.csv",
-                            "insert_date_ms": 1,
-                            "size": len(b"secret-original-bytes"),
-                            "sha256": "0" * 64,
-                            "stored_file": "v1.csv",
-                        }
-                    ]
-                },
-                "settings": {"policy": "latest", "pinned": {}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    (history_dir / "files" / "v1.csv").write_bytes(b"secret-original-bytes")
-
-    with create_ui_server(host="127.0.0.1", port=0, allow_non_loopback=True) as srv:
-        st, _, raw = _request(srv.port, "GET", "/api/history")
-        assert st == 403
-        assert "원격 접속" in json.loads(raw.decode("utf-8"))["error"]
-        st, _, raw = _request(srv.port, "GET", "/api/history/usage")
-        assert st == 403
-        assert str(history_dir) not in raw.decode("utf-8")
-
-        for path, body in (
-            ("/api/history/add", {"filename": "x.csv", "content_base64": marker}),
-            ("/api/history/get", {"name": "secret.csv"}),
-            ("/api/history/pin", {"name": "secret.csv", "version_id": "v1"}),
-            ("/api/history/policy", {"policy": "oldest"}),
-            ("/api/history/effective", {"version_id": "v1", "start": "2026-01-01"}),
-            ("/api/history/delete", {"version_id": "v1"}),
-            ("/api/history/delete-all", {}),
-        ):
-            st, payload, raw = _post_json(srv.port, path, body)
-            assert st == 403, path
-            assert "원격 접속" in payload["error"]
-            assert marker not in raw.decode("utf-8")
-            assert str(history_dir) not in raw.decode("utf-8")
-
-        # 본문을 읽기 전에 거절하므로 잘못된 Content-Type·깨진 JSON도 400/415가 아닌 403이다.
-        for headers, raw_body, case in (
-            ({"Content-Type": "text/plain"}, b"{}", "wrong-content-type"),
-            ({"Content-Type": "application/json"}, b"{not-json", "malformed-json"),
-            ({}, b"", "no-body"),
-        ):
-            status, _, raw = _request(
-                srv.port, "POST", "/api/history/add", headers=headers, body=raw_body
-            )
-            assert status == 403, (case, status, raw)
-            assert "원격 접속" in json.loads(raw.decode("utf-8"))["error"], case
-
-        # 큰 본문도 읽지 않고 403으로 답한다(Content-Length만 보고 거절).
-        status, raw = _post_declared_only(srv.port, "/api/history/add", 256 * 1024)
-        assert status == 403
-        assert "원격 접속" in json.loads(raw.decode("utf-8"))["error"]
-
-    # 차단된 요청은 삭제·정책 변경 같은 부수 효과도 남기지 않는다.
-    assert (history_dir / "files" / "v1.csv").is_file()
-    index_doc = json.loads((history_dir / "index.json").read_text(encoding="utf-8"))
-    assert index_doc["settings"]["policy"] == "latest"
-    assert "secret.csv" in index_doc["names"]
 
 
 def test_history_api_reports_unusable_files_folder_as_conflict(

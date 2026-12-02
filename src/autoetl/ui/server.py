@@ -1,7 +1,7 @@
 """무의존성 표준 라이브러리(`http.server`) 기반 Auto Parser 로컬 웹 UI 서버(`autoetl ui`).
 
 보안 원칙:
-- 기본 바인딩은 `127.0.0.1` 루프백으로 고정하며, 외부 네트워크 바인딩을 기본 차단한다.
+- 바인딩은 `127.0.0.1` 루프백으로 고정하며, 외부 네트워크 바인딩을 차단한다.
 - 업로드 파일은 요청 단위 임시 디렉터리에서 파싱 직후 삭제한다.
 - 오류 응답에 문서 원문이나 스택 트레이스를 노출하지 않는다.
 - 요청의 Host·Origin·Content-Type 헤더를 확인해, 루프백이 아닌 호스트 이름이나 다른 출처에서
@@ -129,19 +129,9 @@ def _parse_host_header(raw: str | None) -> str | None:
     return hostname.lower() or None
 
 
-def _is_allowed_host(hostname: str, *, allow_non_loopback: bool, bind_host: str) -> bool:
-    """루프백 호스트명, 또는 비루프백 허용 모드의 IP 리터럴·바인딩 호스트인지 판정한다."""
-    if hostname in _LOOPBACK_HOSTS:
-        return True
-    if not allow_non_loopback:
-        return False
-    if hostname == bind_host:
-        return True
-    try:
-        ipaddress.ip_address(hostname)
-    except ValueError:
-        return False
-    return True
+def _is_allowed_host(hostname: str) -> bool:
+    """루프백 호스트명인지 판정한다."""
+    return hostname in _LOOPBACK_HOSTS
 
 
 def _parse_content_length(raw: str) -> int | None:
@@ -403,11 +393,7 @@ class _ParserUiHttpServer(ThreadingHTTPServer):
         self,
         server_address: tuple[str, int],
         handler_cls: type[BaseHTTPRequestHandler],
-        *,
-        allow_non_loopback: bool = False,
     ):
-        self.allow_non_loopback = allow_non_loopback
-        self.bind_host = server_address[0].strip().lower()
         self.ui_html_bytes = _load_ui_html()
         self.static_bundle = load_static_bundle()
         self.bundle_store = _BundleStore()
@@ -527,11 +513,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         본문이 뒤따르는 POST는 `drain_body=True`로 호출해 거절 응답 전에 본문을 읽어 버린다.
         """
         hostname = _parse_host_header(self.headers.get("Host"))
-        if hostname is not None and _is_allowed_host(
-            hostname,
-            allow_non_loopback=self.server.allow_non_loopback,
-            bind_host=self.server.bind_host,
-        ):
+        if hostname is not None and _is_allowed_host(hostname):
             return True
         error = {"error": "허용하지 않는 Host 헤더다."}
         if drain_body:
@@ -607,13 +589,11 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path_only == "/api/history":
-            if not self._history_blocked_by_non_loopback():
-                self._handle_history_list()
+            self._handle_history_list()
             return
 
         if path_only == "/api/history/usage":
-            if not self._history_blocked_by_non_loopback():
-                self._handle_history_usage()
+            self._handle_history_usage()
             return
 
         if path_only.startswith("/api/download/"):
@@ -694,9 +674,6 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             return
         history_handler = _HISTORY_POST_HANDLERS.get(path_only)
         if history_handler is not None:
-            # 원격 접속 허용 모드에서는 본문(최대 70MB)을 읽기 전에 403으로 거절한다.
-            if self._history_blocked_by_non_loopback():
-                return
             req = self._read_json_body()
             if req is not None:
                 getattr(self, history_handler)(req)
@@ -1173,18 +1150,6 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         from autoetl.core.errors import InputError
         from autoetl.security.masking_key import read_masking_key
 
-        if self.server.allow_non_loopback:
-            self._send_json(
-                HTTPStatus.FORBIDDEN,
-                {
-                    "error": (
-                        "원격 접속 허용 모드에서는 웹 UI에서 비밀 키 상태를 조회할 수 없습니다. "
-                        "서버 PC에서 직접 확인해 주세요."
-                    )
-                },
-            )
-            return
-
         try:
             key = read_masking_key()
             if key is None:
@@ -1210,18 +1175,6 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
     def _handle_masking_key_export(self) -> None:
         from autoetl.core.errors import InputError
         from autoetl.security.masking_key import export_masking_key
-
-        if self.server.allow_non_loopback:
-            self._send_json(
-                HTTPStatus.FORBIDDEN,
-                {
-                    "error": (
-                        "원격 접속 허용 모드에서는 웹 UI에서 비밀 키를 내보낼 수 없습니다. "
-                        "서버 PC에서 직접 `autoetl key export`로 백업해 주세요."
-                    )
-                },
-            )
-            return
 
         try:
             with tempfile.TemporaryDirectory(prefix="autoetl_ui_keyexport_") as td:
@@ -1251,26 +1204,6 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 {"error": "비밀 키 백업 파일을 만드는 중 내부 오류가 발생했다."},
             )
-
-    def _history_blocked_by_non_loopback(self) -> bool:
-        """원격 접속 허용 모드면 파일 이력 API 전체를 403으로 막는다.
-
-        원본 파일이 서버 PC 밖으로 나가지 않도록 한다.
-        """
-        if not self.server.allow_non_loopback:
-            return False
-        # POST는 본문을 읽기 전에 거절하므로 남은 본문을 정리하고 연결을 닫는 헬퍼를 쓴다.
-        reject = self._reject_request if self.command == "POST" else self._send_json
-        reject(
-            HTTPStatus.FORBIDDEN,
-            {
-                "error": (
-                    "원격 접속 허용 모드에서는 웹 UI로 파일 이력을 조회하거나 내보낼 수 없습니다. "
-                    "서버 PC에서 직접 실행해 주세요."
-                )
-            },
-        )
-        return True
 
     @staticmethod
     def _history_name(req: dict[str, Any], field: str = "name") -> str | None:
@@ -1738,21 +1671,13 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     else None
                 )
             has_key_after = self._has_local_masking_key()
-            if self.server.allow_non_loopback:
-                masking_key_created = False
-                masking_key_available = False
+            explicit_created = getattr(load_res, "masking_key_created", None)
+            if isinstance(explicit_created, bool):
+                masking_key_created = explicit_created
             else:
-                explicit_created = getattr(load_res, "masking_key_created", None)
-                if isinstance(explicit_created, bool):
-                    masking_key_created = explicit_created
-                else:
-                    has_created_warning = any(
-                        "비밀 키를 만들었습니다" in w for w in load_res.warnings
-                    )
-                    masking_key_created = (
-                        (not had_key_before) and has_key_after and has_created_warning
-                    )
-                masking_key_available = has_key_after
+                has_created_warning = any("비밀 키를 만들었습니다" in w for w in load_res.warnings)
+                masking_key_created = (not had_key_before) and has_key_after and has_created_warning
+            masking_key_available = has_key_after
             load_payload = load_res.model_dump(mode="json", exclude={"db_target"})
             raw_warnings = load_payload.get("warnings")
             if isinstance(raw_warnings, list):
@@ -1971,9 +1896,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
 class LocalParserUiServer:
     """컨텍스트 매니저로 수명 주기를 관리하는 Auto Parser 로컬 웹 UI 서버.
 
-    `allow_non_loopback=True`이면 루프백이 아닌 주소에도 바인딩할 수 있다. 이때도 요청의
-    Host 헤더는 루프백 이름, IP 주소, 바인딩한 호스트 이름만 받으므로 다른 호스트 이름으로
-    접속하면 403으로 거절된다.
+    보안상 루프백(127.0.0.1/localhost/::1) 바인딩만 허용하며, 그 외 호스트로 바인딩하려 하면
+    `ParserInputError`로 거절한다.
     """
 
     def __init__(
@@ -1981,15 +1905,12 @@ class LocalParserUiServer:
         *,
         host: str = "127.0.0.1",
         port: int = 8765,
-        allow_non_loopback: bool = False,
     ) -> None:
-        if not allow_non_loopback and host not in _LOOPBACK_HOSTS:
+        if host not in _LOOPBACK_HOSTS:
             raise ParserInputError(
                 f"로컬 웹 UI는 보안상 루프백(127.0.0.1/localhost) 바인딩만 기본 허용한다: '{host}'"
             )
-        self._httpd = _ParserUiHttpServer(
-            (host, port), _ParserUiRequestHandler, allow_non_loopback=allow_non_loopback
-        )
+        self._httpd = _ParserUiHttpServer((host, port), _ParserUiRequestHandler)
         self._thread: threading.Thread | None = None
 
     @property
@@ -2035,13 +1956,9 @@ def create_ui_server(
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
-    allow_non_loopback: bool = False,
 ) -> LocalParserUiServer:
-    """백그라운드 테스트 또는 인터랙티브 실행용 `LocalParserUiServer` 인스턴스를 생성한다.
-
-    `allow_non_loopback=True`일 때는 IP 주소나 바인딩한 호스트 이름으로 접속해야 한다.
-    """
-    return LocalParserUiServer(host=host, port=port, allow_non_loopback=allow_non_loopback)
+    """백그라운드 테스트 또는 인터랙티브 실행용 `LocalParserUiServer` 인스턴스를 생성한다."""
+    return LocalParserUiServer(host=host, port=port)
 
 
 def serve_ui(
