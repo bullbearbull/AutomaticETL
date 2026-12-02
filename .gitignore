@@ -26,6 +26,13 @@ frontend/playwright-report/
 # CI wheel check
 dist-check/
 
+# Coverage reports (SonarCloud workflow)
+.coverage
+.coverage.*
+coverage.xml
+coverage-review.xml
+frontend/coverage/
+
 # OS
 .DS_Store
 Thumbs.db

@@ -4,6 +4,16 @@
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
 
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+[![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=sqale_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+[![Bugs](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=bugs)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+[![Vulnerabilities](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=vulnerabilities)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+[![Code Smells](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=code_smells)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+[![Duplicated Lines (%)](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=duplicated_lines_density)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=coverage)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
+
 [English](README.en.md) · [파서 상세 문서](src/autoetl/parser/README.md) · [변경 이력](CHANGELOG.md)
 
 로컬에서 바로 돌리는 문서 파서 겸 ETL 도구입니다.  
