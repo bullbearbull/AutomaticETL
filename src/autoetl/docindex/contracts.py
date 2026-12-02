@@ -24,6 +24,15 @@ class IndexedDocument(ContractModel):
     table_count: NonNegativeInt = 0
 
 
+class IndexedProvisionVersion(ContractModel):
+    """조항 문서 버전과 문서 단위 날짜 검토 여부."""
+
+    doc_id: str
+    version_insert_date_ms: int
+    effective_start_date: str
+    needs_review: bool
+
+
 class IndexedProvision(ContractModel):
     """문서 인덱스에 보관된 조항과 적용 기간."""
 

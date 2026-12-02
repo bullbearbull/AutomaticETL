@@ -25,26 +25,38 @@ _DATE_TEXT = (
 )
 _ARTICLE_TEXT = r"제\s*[0-9]+\s*조(?:\s*의\s*[0-9]+)?"
 _ARTICLE = re.compile(_ARTICLE_TEXT)
-_SUPPLEMENT = re.compile(r"^부\s*칙(?=$|\s|[<(\[\uff08\u3014])")
-_RULE_HEADING = re.compile(rf"^{_ARTICLE_TEXT}\s*[(\uff08]\s*(?:시행일|유효\s*기간)\s*[)\uff09]\s*")
+_SUPPLEMENT = re.compile(
+    r"^부\s*칙(?=$|\s|[<(\[\uff08\u3014])"
+    r"(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\uff08[^\uff09]*\uff09|\u3014[^\u3015]*\u3015))*"
+)
+_ARTICLE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08][^)\uff09\n]*[)\uff09]\s*"
+_RULE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08]\s*(?:시행일|유효\s*기간)\s*[)\uff09]\s*"
 _DOCUMENT_SUBJECT = r"이\s*(?:법(?:률)?|규정|규칙|조례|시행령)\s*(?:은|는)\s*"
+_QUOTED_TEXT = re.compile(
+    r'"[^"]*"'
+    r"|(?<![A-Za-z0-9])'[^']*'(?![A-Za-z0-9])"
+    r"|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019|「[^」]*」|『[^』]*』"
+)
 _TARGET_TEXT = (
     rf"{_ARTICLE_TEXT}(?:\s*부터\s*{_ARTICLE_TEXT}\s*까지"
     rf"|(?:\s*(?:및|와|과|·|,)\s*{_ARTICLE_TEXT})*)"
 )
 _RULE_PREFIX = (
-    rf"(?:(?P<targets>{_TARGET_TEXT})(?:\s*의\s*개정\s*규정)?\s*(?:은|는)\s*"
-    rf"|{_DOCUMENT_SUBJECT}|^[ \t]*)"
+    rf"(?:^|(?<=[.。!?;]))[ \t]*(?P<heading>{_RULE_HEADING})?"
+    rf"(?:(?:{_ARTICLE_HEADING})?(?:(?:(?:다만|단)\s*[,\uff0c]?\s*)?"
+    rf"(?:본\s*칙\s*)?(?P<targets>{_TARGET_TEXT})(?:\s*의\s*개정\s*규정)?\s*(?:은|는)\s*"
+    rf"|(?P<subject>{_DOCUMENT_SUBJECT})))?"
 )
+_RULE_END = r"(?=[ \t]*(?:[.。!?;]|$))"
 _START_RULE = re.compile(
-    rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})|(?P<same>공포한\s*날)"
+    rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})|(?P<same>공포한\s*날|공포\s*일)"
     rf"|공포\s*후\s*(?P<count>[0-9]+)\s*(?P<unit>개월|일)\s*(?:이|가)?\s*"
-    rf"경과한\s*날)\s*부터\s*시행한다(?![가-힣])",
+    rf"경과한\s*날)\s*부터\s*시행한다{_RULE_END}",
     re.MULTILINE,
 )
 _END_RULE = re.compile(
-    rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})\s*까지\s*효력을\s*가진다(?![가-힣])"
-    rf"|시행일\s*부터\s*(?P<years>[0-9]+)\s*년\s*간(?:\s*효력을\s*가진다)?)(?![가-힣])",
+    rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})\s*까지\s*효력을\s*가진다"
+    rf"|시행일\s*부터\s*(?P<years>[0-9]+)\s*년\s*간(?:\s*효력을\s*가진다)?){_RULE_END}",
     re.MULTILINE,
 )
 _GENERAL_START = re.compile(
@@ -90,38 +102,59 @@ def _iso(value: date | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def _supplementary_lines(lines: Sequence[str]) -> tuple[str, ...]:
+def _unquoted_lines(lines: Sequence[str]) -> tuple[str, ...]:
+    # Keep a marker on each quoted line so removing a quotation exposes no new clause boundary.
+    text = _QUOTED_TEXT.sub(lambda match: re.sub(r"[^\n]+", '"', match[0]), "\n".join(lines))
+    return tuple(text.splitlines())
+
+
+def _supplementary_heading_tail(line: str) -> str | None:
+    heading = _SUPPLEMENT.match(line)
+    if heading is None:
+        return None
+    tail = line[heading.end() :].strip()
+    if _ARTICLE.match(tail) and not re.match(_ARTICLE_HEADING, tail):
+        return None
+    return tail
+
+
+def _supplementary_lines(lines: Sequence[str]) -> tuple[str, ...] | None:
     active = False
+    has_heading = False
     supplement: list[str] = []
     for line in lines:
-        heading = _SUPPLEMENT.match(line)
-        if heading is not None:
-            active = True
-            line = line[heading.end() :].strip()
+        if (tail := _supplementary_heading_tail(line)) is not None:
+            active = has_heading = True
+            line = tail
         elif re.match(r"^(?:별표|별지)(?=$|\s|[0-9<(])", line):
             active = False
         if active and line:
             supplement.append(line)
-    return tuple(supplement)
+    return tuple(supplement) if has_heading else None
 
 
 def _rule_text(lines: Sequence[str]) -> str:
-    return "\n".join(_RULE_HEADING.sub("", line) for line in lines)
+    return "\n".join(
+        line if (tail := _supplementary_heading_tail(line)) is None else tail for line in lines
+    )
 
 
 def _resolve_dates(
     findings: Iterable[tuple[date | None, str]],
 ) -> tuple[date | None, bool, str | None]:
     first_evidence = None
+    unresolved = False
     values: dict[date, str] = {}
     for value, evidence in findings:
         if first_evidence is None:
             first_evidence = evidence
-        if value is not None:
+        if value is None:
+            unresolved = True
+        else:
             values.setdefault(value, evidence)
     if len(values) == 1:
         value, evidence = next(iter(values.items()))
-        return value, False, evidence
+        return value, unresolved, evidence
     return None, first_evidence is not None, first_evidence
 
 
@@ -141,11 +174,13 @@ def _start_value(match: re.Match[str], promulgation: date | None) -> date | None
         return promulgation
     try:
         count = int(match.group("count"))
+        # The clause takes effect the day after the elapsed period ends.
         if match.group("unit") == "일":
-            return promulgation + timedelta(days=count)
+            return promulgation + timedelta(days=count + 1)
         year, month = divmod(promulgation.year * 12 + promulgation.month - 1 + count, 12)
         last_day = monthrange(year, month + 1)[1]
-        return date(year, month + 1, min(promulgation.day, last_day))
+        elapsed = date(year, month + 1, min(promulgation.day, last_day))
+        return elapsed + timedelta(days=1)
     except (ValueError, OverflowError):
         return None
 
@@ -169,12 +204,15 @@ def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> Do
     """Read a document-wide commencement clause or the general document's opening date."""
     lines = document_lines(document)
     if doc_type == "provision":
-        rules = _START_RULE.finditer(_rule_text(_supplementary_lines(lines)))
+        lines = _unquoted_lines(lines)
+        supplement = _supplementary_lines(lines)
+        rules = _START_RULE.finditer("\n".join(lines if supplement is None else supplement))
         promulgation = _promulgation_date(lines)
         value, review, evidence = _resolve_dates(
             (_start_value(match, promulgation), match.group())
             for match in rules
             if match.group("targets") is None
+            and (supplement is not None or match.group("subject") or match.group("heading"))
         )
     else:
         value, review, evidence = _opening_start(lines)
@@ -214,7 +252,7 @@ def detect_document_end(
 ) -> tuple[str | None, bool]:
     """Return the inclusive document-wide end and whether it needs review."""
     value, review = _document_end(
-        document_lines(document), _date_from_text(document_start.start_date)
+        _unquoted_lines(document_lines(document)), _date_from_text(document_start.start_date)
     )
     return _iso(value), review
 
@@ -263,9 +301,9 @@ def detect_provision_dates(
     """Apply supplementary exceptions to main article labels and record unknown references."""
     if document_start is None:
         document_start = detect_document_start(document, "provision")
-    lines = document_lines(document)
+    lines = _unquoted_lines(document_lines(document))
     labels = _article_labels(provisions)
-    supplement = _rule_text(_supplementary_lines(lines))
+    supplement = "\n".join(_supplementary_lines(lines) or ())
     starts = _by_article(_START_RULE.finditer(supplement), labels)
     ends = _by_article(_END_RULE.finditer(supplement), labels)
     promulgation = _promulgation_date(lines)

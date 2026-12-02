@@ -40,6 +40,7 @@ from autoetl.docindex.contracts import (
     IndexedDocument,
     IndexedProvision,
     IndexedProvisionReference,
+    IndexedProvisionVersion,
     IndexedTableInfo,
     ProvisionTreeNode,
     SectionContent,
@@ -73,6 +74,7 @@ from autoetl.parser.exporters import render_table_markdown
 from autoetl.parser.pipeline import parse_document, supported_extensions
 
 _OPEN_PROVISION_END = "2999-12-31"
+_INHERITED_DATE_KINDS = frozenset({"항", "호", "목"})
 _PROVISION_COLUMNS = (
     "provision_id, doc_id, version_insert_date_ms, seq, kind, label, title, parent_id, "
     "category_path_json, text, text_sha256, effective_start_date, effective_end_date, "
@@ -181,6 +183,10 @@ CREATE TABLE IF NOT EXISTS provision_versions (
 CREATE INDEX IF NOT EXISTS idx_provision_versions_name
     ON provision_versions(name_key, version_insert_date_ms);
 
+CREATE TABLE IF NOT EXISTS provision_version_reviews (
+    doc_id TEXT PRIMARY KEY REFERENCES provision_versions(doc_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS provisions (
     provision_id TEXT PRIMARY KEY,
     doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
@@ -255,6 +261,18 @@ class _ProvisionDocument:
 class _ProvisionVersion:
     start_date: str
     provisions: dict[str, sqlite3.Row] = field(default_factory=dict)
+
+    def resolve_starts(self) -> dict[str, tuple[str, str]]:
+        starts: dict[str, tuple[str, str]] = {}
+        for row in self.provisions.values():
+            start, source = row["effective_start_date"], row["start_source"]
+            if row["kind"] in _INHERITED_DATE_KINDS and source != "user":
+                inherited = starts.get(row["parent_id"])
+                if inherited is not None:
+                    start, parent_source = inherited
+                    source = "insert" if parent_source == "insert" else "auto"
+            starts[row["provision_id"]] = (start, source)
+        return starts
 
 
 _ProvisionPath = tuple[tuple[str, str, int], ...]
@@ -755,10 +773,7 @@ class DocumentIndex:
         return (doc_id, True, len(sections), len(doc.tables))
 
     def _insert_provisions_in_tx(self, doc_id: str, document: _ProvisionDocument) -> None:
-        self._conn.execute(
-            "INSERT INTO provision_versions VALUES (?, ?, ?, ?)",
-            (doc_id, document.name_key, document.insert_date_ms, document.validity.start),
-        )
+        unmatched_labels = set(document.dates_by_label)
         ids = {p.seq: f"{doc_id}:p{p.seq:04d}" for p in document.provisions}
         paths: dict[int | None, _ProvisionPath] = {None: ()}
         supplements: dict[int | None, _ProvisionPath] = {None: ()}
@@ -775,9 +790,10 @@ class DocumentIndex:
             supplements[node.seq] = path if node.kind == "부칙" else supplement
 
             validity = (
-                validities[node.parent] if node.kind in {"항", "호", "목"} else document.validity
+                validities[node.parent] if node.kind in _INHERITED_DATE_KINDS else document.validity
             )
             if node.kind == "조" and not supplement:
+                unmatched_labels.discard(node.label)
                 detected = document.dates_by_label.get(node.label)
                 if detected is not None:
                     validity = _ProvisionValidity(
@@ -818,6 +834,14 @@ class DocumentIndex:
                     int(validity.needs_review),
                 ),
             )
+        self._conn.execute(
+            "INSERT INTO provision_versions VALUES (?, ?, ?, ?)",
+            (doc_id, document.name_key, document.insert_date_ms, document.validity.start),
+        )
+        if document.validity.needs_review or unmatched_labels:
+            self._conn.execute(
+                "INSERT INTO provision_version_reviews (doc_id) VALUES (?)", (doc_id,)
+            )
         self._conn.executemany(
             "INSERT INTO provision_refs (from_id, raw_text, target_label, target_id, external_law) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -834,14 +858,16 @@ class DocumentIndex:
         )
 
     def _relink_provisions_in_tx(self, name_key: str) -> None:
-        """보관 순서의 인접 버전으로부터 자동 종료일과 이전 조항을 다시 계산한다."""
+        """시행일 순으로 이전 조항, 유효 기간, 검토 표시를 다시 계산한다."""
         versions_by_id: dict[str, _ProvisionVersion] = {}
         rows = self._conn.execute(
             "SELECT v.doc_id AS version_id, v.effective_start_date AS version_start, "
-            "p.provision_id, p.lineage_key, p.effective_start_date, p.effective_end_date, "
+            "p.provision_id, p.lineage_key, p.parent_id, p.kind, "
+            "p.effective_start_date, p.effective_end_date, "
             "p.start_source, p.end_source, p.detected_end_date, p.detection_needs_review "
             "FROM provision_versions v LEFT JOIN provisions p ON p.doc_id = v.doc_id "
-            "WHERE v.name_key = ? ORDER BY v.version_insert_date_ms, v.rowid, p.seq",
+            "WHERE v.name_key = ? "
+            "ORDER BY v.effective_start_date, v.version_insert_date_ms, v.doc_id, p.seq",
             (name_key,),
         )
         for row in rows:
@@ -852,25 +878,37 @@ class DocumentIndex:
                 versions_by_id[version_id].provisions[str(row["lineage_key"])] = row
 
         versions = list(versions_by_id.values())
-        changes: list[tuple[str, str | None, str, str]] = []
+        starts = {
+            pid: start for version in versions for pid, start in version.resolve_starts().items()
+        }
+        changes: list[tuple[str, str | None, str, str, str, str]] = []
+        intervals: dict[str, list[tuple[str, str, str]]] = {}
         review: set[str] = set()
         for i, version in enumerate(versions):
             previous = versions[i - 1].provisions if i else {}
             following = versions[i + 1] if i + 1 < len(versions) else None
+            ends: dict[str, tuple[str, str]] = {}
             for key, row in version.provisions.items():
                 pid = str(row["provision_id"])
-                start = str(row["effective_start_date"])
+                start, start_source = starts[pid]
                 if row["end_source"] == "user":
                     end, end_source = str(row["effective_end_date"]), "user"
                 else:
-                    detected_end = row["detected_end_date"]
-                    end = detected_end or _OPEN_PROVISION_END
-                    end_source = "auto" if detected_end is not None else "default"
+                    inherited_end = (
+                        ends.get(row["parent_id"]) if row["kind"] in _INHERITED_DATE_KINDS else None
+                    )
+                    if inherited_end is not None:
+                        end, parent_source = inherited_end
+                        end_source = "default" if parent_source == "default" else "auto"
+                    else:
+                        detected_end = row["detected_end_date"]
+                        end = detected_end or _OPEN_PROVISION_END
+                        end_source = "auto" if detected_end is not None else "default"
 
                 if following is not None:
                     successor = following.provisions.get(key)
                     boundary = (
-                        str(successor["effective_start_date"])
+                        starts[successor["provision_id"]][0]
                         if successor is not None
                         else following.start_date
                     )
@@ -883,23 +921,42 @@ class DocumentIndex:
                         if successor is not None:
                             review.add(str(successor["provision_id"]))
 
-                both_dates_fixed = row["start_source"] == "user" and end_source == "user"
+                ends[pid] = (end, end_source)
+                both_dates_fixed = start_source == "user" and end_source == "user"
                 if end < start or (row["detection_needs_review"] and not both_dates_fixed):
                     review.add(pid)
+                if start <= end:
+                    intervals.setdefault(key, []).append((start, end, pid))
                 prior = previous.get(key)
                 changes.append(
                     (
                         pid,
                         str(prior["provision_id"]) if prior is not None else None,
+                        start,
+                        start_source,
                         end,
                         end_source,
                     )
                 )
 
+        # As starts increase, the furthest prior end exposes overlaps even across missing versions.
+        for periods in intervals.values():
+            latest_end = ""
+            latest_id = ""
+            for start, end, pid in sorted(periods):
+                if start <= latest_end:
+                    review.update((pid, latest_id))
+                if end > latest_end:
+                    latest_end, latest_id = end, pid
+
         self._conn.executemany(
-            "UPDATE provisions SET previous_provision_id = ?, effective_end_date = ?, "
-            "end_source = ?, needs_review = ? WHERE provision_id = ?",
-            [(prior, end, source, int(pid in review), pid) for pid, prior, end, source in changes],
+            "UPDATE provisions SET previous_provision_id = ?, effective_start_date = ?, "
+            "start_source = ?, effective_end_date = ?, end_source = ?, needs_review = ? "
+            "WHERE provision_id = ?",
+            [
+                (prior, start, start_source, end, end_source, int(pid in review), pid)
+                for pid, prior, start, start_source, end, end_source in changes
+            ],
         )
 
     def _delete_document_in_tx(self, doc_id: str) -> None:
@@ -970,6 +1027,16 @@ class DocumentIndex:
             (doc_id,),
         )
         return [self._row_to_provision(row) for row in rows]
+
+    def get_provision_version(self, doc_id: str) -> IndexedProvisionVersion | None:
+        """조항 문서 버전의 메타데이터를 읽는다."""
+        row = self._conn.execute(
+            "SELECT v.doc_id, v.version_insert_date_ms, v.effective_start_date, "
+            "r.doc_id IS NOT NULL AS needs_review FROM provision_versions v "
+            "LEFT JOIN provision_version_reviews r ON r.doc_id = v.doc_id WHERE v.doc_id = ?",
+            (doc_id,),
+        ).fetchone()
+        return IndexedProvisionVersion.model_validate(dict(row)) if row is not None else None
 
     def get_provision_tree(self, doc_id: str) -> list[ProvisionTreeNode]:
         """저장된 부모 관계로 조항 트리를 구성한다."""

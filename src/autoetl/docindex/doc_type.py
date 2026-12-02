@@ -15,12 +15,11 @@ DocumentInput = ParsedDocument | Sequence[str]
 
 _MIN_ARTICLES = 3
 _MIN_ARTICLE_RATIO = 0.10
-_ARTICLE_NUMBER = re.compile(r"^제\s*([0-9]+)\s*조(?:\s*의\s*([0-9]+))?")
-_ARTICLE_TITLE = re.compile(r"^\([^)]*\)")
-_REFERENCE_START = re.compile(
-    r"^(?:제\s*[0-9]+\s*(?:조|항|호|목)"
-    r"|(?:에|에서|의|은|는|을|를|과|와|로|으로|까지|부터|및|또는|내지)(?=\s|$)"
-    r"|(?:참조|참고)(?:한다|하다|했다)?(?=\s|[.,!?]|$))"
+_ARTICLE_NUMBER = re.compile(r"^\s*제\s*([0-9]+)\s*조(?:\s*의\s*([0-9]+))?")
+_REFERENCE_NUMBER = re.compile(r"^제\s*[0-9]+\s*(?:조|항|호|목)")
+_REFERENCE_SUFFIX = re.compile(
+    r"^(?:에|에서|의|은|는|을|를|과|와|로|으로|까지|부터|및|또는|내지"
+    r"|(?:참조|참고)(?:한다|하다|했다)?)(?=\s|[.,!?。;]|$)"
 )
 _SUPPLEMENT_HEADING = re.compile(r"부\s*칙(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]))*")
 _ENFORCEMENT_CUE = re.compile(r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;]|$))")
@@ -52,23 +51,58 @@ def document_lines(document: DocumentInput) -> tuple[str, ...]:
     return tuple(line for text in texts for raw in text.splitlines() if (line := raw.strip()))
 
 
-def _article_identifier(line: str) -> tuple[str, str | None] | None:
-    article = _ARTICLE_NUMBER.match(line)
+def source_offset(line: str, normalized: str, end: int) -> int:
+    """Translate the end of a normalized heading prefix to a source offset."""
+    prefix = normalized[:end]
+    if end <= len(line) and unicodedata.normalize("NFKC", line[:end]) == prefix:
+        return end
+    return next(
+        offset
+        for offset in range(1, len(line) + 1)
+        if unicodedata.normalize("NFKC", line[:offset]).startswith(prefix)
+    )
+
+
+def _article_title(line: str, start: int) -> tuple[str, int]:
+    rest = line[start:]
+    stripped = rest.lstrip()
+    if not stripped or unicodedata.normalize("NFKC", stripped[0]) != "(":
+        return "", start
+    depth = 0
+    for index, char in enumerate(stripped):
+        normalized = unicodedata.normalize("NFKC", char)
+        if normalized == "(":
+            depth += 1
+        elif normalized == ")":
+            depth -= 1
+            if depth == 0:
+                return stripped[1:index].strip(), start + len(rest) - len(stripped) + index + 1
+    return "", start
+
+
+def article_heading(line: str, normalized: str) -> tuple[str, str, int] | None:
+    """Match an article heading and return its normalized label, title, and source offset."""
+    article = _ARTICLE_NUMBER.match(normalized)
     if article is None:
         return None
 
     # A directly attached particle or hierarchical suffix belongs to a citation.
-    tail = line[article.end() :]
+    tail = normalized[article.end() :]
     if tail and not (tail[0].isspace() or tail.startswith("(")):
         return None
-    tail = tail.lstrip()
-    if title := _ARTICLE_TITLE.match(tail):
-        tail = tail[title.end() :]
-    if _REFERENCE_START.match(tail):
+
+    number_end = source_offset(line, normalized, article.end())
+    title, end = _article_title(line, number_end)
+    # The body of a titled heading may start with a citation of its own.
+    body = (tail if end == number_end else unicodedata.normalize("NFKC", line[end:])).lstrip()
+    if _REFERENCE_SUFFIX.match(body) or (end == number_end and _REFERENCE_NUMBER.match(body)):
         return None
 
     number, suffix = article.groups()
-    return number.lstrip("0") or "0", (suffix.lstrip("0") or "0") if suffix is not None else None
+    label = f"제{number.lstrip('0') or '0'}조"
+    if suffix is not None:
+        label += f"의{suffix.lstrip('0') or '0'}"
+    return label, title, end
 
 
 def detect_document_type(
@@ -80,13 +114,13 @@ def detect_document_type(
     10% of nonblank body lines. A user override takes precedence without hiding evidence.
     """
     lines = document_lines(document)
-    articles: set[tuple[str, str | None]] = set()
+    articles: set[str] = set()
     has_supplement = False
     has_enforcement_cue = False
     for original in lines:
         line = unicodedata.normalize("NFKC", original)
-        if (article := _article_identifier(line)) is not None:
-            articles.add(article)
+        if (article := article_heading(original, line)) is not None:
+            articles.add(article[0])
         has_supplement = has_supplement or _SUPPLEMENT_HEADING.fullmatch(line) is not None
         has_enforcement_cue = has_enforcement_cue or _ENFORCEMENT_CUE.search(line) is not None
 

@@ -10,6 +10,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
+from autoetl.docindex.doc_type import article_heading, source_offset
 from autoetl.parser.contracts import ElementKind, ExtractedTable, ParsedDocument, VisualRegion
 from autoetl.parser.exporters import render_table_markdown
 
@@ -30,11 +31,10 @@ _SAME = r"(?:같은|이)\s+조"
 _PREVIOUS = r"전\s*항"
 _SCOPE = r"(?:본\s*칙|부\s*칙)"
 _CATEGORY_HEAD = re.compile(r"^\s*(제\s*[0-9]+\s*([편장절관]))(?=\s|$)")
-_ARTICLE_HEAD = re.compile(rf"^\s*({_ARTICLE})(?=\s|\(|\uff08|$)")
-_SUPPLEMENT_HEAD = re.compile(r"^\s*부\s*칙(?=\s|[<(\uff08\[\u3014]|$)")
+_SUPPLEMENT_HEAD = re.compile(r"^\s*부\s*칙(?=\s|[<(\[\u3014]|$)")
 _SUPPLEMENT_CITATION = re.compile(rf"^\s*{_ARTICLE}")
-_CONTINUATION = re.compile(r"^\s*(?:및|또는|부터|까지|에 따라|에 따른|의 개정)(?=\s|$)")
-_PARAGRAPH_HEAD = re.compile(rf"^\s*(?:({_PARAGRAPH})(?=\s|$)|([①-⑳㉑-㉟㊱-㊿]))")
+_CIRCLED_PARAGRAPH_HEAD = re.compile(r"^\s*([①-⑳㉑-㉟㊱-㊿])")
+_PARAGRAPH_HEAD = re.compile(rf"^\s*({_PARAGRAPH})(?=\s|$)")
 _NUMBER_HEAD = re.compile(r"^\s*([0-9]+)\.(?![0-9])")
 _SUBITEM_HEAD = re.compile(rf"^\s*([{_KOREAN_ITEMS}])\.")
 _CITATION = (
@@ -44,10 +44,12 @@ _CITATION = (
     rf"|{_NUMBER}(?:\s*{_SUBITEM})?|{_SUBITEM})"
 )
 _REFERENCE = re.compile(
-    rf"(?<![0-9A-Za-z가-힣])(?:「(?P<law>[^」\n]+)」\s*(?:의\s*)?)?"
+    rf"(?:「(?P<law>[^」\n]+)」\s*(?:의\s*)?|(?<![0-9A-Za-z가-힣]))"
     rf"(?P<first>{_CITATION})(?:\s*부터\s*(?P<last>{_CITATION})\s*까지)?"
 )
 _CITATION_TOKEN = re.compile(rf"{_ARTICLE}|{_PARAGRAPH}|{_NUMBER}|{_SUBITEM}|같은조|이조|전항")
+_EXPLICIT_SCOPE = re.compile(_SCOPE)
+_REFERENCE_CONNECTOR = re.compile(r"\s*(?:(?:[,\uff0c、·ㆍ]|및|또는|와|과|내지)\s*)+")
 _OPAQUE_KINDS = frozenset(
     {
         ElementKind.TABLE,
@@ -118,47 +120,34 @@ def _number_label(value: str) -> str:
     return re.sub(r"[0-9]+", lambda match: match[0].lstrip("0") or "0", re.sub(r"\s+", "", value))
 
 
-def _article_title(line: str, start: int) -> tuple[str, int]:
-    rest = line[start:]
-    stripped = rest.lstrip()
-    if not stripped.startswith(("(", "\uff08")):
-        return "", start
-    depth = 0
-    for index, char in enumerate(stripped):
-        if char in "(\uff08":
-            depth += 1
-        elif char in ")\uff09":
-            depth -= 1
-            if depth == 0:
-                return stripped[1:index].strip(), start + len(rest) - len(stripped) + index + 1
-    return "", start
-
-
 def _heading(line: str) -> _Heading | None:
-    if found := _CATEGORY_HEAD.match(line):
+    # NFKC turns circled paragraph markers into digits, so match them on the source text.
+    if found := _CIRCLED_PARAGRAPH_HEAD.match(line):
+        return _Heading("항", f"제{int(unicodedata.numeric(found[1]))}항", "", found.end())
+    normalized = unicodedata.normalize("NFKC", line)
+    if found := _CATEGORY_HEAD.match(normalized):
         return _Heading(
             cast(ProvisionKind, found[2]),
             _number_label(found[1]),
-            line[found.end() :].strip(),
+            line[source_offset(line, normalized, found.end()) :].strip(),
             len(line),
         )
-    if found := _SUPPLEMENT_HEAD.match(line):
-        title = line[found.end() :]
-        if _SUPPLEMENT_CITATION.match(title):
+    if found := _SUPPLEMENT_HEAD.match(normalized):
+        if _SUPPLEMENT_CITATION.match(normalized[found.end() :]):
             return None
-        return _Heading("부칙", "부칙", title.strip(), len(line))
-    if found := _ARTICLE_HEAD.match(line):
-        title, end = _article_title(line, found.end())
-        if end == found.end() and _CONTINUATION.match(line[end:]):
-            return None
-        return _Heading("조", _number_label(found[1]), title, end)
-    if found := _PARAGRAPH_HEAD.match(line):
-        label = _number_label(found[1]) if found[1] else f"제{int(unicodedata.numeric(found[2]))}항"
-        return _Heading("항", label, "", found.end())
-    if found := _NUMBER_HEAD.match(line):
-        return _Heading("호", f"제{_number_label(found[1])}호", "", found.end())
-    if found := _SUBITEM_HEAD.match(line):
-        return _Heading("목", f"{found[1]}목", "", found.end())
+        title = line[source_offset(line, normalized, found.end()) :].strip()
+        return _Heading("부칙", "부칙", title, len(line))
+    if article := article_heading(line, normalized):
+        return _Heading("조", *article)
+    if found := _PARAGRAPH_HEAD.match(normalized):
+        end = source_offset(line, normalized, found.end())
+        return _Heading("항", _number_label(found[1]), "", end)
+    if found := _NUMBER_HEAD.match(normalized):
+        end = source_offset(line, normalized, found.end())
+        return _Heading("호", f"제{_number_label(found[1])}호", "", end)
+    if found := _SUBITEM_HEAD.match(normalized):
+        end = source_offset(line, normalized, found.end())
+        return _Heading("목", f"{found[1]}목", "", end)
     return None
 
 
@@ -405,17 +394,19 @@ class _ReferenceIndex:
         first: str,
         last: str | None,
         origin: Provision,
-        external: bool,
-    ) -> list[tuple[str, Provision | None]]:
-        start = self.resolve(first, origin, external)
+        law: str | None,
+    ) -> list[tuple[str, Provision | None, str | None]]:
+        label, left = self.resolve(first, origin, law is not None)
+        start = (label, left, law)
         if last is None:
             return [start]
-        left = start[1]
-        end = self.resolve(last, left or origin, external)
-        right = end[1]
+        if _EXPLICIT_SCOPE.match(last):
+            law = None
+        label, right = self.resolve(last, left or origin, law is not None)
+        end = (label, right, law)
         if left and right and left.seq <= right.seq and self.group(left) == self.group(right):
             return [
-                (self.full_labels[item.seq], item)
+                (self.full_labels[item.seq], item, None)
                 for item in self.groups[self.group(left)]
                 if left.seq <= item.seq <= right.seq
             ]
@@ -427,16 +418,26 @@ def find_provision_references(provisions: Sequence[Provision]) -> list[Provision
     index = _ReferenceIndex(provisions)
     references: list[ProvisionReference] = []
     for provision in index.provisions:
-        for match in _REFERENCE.finditer(_provision_body(provision)):
-            law = match["law"]
-            for label, target in index.endpoints(
-                match["first"], match["last"], provision, law is not None
+        body = _provision_body(provision)
+        law: str | None = None
+        previous_end = 0
+        for match in _REFERENCE.finditer(body):
+            if match["law"] is not None:
+                law = match["law"]
+            elif law is not None and (
+                _EXPLICIT_SCOPE.match(match["first"])
+                or not _REFERENCE_CONNECTOR.fullmatch(body, previous_end, match.start())
             ):
+                law = None
+            previous_end = match.end()
+            endpoints = index.endpoints(match["first"], match["last"], provision, law)
+            for label, target, endpoint_law in endpoints:
                 references.append(
                     ProvisionReference(
-                        provision.seq, match[0], label, target.seq if target else None, law
+                        provision.seq, match[0], label, target.seq if target else None, endpoint_law
                     )
                 )
+            law = endpoints[-1][2]
     return references
 
 

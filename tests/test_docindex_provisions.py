@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 
+import pytest
+
+from autoetl.docindex.doc_type import detect_document_type
 from autoetl.docindex.provisions import find_provision_references, parse_provisions
 from autoetl.parser.contracts import (
     BBox,
@@ -95,6 +98,72 @@ def test_articles_without_categories_support_empty_titles_and_inline_paragraphs(
     assert provisions[-1].text == "제2조\n본문이다."
     assert all(item.category_path == () for item in provisions)
     assert parse_provisions(["가상 안내문", "", "번호가 없는 본문"]) == []
+
+
+def test_compatibility_headings_normalize_labels_and_preserve_source_slices() -> None:
+    inline_article = " 제０１조\uff08종이 ㎖\uff09"
+    inline_paragraph = "　①. 상자를 준비한다."
+    lines = [
+        "제０１장 종이 ㎖",
+        inline_article + inline_paragraph,
+        "제０２항 종이를 접는다.",
+        "\uff11\uff0e색칠한다.",
+        "가\uff0e 파랑을 고른다.",
+        "제０２조의３\uff08부피 ㎖\uff09 제1조에 따른다.",
+        "제３조",
+        "부칙\uff3b가상 안내\uff3d",
+    ]
+
+    provisions = parse_provisions(lines)
+
+    assert detect_document_type(lines).article_count == 3
+    assert [(item.label, item.title, item.parent) for item in provisions] == [
+        ("제1장", "종이 ㎖", None),
+        ("제1조", "종이 ㎖", 1),
+        ("제1항", "", 2),
+        ("제2항", "", 2),
+        ("제1호", "", 4),
+        ("가목", "", 5),
+        ("제2조의3", "부피 ㎖", 1),
+        ("제3조", "", 1),
+        ("부칙", "\uff3b가상 안내\uff3d", None),
+    ]
+    expected_texts = [lines[0], inline_article, inline_paragraph, *lines[2:]]
+    assert [item.text for item in provisions] == expected_texts
+    assert [item.text_sha256 for item in provisions] == [
+        hashlib.sha256(original.encode()).hexdigest() for original in expected_texts
+    ]
+    references = find_provision_references(provisions)
+    assert [(ref.from_seq, ref.raw_text, ref.target_seq) for ref in references] == [(7, "제1조", 2)]
+
+
+@pytest.mark.parametrize(
+    ("wrapped", "raw", "target"),
+    [
+        ("제2조 제1항에 따라 처리한다.", "제2조 제1항", 3),
+        ("제2조 참조.", "제2조", 2),
+        ("제2조 에 따라 처리한다.", "제2조", 2),
+        ("제2조(보관) 를 참고한다.", "제2조", 2),
+    ],
+)
+def test_wrapped_citations_stay_in_the_previous_article(
+    wrapped: str, raw: str, target: int
+) -> None:
+    first_line = "제1조(목적) 규칙은 다음과 같다."
+    lines = [first_line, wrapped, "제2조", "① 상자에 넣는다."]
+
+    provisions = parse_provisions(lines)
+
+    assert [(item.kind, item.label) for item in provisions] == [
+        ("조", "제1조"),
+        ("조", "제2조"),
+        ("항", "제1항"),
+    ]
+    assert provisions[0].text == f"{first_line}\n{wrapped}"
+    references = find_provision_references(provisions)
+    assert [(ref.from_seq, ref.raw_text, ref.target_seq) for ref in references] == [
+        (1, raw, target)
+    ]
 
 
 def test_ir_attachments_stay_with_the_current_provision_in_reading_order() -> None:
@@ -262,4 +331,66 @@ def test_wrapped_citations_and_ranges_across_chapters_keep_their_scope() -> None
         (6, "제2조부터 제3조까지", "제3조", 6),
         (8, "부칙 제1조", "제1조", 8),
         (8, "본칙 제3조제9항", "제3조제9항", None),
+    ]
+
+
+def test_external_law_qualifies_every_member_of_a_coordinated_list() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(준비)",
+            "제2조(정리)",
+            "제3조(실행) 「가상법」 제1조·제2조 및 제3조를 따른다. 제2조를 확인한다.",
+        ]
+    )
+
+    assert [
+        (ref.raw_text, ref.target_label, ref.target_seq, ref.external_law)
+        for ref in find_provision_references(provisions)
+    ] == [
+        ("「가상법」 제1조", "제1조", None, "가상법"),
+        ("제2조", "제2조", None, "가상법"),
+        ("제3조", "제3조", None, "가상법"),
+        ("제2조", "제2조", 2, None),
+    ]
+
+
+def test_external_law_list_scope_can_change_after_a_range() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(준비)",
+            "제2조(정리)",
+            "제3조(실행) 「가상법」 제1조부터 제2조까지와「모형법」 제3조 및 제1조, "
+            "본칙 제2조 및 제3조를 따른다.",
+        ]
+    )
+
+    assert [
+        (ref.raw_text, ref.target_label, ref.target_seq, ref.external_law)
+        for ref in find_provision_references(provisions)
+    ] == [
+        ("「가상법」 제1조부터 제2조까지", "제1조", None, "가상법"),
+        ("「가상법」 제1조부터 제2조까지", "제2조", None, "가상법"),
+        ("「모형법」 제3조", "제3조", None, "모형법"),
+        ("제1조", "제1조", None, "모형법"),
+        ("본칙 제2조", "제2조", 2, None),
+        ("제3조", "제3조", 3, None),
+    ]
+
+
+def test_explicit_internal_range_endpoint_ends_the_external_law_scope() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(준비)",
+            "제2조(정리)",
+            "제3조(실행) 「가상법」 제1조부터 본칙 제2조까지 및 제3조를 따른다.",
+        ]
+    )
+
+    assert [
+        (ref.raw_text, ref.target_label, ref.target_seq, ref.external_law)
+        for ref in find_provision_references(provisions)
+    ] == [
+        ("「가상법」 제1조부터 본칙 제2조까지", "제1조", None, "가상법"),
+        ("「가상법」 제1조부터 본칙 제2조까지", "제2조", 2, None),
+        ("제3조", "제3조", 3, None),
     ]

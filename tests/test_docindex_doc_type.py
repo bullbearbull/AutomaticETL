@@ -182,9 +182,17 @@ def test_parsed_document_lines_follow_page_order_and_exclude_header_footer() -> 
     assert not result.has_supplement
 
 
-def test_titled_article_still_counts_when_its_body_starts_with_a_citation() -> None:
-    detection = detect_document_type(
-        ("제1조(목적) 제2조를 따른다.", "제2조(접기) 끝을 접는다.", "제3조(보관)", "부칙")
-    )
-    assert detection.article_count == 3
-    assert detection.doc_type == "provision"
+@pytest.mark.parametrize("tail", [" 제2조를 따른다.", "제2조를 따른다."])
+def test_titled_heading_accepts_a_citation_as_its_body_with_or_without_space(tail: str) -> None:
+    result = detect_document_type((f"제1조(목적){tail}", *_HEADS[1:], "부칙"))
+
+    assert result.article_count == 3
+    assert result.doc_type == "provision"
+
+
+@pytest.mark.parametrize("title", ["(목적)", "\ufe59목적\ufe5a"])
+def test_spaced_particle_after_a_titled_citation_does_not_count_as_a_heading(title: str) -> None:
+    result = detect_document_type((f"제1조{title} 를 참고한다.", *_HEADS[1:], "부칙"))
+
+    assert result.article_count == 2
+    assert result.doc_type == "general"
