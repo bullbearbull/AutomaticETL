@@ -1,0 +1,65 @@
+name: SonarCloud
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sonarcloud:
+    name: SonarCloud 분석
+    # Pull requests from forks get no secrets, so the scan cannot run there.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      # The project is not installed (installing it would build it); tests import it from src/.
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history lets SonarCloud tell new code from old code.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - name: 의존성 설치
+        run: uv sync --frozen --no-build --no-install-project --python 3.12
+      - name: 파이썬 테스트 커버리지
+        run: |
+          uv run --frozen --no-build --no-sync coverage run -m pytest
+          uv run --frozen --no-build --no-sync coverage xml -o coverage.xml
+      - name: 리뷰 도구 테스트 커버리지
+        run: |
+          uv pip install --no-build --require-hashes -r .github/pr-review/scripts/requirements.txt
+          uv run --frozen --no-build --no-sync coverage run --data-file=.coverage.review --source=.github/pr-review/scripts -m pytest .github/pr-review/tests -p no:cacheprovider
+          uv run --frozen --no-build --no-sync coverage xml --data-file=.coverage.review -o coverage-review.xml
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: npm 의존성 설치
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: 웹 UI 단위 테스트 커버리지
+        working-directory: frontend
+        run: |
+          mkdir -p coverage
+          node --test --experimental-test-coverage --test-coverage-exclude='tests/**' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \
+            "tests/unit/*.test.ts"
+          # Node writes paths relative to frontend/; SonarCloud reads them from the repository root.
+          sed -i 's#^SF:src/#SF:frontend/src/#' coverage/lcov.info
+      - name: SonarCloud 분석
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

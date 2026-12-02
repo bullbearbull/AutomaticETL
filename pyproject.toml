@@ -18,6 +18,7 @@ dynamic = ["version"]
 
 [dependency-groups]
 dev = [
+    "coverage>=7.6",
     "mypy>=1.13",
     "pytest>=8.3",
     "ruff>=0.8",
@@ -68,3 +69,9 @@ files = [
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+
+# Coverage for the SonarCloud analysis (.github/workflows/sonarcloud.yml).
+# Relative paths let SonarCloud match the report to the analysed files.
+[tool.coverage.run]
+source = ["src/autoetl", "tools"]
+relative_files = true
