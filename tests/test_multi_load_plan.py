@@ -179,7 +179,8 @@ def test_oltp_load_plan_topological_order_slot_fk_and_ddl(tmp_path: Path) -> Non
     ]
     for fname in expected_files:
         fpath = out_dir / fname
-        assert fpath.exists() and fpath.stat().st_size > 0
+        assert fpath.exists()
+        assert fpath.stat().st_size > 0
 
     ddl_text = (out_dir / "ddl.sql").read_text(encoding="utf-8")
     parsed_stmts = [s for s in sqlglot_parse(ddl_text, read="postgres") if s is not None]
@@ -251,7 +252,8 @@ def test_korean_table_and_column_names_produce_valid_ddl_and_report(tmp_path: Pa
         for m in tp.column_mappings
         if m.source_column == "주문일자"
     ]
-    assert order_maps and order_maps[0].transform == "parse_korean_date"
+    assert order_maps
+    assert order_maps[0].transform == "parse_korean_date"
 
     written = export_multi_table_bundle(bundle, tmp_path / "out_kr")
     assert set(written.keys()) == {
@@ -263,7 +265,8 @@ def test_korean_table_and_column_names_produce_valid_ddl_and_report(tmp_path: Pa
         "analysis_report.md",
     }
     md = render_analysis_report(bundle)
-    assert "고객목록" in md and "주문내역" in md
+    assert "고객목록" in md
+    assert "주문내역" in md
 
 
 def test_review2_financial_comma_decimal_cp949_comments_pii_and_ssot_types(
@@ -342,7 +345,8 @@ def test_review2_financial_comma_decimal_cp949_comments_pii_and_ssot_types(
     assert '"고객번호"' in lp.ddl_sql
     assert "COMMENT ON COLUMN" in lp.comment_ddl_sql
     comment_stmts = [s for s in sqlglot_parse(lp.comment_ddl_sql, read="postgres") if s is not None]
-    assert comment_stmts and all(isinstance(s, exp.Comment) for s in comment_stmts)
+    assert comment_stmts
+    assert all(isinstance(s, exp.Comment) for s in comment_stmts)
     assert "-- Column Comments" in (out_dir / "ddl.sql").read_text(encoding="utf-8")
 
     # P-06: PII 민감 컬럼 탐지 (원본 셀 값 비노출 보장)

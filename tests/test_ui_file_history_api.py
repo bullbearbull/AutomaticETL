@@ -204,7 +204,8 @@ def test_pin_policy_delete_and_usage(
     assert st == 200
     assert pinned_payload["pinned"] == first["version_id"]
     st, latest, _ = _post_json(port, "/api/history/get", {"name": "표.csv"})
-    assert st == 200 and latest["version"]["version_id"] == first["version_id"]
+    assert st == 200
+    assert latest["version"]["version_id"] == first["version_id"]
 
     st, raw_list, _ = _get_json(port, "/api/history")
     assert st == 200
@@ -220,7 +221,8 @@ def test_pin_policy_delete_and_usage(
     st, _, _ = _post_json(port, "/api/history/pin", {"name": "표.csv", "version_id": None})
     assert st == 200
     st, picked, _ = _post_json(port, "/api/history/get", {"name": "표.csv"})
-    assert st == 200 and picked["version"]["version_id"] == first["version_id"]
+    assert st == 200
+    assert picked["version"]["version_id"] == first["version_id"]
 
     st, usage, _ = _get_json(port, "/api/history/usage")
     assert st == 200
@@ -232,19 +234,23 @@ def test_pin_policy_delete_and_usage(
     assert sum(str(history_dir) in str(value) for value in usage.values()) == 1
 
     st, deleted, _ = _post_json(port, "/api/history/delete", {"version_id": second["version_id"]})
-    assert st == 200 and deleted == {"deleted": True}
+    assert st == 200
+    assert deleted == {"deleted": True}
     st, again, _ = _post_json(port, "/api/history/delete", {"version_id": second["version_id"]})
-    assert st == 200 and again == {"deleted": False}
+    assert st == 200
+    assert again == {"deleted": False}
     st, usage, _ = _get_json(port, "/api/history/usage")
     assert usage["file_count"] == 1
 
     st, emptied, _ = _post_json(port, "/api/history/delete-all", {})
-    assert st == 200 and emptied == {}
+    assert st == 200
+    assert emptied == {}
     st, listing, _ = _get_json(port, "/api/history")
     assert listing == {"names": [], "policy": "oldest"}
     assert _stored_files(history_dir) == []
     st, usage, _ = _get_json(port, "/api/history/usage")
-    assert usage["file_count"] == 0 and usage["total_bytes"] == 0
+    assert usage["file_count"] == 0
+    assert usage["total_bytes"] == 0
 
 
 def test_history_persists_across_server_restart(

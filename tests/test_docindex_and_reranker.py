@@ -145,7 +145,8 @@ def test_docindex_fts5_korean_2gram_outline_and_duckdb_table_sql(tmp_path: Path)
 
         # 3. 코드 식별자 질의("ERR-2026-DB-01") 적중
         code_pack = idx.search("ERR-2026-DB-01")
-        assert code_pack.hits and "백업 스냅샷" in code_pack.hits[0].full_text
+        assert code_pack.hits
+        assert "백업 스냅샷" in code_pack.hits[0].full_text
 
         # 4. 원문 섹션 전체 읽기
         sec_content = idx.read_section(top_hit.section_id)
@@ -253,7 +254,8 @@ def test_onnx_reranker_toolkit_cli_and_sdk(
 
     long_tail = ("무관한 문장입니다. " * 250) + "백업 스냅샷 복구 절차"
     scores = reranker.score_pairs("장애 복구", ["일반 안내 문장", long_tail])
-    assert scores[1] > 0.95 and scores[0] < 0.2
+    assert scores[1] > 0.95
+    assert scores[0] < 0.2
 
     # 3. DocumentToolkit + ONNX 리랭커 + JSON Schema 5종 + 단일 디스패처 + 최상위 SDK
     with autoetl.DocumentToolkit(db_path, reranker=reranker) as kit:
@@ -319,7 +321,8 @@ def test_index_from_parsed_json_bundle_and_binary_logit_reranker(tmp_path: Path)
         tokenizer=_MockTokenizer(),
     )
     scores = reranker.score_pairs("복구 절차", ["일반 안내", "백업 스냅샷 복구"])
-    assert scores[1] > 0.95 and scores[0] < 0.05
+    assert scores[1] > 0.95
+    assert scores[0] < 0.05
 
 
 def test_currency_prefixed_table_auto_casts_for_duckdb_sql(tmp_path: Path) -> None:

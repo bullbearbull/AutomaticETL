@@ -151,7 +151,8 @@ def test_ui_server_docindex_e2e_and_security_guards() -> None:
         )
         assert q_res["mode"] == "fts5_bm25"
         hits = q_res["hits"]
-        assert isinstance(hits, list) and len(hits) >= 1
+        assert isinstance(hits, list)
+        assert len(hits) >= 1
         assert "ERR-2026" in hits[0]["full_text"]
 
         q_syn = _post_json(
@@ -165,7 +166,8 @@ def test_ui_server_docindex_e2e_and_security_guards() -> None:
             },
         )
         syn_hits = q_syn["hits"]
-        assert isinstance(syn_hits, list) and len(syn_hits) >= 1
+        assert isinstance(syn_hits, list)
+        assert len(syn_hits) >= 1
         assert "ERR-2026" in syn_hits[0]["full_text"]
 
         # 5. POST /api/docindex/section (청크 절단 없는 원문 섹션 조회)

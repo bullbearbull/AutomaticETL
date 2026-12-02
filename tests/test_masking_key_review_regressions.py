@@ -68,7 +68,8 @@ def test_cli_reports_the_key_displaced_by_its_own_rotation(
 
     actual_backup = active_path.with_name(f"masking_key.{intermediate.key_id}.bak.json")
     stale_backup = active_path.with_name(f"masking_key.{original.key_id}.bak.json")
-    assert actual_backup.is_file() and stale_backup.is_file()
+    assert actual_backup.is_file()
+    assert stale_backup.is_file()
     output = capsys.readouterr().out
     assert str(actual_backup) in output
     assert str(stale_backup) not in output
@@ -86,7 +87,8 @@ def test_import_receipt_omits_the_backup_for_an_install_or_no_op(
     )
     assert active.path == active_path
     assert active.key_id == source.key_id
-    assert changed and backup is None
+    assert changed
+    assert backup is None
     same = masking_key.import_masking_key(source.path, replace=True, include_backup_path=True)
     assert same == (active, False, None)
 
