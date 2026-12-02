@@ -5,7 +5,7 @@
 **문서·엑셀 자료를 DB로 옮기는 로컬 ETL 도구**
 
 PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 DB를 설계·적재하고, VectorDB 없이 원문을 찾습니다.<br>
-기본은 내 PC 안에서만 돌고, 스캔·차트처럼 코드로 읽을 수 없는 영역만 고른 AI 모델에 맡깁니다.
+기본은 내 PC 안에서만 돌고, 문서를 읽을 때는 스캔·차트처럼 코드로 읽을 수 없는 영역만 고른 AI 모델에 맡깁니다.
 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
@@ -281,7 +281,7 @@ autoetl parse ./docs --out ./batch_out --workers 4 --resume
 autoetl ui
 ```
 
-별도 프런트엔드 빌드나 외부 서버 없이 `http://127.0.0.1:8765`에 로컬 웹 UI가 뜹니다. 내 PC(`127.0.0.1`)에서만 열리고, 다른 사이트에서 보낸 요청은 거절합니다.
+별도 프런트엔드 빌드나 외부 서버 없이 `http://127.0.0.1:8765`에 로컬 웹 UI가 뜹니다. 내 PC(`127.0.0.1`)에서만 열리고, 다른 사이트에서 보낸 처리 요청(POST)은 거절합니다.
 
 **지금 기본 화면** (`http://127.0.0.1:8765/`)  
 **문서 글·표 추출**, **엑셀·CSV 구조 분석**, **문서 내용 검색** 3개 탭에서 파일을 끌어다 놓기만 하면 본문·표 추출, 표 관계·개인정보·DB 설계, 원문·표 검색까지 바로 실행하고 ZIP 또는 `.sqlite` 파일로 저장할 수 있으며, 세부 설정은 필요할 때만 펼쳐 조정할 수 있습니다.

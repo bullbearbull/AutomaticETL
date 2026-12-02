@@ -5,7 +5,7 @@
 **A local ETL tool that turns documents and spreadsheets into databases**
 
 Extract text and tables from PDF, Hancom (HWP/HWPX) and Office files, design and load databases from many Excel/CSV files, and search original text without a vector DB.<br>
-Everything runs on your own PC by default. Only regions that code cannot read, such as scans and charts, go to an AI model you choose.
+Everything runs on your own PC by default. When reading documents, only regions that code cannot read, such as scans and charts, go to an AI model you choose.
 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
@@ -281,7 +281,7 @@ autoetl parse ./docs --out ./batch_out --workers 4 --resume
 autoetl ui
 ```
 
-Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only and rejects requests sent from other sites.
+Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only and rejects processing requests (POST) sent from other sites.
 
 **Current screen** (`http://127.0.0.1:8765/`)  
 Switch between **Document Parser**, **Multi-Table ETL Analysis**, and **Original-Text Document Index & Retrieval (VectorDB-free)** to inspect parsed documents, column roles, PK/FK graphs, verified DDL/ERD, full-section FTS5/ONNX search, heading outlines, and sandboxed DuckDB table SQL, and download ZIP bundles or `.sqlite` indexes.
