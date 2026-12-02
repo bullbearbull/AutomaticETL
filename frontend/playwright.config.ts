@@ -17,7 +17,10 @@ import { ORIGIN, PORT } from './e2e/support/server.ts';
 // later loads reuse it: workers inherit the main process's environment, and
 // `webServer.env` is built from the same value in the process that starts the
 // server.
-process.env.AUTOETL_E2E_TOKEN ??= randomUUID();
+//
+// When an already running server is reused, adopt its token: pass the server's
+// AUTOETL_UI_TOKEN so the readiness check and the browser send the same value.
+process.env.AUTOETL_E2E_TOKEN ??= process.env.AUTOETL_UI_TOKEN ?? randomUUID();
 const ACCESS_TOKEN = process.env.AUTOETL_E2E_TOKEN;
 
 export default defineConfig({
