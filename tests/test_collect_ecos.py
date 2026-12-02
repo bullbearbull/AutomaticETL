@@ -192,10 +192,39 @@ def test_search_skips_entries_that_are_not_objects() -> None:
     assert len(transport.urls) == 1
 
 
-def test_search_returns_empty_list_without_a_row_list() -> None:
+def test_search_rejects_a_non_list_row_without_a_total_count() -> None:
     transport = FakeTransport({"StatisticSearch": [_json({"StatisticSearch": {"row": 3}})]})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    assert info.value.code == "invalid-response"
+
+
+@pytest.mark.parametrize("row", [2, "값"])
+def test_search_rejects_a_non_list_row_when_rows_are_expected(row: Any) -> None:
+    payload = {"StatisticSearch": {"list_total_count": 2, "row": row}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    assert info.value.code == "invalid-response"
+
+
+def test_search_rejects_a_missing_row_when_rows_are_expected() -> None:
+    payload = {"StatisticSearch": {"list_total_count": 5}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    assert info.value.code == "invalid-response"
+
+
+def test_search_returns_empty_list_when_the_total_count_is_zero() -> None:
+    payload = {"StatisticSearch": {"list_total_count": 0}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
     rows = _client(transport).statistic_search("722Y001", "M", "202401", "202401")
     assert rows == []
+    assert len(transport.urls) == 1
 
 
 def test_search_keeps_the_documented_fields_and_values() -> None:
@@ -308,6 +337,45 @@ def test_search_uses_the_http_status_without_a_body_code() -> None:
     assert info.value.code == "500"
 
 
+def _echo_url_message(prefix: str, key: str) -> str:
+    return f"{prefix} https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/1000"
+
+
+def test_search_masks_the_key_in_the_result_message() -> None:
+    payload = {
+        "RESULT": {"CODE": "ERROR-100", "MESSAGE": _echo_url_message("다시 보내세요:", TEST_KEY)}
+    }
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    assert TEST_KEY not in str(info.value)
+    assert "****" in info.value.message
+
+
+def test_search_masks_the_encoded_key_in_the_result_message() -> None:
+    message = _echo_url_message("다시 보내세요:", QUOTED_KEY)
+    payload = {"RESULT": {"CODE": "ERROR-100", "MESSAGE": message}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    client = EcosClient("key/with space", transport=transport, limiter=RateLimiter(0.0))
+    with pytest.raises(ApiError) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    assert QUOTED_KEY not in str(info.value)
+    assert "****" in info.value.message
+
+
+def test_search_masks_the_key_in_a_limit_message() -> None:
+    payload = {
+        "RESULT": {"CODE": "ERROR-602", "MESSAGE": _echo_url_message("호출 한도:", TEST_KEY)}
+    }
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    client = _client(transport)
+    with pytest.raises(ApiLimitExceeded) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    assert TEST_KEY not in str(info.value)
+    assert "****" in info.value.message
+
+
 @pytest.mark.parametrize(
     ("cycle", "period"),
     [
@@ -373,6 +441,14 @@ def test_search_omits_empty_trailing_item_codes() -> None:
 def test_search_sends_four_item_codes() -> None:
     transport = FakeTransport({"StatisticSearch": [_json(_search_payload([_row()], 1))]})
     _client(transport).statistic_search("722Y001", "M", "202401", "202401", ("A", "B", "C", "D"))
+    assert _segments(transport.urls[0])[10:] == ["A", "B", "C", "D"]
+
+
+def test_search_drops_a_trailing_blank_after_four_item_codes() -> None:
+    transport = FakeTransport({"StatisticSearch": [_json(_search_payload([_row()], 1))]})
+    _client(transport).statistic_search(
+        "722Y001", "M", "202401", "202401", ("A", "B", "C", "D", "")
+    )
     assert _segments(transport.urls[0])[10:] == ["A", "B", "C", "D"]
 
 

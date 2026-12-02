@@ -38,6 +38,8 @@ CODE_LIMIT_EXCEEDED = "ERROR-602"
 #: 통계항목코드는 1~4까지 붙일 수 있다.
 MAX_ITEM_CODES = 4
 MASK = "****"
+#: 통계표코드를 받는 인자의 이름표. 값이 비면 `ValueError`의 글에 쓴다.
+_STAT_CODE_LABEL = "통계표코드"
 
 #: 주기 코드(문서: 년 A, 반년 S, 분기 Q, 월 M, 반월 SM, 일 D).
 CYCLES = ("A", "S", "Q", "M", "SM", "D")
@@ -107,7 +109,7 @@ class EcosClient:
 
         출력 필드 이름과 값은 응답 그대로 두고, 데이터가 없으면(INFO-200) 빈 목록이다.
         """
-        code = _require_code(stat_code, "통계표코드")
+        code = _require_code(stat_code, _STAT_CODE_LABEL)
         period = _check_cycle(cycle)
         begin = _check_period(period, start, "검색시작일자")
         finish = _check_period(period, end, "검색종료일자")
@@ -118,11 +120,11 @@ class EcosClient:
         """서비스 통계(통계표) 목록을 읽는다. `stat_code`를 주면 그 한 건만 읽는다."""
         if stat_code is None:
             return self._collect(STATISTIC_TABLE_LIST, [])
-        return self._collect(STATISTIC_TABLE_LIST, [_require_code(stat_code, "통계표코드")])
+        return self._collect(STATISTIC_TABLE_LIST, [_require_code(stat_code, _STAT_CODE_LABEL)])
 
     def statistic_item_list(self, stat_code: str) -> list[dict[str, Any]]:
         """한 통계표의 세부항목 목록을 읽는다."""
-        return self._collect(STATISTIC_ITEM_LIST, [_require_code(stat_code, "통계표코드")])
+        return self._collect(STATISTIC_ITEM_LIST, [_require_code(stat_code, _STAT_CODE_LABEL)])
 
     def key_statistic_list(self) -> list[dict[str, Any]]:
         """100대 통계지표의 최신 값을 읽는다."""
@@ -143,24 +145,15 @@ class EcosClient:
     def _fetch(
         self, service: str, start: int, end: int, args: Sequence[str]
     ) -> tuple[list[dict[str, Any]], int | None]:
-        """한 구간을 받아 (행 목록, 전체 건수)를 돌려준다."""
+        """한 구간을 받아 (행 목록, 전체 건수)를 돌려준다.
+
+        응답에서 만든 오류의 글에도 요청 주소가 되돌아올 수 있으므로 키를 가린다.
+        """
         status, body = self._send(self._url(service, start, end, args))
-        payload = _decode_json_object(body)
-        if status != HTTP_OK:
-            raise _error_from_body(payload, status)
-        if payload is None:
-            raise ApiError(
-                SERVICE, "invalid-response", "응답이 JSON 객체가 아닙니다.", status=status
-            )
-        result = payload.get("RESULT")
-        if isinstance(result, dict):
-            return _result_rows(result, status)
-        section = payload.get(service)
-        if not isinstance(section, dict):
-            raise ApiError(
-                SERVICE, "invalid-response", "응답에 서비스 결과가 없습니다.", status=status
-            )
-        return _rows(section.get("row")), _int_field(section, "list_total_count")
+        try:
+            return _rows_from_body(service, body, status)
+        except ApiError as exc:
+            raise _masked_error(exc, self._api_key.secret) from None
 
     def _send(self, url: str) -> tuple[int, bytes]:
         """간격을 지켜 전송하고, 오류의 글에서 키 값을 가려 같은 종류로 다시 낸다."""
@@ -192,6 +185,30 @@ def collect_ecos(
     client = EcosClient(api_key, transport=transport, limiter=limiter)
     rows = client.statistic_search(stat_code, cycle, start, end, item_codes)
     return write_rows_csv(rows, Path(out_dir) / "ecos_statistics.csv")
+
+
+def _rows_from_body(
+    service: str, body: bytes, status: int
+) -> tuple[list[dict[str, Any]], int | None]:
+    """응답 본문을 (행 목록, 전체 건수)로 푼다. `RESULT`면 오류로 바꾼다."""
+    payload = _decode_json_object(body)
+    if status != HTTP_OK:
+        raise _error_from_body(payload, status)
+    if payload is None:
+        raise ApiError(SERVICE, "invalid-response", "응답이 JSON 객체가 아닙니다.", status=status)
+    result = payload.get("RESULT")
+    if isinstance(result, dict):
+        return _result_rows(result, status)
+    section = payload.get(service)
+    if not isinstance(section, dict):
+        raise ApiError(SERVICE, "invalid-response", "응답에 서비스 결과가 없습니다.", status=status)
+    total = _int_field(section, "list_total_count")
+    row = section.get("row")
+    if total != 0 and not isinstance(row, list):
+        raise ApiError(
+            SERVICE, "invalid-response", "행이 있어야 하는데 row가 목록이 아닙니다.", status=status
+        )
+    return _rows(row), total
 
 
 def _result_rows(result: dict[str, Any], status: int) -> tuple[list[dict[str, Any]], None]:
@@ -284,10 +301,10 @@ def _check_day(match: re.Match[str], label: str) -> None:
 def _item_codes(codes: Sequence[str]) -> list[str]:
     """항목코드를 다듬어 뒤쪽 빈 값을 떼고, 1~4개인지 확인한다."""
     tokens = [code.strip() for code in codes]
-    if len(tokens) > MAX_ITEM_CODES:
-        raise ValueError(f"통계항목코드는 최대 {MAX_ITEM_CODES}개까지 줄 수 있습니다.")
     while tokens and not tokens[-1]:
         tokens.pop()
+    if len(tokens) > MAX_ITEM_CODES:
+        raise ValueError(f"통계항목코드는 최대 {MAX_ITEM_CODES}개까지 줄 수 있습니다.")
     if any(not token for token in tokens):
         raise ValueError("통계항목코드 중간에 빈 값을 둘 수 없습니다.")
     return tokens
