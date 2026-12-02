@@ -122,15 +122,19 @@ def shorten_identifier(
     *,
     max_bytes: int = MAX_IDENT_BYTES,
     hash_chars: int = 12,
+    hash_source: str | None = None,
 ) -> str:
     """`name`이 `max_bytes`를 넘으면 글자 경계에서 자르고 해시 접미사를 붙인다.
 
     서로 다른 긴 이름이 같은 앞부분을 가져도 해시 접미사가 달라지므로 잘린
-    결과가 겹치지 않는다. PostgreSQL 식별자(UTF-8 63바이트)에 맞춰 쓴다.
+    결과가 겹치지 않는다. ``hash_source``를 주면 표시 이름 대신 그 값으로 해시를
+    계산한다. ``\x00`` 같은 구분자로 조각을 이어 붙인 값처럼 표시 이름만으로는
+    구분되지 않는 입력도 충돌 없이 유일한 접미사를 얻는다.
     """
     if len(name.encode("utf-8")) <= max_bytes:
         return name
-    suffix = f"_{hashlib.sha256(name.encode('utf-8')).hexdigest()[:hash_chars]}"
+    payload = name if hash_source is None else hash_source
+    suffix = f"_{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:hash_chars]}"
     budget = max(max_bytes - len(suffix), 0)
     return f"{_truncate_utf8(name, budget)}{suffix}"
 

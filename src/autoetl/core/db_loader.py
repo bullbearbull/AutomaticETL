@@ -68,6 +68,7 @@ from autoetl.core.load_planner import (
     parse_temporal_date,
     parse_temporal_time,
     parse_temporal_timestamp,
+    protection_name_aliases,
     resolve_column_overrides,
 )
 from autoetl.core.multi_context import (
@@ -76,7 +77,7 @@ from autoetl.core.multi_context import (
     TableSlotContext,
     profile_all_tables,
 )
-from autoetl.core.naming import shorten_identifier
+from autoetl.core.naming import ascii_lower, shorten_identifier
 from autoetl.core.relations_multi import MIN_INCLUSION_RATE, analyze_multi_table_relations
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
@@ -103,6 +104,8 @@ _MASKING_SCHEME = "hmac-sha256-24"
 _MASKING_KEY_ID_RE = re.compile(r"k_[0-9a-f]{12}\Z")
 
 _KeyHashColumns = Mapping[str, Mapping[str, tuple[str, int]]]
+_TableAliases = Mapping[str, Collection[str]]
+_ColumnAliases = Mapping[tuple[str, str], Collection[str]]
 
 AUDIT_COLUMNS: tuple[str, ...] = (
     "_etl_batch_id",
@@ -136,6 +139,62 @@ _DATASET_KIND_LABELS_KO: dict[DatasetKind, str] = {
 
 def _qi(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
+
+
+def _parse_duckdb_index_expressions(raw: str) -> tuple[str, ...] | None:
+    """``duckdb_indexes().expressions`` 문자열에서 인덱스 열 이름을 복원한다.
+
+    식 인덱스나 해석할 수 없는 표기는 ``None``으로 돌려주어 같은 인덱스로
+    간주하지 않게 한다.
+    """
+    text = raw.strip()
+    if len(text) < 2 or text[0] != "[" or text[-1] != "]":
+        return None
+    inner = text[1:-1].strip()
+    if not inner:
+        return ()
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if quote is not None:
+            if ch == quote:
+                if i + 1 < len(inner) and inner[i + 1] == quote:
+                    buf.append(ch)
+                    i += 2
+                    continue
+                quote = None
+            buf.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            buf.append(ch)
+        elif ch == ",":
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    if quote is not None:
+        return None
+    parts.append("".join(buf).strip())
+    columns: list[str] = []
+    for part in parts:
+        if not part:
+            return None
+        if part[0] == "'" and part[-1] == "'" and len(part) >= 2:
+            literal = part[1:-1].replace("''", "'")
+            if len(literal) < 2 or literal[0] != '"' or literal[-1] != '"':
+                return None
+            columns.append(literal[1:-1].replace('""', '"'))
+        elif part[0] == '"' and part[-1] == '"' and len(part) >= 2:
+            columns.append(part[1:-1].replace('""', '"'))
+        elif any(ch in part for ch in "()+-*/%<>="):
+            return None
+        else:
+            columns.append(part)
+    return tuple(columns)
 
 
 def _normalize_engine(engine: str) -> str:
@@ -563,6 +622,88 @@ class _DbAdapter:
         )
         return [str(r[0]) for r in rows]
 
+    def index_exists(self, table_name: str, index_name: str) -> bool:
+        """표에 지정한 이름의 인덱스가 이미 있는지 엔진별 카탈로그로 확인한다."""
+        p = self.placeholder
+        if self.engine == "sqlite":
+            row = self.fetchone(
+                f"SELECT 1 FROM sqlite_master WHERE type='index' AND name={p} AND tbl_name={p}",
+                (index_name, table_name),
+            )
+            return row is not None
+        if self.engine == "duckdb":
+            row = self.fetchone(
+                "SELECT 1 FROM duckdb_indexes() "
+                "WHERE database_name=current_database() AND schema_name='main' "
+                f"AND index_name={p} AND table_name={p}",
+                (index_name, table_name),
+            )
+            return row is not None
+        row = self.fetchone(
+            "SELECT 1 FROM pg_indexes "
+            f"WHERE schemaname=current_schema() AND indexname={p} AND tablename={p}",
+            (index_name, table_name),
+        )
+        return row is not None
+
+    def index_signature(
+        self, table_name: str, index_name: str
+    ) -> tuple[tuple[str, ...], bool] | None:
+        """표에 붙은 인덱스의 열 순서와 UNIQUE 여부를 반환한다.
+
+        인덱스가 없거나 식 인덱스처럼 열 묶음을 비교할 수 없으면 ``None``이다.
+        """
+        p = self.placeholder
+        if self.engine == "sqlite":
+            rows = self.fetchall(f"PRAGMA index_list({_qi(table_name)})")
+            matched = next((r for r in rows if str(r[1]) == index_name), None)
+            if matched is None:
+                return None
+            if bool(int(matched[4])):
+                return None
+            unique = bool(int(matched[2]))
+            info = self.fetchall(f"PRAGMA index_info({_qi(index_name)})")
+            sqlite_columns = [r[2] for r in info]
+            if any(col is None for col in sqlite_columns):
+                return None
+            return tuple(str(col) for col in sqlite_columns), unique
+        if self.engine == "duckdb":
+            row = self.fetchone(
+                "SELECT expressions, is_unique FROM duckdb_indexes() "
+                "WHERE database_name=current_database() AND schema_name='main' "
+                f"AND index_name={p} AND table_name={p}",
+                (index_name, table_name),
+            )
+            if row is None:
+                return None
+            parsed_columns = _parse_duckdb_index_expressions(str(row[0]))
+            if parsed_columns is None:
+                return None
+            return parsed_columns, bool(row[1])
+        rows = self.fetchall(
+            "SELECT i.indisunique, i.indnkeyatts, a.attname "
+            "FROM pg_index i "
+            "JOIN pg_class ic ON ic.oid = i.indexrelid "
+            "JOIN pg_class tc ON tc.oid = i.indrelid "
+            "JOIN pg_namespace n ON n.oid = tc.relnamespace "
+            "CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) "
+            "LEFT JOIN pg_attribute a "
+            "ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
+            "WHERE n.nspname = current_schema() "
+            f"AND tc.relname = {p} AND ic.relname = {p} AND i.indisvalid AND i.indpred IS NULL "
+            "AND k.ord <= i.indnkeyatts "
+            "ORDER BY k.ord",
+            (table_name, index_name),
+        )
+        if not rows:
+            return None
+        unique = bool(rows[0][0])
+        key_count = int(rows[0][1])
+        columns = [r[2] for r in rows]
+        if len(columns) != key_count or any(col is None for col in columns):
+            return None
+        return tuple(str(col) for col in columns), unique
+
     def list_user_tables(self) -> list[str]:
         if self.engine == "sqlite":
             rows = self.fetchall(
@@ -741,7 +882,12 @@ def _database_masking_key_id(adapter: _DbAdapter) -> str | None:
 
 
 def _reject_legacy_hashes(
-    adapter: _DbAdapter, database_id: str | None, hash_columns: Mapping[str, Sequence[str]]
+    adapter: _DbAdapter,
+    database_id: str | None,
+    hash_columns: Mapping[str, Sequence[str]],
+    *,
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
 ) -> None:
     registry_has_legacy = (
         database_id is None
@@ -751,11 +897,80 @@ def _reject_legacy_hashes(
         )
         is not None
     )
-    if registry_has_legacy or (hash_columns and _has_legacy_hash_values(adapter, hash_columns)):
+    if registry_has_legacy or (
+        hash_columns
+        and _has_legacy_hash_values(
+            adapter,
+            hash_columns,
+            table_aliases=table_aliases,
+            column_aliases=column_aliases,
+        )
+    ):
         raise InputError(
             "예전 방식으로 만든 해시가 DB에 있어 새 방식의 해시를 섞을 수 없습니다. "
             "새 DB에 다시 적재해 주세요."
         )
+
+
+def _name_key(adapter: _DbAdapter, name: str) -> str:
+    """DB가 식별자를 비교하는 기준(SQLite/DuckDB는 ASCII 대소문자 무시)으로 접는다."""
+    return name if adapter.engine == "postgres" else ascii_lower(name)
+
+
+def _table_name_keys(adapter: _DbAdapter, table: str, aliases: _TableAliases | None) -> set[str]:
+    names = [table, *(aliases.get(table, ()) if aliases else ())]
+    return {_name_key(adapter, name) for name in names}
+
+
+def _column_name_keys(
+    adapter: _DbAdapter,
+    table: str,
+    column: str,
+    aliases: _ColumnAliases | None,
+) -> set[str]:
+    names = [column, *(aliases.get((table, column), ()) if aliases else ())]
+    return {_name_key(adapter, name) for name in names}
+
+
+def _match_history_column(
+    adapter: _DbAdapter,
+    history_table: str,
+    history_column: str,
+    planned_columns: Sequence[tuple[str, str]],
+    table_aliases: _TableAliases | None,
+    column_aliases: _ColumnAliases | None,
+) -> tuple[str, str] | None:
+    """저장된 이력의 표·열 이름을 현재 계획의 표·열 하나로 되돌린다.
+
+    이름이 여러 현재 열과 겹치면 어느 쪽 보호 정책을 따라야 할지 정할 수 없으므로
+    조용히 고르지 않고 적재를 중단한다.
+    """
+    history_table_key = _name_key(adapter, history_table)
+    history_column_key = _name_key(adapter, history_column)
+    table_claimants = {
+        table
+        for table in {table for table, _ in planned_columns}
+        if history_table_key in _table_name_keys(adapter, table, table_aliases)
+    }
+    if len(table_claimants) > 1:
+        names = ", ".join(f"`{table}`" for table in sorted(table_claimants))
+        raise InputError(
+            f"`{history_table}` 보호 이력이 여러 현재 표({names})와 겹칩니다. "
+            "이전 이름 별칭 충돌을 먼저 해소해 주세요."
+        )
+    matches = [
+        (table, column)
+        for table, column in planned_columns
+        if history_table_key in _table_name_keys(adapter, table, table_aliases)
+        and history_column_key in _column_name_keys(adapter, table, column, column_aliases)
+    ]
+    if len(matches) > 1:
+        names = ", ".join(f"`{table}.{column}`" for table, column in sorted(matches))
+        raise InputError(
+            f"`{history_table}.{history_column}` 보호 이력이 여러 현재 열({names})과 겹칩니다. "
+            "이전 이름 별칭 충돌을 먼저 해소해 주세요."
+        )
+    return matches[0] if matches else None
 
 
 def _hash_shape_predicate(adapter: _DbAdapter, digits: int) -> tuple[str, str]:
@@ -778,34 +993,53 @@ def _hash_shape_predicate(adapter: _DbAdapter, digits: int) -> tuple[str, str]:
 
 
 def _existing_hash_targets(
-    adapter: _DbAdapter, columns_by_table: Mapping[str, Collection[str]]
+    adapter: _DbAdapter,
+    columns_by_table: Mapping[str, Collection[str]],
+    *,
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
 ) -> Iterable[tuple[str, dict[str, str]]]:
-    """SQLite/DuckDB가 대상 이름과 같은 식별자로 해석하는 기존 열을 찾는다."""
-    ignore_case = adapter.engine != "postgres"
-    table_names = {
-        (name.lower() if ignore_case else name): name
-        for name in adapter.list_user_tables()
-        if not ignore_case or name.isascii()
-    }
+    """DB가 대상 이름과 같은 식별자로 해석하는 기존 열을 찾는다.
+
+    SQLite/DuckDB의 ASCII 대소문자 무시와 유니코드 이름을 모두 비교하고, 이전 이름
+    별칭이 있으면 그 이름으로 저장된 표·열도 같은 원본으로 본다.
+    """
+    table_names = {_name_key(adapter, name): name for name in adapter.list_user_tables()}
     for table, columns in columns_by_table.items():
-        if table not in table_names:
-            continue
-        selected = set(columns)
-        types = adapter.column_data_types(table_names[table])
-        existing = {
-            column: data_type
-            for column, data_type in types.items()
-            if (not ignore_case or column.isascii())
-            and (column.lower() if ignore_case else column) in selected
+        selected = {
+            key
+            for column in columns
+            for key in _column_name_keys(adapter, table, column, column_aliases)
         }
-        if existing:
-            yield table_names[table], existing
+        for table_key in _table_name_keys(adapter, table, table_aliases):
+            actual_table = table_names.get(table_key)
+            if actual_table is None:
+                continue
+            types = adapter.column_data_types(actual_table)
+            existing = {
+                column: data_type
+                for column, data_type in types.items()
+                if _name_key(adapter, column) in selected
+            }
+            if existing:
+                yield actual_table, existing
 
 
-def _has_legacy_hash_values(adapter: _DbAdapter, hash_columns: Mapping[str, Sequence[str]]) -> bool:
+def _has_legacy_hash_values(
+    adapter: _DbAdapter,
+    hash_columns: Mapping[str, Sequence[str]],
+    *,
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
+) -> bool:
     """적재 대상에 실제 저장된 예전 해시 형식을 DB 안에서 확인한다."""
     condition, pattern = _hash_shape_predicate(adapter, _LEGACY_HASH_HEX_DIGITS)
-    for table, existing in _existing_hash_targets(adapter, hash_columns):
+    for table, existing in _existing_hash_targets(
+        adapter,
+        hash_columns,
+        table_aliases=table_aliases,
+        column_aliases=column_aliases,
+    ):
         predicates = " OR ".join(condition.format(col=_qi(col)) for col in existing)
         if adapter.fetchone(
             f"SELECT 1 FROM {_qi(table)} WHERE {predicates} LIMIT 1",
@@ -819,38 +1053,66 @@ def _matching_key_hash_columns(
     adapter: _DbAdapter,
     key_hash_columns: _KeyHashColumns,
     hash_columns: Mapping[str, Collection[str]],
+    *,
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
 ) -> set[tuple[str, str]]:
     matched: set[tuple[str, str]] = set()
     if not hash_columns or not adapter.table_exists(_KEY_HASH_COLUMNS_TABLE):
         return matched
+    planned: dict[tuple[str, str], tuple[str, int] | None] = {
+        (table, column): key_hash_columns.get(table, {}).get(column)
+        for table, hashed in hash_columns.items()
+        for column in hashed
+    }
+    if not planned:
+        return matched
+    planned_columns = list(planned)
     p = adapter.placeholder
-    for table, hashed in hash_columns.items():
-        planned = key_hash_columns.get(table, {})
-        rows = adapter.fetchall(
-            f'SELECT "target_column", "source_type", "currency_integer" '
-            f'FROM "{_KEY_HASH_COLUMNS_TABLE}" WHERE "target_table" = {p}',
-            (table,),
-        )
-        for column, source_type, currency in rows:
-            if column not in hashed:
+    stored_rows: list[tuple[str, str, str, int]] = []
+    queries: set[str] = set()
+    for table in hash_columns:
+        for name in [table, *(table_aliases.get(table, ()) if table_aliases else ())]:
+            if name in queries:
                 continue
-            expected = planned.get(column)
-            if (source_type, currency) != expected:
-                if (
-                    source_type == PhysicalType.STRING.value
-                    and expected is not None
-                    and expected[0] == _TEXT_KEY_HASH_NORMALIZATION
-                ):
-                    raise InputError(
-                        f"`{table}.{column}`의 기존 글자 키 해시 정규화 방식은 이전 버전입니다. "
-                        "새 DB에 다시 적재해 주세요."
-                    )
+            queries.add(name)
+            rows = adapter.fetchall(
+                f'SELECT "target_column", "source_type", "currency_integer" '
+                f'FROM "{_KEY_HASH_COLUMNS_TABLE}" WHERE "target_table" = {p}',
+                (name,),
+            )
+            stored_rows.extend(
+                (name, column, source_type, currency) for column, source_type, currency in rows
+            )
+    for stored_table, stored_column, source_type, currency in stored_rows:
+        current = _match_history_column(
+            adapter,
+            stored_table,
+            stored_column,
+            planned_columns,
+            table_aliases,
+            column_aliases,
+        )
+        if current is None:
+            continue
+        expected = planned[current]
+        if expected is None or (source_type, currency) != expected:
+            table, column = current
+            if (
+                source_type == PhysicalType.STRING.value
+                and expected is not None
+                and expected[0] == _TEXT_KEY_HASH_NORMALIZATION
+            ):
                 raise InputError(
-                    f"`{table}.{column}`의 기존 키 해시 정규화 타입 또는 방식이 "
-                    "이번 적재 계획과 다릅니다. 기존 키와 같은 타입으로 입력을 정리하거나 "
-                    "새 DB에 적재해 주세요."
+                    f"`{table}.{column}`의 기존 글자 키 해시 정규화 방식은 이전 버전입니다. "
+                    "새 DB에 다시 적재해 주세요."
                 )
-            matched.add((table, column))
+            raise InputError(
+                f"`{table}.{column}`의 기존 키 해시 정규화 타입 또는 방식이 "
+                "이번 적재 계획과 다릅니다. 기존 키와 같은 타입으로 입력을 정리하거나 "
+                "새 DB에 적재해 주세요."
+            )
+        matched.add((stored_table, stored_column))
     return matched
 
 
@@ -860,13 +1122,29 @@ def _verify_existing_key_hash_columns(
     database_id: str | None,
     *,
     hash_columns: Mapping[str, Sequence[str]],
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
 ) -> None:
-    recorded = _matching_key_hash_columns(adapter, key_hash_columns, hash_columns)
+    recorded = _matching_key_hash_columns(
+        adapter,
+        key_hash_columns,
+        hash_columns,
+        table_aliases=table_aliases,
+        column_aliases=column_aliases,
+    )
     if not key_hash_columns:
         return
+    recorded_keys = {
+        (_name_key(adapter, table), _name_key(adapter, col)) for table, col in recorded
+    }
     condition, pattern = _hash_shape_predicate(adapter, _HASH_HEX_DIGITS)
     digest_length = len(_HASH_PREFIX) + _HASH_HEX_DIGITS
-    for table, existing in _existing_hash_targets(adapter, key_hash_columns):
+    for table, existing in _existing_hash_targets(
+        adapter,
+        key_hash_columns,
+        table_aliases=table_aliases,
+        column_aliases=column_aliases,
+    ):
         limits = adapter.column_character_limits(table)
         for col, data_type in existing.items():
             text_type = any(token in data_type for token in ("char", "text", "clob"))
@@ -891,10 +1169,10 @@ def _verify_existing_key_hash_columns(
                     f"`{table}.{col}`의 기존 고정 길이 문자 열이 {digest_length}자보다 길어 "
                     "해시 뒤에 공백이 붙습니다. 새 DB에 다시 적재해 주세요."
                 )
-            names = (table, col) if adapter.engine == "postgres" else (table.lower(), col.lower())
+            names = (_name_key(adapter, table), _name_key(adapter, col))
             predicate = f"{_qi(col)} IS NOT NULL"
             params: tuple[str, ...] = ()
-            trusted = database_id is not None and names in recorded
+            trusted = database_id is not None and names in recorded_keys
             if trusted:
                 predicate += f" AND NOT ({condition.format(col=_qi(col))})"
                 params = (pattern,)
@@ -965,26 +1243,118 @@ def _require_matching_masking_key(database_id: str, local_id: str | None) -> Non
         )
 
 
-def _has_loaded_source(adapter: _DbAdapter, table: str, source_sha: str) -> bool:
+def _loaded_source_match(
+    adapter: _DbAdapter,
+    table: str,
+    source_sha: str,
+    *,
+    table_aliases: _TableAliases | None = None,
+    source_name: str | None = None,
+) -> tuple[bool, str | None]:
+    """동일한 SHA-256 원본의 적재 이력을 정확한 이름과 별칭 이름으로 나눠 찾는다.
+
+    첫째 값은 현재 표 이름 그대로 적재한 이력이 있는지, 둘째 값은 같은 원본 이름으로
+    별칭에만 적재한 옛 표 이름이다. 정확한 이름의 이력이 하나라도 있으면 별칭은 보지
+    않는다.
+    """
+    if not adapter.table_exists("_etl_datasets"):
+        return False, None
     p = adapter.placeholder
-    return (
-        adapter.fetchone(
-            f'SELECT d."dataset_id" FROM "_etl_datasets" d '
-            f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
-            f'WHERE d."target_table" = {p} AND d."source_sha256" = {p} '
-            "AND b.\"status\" IN ('succeeded', 'partial') LIMIT 1",
-            (table, source_sha),
-        )
-        is not None
+    rows = adapter.fetchall(
+        f'SELECT d."target_table", d."source_name" FROM "_etl_datasets" d '
+        f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
+        f'WHERE d."source_sha256" = {p} '
+        "AND b.\"status\" IN ('succeeded', 'partial')",
+        (source_sha,),
     )
+    table_key = _name_key(adapter, table)
+    alias_keys = {
+        _name_key(adapter, alias)
+        for alias in (table_aliases.get(table, ()) if table_aliases else ())
+    }
+    alias_targets: set[str] = set()
+    for target, stored_source_name in rows:
+        target_key = _name_key(adapter, target)
+        if target_key == table_key:
+            # 같은 표 이름으로 적재한 이력은 지금처럼 SHA만으로 중복을 판단한다.
+            return True, None
+        if (
+            target_key in alias_keys
+            and source_name is not None
+            and stored_source_name == source_name
+        ):
+            # 별칭으로만 이어지는 표는 같은 원본을 다시 적재했을 때만 이력으로 본다.
+            alias_targets.add(target)
+    if alias_targets:
+        return False, min(alias_targets, key=lambda name: _name_key(adapter, name))
+    return False, None
+
+
+def _has_loaded_source(
+    adapter: _DbAdapter,
+    table: str,
+    source_sha: str,
+    *,
+    table_aliases: _TableAliases | None = None,
+    source_name: str | None = None,
+) -> bool:
+    """현재 표 이름 그대로 적재한 원본인지 확인한다(별칭 이력은 제외)."""
+    exact, _ = _loaded_source_match(
+        adapter,
+        table,
+        source_sha,
+        table_aliases=table_aliases,
+        source_name=source_name,
+    )
+    return exact
+
+
+def _alias_history_error(source_name: str, alias_target: str) -> InputError:
+    return InputError(
+        f"`{source_name}`은 이전 이름 `{alias_target}`로 이미 적재된 원본입니다. "
+        "이름 규칙이나 이름 방식을 바꿔 기존 DB에 이어 적재하는 것은 아직 지원하지 않습니다. "
+        "새 DB에 적재하거나 예전 이름 방식으로 적재해 주세요."
+    )
+
+
+def _reject_alias_history_sources(
+    adapter: _DbAdapter,
+    source_hashes: Mapping[str, str | None],
+    source_names: Mapping[str, str],
+    table_aliases: _TableAliases | None,
+) -> None:
+    """별칭으로만 적재 이력이 있는 원본은 새 이름의 표에 다시 적재하지 않는다."""
+    for table in sorted(source_hashes):
+        source_sha = source_hashes[table]
+        source_name = source_names.get(table)
+        if source_sha is None or source_name is None:
+            continue
+        exact, alias_target = _loaded_source_match(
+            adapter,
+            table,
+            source_sha,
+            table_aliases=table_aliases,
+            source_name=source_name,
+        )
+        if exact or alias_target is None:
+            continue
+        raise _alias_history_error(source_name, alias_target)
 
 
 def _verify_unhashed_columns(
     adapter: _DbAdapter,
     column_policies: Mapping[str, Mapping[str, MaskingPolicy]],
     duplicate_sources: Mapping[str, str],
+    *,
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
 ) -> None:
-    """기존에 기록된 열의 보호 정책을 실제 적재에서 약화하지 않는다."""
+    """기존에 기록된 열의 보호 정책을 실제 적재에서 약화하지 않는다.
+
+    같은 원본을 옛 표·열 이름이나 다른 `name_style`로 다시 적재해도 저장된 보호
+    정책을 찾을 수 있도록 별칭 이름까지 함께 본다. 이력이 여러 현재 열과 겹치면
+    어느 정책을 따라야 할지 정할 수 없으므로 적재를 중단한다.
+    """
     if not column_policies:
         return
     has_registry = adapter.table_exists("_etl_column_registry")
@@ -992,43 +1362,61 @@ def _verify_unhashed_columns(
     if not has_registry and not has_key_hashes:
         return
 
-    p = adapter.placeholder
+    planned_columns = [
+        (table, column) for table, planned in column_policies.items() for column in planned
+    ]
+    required: dict[tuple[str, str], MaskingPolicy] = {}
+    if has_registry:
+        rows = adapter.fetchall(
+            'SELECT DISTINCT "target_table", "target_column", "masking_policy" '
+            'FROM "_etl_column_registry" '
+            "WHERE \"masking_policy\" IN ('mask', 'hash')"
+        )
+        for history_table, history_column, policy in rows:
+            current = _match_history_column(
+                adapter,
+                history_table,
+                history_column,
+                planned_columns,
+                table_aliases,
+                column_aliases,
+            )
+            if current is None:
+                continue
+            existing = required.get(current)
+            if existing is None or policy == MaskingPolicy.HASH.value:
+                required[current] = MaskingPolicy(policy)
+    if has_key_hashes:
+        rows = adapter.fetchall(
+            f'SELECT "target_table", "target_column" FROM "{_KEY_HASH_COLUMNS_TABLE}"'
+        )
+        for history_table, history_column in rows:
+            current = _match_history_column(
+                adapter,
+                history_table,
+                history_column,
+                planned_columns,
+                table_aliases,
+                column_aliases,
+            )
+            if current is not None:
+                required[current] = MaskingPolicy.HASH
+
     blocked: list[str] = []
     for table, planned in sorted(column_policies.items()):
-        if all(policy is MaskingPolicy.HASH for policy in planned.values()):
-            continue
-
-        required: dict[str, MaskingPolicy] = {}
-        if has_registry:
-            rows = adapter.fetchall(
-                f'SELECT DISTINCT "target_column", "masking_policy" FROM "_etl_column_registry" '
-                f"WHERE \"target_table\" = {p} AND \"masking_policy\" IN ('mask', 'hash')",
-                (table,),
-            )
-            for column, policy in rows:
-                if column not in required or policy == MaskingPolicy.HASH.value:
-                    required[column] = MaskingPolicy(policy)
-        if has_key_hashes:
-            rows = adapter.fetchall(
-                f'SELECT "target_column" FROM "{_KEY_HASH_COLUMNS_TABLE}" '
-                f'WHERE "target_table" = {p}',
-                (table,),
-            )
-            required.update((column, MaskingPolicy.HASH) for (column,) in rows)
-
         downgraded = [
             (column, policy)
-            for column, policy in sorted(required.items())
-            if column in planned and planned[column] not in (policy, MaskingPolicy.HASH)
+            for (required_table, column), policy in sorted(required.items())
+            if required_table == table
+            and column in planned
+            and planned[column] not in (policy, MaskingPolicy.HASH)
         ]
         if not downgraded:
             continue
+        # 같은 표 이름으로 적재해 이번에 건너뛸 원본만 보호 수준 하향을 허용한다.
+        # 별칭으로만 이어지는 이력은 새 표에 다시 적재되므로 하향을 허용하지 않는다.
         source_sha = duplicate_sources.get(table)
-        if (
-            source_sha is not None
-            and adapter.table_exists("_etl_datasets")
-            and _has_loaded_source(adapter, table, source_sha)
-        ):
+        if source_sha is not None and _has_loaded_source(adapter, table, source_sha):
             continue
         for column, policy in downgraded:
             action = f"{policy.value}를 다시 지정"
@@ -1049,17 +1437,44 @@ def _read_existing_hash_state(
     key_hash_columns: _KeyHashColumns,
     column_policies: Mapping[str, Mapping[str, MaskingPolicy]],
     duplicate_sources: Mapping[str, str],
+    source_hashes: Mapping[str, str | None],
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
+    source_names: Mapping[str, str] | None = None,
 ) -> str | None:
     adapter = _DbAdapter(db_path, engine, read_only=read_only)
     try:
         database_id = None
         if hash_columns:
             database_id = _database_masking_key_id(adapter)
-            _reject_legacy_hashes(adapter, database_id, hash_columns)
-            _verify_existing_key_hash_columns(
-                adapter, key_hash_columns, database_id, hash_columns=hash_columns
+            _reject_legacy_hashes(
+                adapter,
+                database_id,
+                hash_columns,
+                table_aliases=table_aliases,
+                column_aliases=column_aliases,
             )
-        _verify_unhashed_columns(adapter, column_policies, duplicate_sources)
+            _verify_existing_key_hash_columns(
+                adapter,
+                key_hash_columns,
+                database_id,
+                hash_columns=hash_columns,
+                table_aliases=table_aliases,
+                column_aliases=column_aliases,
+            )
+        _verify_unhashed_columns(
+            adapter,
+            column_policies,
+            duplicate_sources,
+            table_aliases=table_aliases,
+            column_aliases=column_aliases,
+        )
+        _reject_alias_history_sources(
+            adapter,
+            source_hashes,
+            source_names or {},
+            table_aliases,
+        )
         return database_id
     finally:
         adapter.close()
@@ -1073,6 +1488,10 @@ def _prepare_masking_key(
     key_hash_columns: _KeyHashColumns,
     column_policies: Mapping[str, Mapping[str, MaskingPolicy]],
     duplicate_sources: Mapping[str, str],
+    source_hashes: Mapping[str, str | None],
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
+    source_names: Mapping[str, str] | None = None,
 ) -> tuple[MaskingKey | None, bool]:
     database_id = None
     if engine == "postgres" or (str(db_path) != ":memory:" and Path(db_path).exists()):
@@ -1085,6 +1504,10 @@ def _prepare_masking_key(
                 key_hash_columns=key_hash_columns,
                 column_policies=column_policies,
                 duplicate_sources=duplicate_sources,
+                source_hashes=source_hashes,
+                table_aliases=table_aliases,
+                column_aliases=column_aliases,
+                source_names=source_names,
             )
         except (sqlite3.Error, duckdb.Error):
             # 읽기 전용으로 열 수 없는 파일(복구할 롤백 저널이 남은 SQLite, 같은 프로세스가
@@ -1097,6 +1520,10 @@ def _prepare_masking_key(
                 key_hash_columns=key_hash_columns,
                 column_policies=column_policies,
                 duplicate_sources=duplicate_sources,
+                source_hashes=source_hashes,
+                table_aliases=table_aliases,
+                column_aliases=column_aliases,
+                source_names=source_names,
             )
 
     if not hash_columns:
@@ -1117,12 +1544,25 @@ def _register_masking_key(
     *,
     hash_columns: Mapping[str, Sequence[str]] | None = None,
     key_hash_columns: _KeyHashColumns | None = None,
+    table_aliases: _TableAliases | None = None,
+    column_aliases: _ColumnAliases | None = None,
 ) -> None:
     """적재 트랜잭션 안에서 기록을 재확인하고 첫 키를 고정한다."""
     database_id = _database_masking_key_id(adapter)
-    _reject_legacy_hashes(adapter, database_id, hash_columns or {})
+    _reject_legacy_hashes(
+        adapter,
+        database_id,
+        hash_columns or {},
+        table_aliases=table_aliases,
+        column_aliases=column_aliases,
+    )
     _verify_existing_key_hash_columns(
-        adapter, key_hash_columns or {}, database_id, hash_columns=hash_columns or {}
+        adapter,
+        key_hash_columns or {},
+        database_id,
+        hash_columns=hash_columns or {},
+        table_aliases=table_aliases,
+        column_aliases=column_aliases,
     )
     if database_id is not None:
         _require_matching_masking_key(database_id, key_id)
@@ -1265,6 +1705,20 @@ def _build_business_table_ddl(
     return f"CREATE TABLE{if_not_exists} {_qi(target_table.name)} (\n    {body}\n)"
 
 
+def _index_name_base(prefix: str, table: str, columns: Sequence[str], position: int) -> str:
+    """인덱스 이름의 표시 부분을 만든다(해시 접미사 계산 전)."""
+    return f"{prefix}_{table}_{'_'.join(columns)}_{position}"
+
+
+def _legacy_index_name(prefix: str, table: str, columns: Sequence[str], position: int) -> str:
+    """해시 입력을 구분자로 나누기 전에 쓰던 인덱스 이름을 재현한다.
+
+    이 이름으로 이미 만들어진 인덱스가 있으면 같은 열 묶음에 새 이름의 인덱스를
+    더 만들지 않기 위해 쓴다.
+    """
+    return shorten_identifier(_index_name_base(prefix, table, columns, position))
+
+
 def _index_name(prefix: str, table: str, columns: Sequence[str], position: int) -> str:
     """인덱스 이름을 UTF-8 63바이트 이하로 만들되 서로 다른 인덱스는 겹치지 않게 한다.
 
@@ -1273,8 +1727,10 @@ def _index_name(prefix: str, table: str, columns: Sequence[str], position: int) 
     바이트 길이가 긴 표·열 이름이 많아도 서로 다른 인덱스가 같은 이름으로
     잘려 두 번째 ``CREATE UNIQUE INDEX IF NOT EXISTS``가 무시되지 않는다.
     """
-    base = f"{prefix}_{table}_{'_'.join(columns)}_{position}"
-    return shorten_identifier(base)
+    base = _index_name_base(prefix, table, columns, position)
+    # 표·열 이름에 `_`가 들어 있어도 조각 경계가 겹치지 않도록 NUL로 구분한다.
+    hash_source = "\x00".join([prefix, table, *columns, str(position)])
+    return shorten_identifier(base, hash_source=hash_source)
 
 
 def _is_missing_raw(raw: Any) -> bool:
@@ -2522,11 +2978,13 @@ def load_tables(
         column_policies: dict[str, dict[str, MaskingPolicy]] = {}
         hash_columns: dict[str, list[str]] = {}
         source_hashes: dict[str, str | None] = {}
+        source_names: dict[str, str] = {}
         key_hash_columns: dict[str, dict[str, tuple[str, int]]] = {}
         for tp in load_plan.table_plans:
             target = cand_table_by_name[tp.target_table]
             slot = mctx.get_by_name(tp.source_table)
             source_hashes[target.name] = slot.source_sha256 or _sha256_path(slot.spec.load_path)
+            source_names[target.name] = bundle_by_name[tp.source_table].source.display_name
             source_by_target = {cm.target_column: cm.source_column for cm in tp.column_mappings}
             column_policies[target.name] = {
                 col.name: _column_masking_policy(tp, col, source_by_target[col.name])
@@ -2545,6 +3003,7 @@ def load_tables(
                         normalization,
                         int(col.key_hash_currency),
                     )
+        name_aliases = protection_name_aliases(tables, load_plan.table_plans)
         duplicate_sources = (
             {table: sha for table, sha in source_hashes.items() if sha}
             if spec.include_management_tables and skip_duplicate_files and not force_reload
@@ -2557,6 +3016,10 @@ def load_tables(
             key_hash_columns=key_hash_columns,
             column_policies=column_policies,
             duplicate_sources=duplicate_sources,
+            source_hashes=source_hashes,
+            table_aliases=name_aliases.tables,
+            column_aliases=name_aliases.columns,
+            source_names=source_names,
         )
         note_overrides: dict[str, str] = {}
         if masking_key is not None:
@@ -2580,6 +3043,8 @@ def load_tables(
             locked_targets: set[str] = set()
             if norm_engine == "postgres":
                 # 존재하지 않는 표도 적재·롤백에서 같은 순서로 이름을 먼저 잠근다.
+                # 현재 적재 대상 표만 잠근다. 별칭 표는 보호 이력 조회에만 쓰이므로
+                # 잠그면 권한 오류나 무관한 표의 쓰기 차단을 부를 수 있다.
                 targets = sorted(column_policies)
                 adapter.lock_postgres_target_names(targets)
                 for lock_tbl in targets:
@@ -2587,7 +3052,13 @@ def load_tables(
                         adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
                         locked_targets.add(lock_tbl)
 
-            _verify_unhashed_columns(adapter, column_policies, duplicate_sources)
+            _verify_unhashed_columns(
+                adapter,
+                column_policies,
+                duplicate_sources,
+                table_aliases=name_aliases.tables,
+                column_aliases=name_aliases.columns,
+            )
             if masking_key is not None:
                 _register_masking_key(
                     adapter,
@@ -2596,6 +3067,8 @@ def load_tables(
                     loaded_at,
                     hash_columns=hash_columns,
                     key_hash_columns=key_hash_columns,
+                    table_aliases=name_aliases.tables,
+                    column_aliases=name_aliases.columns,
                 )
 
             # 1. 디폴트 관리 테이블 생성 (+ 구버전 DB 스냅샷 컬럼 진화)
@@ -2655,8 +3128,18 @@ def load_tables(
                 schema_drift = False
                 if spec.include_management_tables and adapter.table_exists("_etl_datasets"):
                     p = adapter.placeholder
-                    if src_sha and t_name in duplicate_sources:
-                        duplicate_hit = _has_loaded_source(adapter, t_name, src_sha)
+                    if src_sha:
+                        exact, alias_target = _loaded_source_match(
+                            adapter,
+                            t_name,
+                            src_sha,
+                            table_aliases=name_aliases.tables,
+                            source_name=source_names.get(t_name),
+                        )
+                        if alias_target is not None:
+                            # 사전 확인 뒤 동시 적재가 별칭 이력을 남긴 경우에도 건너뛰지 않는다.
+                            raise _alias_history_error(tb.source.display_name, alias_target)
+                        duplicate_hit = t_name in duplicate_sources and exact
                         if duplicate_hit:
                             load_warnings.append(
                                 f"`{t_name}` ({tb.source.display_name}): 동일 파일(SHA-256 일치)이 "
@@ -2734,6 +3217,16 @@ def load_tables(
                 for idx_i, idx_rec in enumerate(tp.recommended_indexes):
                     prefix = "uq" if idx_rec.unique else "idx"
                     idx_name = _index_name(prefix, t_name, idx_rec.columns, idx_i)
+                    # 이 브랜치 이전에 만든 긴 인덱스 이름이 남아 있으면 같은 열 묶음에
+                    # 해시 이름 인덱스를 하나 더 만들지 않는다. `IF NOT EXISTS`는 새
+                    # 이름만 보므로 옛 이름을 따로 확인해야 중복 인덱스가 생기지 않는다.
+                    # 옛 이름은 해시 입력을 `_`로 이어 붙인 값이라 다른 열 묶음과 겹칠
+                    # 수 있으므로, 열 순서와 UNIQUE 여부가 같을 때만 같은 인덱스로 본다.
+                    legacy_idx_name = _legacy_index_name(prefix, t_name, idx_rec.columns, idx_i)
+                    if legacy_idx_name != idx_name and adapter.index_signature(
+                        t_name, legacy_idx_name
+                    ) == (tuple(idx_rec.columns), bool(idx_rec.unique)):
+                        continue
                     uq_kw = "UNIQUE " if idx_rec.unique else ""
                     idx_cols_sql = ", ".join(_qi(c) for c in idx_rec.columns)
                     adapter.execute(
