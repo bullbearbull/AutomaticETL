@@ -478,8 +478,8 @@ class _DbAdapter:
                     "추가 설치 없이 저장하려면 --engine sqlite 또는 duckdb를 선택하세요."
                 ) from exc
             self._conn = psycopg.connect(self.target_str, autocommit=False)
-            # 서버 기본값이 REPEATABLE READ여도 잠금 뒤 재확인이 동시 적재의 커밋을 보도록
-            # READ COMMITTED로 고정한다.
+            # 서버 기본 격리 수준이 REPEATABLE READ여도 잠금을 기다린 뒤의 이력 재확인이
+            # 먼저 커밋된 적재를 보도록 스냅샷을 문장마다 새로 잡는다.
             self._conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
             if read_only:
                 self._conn.read_only = True
@@ -517,7 +517,8 @@ class _DbAdapter:
 
         표 이름 잠금은 이번 적재가 쓰는 이름만 덮으므로, 이름 규칙이 다른 두 적재는
         서로 다른 표를 잠근다. 정렬한 원본 해시를 함께 잠그면 두 적재가 직렬화되어
-        서로의 적재 이력을 볼 수 있다.
+        서로의 적재 이력을 볼 수 있다. 스키마를 번호에 넣어 스키마가 다른 같은 원본은
+        서로 기다리지 않게 한다.
         """
         if self.engine != "postgres":
             return
@@ -527,15 +528,16 @@ class _DbAdapter:
         row = self.fetchone("SELECT current_schema()")
         if row is None or row[0] is None:
             raise InputError("PostgreSQL 적재 대상 스키마를 확인할 수 없습니다.")
-        # 적재마다 같은 순서로 번호를 잡아 여러 원본을 함께 잠가도 교착되지 않는다.
-        # 스키마마다 적재 이력이 분리되므로 같은 원본이라도 다른 스키마의 적재와는
-        # 잠금을 공유하지 않는다.
-        for digest in digests:
-            key = int.from_bytes(
+        keys = {
+            int.from_bytes(
                 hashlib.sha256(f"autoetl:source:{row[0]}:{digest}".encode()).digest()[:8],
                 "big",
                 signed=True,
             )
+            for digest in digests
+        }
+        # 적재마다 같은 순서로 번호를 잡아 여러 원본을 함께 잠가도 교착되지 않는다.
+        for key in sorted(keys):
             self.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
 
     def commit(self) -> None:
@@ -3077,8 +3079,8 @@ def load_tables(
                 targets = sorted(column_policies)
                 adapter.lock_postgres_target_names(targets)
                 # 이름 규칙이 다른 동시 적재는 표 이름이 겹치지 않으므로 원본 해시도
-                # 잠가야 한 원본이 두 표에 함께 적재되는 것을 막을 수 있다. 관리
-                # 테이블을 남기지 않는 적재는 이력을 쓰지 않으므로 잠그지 않는다.
+                # 잠가야 한 원본이 두 표에 함께 적재되는 것을 막을 수 있다. 관리 테이블을
+                # 끄면 적재 이력을 남기지 않으므로 원본 잠금도 잡지 않는다.
                 if spec.include_management_tables:
                     adapter.lock_postgres_source_hashes(
                         [sha for sha in source_hashes.values() if sha]
