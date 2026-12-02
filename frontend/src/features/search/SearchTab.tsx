@@ -12,6 +12,10 @@ import {
   type RejectedFileWithSource,
 } from '../../lib/tabFormats.ts';
 import {
+  loadRememberedSearchSettings,
+  saveRememberedSearchSettings,
+} from '../../lib/tabMemory.ts';
+import {
   buildDocIndex,
   queryDocIndex,
   queryDocTableSql,
@@ -34,6 +38,7 @@ import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
 import {
   canSearch,
+  DEFAULT_SEARCH_SETTINGS,
   shouldRerunSearchOnScopeChange,
   initialSearchState,
   isIndexStale,
@@ -49,7 +54,12 @@ type FocusTarget = 'result' | 'start';
 
 export type SearchTabProps = Pick<
   TabProps,
-  'onHoldsChange' | 'onActivityChange' | 'onHandoffFiles' | 'incomingHandoff' | 'onConsumeHandoff'
+  | 'onHoldsChange'
+  | 'onActivityChange'
+  | 'onHandoffFiles'
+  | 'incomingHandoff'
+  | 'onConsumeHandoff'
+  | 'memoryResetVersion'
 >;
 
 const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
@@ -71,8 +81,13 @@ export default function SearchTab({
   onHandoffFiles,
   incomingHandoff = null,
   onConsumeHandoff,
+  memoryResetVersion = 0,
 }: Readonly<SearchTabProps> = {}) {
-  const [state, dispatch] = useReducer(searchReducer, initialSearchState);
+  const [state, dispatch] = useReducer(searchReducer, undefined, () => ({
+    ...initialSearchState,
+    settings: loadRememberedSearchSettings(DEFAULT_SEARCH_SETTINGS),
+  }));
+  const appliedMemoryReset = useRef(memoryResetVersion);
   const [handoffState, setHandoffState] = useState<HandoffState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
@@ -729,22 +744,35 @@ export default function SearchTab({
           lastSearchedSettings.rerankerModel.trim() !== state.settings.rerankerModel.trim())),
   );
 
+  useEffect(() => {
+    if (appliedMemoryReset.current === memoryResetVersion) return;
+    appliedMemoryReset.current = memoryResetVersion;
+    setModelPathError(null);
+    dispatch({ type: 'setSettings', patch: DEFAULT_SEARCH_SETTINGS });
+  }, [memoryResetVersion]);
+
+  const updateSearchSettings = (patch: Partial<SearchSettings>) => {
+    const nextSettings = { ...stateRef.current.settings, ...patch };
+    saveRememberedSearchSettings(nextSettings);
+    if (
+      patch.reranker === 'none' ||
+      (patch.rerankerModel !== undefined && patch.rerankerModel.trim() !== '')
+    ) {
+      setModelPathError(null);
+    }
+    dispatch({ type: 'setSettings', patch });
+  };
+
   const settingsPanel = (
     <SettingsPanel
       settings={state.settings}
-      onChange={(patch) => {
-        if (patch.reranker === 'none' || (patch.rerankerModel !== undefined && patch.rerankerModel.trim() !== '')) {
-          setModelPathError(null);
-        }
-        dispatch({ type: 'setSettings', patch });
-      }}
+      onChange={updateSearchSettings}
       isExpanded={settingsOpen}
       onExpandedChange={setSettingsOpen}
       disabled={state.buildPhase === 'building'}
       modelPathError={modelPathError}
       onSwitchToFastSearch={() => {
-        setModelPathError(null);
-        dispatch({ type: 'setSettings', patch: { reranker: 'none' } });
+        updateSearchSettings({ reranker: 'none' });
         dispatch({ type: 'dismissNoticeError' });
       }}
       hasUnappliedChanges={hasUnappliedSettings}

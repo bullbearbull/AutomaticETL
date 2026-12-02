@@ -16,6 +16,10 @@ export interface TabProps {
   incomingHandoff?: TabHandoff | null | undefined;
   /** Marks `handoffId` as received so the tab does not re-ingest it on re-render. */
   onConsumeHandoff?: ((handoffId: number) => void) | undefined;
+  /** Incremented whenever remembered tab settings are cleared in Settings. */
+  memoryResetVersion?: number | undefined;
+  /** Clears remembered tab settings across tabs (passed to the Settings tab). */
+  onClearTabMemory?: (() => void) | undefined;
 }
 
 /** One tab's entry module and the name of its files in the build. */
@@ -150,6 +154,10 @@ export interface TabContentProps {
   incomingHandoff?: TabHandoff | null;
   /** Clears an incoming handoff once consumed. */
   onConsumeHandoff?: (handoffId: number) => void;
+  /** Incremented whenever remembered tab settings are cleared in Settings. */
+  memoryResetVersion?: number;
+  /** Clears remembered tab settings across tabs (passed to Settings tab). */
+  onClearTabMemory?: () => void;
 }
 
 /**
@@ -172,6 +180,8 @@ function ReportingScreen({
   onHandoffFiles,
   incomingHandoff,
   onConsumeHandoff,
+  memoryResetVersion,
+  onClearTabMemory,
 }: {
   Screen: ComponentType<TabProps>;
   onHoldsChange: TabContentProps['onHoldsChange'];
@@ -179,6 +189,8 @@ function ReportingScreen({
   onHandoffFiles: TabContentProps['onHandoffFiles'];
   incomingHandoff: TabContentProps['incomingHandoff'];
   onConsumeHandoff: TabContentProps['onConsumeHandoff'];
+  memoryResetVersion: TabContentProps['memoryResetVersion'];
+  onClearTabMemory: TabContentProps['onClearTabMemory'];
 }) {
   const latest = useRef(onHoldsChange);
   useEffect(() => {
@@ -199,6 +211,8 @@ function ReportingScreen({
       onHandoffFiles={onHandoffFiles}
       incomingHandoff={incomingHandoff}
       onConsumeHandoff={onConsumeHandoff}
+      memoryResetVersion={memoryResetVersion}
+      onClearTabMemory={onClearTabMemory}
     />
   );
 }
@@ -216,6 +230,8 @@ export function TabContent({
   onHandoffFiles,
   incomingHandoff,
   onConsumeHandoff,
+  memoryResetVersion,
+  onClearTabMemory,
 }: TabContentProps) {
   const [attempt, setAttempt] = useState(0);
   const [Screen, setScreen] = useState(() => lazy(source.load));
@@ -248,6 +264,8 @@ export function TabContent({
           onHandoffFiles={onHandoffFiles}
           incomingHandoff={incomingHandoff}
           onConsumeHandoff={onConsumeHandoff}
+          memoryResetVersion={memoryResetVersion}
+          onClearTabMemory={onClearTabMemory}
         />
       </Suspense>
     </TabErrorBoundary>

@@ -19,6 +19,10 @@ import {
   type RejectedFileWithSource,
 } from '../../lib/tabFormats.ts';
 import {
+  loadRememberedDatabaseSettings,
+  saveRememberedDatabaseSettings,
+} from '../../lib/tabMemory.ts';
+import {
   analyzeTables,
   buildDbDownloadFilename,
   exportMaskingKeyFile,
@@ -63,6 +67,7 @@ import {
   activityFor,
   canSaveDatabase,
   databaseReducer,
+  DEFAULT_DATABASE_SETTINGS,
   initialDatabaseState,
   isAnalysisOutOfSync,
   isAnalysisStale,
@@ -78,7 +83,12 @@ type FocusTarget = 'result' | 'start';
 
 export type DatabaseTabProps = Pick<
   TabProps,
-  'onHoldsChange' | 'onActivityChange' | 'onHandoffFiles' | 'incomingHandoff' | 'onConsumeHandoff'
+  | 'onHoldsChange'
+  | 'onActivityChange'
+  | 'onHandoffFiles'
+  | 'incomingHandoff'
+  | 'onConsumeHandoff'
+  | 'memoryResetVersion'
 >;
 
 const REVALIDATE_DEBOUNCE_MS = 400;
@@ -102,8 +112,13 @@ export default function DatabaseTab({
   onHandoffFiles,
   incomingHandoff = null,
   onConsumeHandoff,
+  memoryResetVersion = 0,
 }: Readonly<DatabaseTabProps> = {}) {
-  const [state, dispatch] = useReducer(databaseReducer, initialDatabaseState);
+  const [state, dispatch] = useReducer(databaseReducer, undefined, () => ({
+    ...initialDatabaseState,
+    settings: loadRememberedDatabaseSettings(DEFAULT_DATABASE_SETTINGS),
+  }));
+  const appliedMemoryReset = useRef(memoryResetVersion);
   const [handoffState, setHandoffState] = useState<HandoffState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
@@ -616,24 +631,28 @@ export default function DatabaseTab({
     );
   };
 
-  const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
+  const applyDatabaseSettings = (patch: Partial<DatabaseSettings>, persist: boolean) => {
     const cur = stateRef.current;
     if (cur.savingDb) return;
     const nextSettings = { ...cur.settings, ...patch };
+    if (persist) saveRememberedDatabaseSettings(nextSettings);
     dispatch({ type: 'setSettings', patch });
 
     const affectsAnalysis =
-      patch.purpose !== undefined ||
-      patch.decomposeStrings !== undefined ||
-      patch.orphanPolicy !== undefined ||
-      patch.includeAuditColumns !== undefined ||
-      patch.includeManagementTables !== undefined;
+      (patch.purpose !== undefined && patch.purpose !== cur.settings.purpose) ||
+      (patch.decomposeStrings !== undefined &&
+        patch.decomposeStrings !== cur.settings.decomposeStrings) ||
+      (patch.orphanPolicy !== undefined && patch.orphanPolicy !== cur.settings.orphanPolicy) ||
+      (patch.includeAuditColumns !== undefined &&
+        patch.includeAuditColumns !== cur.settings.includeAuditColumns) ||
+      (patch.includeManagementTables !== undefined &&
+        patch.includeManagementTables !== cur.settings.includeManagementTables);
     if (!affectsAnalysis || cur.files.length === 0) return;
 
     const nextAnalysisRevision = cur.analysisRevision + 1;
     if (cur.phase === 'analyzing' || isAnalysisStale(cur)) {
       // An initial/replacement upload analysis is still running or failed: re-upload with new settings.
-      void runUploadAnalyze(
+      runUploadAnalyze(
         cur.files,
         nextSettings,
         cur.overrides,
@@ -644,9 +663,19 @@ export default function DatabaseTab({
         nextAnalysisRevision,
       );
     } else if (cur.analysis) {
-      void runSessionRevalidate(cur.overrides, nextSettings, nextAnalysisRevision);
+      runSessionRevalidate(cur.overrides, nextSettings, nextAnalysisRevision);
     }
   };
+
+  const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
+    applyDatabaseSettings(patch, true);
+  };
+
+  useEffect(() => {
+    if (appliedMemoryReset.current === memoryResetVersion) return;
+    appliedMemoryReset.current = memoryResetVersion;
+    applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, false);
+  }, [memoryResetVersion]);
 
   const handleUpdateColumnName = (table: string, sourceColumn: string, targetColumn: string) => {
     const cur = stateRef.current;

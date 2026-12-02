@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Details, ErrorNotice, TrustBadge } from '../../components/index.ts';
+import type { TabProps } from '../../app/TabContent.tsx';
+import { Button, ConfirmDialog, Details, ErrorNotice, TrustBadge } from '../../components/index.ts';
 import { AppError, isAppError, isAbortError } from '../../lib/errors.ts';
+import { clearTabMemory } from '../../lib/tabMemory.ts';
 import { checkTone, fetchDoctorReport, type DoctorCheck, type DoctorReport } from './api.ts';
 import { actionCopy, settingsCopy } from './copy.ts';
 import styles from './SettingsTab.module.css';
@@ -15,8 +17,12 @@ type LoadState =
  * `GET /api/doctor`. Each check becomes one action ("한글(HWP) 파일 읽기:
  * 가능"); the server's own words go under 자세히.
  */
-export default function SettingsTab() {
+export default function SettingsTab({
+  onClearTabMemory,
+}: Readonly<Pick<TabProps, 'onClearTabMemory'>> = {}) {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
+  const [clearDialogOpen, setClearDialogOpen] = useState(false);
+  const [memoryCleared, setMemoryCleared] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
 
   const load = useCallback(() => {
@@ -60,6 +66,48 @@ export default function SettingsTab() {
         ) : (
           <ReportView report={state.report} onRefresh={load} />
         )}
+
+        <section className={styles.memorySection} aria-labelledby="settings-memory">
+          <h3 id="settings-memory" className={styles.heading}>
+            {settingsCopy.memory.heading}
+          </h3>
+          <p className={styles.summary}>{settingsCopy.memory.description}</p>
+          <div className={styles.memoryActions}>
+            <Button
+              variant="secondary"
+              onPress={() => {
+                setMemoryCleared(false);
+                setClearDialogOpen(true);
+              }}
+            >
+              {settingsCopy.memory.clearButton}
+            </Button>
+          </div>
+          {memoryCleared ? (
+            <p role="status" className={styles.clearedNotice}>
+              {settingsCopy.memory.clearedNotice}
+            </p>
+          ) : null}
+        </section>
+
+        <ConfirmDialog
+          isOpen={clearDialogOpen}
+          onOpenChange={setClearDialogOpen}
+          title={settingsCopy.memory.dialogTitle}
+          actions={[
+            {
+              label: settingsCopy.memory.dialogConfirm,
+              primary: true,
+              onAction: () => {
+                if (onClearTabMemory) onClearTabMemory();
+                else clearTabMemory();
+                setMemoryCleared(true);
+              },
+            },
+          ]}
+        >
+          <p className={styles.summary}>{settingsCopy.memory.dialogBody}</p>
+        </ConfirmDialog>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { appCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
 import { confirmLeaving } from '../lib/leaveGuard.ts';
 import { isFileTabId, type FileTabId, type TabHandoff } from '../lib/tabFormats.ts';
+import { clearTabMemory } from '../lib/tabMemory.ts';
 import { AppTabs, StatusBar, TrustBadge, type AppTabItem, type AppTabStatus } from '../components/index.ts';
 import styles from './App.module.css';
 import { TabContent, type TabSource } from './TabContent.tsx';
@@ -81,6 +82,11 @@ export function App() {
     setPendingHandoffs((current) =>
       current[tabId]?.id === handoffId ? { ...current, [tabId]: undefined } : current,
     );
+  }, []);
+  const [memoryResetVersion, setMemoryResetVersion] = useState(0);
+  const handleClearTabMemory = useCallback(() => {
+    clearTabMemory();
+    setMemoryResetVersion((version) => version + 1);
   }, []);
 
   useEffect(() => {
@@ -169,6 +175,8 @@ export function App() {
         onConsumeHandoff={
           isFileTabId(id) ? (handoffId) => handleConsumeHandoff(id, handoffId) : undefined
         }
+        memoryResetVersion={memoryResetVersion}
+        onClearTabMemory={id === 'settings' ? handleClearTabMemory : undefined}
       />
     ),
   }));
