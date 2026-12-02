@@ -90,6 +90,33 @@ etl_plan/
 
 `autoetl load` 또는 웹 UI의 **DB로 저장하기**로 적재하면 업무 테이블(행마다 `_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at` 이력 포함)과 함께 디폴트 관리 테이블 4종(`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`)이 자동으로 생성되어 저장 시점·고유 ID·데이터 종류·컬럼 사전·오류 격리함을 추적할 수 있습니다.
 
+#### DB 테이블·칼럼 이름 규칙
+
+DB에 적재할 때 테이블·칼럼 이름의 기본값은 원본 이름(`original`)입니다. 한글 이름도 그대로 남으며, 단일 표 적재와 여러 표 적재가 같은 규칙을 씁니다.
+
+- 유니코드 문자(한글·라틴 문자 등)와 ASCII 숫자(`0`–`9`)는 남기고, 공백·기호·이모지 등 나머지는 `_`로 바꿉니다. 유니코드 숫자 문자(예: `Ⅷ`)는 남기지 않습니다.
+- 연속된 `_`는 하나로 합치고 앞뒤 `_`는 지웁니다. 라틴 문자는 대소문자 경계에서 나눠 소문자 snake_case로 만듭니다(예: `CustomerName` → `customer_name`). 한글은 그대로 둡니다.
+- 결과가 숫자로 시작하면 테이블에는 `t_`, 칼럼에는 `c_`를 붙입니다(예: `2023년 매출` → `t_2023년_매출`).
+- 이름이 UTF-8 기준 63바이트를 넘으면 글자 경계에서 자릅니다.
+- 이미 쓰인 이름과 ASCII 대문자만 소문자로 바꾼 뒤 같으면 `_2`, `_3`, ... 접미사를 붙입니다. 비교는 ASCII 문자에만 대소문자를 무시하므로 `Email`과 `email`은 충돌하지만 `Å`와 `å`는 서로 다른 이름입니다.
+- 남는 글자가 없으면 `table_<6 hex>`(테이블) 또는 `c<6 hex>`(칼럼) 형식의 대체 이름을 씁니다.
+
+영어 식별자를 쓰려면 `--name-style english`를 지정합니다.
+
+| 경로 | 옵션 |
+| --- | --- |
+| CLI | `autoetl analyze ... --name-style english`, `autoetl load ... --name-style english` |
+| Python | `analyze_tables([...], name_style="english")`, `load_tables([...], db_path=..., name_style="english")` |
+| 서버 API | 요청 본문의 `options.name_style`(`"original"` 또는 `"english"`) |
+
+```bash
+autoetl load ./sales_data --db ./warehouse.sqlite --name-style english
+```
+
+예를 들어 `고객`은 `customer`, `고객목록`은 `customer_list`, `주문일자`는 `order_date`가 됩니다.
+
+> **주의:** 이전 버전에서 만든 DB에 같은 파일을 다시 적재하면 새 이름 규칙으로 별도의 테이블이 생길 수 있습니다. 이름 방식을 바꾼 뒤 다시 적재하는 경우에도 마찬가지입니다. 이름 규칙이나 이름 방식이 바뀐 뒤에는 새 DB에 적재하세요. 기존 DB의 표·열 이름을 맞춰 이어 쓰는 것은 아직 지원하지 않습니다(열 이름도 달라지고 보호 이력이 이어지지 않을 수 있습니다).
+
 #### ETL 마스킹 키 백업과 이전
 
 키 기반 마스킹 값을 여러 환경에서 일관되게 생성하려면 같은 키를 사용하세요. 기본 키 파일은 Linux의 `$XDG_CONFIG_HOME/autoetl/masking_key.json`(변수를 지정하지 않으면 `~/.config/autoetl/masking_key.json`), macOS의 `~/Library/Application Support/autoetl/masking_key.json`, Windows의 `%APPDATA%\autoetl\masking_key.json`에 저장됩니다. `AUTOETL_MASKING_KEY_FILE`로 위치를 지정할 수 있습니다.
