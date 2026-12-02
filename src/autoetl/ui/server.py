@@ -36,6 +36,7 @@ from urllib.parse import quote
 
 from autoetl.contracts import NameStyle
 from autoetl.doctor import collect_doctor_report
+from autoetl.error_reporting import report_current_exception
 from autoetl.parser.adapters import ParseOptions, ParserInputError
 from autoetl.parser.chunker import ChunkOptions, chunk_document
 from autoetl.parser.exporters import (
@@ -430,6 +431,14 @@ class _ParserUiHttpServer(ThreadingHTTPServer):
             self.docindex_store.close()
             self.etl_session_store.close()
 
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """처리기 밖으로 새어 나온 예외를 개발용 오류 보고로 보낸 뒤 기본 처리(stderr 출력)를 한다.
+
+        브라우저가 연결을 먼저 끊은 경우(`ConnectionError`)는 버그가 아니므로 보내지 않는다.
+        """
+        report_current_exception("ui", ignore=(ConnectionError,))
+        super().handle_error(request, client_address)
+
 
 class _ParserUiRequestHandler(BaseHTTPRequestHandler):
     """Auto Parser 로컬 웹 UI HTTP 요청 핸들러."""
@@ -466,6 +475,10 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         *,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
+        if status == HTTPStatus.INTERNAL_SERVER_ERROR:
+            # 화면에는 일반 문구만 보내는 내부 오류다. 개발용 오류 보고가 켜져 있으면
+            # 지금 처리 중인 예외를 보낸다(꺼져 있거나 처리 중인 예외가 없으면 아무 일도 없다).
+            report_current_exception("ui")
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send_bytes(
             status,
