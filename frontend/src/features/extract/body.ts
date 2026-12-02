@@ -70,44 +70,99 @@ function stripClosingHashes(body: string): string {
   return body;
 }
 
+const MAX_LINK_LABEL = 999;
+const MAX_LINK_DEST = 2048;
+const MAX_LINK_TITLE = 2048;
+const MAX_PAREN_DEPTH = 32;
+
+function scanLinkTitle(text: string, start: number): number {
+  const limit = Math.min(text.length, start + MAX_LINK_TITLE);
+  let pos = start;
+  while (pos < limit && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+  if (pos === start || pos >= limit || text[pos] !== '"') return -1;
+  pos += 1;
+  while (pos < limit) {
+    const ch = text[pos];
+    if (ch === '\\') {
+      pos += 2;
+      continue;
+    }
+    if (ch === '"') return pos + 1 < text.length && text[pos + 1] === ')' ? pos + 1 : -1;
+    if (ch === '\n' || ch === '\r') return -1;
+    pos += 1;
+  }
+  return -1;
+}
+
+function scanLinkDestination(text: string, start: number): number {
+  const limit = Math.min(text.length, start + MAX_LINK_DEST);
+  let pos = start;
+  let parenDepth = 0;
+  while (pos < limit) {
+    const ch = text[pos];
+    if (ch === '\\') {
+      if (pos + 1 >= limit) return -1;
+      pos += 2;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      if (parenDepth > MAX_PAREN_DEPTH) return -1;
+      pos += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth === 0) return pos > start ? pos : -1;
+      parenDepth -= 1;
+      pos += 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      return pos > start && parenDepth === 0 ? scanLinkTitle(text, pos) : -1;
+    }
+    if (ch === '\n' || ch === '\r') return -1;
+    pos += 1;
+  }
+  return -1;
+}
+
 function stripMarkdownLinks(text: string): string {
+  const lastCloseParen = text.lastIndexOf(')');
+  if (lastCloseParen === -1) return text;
   let out = '';
   let i = 0;
   while (i < text.length) {
     const open = text.indexOf('[', i);
-    if (open === -1) {
+    if (open === -1 || open >= lastCloseParen) {
       out += text.slice(i);
       break;
     }
-    const isImage = open > i && text[open - 1] === '!';
-    const prefixEnd = isImage ? open - 1 : open;
     const closeBracket = text.indexOf(']', open + 1);
-    const label = closeBracket > open + 1 ? text.slice(open + 1, closeBracket) : '';
-    if (label !== '' && !label.includes('[') && text[closeBracket + 1] === '(') {
-      let urlEnd = closeBracket + 2;
-      while (urlEnd < text.length && text[urlEnd] !== ')' && !/\s/.test(text[urlEnd]!)) urlEnd += 1;
-      if (urlEnd > closeBracket + 2 && urlEnd < text.length) {
-        if (text[urlEnd] === ')') {
-          out += text.slice(i, prefixEnd) + label;
-          i = urlEnd + 1;
-          continue;
-        }
-        if (/\s/.test(text[urlEnd]!)) {
-          let pos = urlEnd;
-          while (pos < text.length && /\s/.test(text[pos]!)) pos += 1;
-          if (text[pos] === '"') {
-            const endQuote = text.indexOf('"', pos + 1);
-            if (endQuote !== -1 && text[endQuote + 1] === ')') {
-              out += text.slice(i, prefixEnd) + label;
-              i = endQuote + 2;
-              continue;
-            }
-          }
-        }
-      }
+    if (closeBracket === -1 || closeBracket >= lastCloseParen) {
+      out += text.slice(i);
+      break;
     }
-    out += text.slice(i, open + 1);
-    i = open + 1;
+    const nestedOpen = text.lastIndexOf('[', closeBracket - 1);
+    if (nestedOpen > open) {
+      out += text.slice(i, nestedOpen);
+      i = nestedOpen;
+      continue;
+    }
+    const labelLen = closeBracket - open - 1;
+    if (labelLen <= 0 || labelLen > MAX_LINK_LABEL || text[closeBracket + 1] !== '(') {
+      out += text.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+    const closeParen = scanLinkDestination(text, closeBracket + 2);
+    if (closeParen === -1) {
+      out += text.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+    const prefixEnd = open > i && text[open - 1] === '!' ? open - 1 : open;
+    out += text.slice(i, prefixEnd) + text.slice(open + 1, closeBracket);
+    i = closeParen + 1;
   }
   return out;
 }

@@ -113,6 +113,34 @@ test('plain copy table rows keep hyphen cells, trailing empty tabs, formula safe
   );
 });
 
+test('plain copy handles balanced parentheses in URLs and completes linearly on pathological brackets', () => {
+  const withParens = [
+    '[설명](https://example.com/a_(b)/detail)',
+    '[중첩](https://example.com/a_(b_(c))/detail "제목")',
+    '[이스케이프](https://example.com/a_\\)/detail)',
+    '![그림](https://example.com/a_(1).png "설명")',
+    '[닫히지 않음](https://example.com/a_(b)',
+  ].join('\n');
+  const parenBody = buildBody({ markdown: withParens, tables: [], visuals: [], unit: 'page' });
+  assert.equal(
+    parenBody.copyText,
+    ['설명', '중첩', '이스케이프', '그림', '[닫히지 않음](https://example.com/a_(b)'].join('\n'),
+  );
+
+  for (const adversarial of [
+    '['.repeat(100_000),
+    '['.repeat(100_000) + ']()',
+    '[a]('.repeat(30_000),
+    '[a]('.repeat(30_000) + ')',
+  ]) {
+    const start = performance.now();
+    const out = buildBody({ markdown: adversarial, tables: [], visuals: [], unit: 'page' });
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 200, `adversarial input took ${elapsed}ms`);
+    assert.equal(out.copyText, adversarial);
+  }
+});
+
 test('a table is matched only as a block of its own', () => {
   const table = '| 가 | 나 |\n| --- | --- |\n| 1 | 2 |';
   const markdown = ['<!-- Page 1 | category=digital_text | strategy=native_text -->', '## Page 1 (디지털 본문 · 네이티브 텍스트 추출)', '', table, '', '끝'].join('\n');
