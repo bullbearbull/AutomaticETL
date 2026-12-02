@@ -47,10 +47,12 @@ _TARGET_TEXT = (
     rf"{_ARTICLE_TEXT}(?:\s*부터\s*{_ARTICLE_TEXT}\s*까지"
     rf"|(?:\s*(?:및|와|과|·|,)\s*{_ARTICLE_TEXT})*)"
 )
+_TARGETS = "targets"
 _RULE_PREFIX = (
     rf"(?:^|(?<=[.。!?;]))[ \t]*(?P<heading>{_RULE_HEADING})?"
     rf"(?:(?:{_ARTICLE_HEADING})?(?:(?:(?:다만|단)\s*[,\uff0c]?\s*)?"
-    rf"(?:본\s*칙\s*)?(?P<targets>{_TARGET_TEXT})(?:\s*의\s*개정\s*규정)?\s*(?:은|는)\s*"
+    rf"(?:(?:본\s*칙|(?P<supplement_target>부\s*칙))\s*)?"
+    rf"(?P<{_TARGETS}>{_TARGET_TEXT})(?:\s*의\s*개정\s*규정)?\s*(?:은|는)\s*"
     rf"|(?P<subject>{_DOCUMENT_SUBJECT})))?"
 )
 _RULE_END = r"(?=[ \t]*(?:[.。!?;]|$))"
@@ -244,7 +246,7 @@ def _opening_start(lines: Sequence[str]) -> tuple[date | None, bool, str | None]
 
 def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> DocumentStart:
     """Read a document-wide commencement clause or the general document's opening date."""
-    lines = document_lines(document)
+    lines = document_lines(document, include_code=False)
     if doc_type == "provision":
         lines = _unquoted_lines(lines)
         body, supplement = _body_and_supplement(lines)
@@ -253,7 +255,7 @@ def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> Do
             (
                 match
                 for match in _START_RULE.finditer("\n".join(supplement))
-                if match.group("targets") is None
+                if match[_TARGETS] is None
             ),
             promulgation,
         )
@@ -262,7 +264,7 @@ def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> Do
                 (
                     match
                     for match in _START_RULE.finditer("\n".join(body))
-                    if match.group("targets") is None
+                    if match[_TARGETS] is None
                     and (match.group("subject") or match.group("heading"))
                 ),
                 promulgation,
@@ -323,7 +325,7 @@ def _document_end(lines: Sequence[str], start: date | None) -> tuple[date | None
         match
         for section, allows_bare in _expiry_sections(lines)
         for match in _END_RULE.finditer(section)
-        if match.group("targets") is None and (allows_bare or match.group("subject"))
+        if match[_TARGETS] is None and (allows_bare or match.group("subject"))
     )
     return _resolve_ends(rules, start)
 
@@ -333,7 +335,8 @@ def detect_document_end_rule(
 ) -> tuple[str | None, bool, int | None]:
     """Return the inclusive end, review flag and any unambiguous relative year count."""
     value, review, years = _document_end(
-        _unquoted_lines(document_lines(document)), _date_from_text(document_start.start_date)
+        _unquoted_lines(document_lines(document, include_code=False)),
+        _date_from_text(document_start.start_date),
     )
     return _iso(value), review, years
 
@@ -364,11 +367,12 @@ def _article_labels(provisions: Sequence[Provision]) -> dict[str, tuple[tuple[in
 
 def _by_article(
     rules: Iterable[re.Match[str]], labels: dict[str, tuple[tuple[int, str], ...]]
-) -> dict[str, list[re.Match[str]]]:
+) -> tuple[dict[str, list[re.Match[str]]], set[str]]:
     found: dict[str, list[re.Match[str]]] = defaultdict(list)
+    reversed_endpoints: set[str] = set()
     for match in rules:
-        target_text = match.group("targets")
-        if target_text is None:
+        target_text = match[_TARGETS]
+        if target_text is None or match["supplement_target"] is not None:
             continue
         target_text = unicodedata.normalize("NFKC", target_text)
         targets = [
@@ -377,10 +381,13 @@ def _by_article(
         ]
         if "부터" in target_text:
             left, right = (_article_order(label) for label in targets)
+            if left > right:
+                reversed_endpoints.update(targets)
+                continue
             targets.extend(label for label, order in labels.items() if left <= order <= right)
         for label in dict.fromkeys(targets):
             found[label].append(match)
-    return found
+    return found, reversed_endpoints
 
 
 def detect_provision_dates(
@@ -391,17 +398,18 @@ def detect_provision_dates(
     """Apply supplementary exceptions to main article labels and record unknown references."""
     if document_start is None:
         document_start = detect_document_start(document, "provision")
-    lines = _unquoted_lines(document_lines(document))
+    lines = _unquoted_lines(document_lines(document, include_code=False))
     labels = _article_labels(provisions)
     _, supplementary_lines = _body_and_supplement(lines)
     supplement = "\n".join(supplementary_lines)
-    starts = _by_article(_START_RULE.finditer(supplement), labels)
-    ends = _by_article(_END_RULE.finditer(supplement), labels)
+    starts, reversed_starts = _by_article(_START_RULE.finditer(supplement), labels)
+    ends, reversed_ends = _by_article(_END_RULE.finditer(supplement), labels)
+    reversed_endpoints = reversed_starts | reversed_ends
     promulgation = _promulgation_date(lines)
     global_start = _date_from_text(document_start.start_date)
     global_end, global_end_review, global_end_years = _document_end(lines, global_start)
     result: dict[str, ProvisionDates] = {}
-    for label in dict.fromkeys((*labels, *starts, *ends)):
+    for label in dict.fromkeys((*labels, *starts, *ends, *sorted(reversed_endpoints))):
         if label in starts:
             start, start_review, _ = _resolve_starts(starts[label], promulgation)
         else:
@@ -419,6 +427,7 @@ def detect_provision_dates(
             end_years=end_years,
             needs_review=(
                 label not in labels
+                or label in reversed_endpoints
                 or start_review
                 or end_review
                 or (start is not None and end is not None and end < start)
