@@ -50,10 +50,13 @@ export interface BodyInput {
 const PAGE_COMMENT = /^<!--\s*Page\s+(\d+)\b.*-->\s*$/;
 const PAGE_HEADING_START = /^##\s+Page\s+/;
 const HTML_COMMENT = /^\s*<!--.*-->\s*$/;
+/** Whether the document holds one plain (unnamed) page comment. */
+const PAGE_COMMENT_LINE = /^<!--\s*Page\s+\d+\s*-->\s*$/;
 /** A figure the vision step already described: `<!-- p002_v01: figure_image via … -->`. */
 const VISION_COMMENT_START = /^<!--\s*([^\s:]+):\s*\S+\s+via\b/;
 /** A figure note: `> **[FIGURE_IMAGE · p002_v01]** 권장 전략: …`, followed by more `>` lines. */
 const VISUAL_NOTE_START = /^>\s*\*\*\[/;
+const VISUAL_NOTE_FULL = /^>\s*\*\*\[[^\]·]*·\s*([^\]\s]+)\s*\]\*\*/;
 const VISUAL_NOTE_MARK = '·';
 const VISUAL_NOTE_CLOSE = ']**';
 const SOURCE_LINE = /^>\s*출처:/;
@@ -67,12 +70,40 @@ const TITLE_PREFIX = /^#[ \t]+/;
 
 const ATX_HEADING = /^ {0,3}#{1,6}[ \t]+/;
 
-/** `/\d+/` read at the start of `text`: the number's text, or null. */
-function leadingDigits(text: string, start: number): { digits: string; next: number } | null {
+/**
+ * The line breaks JavaScript's `.` does not match. The old patterns could not
+ * read past them, so every scan that took a `.` span stops at one too.
+ */
+function isLineSeparator(char: string | undefined): boolean {
+  return char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029';
+}
+
+/** Whether `char` is `[A-Za-z0-9_]`, the characters that stop a `\b`. */
+function isWordChar(char: string | undefined): boolean {
+  if (char === undefined) return false;
+  if (char >= '0' && char <= '9') return true;
+  if (char >= 'a' && char <= 'z') return true;
+  if (char >= 'A' && char <= 'Z') return true;
+  return char === '_';
+}
+
+/** Whether the text from `start` is only spaces and tabs up to the end of the line. */
+function restOfLineIsBlank(line: string, start: number): boolean {
+  let index = start;
+  while (index < line.length && !isLineSeparator(line[index])) {
+    const char = line[index] as string;
+    if (char !== ' ' && char !== '\t') return false;
+    index += 1;
+  }
+  return true;
+}
+
+/** `\d+` read at `start`: the number's text and the index after it, or null. */
+function digitsAt(text: string, start: number): { digits: string; next: number } | null {
   let end = start;
   while (end < text.length) {
-    const char = text.charCodeAt(end);
-    if (char < 48 || char > 57) break;
+    const code = text.codePointAt(end) as number;
+    if (code < 48 || code > 57) break;
     end += 1;
   }
   return end === start ? null : { digits: text.slice(start, end), next: end };
@@ -88,7 +119,9 @@ function titleText(line: string): string | null {
     if (char !== ' ' && char !== '\t') break;
     end -= 1;
   }
-  return line.slice(prefix[0].length, end);
+  const text = line.slice(prefix[0].length, end);
+  // The old `(.*?)` could not cross a `\n`, `\r`, U+2028 or U+2029.
+  return isLineSeparator(line[end]) || /[\n\r\u2028\u2029]/.test(text) ? null : text;
 }
 
 /** The page number of `<!-- Page N … -->`, or null when the line is not one. */
@@ -101,35 +134,36 @@ function pageCommentNumber(line: string): number | null {
 function pageHeadingNumber(line: string): number | null {
   const start = PAGE_HEADING_START.exec(line);
   if (!start) return null;
-  const digits = leadingDigits(line, start[0].length);
+  const digits = digitsAt(line, start[0].length);
   // The old `(\d+)\b` needs a non-word character (or the end) after the digits.
   if (!digits || isWordChar(line[digits.next])) return null;
-  return Number(digits.digits);
+  // The old trailing `.*$` could not cross a `\n`, `\r`, U+2028 or U+2029.
+  let rest = digits.next;
+  while (rest < line.length && !isLineSeparator(line[rest])) rest += 1;
+  return rest === line.length ? Number(digits.digits) : null;
 }
 
-/** `[A-Za-z0-9_]`, the characters that stop a `\b` after digits. */
-function isWordChar(char: string | undefined): boolean {
-  if (char === undefined) return false;
-  if (char >= '0' && char <= '9') return true;
-  if (char >= 'a' && char <= 'z') return true;
-  if (char >= 'A' && char <= 'Z') return true;
-  return char === '_';
-}
-
-/** The figure id of a vision comment (`<!-- p002_v01: … via … -->`), or null. */
+/**
+ * The figure id of a vision comment (`<!-- p002_v01: … via … -->`), or null.
+ * The text between `via` and the closing `-->` must stay on one line.
+ */
 function visionCommentId(line: string): string | null {
   const start = VISION_COMMENT_START.exec(line);
   if (!start) return null;
   const close = line.lastIndexOf('-->');
-  const tail = line.slice(close + 3);
-  if (close < start[0].length || tail.trim() !== '') return null;
-  return start[1] as string;
+  if (close < start[0].length) return null;
+  const middle = line.slice(start[0].length, close);
+  if (/[\n\r\u2028\u2029]/.test(middle)) return null;
+  return restOfLineIsBlank(line, close + 3) ? (start[1] as string) : null;
 }
 
 /** Whether `line` is `> **[<label> · <id>]** …`; returns the id when it is. */
 function visualNoteId(line: string): string | null {
   const start = VISUAL_NOTE_START.exec(line);
   if (!start) return null;
+  // A U+2028/U+2029 can move where a `\s` run ends, so the plain pattern
+  // (which only reads one line) decides such a line.
+  if (line.includes('\u2028') || line.includes('\u2029')) return VISUAL_NOTE_FULL.exec(line)?.[1] ?? null;
   const mark = line.indexOf(VISUAL_NOTE_MARK, start[0].length);
   if (mark < 0) return null;
   // The label before `·` cannot hold `]` (`[^\]·]*` in the old pattern).
@@ -148,13 +182,56 @@ function visualNoteId(line: string): string | null {
   return line.startsWith(VISUAL_NOTE_CLOSE, close) ? line.slice(idStart, idEnd) : null;
 }
 
+/** A line with U+2028 and U+2029 (and any `\n`/`\r`) removed. */
+function withoutLineBreaks(line: string): string {
+  return line.replace(/[\n\r\u2028\u2029]/g, '');
+}
+
+/** Whether `line` is the plain `<!-- Page N -->` comment the server writes. */
+function isPlainPageComment(line: string): boolean {
+  return PAGE_COMMENT_LINE.test(line);
+}
+
+/**
+ * Whether a processing-note scan matched only because of a U+2028/U+2029,
+ * which the old patterns' `.` did not cross. Such a line is kept as text.
+ *
+ * The scans here already stop where the old pattern's `.` span started
+ * (comments, figure notes, `<sub>` lines, `> 출처:` and `---`), and each one
+ * rejects a match whose text crosses a line break. `\s` still matches those
+ * two characters, so a line break can separate what the old pattern read as
+ * one piece, for example `<!--` from `Page`, or a `via` from its `-->`.
+ * The comment, figure comment and `<sub>` shapes are checked again with the
+ * line breaks removed: wherever that gives a match the line did not have, the
+ * line break was what made the difference. The other shapes take the start
+ * from `\s` that ends in a `\u2028`/`\u2029` only when the pattern then still
+ * matches the rest of the line, and their extra checks leave those as text.
+ */
+function onlyLineBreakLetItMatch(line: string): boolean {
+  if (!line.includes('\u2028') && !line.includes('\u2029')) return false;
+  if (isPlainPageComment(line)) return false;
+  const flat = withoutLineBreaks(line);
+  if (HTML_COMMENT.test(flat)) return true;
+  if (VISION_COMMENT_START.test(flat) && visionCommentId(line) === null) return true;
+  return SUB_LINE_START.test(flat) && !isSubLine(line) && isSubLine(flat);
+}
+
+/** Keeps `line` in the view as if the scans had not matched it. */
+function holdLine(text: string[], line: string, pushCopy: (line: string, literal?: boolean) => void): void {
+  text.push(line);
+  pushCopy(stripBlockMarkdown(line));
+}
+
 /** Whether `line` is `\s*<sub>…</sub>\s*`; the last closing tag ends it. */
 function isSubLine(line: string): boolean {
   const start = SUB_LINE_START.exec(line);
   if (!start) return false;
   const end = line.lastIndexOf(SUB_LINE_END);
   if (end < start[0].length) return false;
-  return line.slice(end + SUB_LINE_END.length).trim() === '';
+  const inner = line.slice(start[0].length, end);
+  // The old `.*` could not cross a `\n`, `\r`, U+2028 or U+2029.
+  if (/[\n\r\u2028\u2029]/.test(inner)) return false;
+  return restOfLineIsBlank(line, end + SUB_LINE_END.length);
 }
 
 function stripClosingHashes(body: string): string {
@@ -728,6 +805,10 @@ export function buildBody(input: BodyInput): BodyModel {
     const pageHeading = pageHeadingNumber(line);
     if (pageHeading !== null) {
       pageBreak(pageHeading);
+      continue;
+    }
+    if (onlyLineBreakLetItMatch(line)) {
+      holdLine(text, line, pushCopy);
       continue;
     }
     if (!pageSeen && SOURCE_LINE.test(line)) continue;

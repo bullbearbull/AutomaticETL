@@ -48,13 +48,15 @@ const DASHES = /[~～〜–—−‐-]/g;
 const SEPARATORS = /[,，、;\s]+/;
 
 /**
- * The part of `text` from `start` with each `-` and the spaces around it
- * collapsed into a bare `-`, like the whitespace-stripping around ranges.
+ * `text` with each `-` and the spaces around it collapsed into a bare `-`,
+ * like the whitespace-stripping around ranges. Each character is read once.
  */
-function joinRangeDashes(text: string, start: number): string {
-  let out = text.slice(0, start);
-  let index = start;
-  for (let dash = text.indexOf('-', index); dash >= 0; dash = text.indexOf('-', index)) {
+function joinRangeDashes(text: string): string {
+  let out = '';
+  let index = 0;
+  while (index < text.length) {
+    const dash = text.indexOf('-', index);
+    if (dash < 0) return out + text.slice(index);
     let before = dash;
     while (before > index && /\s/.test(text[before - 1] as string)) before -= 1;
     let after = dash + 1;
@@ -62,7 +64,7 @@ function joinRangeDashes(text: string, start: number): string {
     out += `${text.slice(index, before)}-`;
     index = after;
   }
-  return out + text.slice(index);
+  return out;
 }
 
 /**
@@ -73,7 +75,7 @@ function joinRangeDashes(text: string, start: number): string {
  */
 export function parsePageSpec(input: string): PageSpecResult {
   const dashed = input.replace(DASHES, '-');
-  const normalized = joinRangeDashes(dashed, 0).trim();
+  const normalized = joinRangeDashes(dashed).trim();
   if (normalized === '') return { ok: true, spec: null };
   const parts: string[] = [];
   for (const token of normalized.split(SEPARATORS)) {
@@ -106,8 +108,7 @@ function parsePageToken(token: string): string | null {
 
 function isDigits(text: string): boolean {
   if (text === '') return false;
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index] as string;
+  for (const char of text) {
     if (char < '0' || char > '9') return false;
   }
   return true;

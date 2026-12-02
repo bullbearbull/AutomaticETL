@@ -38,6 +38,12 @@ function pick<T>(random: () => number, items: readonly T[]): T {
   return items[Math.floor(random() * items.length)] as T;
 }
 
+/**
+ * The characters JavaScript's `.` does not match. The patterns compared here
+ * never crossed them, so randomized input has to hold them too.
+ */
+const LINE_SEPARATORS = '\u2028\u2029';
+
 function randomText(random: () => number, alphabet: string, maxLength: number): string {
   const length = Math.floor(random() * (maxLength + 1));
   let out = '';
@@ -224,7 +230,7 @@ test('the elapsed clock keeps its rule for messages that already hold seconds', 
     '1,5초',
   ];
   const random = seededRandom(11);
-  const alphabet = '0123456789. 초\t초a월';
+  const alphabet = `0123456789. 초\t초a월${LINE_SEPARATORS}`;
   for (let count = 0; count < 300; count += 1) {
     messages.push(randomText(random, alphabet, 12));
   }
@@ -291,7 +297,7 @@ test('downloadFileName and zipFileName keep the old Content-Disposition results'
     `${';'.repeat(80)} filename=x.zip`,
   ];
   const random = seededRandom(22);
-  const alphabet = "filename*=UTF-8''\";\\ ko%2.zip;abc\u00e9";
+  const alphabet = `filename*=UTF-8''";\\ ko%2.zip;abc\u00e9${LINE_SEPARATORS}`;
   for (let count = 0; count < 500; count += 1) {
     headers.push(randomText(random, alphabet, 40));
   }
@@ -310,8 +316,11 @@ test('Content-Disposition parsing stays fast on a long header', () => {
     `attachment; filename*=UTF-8${"'ko'".repeat(ADVERSARIAL_LENGTH / 5)}`,
     `attachment; filename*=UTF-8'${'x'.repeat(ADVERSARIAL_LENGTH)}`,
     `${';'.repeat(ADVERSARIAL_LENGTH)} filename="x.zip"`,
+    // The value scan used to look for a quote in the whole rest of the header,
+    // so repeating an unquoted `filename*=UTF-8;` cost a pass per item.
     `attachment; ${'filename*=UTF-8;'.repeat(ADVERSARIAL_LENGTH / 16)}`,
     `attachment; filename="${'a\\'.repeat(ADVERSARIAL_LENGTH / 2)}"`,
+    `attachment; filename*=UTF-8${LINE_SEPARATORS.repeat(ADVERSARIAL_LENGTH / 2)}'x`,
   ];
   for (const header of headers) {
     const { ms } = duration(() => {
@@ -320,6 +329,22 @@ test('Content-Disposition parsing stays fast on a long header', () => {
     });
     assert.ok(ms < LINEAR_TIME_LIMIT_MS, `header of ${header.length} characters took ${ms}ms`);
   }
+});
+
+test('a header of about 200,000 characters of repeated unquoted filename*= reads at once', () => {
+  const items = 'filename*=UTF-8;'.repeat(200_000 / 16);
+  const header = `attachment; ${items}`;
+  assert.ok(header.length >= 200_000, `header is ${header.length} characters`);
+
+  const start = performance.now();
+  const name = downloadFileName(header, 'f.sqlite');
+  const zip = zipFileName(header);
+  const elapsed = performance.now() - start;
+
+  // No quoted name anywhere, so both fall back; the old scan was O(n²) here.
+  assert.equal(name, 'f.sqlite');
+  assert.equal(zip, 'autoetl_bundle.zip');
+  assert.ok(elapsed < LINEAR_TIME_LIMIT_MS, `header of ${header.length} characters took ${elapsed}ms`);
 });
 
 // --- sensitive-column notes (`PII_NOTE_RE`) --------------------------------
@@ -467,7 +492,7 @@ test('page lists keep the old results', () => {
     '1 -   3 , 5 - 7',
   ];
   const random = seededRandom(33);
-  const alphabet = '0123456789- ~～–,;\t\nab';
+  const alphabet = `0123456789- ~～–,;\t\nab${LINE_SEPARATORS}`;
   for (let count = 0; count < 500; count += 1) {
     inputs.push(randomText(random, alphabet, 14));
   }
@@ -532,7 +557,7 @@ test('table borders are recognized the way the old pattern did', () => {
     '| ---- |',
   ];
   const random = seededRandom(77);
-  const alphabet = '|-: x\t';
+  const alphabet = `|-: x\t${LINE_SEPARATORS}`;
   for (let count = 0; count < 400; count += 1) rows.push(randomText(random, alphabet, 14));
 
   for (const row of rows) {
@@ -648,7 +673,7 @@ test('final consonants keep the old English-word handling', () => {
     '「zip」',
   ];
   const random = seededRandom(55);
-  const alphabet = 'abcXYZ.zipPdf() "가나-';
+  const alphabet = `abcXYZ.zipPdf() "가나-${LINE_SEPARATORS}`;
   for (let count = 0; count < 400; count += 1) words.push(randomText(random, alphabet, 10));
 
   for (const word of words) {

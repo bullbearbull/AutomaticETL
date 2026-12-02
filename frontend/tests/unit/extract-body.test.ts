@@ -332,20 +332,23 @@ const OLD_VISION_COMMENT_RE = /^<!--\s*([^\s:]+):\s*\S+\s+via\b.*-->\s*$/;
 const OLD_VISUAL_NOTE_RE = /^>\s*\*\*\[[^\]·]*·\s*([^\]\s]+)\s*\]\*\*/;
 const OLD_SUB_LINE_RE = /^\s*<sub>.*<\/sub>\s*$/;
 
+/** What the old patterns alone take from `line`: a page, a figure, or the text. */
 function oldLineMarker(line: string): string {
   const pageComment = OLD_PAGE_COMMENT_RE.exec(line);
   if (pageComment) return `page:${Number(pageComment[1])}`;
   const pageHeading = OLD_PAGE_HEADING_RE.exec(line);
   if (pageHeading) return `page:${Number(pageHeading[1])}`;
+  // The old loop tested the vision comment before the `<sub>` line, so a line
+  // that reads as both is a figure comment.
   const visionComment = OLD_VISION_COMMENT_RE.exec(line);
   if (visionComment) return `visual:${visionComment[1]}`;
-  if (OLD_SUB_LINE_RE.test(line)) return `text:${line}`;
   const visualNote = OLD_VISUAL_NOTE_RE.exec(line);
   if (visualNote) return `visual:${visualNote[1]}`;
   return `text:${line}`;
 }
 
-const MARKER_VISUALS = ['p0', 'p002_v01', 'p003_v02', 'p004_v03', 'p005_v04'].map((id) => ({
+const MARKER_VISUAL_IDS = ['p0', 'p002_v01', 'p003_v02', 'p004_v03', 'p005_v04'];
+const MARKER_VISUALS = MARKER_VISUAL_IDS.map((id) => ({
   id,
   page: 1,
   kind: 'figure_image',
@@ -355,26 +358,20 @@ const MARKER_VISUALS = ['p0', 'p002_v01', 'p003_v02', 'p004_v03', 'p005_v04'].ma
   imageDataUrl: null,
 }));
 
-/**
- * The page or figure the body takes from `line`. A blank line sits above it so
- * a page comment is never paired with a heading, and a body line below it
- * flushes the last segment.
- */
+/** The page or figure the body takes from `line`, in the words `oldLineMarker` uses. */
 function newLineMarker(line: string): string {
+  // `## Page 1` opens the document: page 1 leaves no mark. A first page before
+  // the line under test therefore makes page 1 itself show as a mark.
   const { segments } = buildBody({
-    markdown: `\n${line}\n다음`,
+    markdown: `<!-- Page 0 -->\n\n${line}\n다음`,
     tables: [],
     visuals: MARKER_VISUALS,
     unit: 'page',
   });
-  const kinds = segments.map((segment) => segment.kind as string);
-  const page = segments.find((segment) => segment.kind === 'page');
-  const visual = OLD_VISION_COMMENT_RE.exec(line)?.[1] ?? OLD_VISUAL_NOTE_RE.exec(line)?.[1];
-  const oldPage = OLD_PAGE_COMMENT_RE.exec(line)?.[1] ?? OLD_PAGE_HEADING_RE.exec(line)?.[1];
-  if (kinds.includes('visual') && visual !== undefined) return `visual:${visual}`;
-  if (page?.kind === 'page') return `page:${page.page}`;
-  // Page 1 opens the document without a mark.
-  if (oldPage !== undefined) return `page:${Number(oldPage)}`;
+  for (const segment of segments) {
+    if (segment.kind === 'page') return `page:${segment.page}`;
+    if (segment.kind === 'visual') return `visual:${MARKER_VISUAL_IDS[segment.index]}`;
+  }
   return `text:${line}`;
 }
 
@@ -462,10 +459,33 @@ test('page, vision and figure markers keep the old recognition', () => {
     '> **[FIGURE_IMAGE · ]** x',
     '> **[FIGURE_IMAGE · p005_v04]**',
     '그냥 본문',
+    // U+2028/U+2029 inside a line: the old `.` did not cross them, so these
+    // stay plain text, and a `\s` split across one reads as a note again.
+    '## Page 1\u2028x',
+    '## Page 1\u2028',
+    '## Page 1\u2028\u2028\tx',
+    '<!-- Page 1 -->\u2028',
+    '<sub>앞\u2028뒤</sub>',
+    '<sub>앞</sub>\u2028뒤',
+    '<sub>앞\u2029</sub>',
+    '<sub>앞</sub>\u2028',
+    '\u2028<sub>a</sub>',
+    '<!--\u2028Page 2 -->',
+    '<!-- Page 1\ntry -->\u2028',
+    '<!-- p002_v01: x via\u2028 y -->',
+    '<!-- p002_v01: x via y\u2028z -->',
+    '<!-- p002_v01: x via\u2029y -->',
+    '> **[FIGURE_IMAGE\u2028· p002_v01]** x',
+    '> **[FIGURE_IMAGE ·\u2028p002_v01]** x',
+    '> **[FIGURE_IMAGE · p002_v01]\u2028** x',
+    '> **[FIGURE_IMAGE · p002_v01]\u2028**',
+    '=====<!--\u2028Page 1 -->',
   ];
   const random = seededRandom2(66);
   const heads = ['<!-- Page ', '## Page ', '<!-- ', '> **[', '<sub>', '', '<!-- Page 1 -->'];
-  const alphabet = 'ab :·>][*-\t가1';
+  // U+2028 and U+2029 stay inside one line here (only `\n`/`\r` split it), and
+  // the old patterns' `.` did not cross them, so they are part of the alphabet.
+  const alphabet = 'ab :·>][*-\t가1\u2028\u2029';
   for (let count = 0; count < 400; count += 1) {
     let line = heads[Math.floor(random() * heads.length)] as string;
     const length = Math.floor(random() * 13);
