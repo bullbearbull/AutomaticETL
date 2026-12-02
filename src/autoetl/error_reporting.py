@@ -64,10 +64,11 @@ _SOURCE_LINE_KEYS = ("pre_context", "context_line", "post_context")
 
 
 class _ReporterState:
-    """오류 보고가 켜졌는지와 켜기·끄기를 한 번에 하나만 하도록 막는 잠금."""
+    """오류 보고가 켜졌는지, 켤 때 쓴 DSN, 켜기·끄기를 한 번에 하나만 하도록 막는 잠금."""
 
     def __init__(self) -> None:
         self.enabled = False
+        self.dsn = ""
         self.lock = threading.Lock()
 
 
@@ -86,17 +87,23 @@ def init_error_reporting(
 ) -> bool:
     """`AUTOETL_SENTRY_DSN`이 있을 때만 오류 보고를 켠다. 켜졌으면 `True`.
 
+    이미 켜진 뒤 다시 부를 때 DSN이 없어졌으면 끄고, 바뀌었으면 이전 연결을 닫고 새 DSN으로
+    다시 켠다(같은 프로세스에서 이전 Sentry 프로젝트로 계속 보내지 않게).
     `transport`는 테스트에서 실제로 보내지 않고 이벤트를 받아 보기 위한 자리다.
     DSN이 잘못됐거나 `sentry-sdk`가 없으면 짧은 안내만 stderr에 쓰고 꺼진 채로 둔다
     (DSN 값은 출력하지 않는다).
     """
     env = os.environ if environ is None else environ
     dsn = env.get(DSN_ENV, "").strip()
-    if not dsn:
+    if not dsn and not _STATE.enabled:
         return False
     with _STATE.lock:
         if _STATE.enabled:
-            return True
+            if _STATE.dsn == dsn:
+                return True
+            _close_locked()
+        if not dsn:
+            return False
         try:
             import sentry_sdk
             from sentry_sdk.integrations.atexit import AtexitIntegration
@@ -138,19 +145,25 @@ def init_error_reporting(
             )
             return False
         _STATE.enabled = True
+        _STATE.dsn = dsn
         return True
 
 
 def shutdown_error_reporting() -> None:
     """남은 보고를 보내고 오류 보고를 끈다(켜져 있지 않으면 아무 일도 하지 않는다)."""
     with _STATE.lock:
-        if not _STATE.enabled:
-            return
-        _STATE.enabled = False
-        with contextlib.suppress(Exception):
-            import sentry_sdk
+        if _STATE.enabled:
+            _close_locked()
 
-            sentry_sdk.get_client().close(timeout=2.0)
+
+def _close_locked() -> None:
+    """`_STATE.lock`을 쥔 채로 부른다. 남은 보고를 보내고 끈다."""
+    _STATE.enabled = False
+    _STATE.dsn = ""
+    with contextlib.suppress(Exception):
+        import sentry_sdk
+
+        sentry_sdk.get_client().close(timeout=2.0)
 
 
 def report_current_exception(where: str, *, ignore: tuple[type[BaseException], ...] = ()) -> None:

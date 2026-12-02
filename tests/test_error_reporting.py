@@ -18,6 +18,7 @@ from autoetl.cli import main
 from autoetl.ui.server import _ParserUiRequestHandler, create_ui_server
 
 FAKE_DSN = "https://public@o0.ingest.sentry.io/0"
+OTHER_DSN = "https://other@o0.ingest.sentry.io/1"
 SECRET_PATH = "/Users/hong/급여_2026.csv"
 SECRET_CELL = "홍길동 010-1234-5678"
 
@@ -101,6 +102,38 @@ def test_bad_dsn_or_missing_sdk_leaves_reporting_off(
     assert not error_reporting.init_error_reporting({error_reporting.DSN_ENV: FAKE_DSN})
     assert "sentry-sdk" in capsys.readouterr().err
     assert not error_reporting.is_enabled()
+
+
+def _report_value_error(where: str) -> None:
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        error_reporting.report_current_exception(where)
+
+
+def test_removing_or_changing_the_dsn_stops_the_old_reporting() -> None:
+    first, second = _CaptureTransport(), _CaptureTransport()
+    try:
+        assert error_reporting.init_error_reporting(
+            {error_reporting.DSN_ENV: FAKE_DSN}, transport=first
+        )
+        # The same DSN again (e.g. a second CLI call in one process) keeps the client.
+        assert error_reporting.init_error_reporting({error_reporting.DSN_ENV: FAKE_DSN})
+        _report_value_error("first")
+        # A different DSN closes the old client and reports only to the new one.
+        assert error_reporting.init_error_reporting(
+            {error_reporting.DSN_ENV: OTHER_DSN}, transport=second
+        )
+        _report_value_error("second")
+        # Without a DSN, reporting is switched off instead of staying on silently.
+        assert not error_reporting.init_error_reporting({})
+        assert not error_reporting.is_enabled()
+        _report_value_error("after-off")
+    finally:
+        error_reporting.shutdown_error_reporting()
+
+    assert [e["tags"] for e in first.events()] == [{"where": "first"}]
+    assert [e["tags"] for e in second.events()] == [{"where": "second"}]
 
 
 def test_reported_event_keeps_type_and_stack_but_no_private_data(
@@ -234,6 +267,8 @@ def test_cli_internal_error_is_reported_and_output_is_unchanged(
         _raise_with_private_data(SECRET_PATH)
 
     monkeypatch.setattr(db_loader, "inspect_db_catalog", broken_catalog)
+    # main() reads the DSN from the environment; the same DSN keeps the capturing client.
+    monkeypatch.setenv(error_reporting.DSN_ENV, FAKE_DSN)
     db = tmp_path / "catalog.sqlite"
     db.write_bytes(b"")
 
