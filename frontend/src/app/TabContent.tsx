@@ -19,7 +19,7 @@ export interface TabProps {
   /** Incremented whenever remembered tab settings are cleared in Settings. */
   memoryResetVersion?: number;
   /** Clears remembered tab settings across tabs (passed to the Settings tab). */
-  onClearTabMemory?: () => void;
+  onClearTabMemory?: () => boolean;
 }
 
 /** One tab's entry module and the name of its files in the build. */
@@ -157,7 +157,7 @@ export interface TabContentProps {
   /** Incremented whenever remembered tab settings are cleared in Settings. */
   memoryResetVersion?: number;
   /** Clears remembered tab settings across tabs (passed to Settings tab). */
-  onClearTabMemory?: () => void;
+  onClearTabMemory?: () => boolean;
 }
 
 /**

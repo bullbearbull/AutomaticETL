@@ -8,6 +8,7 @@ import {
   createHandoffState,
   mergeIncomingFileItems,
   planHandoffFollowup,
+  resolveActiveHandoff,
   type HandoffOffer,
   type HandoffState,
   type RejectedFileWithSource,
@@ -49,10 +50,9 @@ import {
   stepFor,
   type SearchFileItem,
   type SearchSettings,
+  type SearchState,
 } from './state.ts';
 import styles from './SearchTab.module.css';
-
-import type { SearchState } from './state.ts';
 
 type FocusTarget = TabFocusTarget;
 
@@ -335,7 +335,7 @@ export default function SearchTab({
         rejected.length > 1 ? buildRejectedSearchFilesError(rejected, 0) : rejected[0]!.error;
       const source = stateRef.current.index ? 'notice' : 'error';
       if (!stateRef.current.index) pendingFocus.current = 'result';
-      setHandoffState(createHandoffState(source, rejected, 0, 'search'));
+      setHandoffState(createHandoffState(source, rejected, 0, 'search', err));
       dispatch({ type: 'setValidationError', error: err });
       return;
     }
@@ -362,8 +362,8 @@ export default function SearchTab({
     const skippedNotice =
       rejected.length > 0 ? buildRejectedSearchFilesError(rejected, validIncoming.length) : null;
     setHandoffState(
-      rejected.length > 0
-        ? createHandoffState('skipped', rejected, validIncoming.length, 'search')
+      skippedNotice
+        ? createHandoffState('skipped', rejected, validIncoming.length, 'search', skippedNotice)
         : null,
     );
     const prevDocFilterId = stateRef.current.docFilterId;
@@ -405,10 +405,15 @@ export default function SearchTab({
       case 'dismissNotice':
         dispatch({ type: 'dismissNoticeError' });
         break;
+      case 'retryFiles':
+        if (stateRef.current.files.length > 0 && !stateRef.current.index) {
+          buildIndexForFiles(stateRef.current.files, stateRef.current.fileRevision, {
+            preferredDocFilterId: stateRef.current.docFilterId,
+          }).catch(() => undefined);
+        }
+        break;
       case 'clearAll':
         dispatch({ type: 'clearAll' });
-        break;
-      case 'none':
         break;
     }
     onHandoffFiles(offer.targetTab, offer.files);
@@ -807,9 +812,15 @@ export default function SearchTab({
       ? sectionContent
       : null;
   const matchedTableResult =
-    selectedTable && tableResult && tableResult.tableUid === selectedTable.tableUid
+    selectedTable && tableResult?.tableUid === selectedTable.tableUid
       ? tableResult
       : null;
+
+  const activeHandoff = resolveActiveHandoff(handoffState, {
+    error: state.error,
+    noticeError: state.noticeError,
+    skippedFilesNotice: state.skippedFilesNotice,
+  });
 
   const hasEvidencePrimaryAction =
     (activeTab === 'results' && selectedHit !== null) ||
@@ -860,8 +871,8 @@ export default function SearchTab({
                 if (handoffState?.source === 'skipped') setHandoffState(null);
                 dispatch({ type: 'dismissSkippedNotice' });
               }}
-              handoffOffers={handoffState?.offers}
-              handoffSource={handoffState?.source ?? null}
+              handoffOffers={activeHandoff.offers}
+              handoffSource={activeHandoff.source}
               onHandoff={onHandoffFiles ? handleHandoffOffer : undefined}
               onPickOther={(files) => addFiles(files, 'result')}
               onRetryBuild={() => void buildIndexForFiles(state.files, state.fileRevision)}

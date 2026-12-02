@@ -97,9 +97,8 @@ export default function SettingsTab({
               label: settingsCopy.memory.dialogConfirm,
               primary: true,
               onAction: () => {
-                if (onClearTabMemory) onClearTabMemory();
-                else clearTabMemory();
-                setMemoryCleared(true);
+                const cleared = onClearTabMemory ? onClearTabMemory() : clearTabMemory();
+                setMemoryCleared(cleared);
               },
             },
           ]}

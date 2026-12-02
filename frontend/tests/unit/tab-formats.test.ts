@@ -11,6 +11,8 @@ import {
   enqueueHandoff,
   mergeIncomingFileItems,
   partitionFilesForTab,
+  planHandoffFollowup,
+  resolveActiveHandoff,
   suggestTabForExtension,
   TAB_EXTENSIONS,
   type RejectedFileWithSource,
@@ -81,9 +83,22 @@ test('partitionFilesForTab and handoff state split mixed batches cleanly', () =>
     { file: hwpx, name: hwpx.name, error: checkDatabaseFile(hwpx)! },
     { file: txt, name: txt.name, error: checkDatabaseFile(txt)! },
   ];
-  const state = createHandoffState('skipped', rejected, 1, 'database');
+  const targetError = checkDatabaseFile(hwpx)!;
+  const state = createHandoffState('skipped', rejected, 1, 'database', targetError);
   assert.ok(state);
   assert.equal(state.offers.length, 1);
+  assert.equal(
+    resolveActiveHandoff(state, { error: null, noticeError: null, skippedFilesNotice: targetError }).offers.length,
+    1,
+  );
+  assert.equal(
+    resolveActiveHandoff(state, {
+      error: null,
+      noticeError: checkDatabaseFile(txt)!,
+      skippedFilesNotice: checkDatabaseFile(txt)!,
+    }).offers.length,
+    0,
+  );
 
   const consumed = consumeHandoffTarget(state, 'extract');
   assert.equal(consumed.nextState, null);
@@ -125,4 +140,15 @@ test('mergeIncomingFileItems replaces same-named items and appends new ones', ()
     { name: 'b.csv', tag: 'keep' },
     { name: 'c.csv', tag: 'new' },
   ]);
+});
+
+test('planHandoffFollowup triggers retryFiles when clearing blocking error with existing files', () => {
+  const hwpx = fakeBlobFile('plan.hwpx');
+  const err = checkDatabaseFile(hwpx)!;
+  const state = createHandoffState('error', [{ file: hwpx, name: hwpx.name, error: err }], 0, 'database', err);
+  assert.ok(state);
+
+  const followup = planHandoffFollowup(state, 'extract', () => err, true);
+  assert.equal(followup.nextState, null);
+  assert.deepEqual(followup.action, { type: 'retryFiles' });
 });

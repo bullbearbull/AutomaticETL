@@ -152,12 +152,16 @@ export function ResultPanel({
             {resultCopy.errorTitle}
           </h2>
         </header>
-        {skippedFilesNotice ? (
-          <ErrorNotice
-            error={skippedFilesNotice}
-            actions={<Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>}
-          />
-        ) : null}
+        <UploadNotices
+          skippedFilesNotice={skippedFilesNotice}
+          onDismissSkippedNotice={onDismissSkippedNotice}
+          handoffOffers={handoffOffers}
+          handoffSource={handoffSource === 'skipped' ? 'skipped' : null}
+          onHandoff={onHandoff}
+          onPickOther={onPickOther}
+          pickOtherLabel={resultCopy.pickOtherFiles}
+          dismissLabel={resultCopy.dismissNotice}
+        />
         <ErrorNotice
           error={error}
           actions={

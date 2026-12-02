@@ -89,9 +89,10 @@ export function App() {
     );
   }, []);
   const [memoryResetVersion, setMemoryResetVersion] = useState(0);
-  const handleClearTabMemory = useCallback(() => {
-    clearTabMemory();
+  const handleClearTabMemory = useCallback((): boolean => {
+    const cleared = clearTabMemory();
     setMemoryResetVersion((version) => version + 1);
+    return cleared;
   }, []);
 
   useEffect(() => {

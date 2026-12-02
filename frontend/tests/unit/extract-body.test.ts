@@ -280,3 +280,9 @@ test('a table with very many rows does not overflow the call stack', () => {
   assert.ok(body.copyText.includes('번호\t값\n0\t값'));
   assert.ok(!body.copyText.includes('| --- |'));
 });
+
+test('copyText strips nested images inside links while keeping plain brackets in labels', () => {
+  const markdown = '[![상태](/badge.svg)](/jobs) · [문서 [PDF]](/report.pdf)';
+  const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page' });
+  assert.equal(body.copyText, '상태 · 문서 [PDF]');
+});

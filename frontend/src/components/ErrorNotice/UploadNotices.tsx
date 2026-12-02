@@ -8,8 +8,8 @@ import { HandoffButtons } from './HandoffButtons.tsx';
 export interface UploadNoticesProps {
   skippedFilesNotice: AppError | null;
   onDismissSkippedNotice: () => void;
-  noticeError: AppError | null;
-  onDismissNotice: () => void;
+  noticeError?: AppError | null;
+  onDismissNotice?: () => void;
   handoffOffers?: readonly HandoffOffer[];
   handoffSource?: HandoffSource | null;
   onHandoff?: (offer: HandoffOffer) => void;
@@ -22,7 +22,7 @@ export interface UploadNoticesProps {
 export function UploadNotices({
   skippedFilesNotice,
   onDismissSkippedNotice,
-  noticeError,
+  noticeError = null,
   onDismissNotice,
   handoffOffers = [],
   handoffSource = null,
@@ -64,7 +64,7 @@ export function UploadNotices({
         />
       ) : null}
 
-      {noticeError ? (
+      {noticeError && onDismissNotice ? (
         <ErrorNotice
           error={noticeError}
           actions={

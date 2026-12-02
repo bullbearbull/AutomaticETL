@@ -15,6 +15,7 @@ import {
   createHandoffState,
   mergeIncomingFileItems,
   planHandoffFollowup,
+  resolveActiveHandoff,
   type HandoffOffer,
   type HandoffState,
   type RejectedFileWithSource,
@@ -488,7 +489,7 @@ export default function DatabaseTab({
         rejected.length > 1 ? buildRejectedFilesError(rejected, 0) : rejected[0]!.error;
       const source = stateRef.current.analysis ? 'notice' : 'error';
       if (!stateRef.current.analysis) pendingFocus.current = 'result';
-      setHandoffState(createHandoffState(source, rejected, 0, 'database'));
+      setHandoffState(createHandoffState(source, rejected, 0, 'database', err));
       dispatch({ type: 'setValidationError', error: err });
       return;
     }
@@ -516,8 +517,8 @@ export default function DatabaseTab({
     const skippedNotice =
       rejected.length > 0 ? buildRejectedFilesError(rejected, validIncoming.length) : null;
     setHandoffState(
-      rejected.length > 0
-        ? createHandoffState('skipped', rejected, validIncoming.length, 'database')
+      skippedNotice
+        ? createHandoffState('skipped', rejected, validIncoming.length, 'database', skippedNotice)
         : null,
     );
     downloadSeq.current += 1;
@@ -570,10 +571,22 @@ export default function DatabaseTab({
       case 'dismissNotice':
         dispatch({ type: 'dismissNoticeError' });
         break;
+      case 'retryFiles':
+        if (!stateRef.current.savingDb && stateRef.current.files.length > 0 && !stateRef.current.analysis) {
+          runUploadAnalyze(
+            stateRef.current.files,
+            stateRef.current.settings,
+            stateRef.current.overrides,
+            'initial',
+            stateRef.current.fileRevision,
+            null,
+            [],
+            stateRef.current.analysisRevision,
+          ).catch(() => undefined);
+        }
+        break;
       case 'clearAll':
         dispatch({ type: 'clearAll' });
-        break;
-      case 'none':
         break;
     }
     onHandoffFiles(offer.targetTab, offer.files);
@@ -1183,6 +1196,11 @@ export default function DatabaseTab({
   const effectiveDownloadedFilename =
     downloadState.editRevision === state.editRevision ? downloadState.filename : null;
   const showWorkspace = state.files.length > 0 || state.analysis !== null || state.error !== null;
+  const activeHandoff = resolveActiveHandoff(handoffState, {
+    error: state.error,
+    noticeError: state.noticeError,
+    skippedFilesNotice: state.skippedFilesNotice,
+  });
   const piiGroups = groupPiiByTable(unmaskedForPrompt);
   const piiExamples = formatPiiPreviewList(unmaskedForPrompt);
 
@@ -1233,8 +1251,8 @@ export default function DatabaseTab({
                 dispatch({ type: 'dismissSkippedNotice' });
               }}
               hasFiles={state.files.length > 0}
-              handoffOffers={handoffState?.offers}
-              handoffSource={handoffState?.source ?? null}
+              handoffOffers={activeHandoff.offers}
+              handoffSource={activeHandoff.source}
               onHandoff={onHandoffFiles ? handleHandoffOffer : undefined}
               onPickOther={(files) => addFiles(files, 'result')}
               onRetryAnalyze={() =>

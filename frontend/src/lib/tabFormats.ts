@@ -44,6 +44,7 @@ export type HandoffSource = 'error' | 'notice' | 'skipped';
 
 export interface HandoffState {
   source: HandoffSource;
+  targetError: AppError;
   offers: HandoffOffer[];
   remainingRejected: RejectedFileWithSource[];
   acceptedCount: number;
@@ -120,6 +121,7 @@ export function createHandoffState(
   rejectedFiles: readonly RejectedFileWithSource[],
   acceptedCount: number,
   currentTab: FileTabId,
+  targetError: AppError,
 ): HandoffState | null {
   const { handoffGroups } = partitionFilesForTab(rejectedFiles, currentTab);
   if (handoffGroups.length === 0) return null;
@@ -129,10 +131,29 @@ export function createHandoffState(
   }));
   return {
     source,
+    targetError,
     offers,
     remainingRejected: [...rejectedFiles],
     acceptedCount,
   };
+}
+
+/** Returns handoff offers only when their bound `AppError` instance is still displayed. */
+export function resolveActiveHandoff(
+  handoffState: HandoffState | null,
+  activeErrors: {
+    error: AppError | null;
+    noticeError: AppError | null;
+    skippedFilesNotice: AppError | null;
+  },
+): { offers: readonly HandoffOffer[]; source: HandoffSource | null } {
+  if (!handoffState) return { offers: [], source: null };
+  let activeSlot: AppError | null;
+  if (handoffState.source === 'skipped') activeSlot = activeErrors.skippedFilesNotice;
+  else if (handoffState.source === 'notice') activeSlot = activeErrors.noticeError;
+  else activeSlot = activeErrors.error;
+  if (activeSlot !== handoffState.targetError) return { offers: [], source: null };
+  return { offers: handoffState.offers, source: handoffState.source };
 }
 
 /**
@@ -159,6 +180,7 @@ export function consumeHandoffTarget(
       remainingOffers.length > 0
         ? {
             source: current.source,
+            targetError: current.targetError,
             offers: remainingOffers,
             remainingRejected,
             acceptedCount: current.acceptedCount,
@@ -210,8 +232,8 @@ export type HandoffFollowupAction =
   | { type: 'updateError'; notice: AppError }
   | { type: 'dismissSkipped' }
   | { type: 'dismissNotice' }
-  | { type: 'clearAll' }
-  | { type: 'none' };
+  | { type: 'retryFiles' }
+  | { type: 'clearAll' };
 
 /** Resolves updated handoff state and notice/error cleanup after routing one target tab. */
 export function planHandoffFollowup(
@@ -228,14 +250,13 @@ export function planHandoffFollowup(
         ? remaining[0]!.error
         : buildSummary(remaining, acceptedCount);
     return {
-      nextState,
+      nextState: nextState ? { ...nextState, targetError: notice } : null,
       action: prevSource === 'skipped' ? { type: 'updateSkipped', notice } : { type: 'updateError', notice },
     };
   }
   if (prevSource === 'skipped') return { nextState, action: { type: 'dismissSkipped' } };
   if (prevSource === 'notice') return { nextState, action: { type: 'dismissNotice' } };
-  if (!hasFiles) return { nextState, action: { type: 'clearAll' } };
-  return { nextState, action: { type: 'none' } };
+  return { nextState, action: hasFiles ? { type: 'retryFiles' } : { type: 'clearAll' } };
 }
 
 /** Shared single-file upload validator producing consistent cross-tab guidance and empty-file errors. */
@@ -309,7 +330,10 @@ export function summarizeRejectedUploadFiles(
     ? '구형 엑셀(.xls)은 엑셀에서 .xlsx로 다시 저장한 뒤 넣어 주세요. 다른 파일로 바꾸려면 [다른 파일 넣기]를 눌러 주세요.'
     : (suggestedTab?.error.how ?? first.error.how);
   const detail = rejected
-    .map((r) => `[${r.name}] ${r.error.what} — ${r.error.why}${r.error.detail ? ` (${r.error.detail})` : ''}`)
+    .map((r) => {
+      const suffix = r.error.detail ? ` (${r.error.detail})` : '';
+      return `[${r.name}] ${r.error.what} — ${r.error.why}${suffix}`;
+    })
     .join('\n');
   return new AppError({
     kind: hasXls || rejected.some((r) => r.error.kind === 'unsupportedFile') ? 'unsupportedFile' : first.error.kind,

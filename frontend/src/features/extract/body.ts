@@ -191,14 +191,18 @@ function resolveLinkCandidate(
   start: number,
   open: number,
   lastCloseParen: number,
+  depth: number,
 ): { chunk: string; nextIndex: number } {
   const { close, hasNested } = findBalancedLinkClose(text, open, lastCloseParen);
   const closeParen =
     close > open + 1 && text[close + 1] === '(' ? scanLinkDestination(text, close + 2) : -1;
   if (closeParen !== -1) {
     const prefixEnd = open > start && text[open - 1] === '!' ? open - 1 : open;
+    const rawLabel = text.slice(open + 1, close);
+    const label =
+      hasNested && depth < MAX_BRACKET_DEPTH ? stripMarkdownLinks(rawLabel, depth + 1) : rawLabel;
     return {
-      chunk: text.slice(start, prefixEnd) + text.slice(open + 1, close),
+      chunk: text.slice(start, prefixEnd) + label,
       nextIndex: closeParen + 1,
     };
   }
@@ -206,7 +210,7 @@ function resolveLinkCandidate(
   return { chunk: text.slice(start, advanceTo), nextIndex: advanceTo };
 }
 
-function stripMarkdownLinks(text: string): string {
+function stripMarkdownLinks(text: string, depth = 0): string {
   const lastCloseParen = text.lastIndexOf(')');
   if (lastCloseParen === -1) return text;
   let out = '';
@@ -224,7 +228,7 @@ function stripMarkdownLinks(text: string): string {
       i = jump;
       continue;
     }
-    const resolved = resolveLinkCandidate(text, i, open, lastCloseParen);
+    const resolved = resolveLinkCandidate(text, i, open, lastCloseParen, depth);
     out += resolved.chunk;
     i = resolved.nextIndex;
   }
