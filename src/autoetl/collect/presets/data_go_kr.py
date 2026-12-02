@@ -35,6 +35,8 @@ RESULT_NO_DATA = "03"
 #: 일일·초당 호출 한도 초과 코드.
 LIMIT_EXCEEDED_CODES = frozenset({"22", "23"})
 DEFAULT_NUM_OF_ROWS = 100
+#: 응답 본문을 해석할 수 없을 때 ApiError에 싣는 메시지.
+_UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 
 #: 포털 오픈API 에러코드 표(에러코드 → 설명). 20은 인증키 누락과 접근 거부 두 뜻이 있다.
 RESULT_CODES: dict[str, str] = {
@@ -178,10 +180,10 @@ def _parse_page(body: bytes, status: int) -> _Page:
     envelope = _decode_envelope(body, status)
     if envelope is None:
         code = "invalid-response" if status == HTTP_OK else str(status)
-        raise ApiError(SERVICE, code, "응답을 해석하지 못했습니다.", status=status)
+        raise ApiError(SERVICE, code, _UNREADABLE_RESPONSE, status=status)
     if not envelope.code:
         if status != HTTP_OK:
-            raise ApiError(SERVICE, str(status), "응답을 해석하지 못했습니다.", status=status)
+            raise ApiError(SERVICE, str(status), _UNREADABLE_RESPONSE, status=status)
         raise ApiError(SERVICE, "invalid-response", "응답에 결과 코드가 없습니다.", status=status)
     if envelope.code in (RESULT_OK, RESULT_OK_LONG):
         if status != HTTP_OK:
@@ -242,9 +244,7 @@ def _xml_envelope(body: bytes, status: int) -> _Envelope | None:
         reject_dtd_declarations(body)
     except DtdDeclarationError:
         if status != HTTP_OK:
-            raise ApiError(
-                SERVICE, str(status), "응답을 해석하지 못했습니다.", status=status
-            ) from None
+            raise ApiError(SERVICE, str(status), _UNREADABLE_RESPONSE, status=status) from None
         raise ApiError(
             SERVICE, "invalid-xml", "DTD·엔티티 선언이 있는 XML은 받지 않습니다."
         ) from None
