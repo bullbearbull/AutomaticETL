@@ -80,7 +80,7 @@ def test_old_unicode_substituted_alias_inherits_mask_history(tmp_path: Path, eng
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
-def test_name_style_change_inherits_protection_and_stops_alias_reload(
+def test_name_style_change_inherits_protection_and_duplicate_detection(
     tmp_path: Path, engine: str
 ) -> None:
     source = tmp_path / "고객목록.csv"
