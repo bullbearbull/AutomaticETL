@@ -93,6 +93,7 @@ export type SearchAction =
   | { type: 'setValidationError'; error: AppError }
   | { type: 'dismissNoticeError' }
   | { type: 'dismissSkippedNotice' }
+  | { type: 'setSkippedNotice'; notice: AppError | null }
   | { type: 'setSettings'; patch: Partial<SearchSettings> }
   | { type: 'setDocFilter'; docId: string }
   | { type: 'setQuery'; query: string }
@@ -208,6 +209,8 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
       return { ...state, noticeError: null, lastSearchFailed: false };
     case 'dismissSkippedNotice':
       return { ...state, skippedFilesNotice: null };
+    case 'setSkippedNotice':
+      return { ...state, skippedFilesNotice: action.notice };
     case 'setSettings':
       return {
         ...state,

@@ -1,0 +1,336 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { tabLabels } from '../../src/copy/common.ts';
+import { buildRejectedFilesError, checkDatabaseFile } from '../../src/features/database/formats.ts';
+import { checkExtractFile } from '../../src/features/extract/formats.ts';
+import { checkSearchFile } from '../../src/features/search/formats.ts';
+import { AppError, fileTooLargeError, unsupportedFileError } from '../../src/lib/errors.ts';
+import {
+  buildCombinedSizeRejection,
+  consumeHandoffTarget,
+  createHandoffState,
+  enqueueHandoff,
+  hasPendingTabHandoffs,
+  mergeIncomingFileItems,
+  partitionFilesForTab,
+  planHandoffFollowup,
+  prepareTabUploadBatch,
+  rebindSkippedHandoffState,
+  resolveActiveHandoff,
+  suggestTabForExtension,
+  TAB_EXTENSIONS,
+  type RejectedFileWithSource,
+  type TabHandoff,
+} from '../../src/lib/tabFormats.ts';
+
+function fakeBlobFile(name: string, content = 'x'): File {
+  return new File([content], name, { type: 'application/octet-stream' });
+}
+
+test('central extension table matches each tab and suggests cross-tab destinations', () => {
+  assert.ok(TAB_EXTENSIONS.extract.includes('.hwpx'));
+  assert.ok(TAB_EXTENSIONS.database.includes('.csv'));
+  assert.ok(TAB_EXTENSIONS.search.includes('.pdf'));
+
+  assert.equal(suggestTabForExtension('.hwpx', 'database'), 'extract');
+  assert.equal(suggestTabForExtension('.pdf', 'database'), 'extract');
+  assert.equal(suggestTabForExtension('.csv', 'extract'), 'database');
+  assert.equal(suggestTabForExtension('.tsv', 'search'), 'database');
+  assert.equal(suggestTabForExtension('.xlsx', 'database'), null);
+  assert.equal(suggestTabForExtension('.xls', 'database'), null);
+  assert.equal(suggestTabForExtension('.xyz', 'extract'), null);
+});
+
+test('unsupportedFileError explains cross-tab guidance when suggestedTab is provided', () => {
+  const err = unsupportedFileError('.hwpx', {
+    supported: 'CSV(.csv)·TSV(.tsv)·엑셀(.xlsx)',
+    suggestedTab: 'extract',
+  });
+  assert.equal(err.kind, 'unsupportedFile');
+  assert.equal(err.what, `이 파일은 '${tabLabels.extract}'에서 읽을 수 있어요`);
+  assert.match(err.why, /\.hwpx 파일을 읽지 않아요/);
+  assert.match(err.why, /CSV\(\.csv\)/);
+  assert.match(err.how, /문서 글·표 추출로 가기/);
+
+  const csvInExtract = checkExtractFile({ name: 'sales.csv', size: 64 });
+  assert.equal(csvInExtract?.what, `이 파일은 '${tabLabels.database}'에서 읽을 수 있어요`);
+
+  const hwpxInDb = checkDatabaseFile({ name: 'plan.hwpx', size: 64 });
+  assert.equal(hwpxInDb?.what, `이 파일은 '${tabLabels.extract}'에서 읽을 수 있어요`);
+
+  const tsvInSearch = checkSearchFile({ name: 'logs.tsv', size: 64 });
+  assert.equal(tsvInSearch?.what, `이 파일은 '${tabLabels.database}'에서 읽을 수 있어요`);
+});
+
+test('partitionFilesForTab and handoff state split mixed batches cleanly', () => {
+  const csv = fakeBlobFile('customers.csv');
+  const hwpx = fakeBlobFile('plan.hwpx');
+  const txt = fakeBlobFile('notes.txt');
+
+  const splitDb = partitionFilesForTab([csv, hwpx, txt], 'database');
+  assert.deepEqual(
+    splitDb.accepted.map((f) => f.name),
+    ['customers.csv'],
+  );
+  assert.equal(splitDb.handoffGroups.length, 1);
+  assert.equal(splitDb.handoffGroups[0]?.targetTab, 'extract');
+  assert.deepEqual(
+    splitDb.handoffGroups[0]?.files.map((f) => f.name),
+    ['plan.hwpx'],
+  );
+  assert.deepEqual(
+    splitDb.unsupported.map((f) => f.name),
+    ['notes.txt'],
+  );
+
+  const rejected: RejectedFileWithSource[] = [
+    { file: hwpx, name: hwpx.name, error: checkDatabaseFile(hwpx)! },
+    { file: txt, name: txt.name, error: checkDatabaseFile(txt)! },
+  ];
+  const targetError = checkDatabaseFile(hwpx)!;
+  const state = createHandoffState('skipped', rejected, 1, 'database', targetError);
+  assert.ok(state);
+  assert.equal(state.offers.length, 1);
+  assert.equal(
+    resolveActiveHandoff(state, { error: null, noticeError: null, skippedFilesNotice: targetError }).offers.length,
+    1,
+  );
+  assert.equal(
+    resolveActiveHandoff(state, {
+      error: null,
+      noticeError: checkDatabaseFile(txt)!,
+      skippedFilesNotice: checkDatabaseFile(txt)!,
+    }).offers.length,
+    0,
+  );
+
+  const consumed = consumeHandoffTarget(state, 'extract');
+  assert.equal(consumed.nextState, null);
+  assert.equal(consumed.acceptedCount, 1);
+  assert.deepEqual(
+    consumed.remaining.map((r) => r.name),
+    ['notes.txt'],
+  );
+});
+
+test('enqueueHandoff preserves earlier unconsumed files and deduplicates same File instances', () => {
+  const first = fakeBlobFile('a.csv', '1');
+  const second = fakeBlobFile('b.csv', '2');
+  const sameNameDifferentBlob = fakeBlobFile('a.csv', 'updated');
+
+  let pending: Partial<Record<'extract' | 'database' | 'search', TabHandoff>> = {};
+  pending = enqueueHandoff(pending, 'database', [first], 1);
+  pending = enqueueHandoff(pending, 'database', [first, second, sameNameDifferentBlob], 2);
+
+  assert.equal(pending.database?.id, 2);
+  assert.deepEqual(pending.database?.files, [first, second, sameNameDifferentBlob]);
+  assert.equal(enqueueHandoff(pending, 'database', [], 3), pending);
+});
+
+test('mergeIncomingFileItems replaces same-named items and appends new ones', () => {
+  const oldA = { name: 'a.csv', tag: 'old' };
+  const oldB = { name: 'b.csv', tag: 'keep' };
+  const fileA = fakeBlobFile('a.csv', 'new');
+  const fileC = fakeBlobFile('c.csv', 'added');
+
+  const { newItems, combined } = mergeIncomingFileItems([oldA, oldB], [fileA, fileC], (file) => ({
+    name: file.name,
+    tag: file.name === 'a.csv' ? 'replaced' : 'new',
+  }));
+
+  assert.equal(newItems.length, 2);
+  assert.deepEqual(combined, [
+    { name: 'a.csv', tag: 'replaced' },
+    { name: 'b.csv', tag: 'keep' },
+    { name: 'c.csv', tag: 'new' },
+  ]);
+});
+
+test('planHandoffFollowup triggers retryFiles when clearing blocking error with existing files', () => {
+  const hwpx = fakeBlobFile('plan.hwpx');
+  const err = checkDatabaseFile(hwpx)!;
+  const state = createHandoffState('error', [{ file: hwpx, name: hwpx.name, error: err }], 0, 'database', err);
+  assert.ok(state);
+
+  const followup = planHandoffFollowup(state, 'extract', () => err, true);
+  assert.equal(followup.nextState, null);
+  assert.deepEqual(followup.action, { type: 'retryFiles' });
+});
+
+test('rebindSkippedHandoffState preserves extract handoff when empty-CSV retry rebuilds skipped notice', () => {
+  const headerOnlyCsv = fakeBlobFile('header_only.csv', 'id,name');
+  const hwpx = fakeBlobFile('plan.hwpx');
+  const hwpxErr = checkDatabaseFile(hwpx)!;
+  const initialRejected: RejectedFileWithSource[] = [
+    { file: hwpx, name: hwpx.name, error: hwpxErr },
+  ];
+  const initialNotice = buildRejectedFilesError(initialRejected, 2);
+  const initialState = createHandoffState('skipped', initialRejected, 2, 'database', initialNotice);
+  assert.ok(initialState);
+
+  const emptyErr = new AppError({
+    kind: 'unreadable',
+    what: '데이터 행이 없는 파일이에요',
+    why: 'header_only.csv: 머리글만 있고 데이터 행이 없어요.',
+    how: '다른 파일을 넣어 주세요.',
+  });
+  const rebuiltNotice = buildRejectedFilesError(
+    [
+      { name: hwpx.name, error: hwpxErr },
+      { name: headerOnlyCsv.name, error: emptyErr },
+    ],
+    1,
+  );
+  const rebound = rebindSkippedHandoffState(
+    initialState,
+    rebuiltNotice,
+    { file: headerOnlyCsv, name: headerOnlyCsv.name, error: emptyErr },
+    1,
+  );
+  assert.ok(rebound);
+  assert.equal(
+    resolveActiveHandoff(rebound, { error: null, noticeError: null, skippedFilesNotice: rebuiltNotice })
+      .offers.length,
+    1,
+  );
+
+  const afterHandoff = planHandoffFollowup(rebound, 'extract', buildRejectedFilesError, true);
+  assert.equal(afterHandoff.nextState, null);
+  assert.equal(afterHandoff.action.type, 'updateSkipped');
+  if (afterHandoff.action.type === 'updateSkipped') {
+    assert.ok(afterHandoff.action.notice.why.includes('header_only.csv'));
+    assert.ok(!afterHandoff.action.notice.why.includes('plan.hwpx'));
+  }
+
+  assert.equal(
+    rebindSkippedHandoffState(null, rebuiltNotice, { file: headerOnlyCsv, name: headerOnlyCsv.name, error: emptyErr }, 1),
+    null,
+  );
+  const errorSourceState = createHandoffState('error', initialRejected, 0, 'database', hwpxErr);
+  assert.equal(
+    rebindSkippedHandoffState(
+      errorSourceState,
+      rebuiltNotice,
+      { file: headerOnlyCsv, name: headerOnlyCsv.name, error: emptyErr },
+      1,
+    ),
+    errorSourceState,
+  );
+});
+
+test('buildCombinedSizeRejection keeps handed-off filenames and sibling handoff offers', () => {
+  const bigCsv = fakeBlobFile('big.csv', 'a,b');
+  const big2 = fakeBlobFile('big2.csv', 'a,b');
+  const big3 = fakeBlobFile('big3.csv', 'a,b');
+  const hwpx = fakeBlobFile('plan.hwpx', 'x');
+  const hwpxErr = checkDatabaseFile(hwpx)!;
+  const baseErr = fileTooLargeError('60 MB', '50 MB');
+
+  const handoffRejected = buildCombinedSizeRejection(
+    baseErr,
+    [bigCsv, big2, big3],
+    [{ file: hwpx, name: hwpx.name, error: hwpxErr }],
+    { currentTab: 'database', source: 'error', fromHandoff: true },
+  );
+  assert.ok(handoffRejected.error.why.includes('big.csv, big2.csv 외 1개'));
+  assert.ok(handoffRejected.error.how.includes('이 탭의 파일을 줄인 뒤 다시 넣어 주세요'));
+  assert.ok(handoffRejected.handoffState);
+  assert.equal(
+    resolveActiveHandoff(handoffRejected.handoffState, {
+      error: handoffRejected.error,
+      noticeError: null,
+      skippedFilesNotice: null,
+    }).offers[0]?.targetTab,
+    'extract',
+  );
+
+  const directPlain = buildCombinedSizeRejection(baseErr, [bigCsv], [], {
+    currentTab: 'search',
+    source: 'notice',
+    fromHandoff: false,
+  });
+  assert.equal(directPlain.error, baseErr);
+  assert.equal(directPlain.handoffState, null);
+});
+
+test('hasPendingTabHandoffs reports whether any destination still holds files', () => {
+  const file = fakeBlobFile('queued.csv');
+  assert.equal(hasPendingTabHandoffs({}), false);
+  assert.equal(hasPendingTabHandoffs({ database: undefined }), false);
+  assert.equal(
+    hasPendingTabHandoffs({ database: { id: 1, targetTab: 'database', files: [] } }),
+    false,
+  );
+  assert.equal(
+    hasPendingTabHandoffs({ database: { id: 2, targetTab: 'database', files: [file] } }),
+    true,
+  );
+});
+
+test('prepareTabUploadBatch covers zero-valid rejection, combined size block, and mixed accepted batch', () => {
+  const hwpx = fakeBlobFile('plan.hwpx', 'x');
+  const txt = fakeBlobFile('bad.txt', 'x');
+  const csv = fakeBlobFile('customers.csv', 'a,b');
+  const huge = fakeBlobFile('huge.csv', '1234567890');
+  let seq = 0;
+  const makeItem = (file: File) => {
+    seq += 1;
+    return { id: `item-${seq}`, file, name: file.name, size: file.size };
+  };
+
+  // 1. All rejected without active result -> blocking error + handoff offer.
+  const onlyBad = prepareTabUploadBatch([hwpx, txt], [], {
+    currentTab: 'database',
+    hasActiveResult: false,
+    fromHandoff: false,
+    validateFile: checkDatabaseFile,
+    createItem: makeItem,
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: () => null,
+  });
+  assert.equal(onlyBad.kind, 'rejected');
+  if (onlyBad.kind === 'rejected') {
+    assert.equal(onlyBad.focusResult, true);
+    assert.equal(onlyBad.handoffState?.source, 'error');
+    assert.equal(onlyBad.handoffState?.offers[0]?.targetTab, 'extract');
+  }
+
+  // 2. Combined size exceeded during handoff with sibling unsupported file.
+  const sizeBlocked = prepareTabUploadBatch([huge, hwpx], [], {
+    currentTab: 'database',
+    hasActiveResult: true,
+    fromHandoff: true,
+    validateFile: checkDatabaseFile,
+    createItem: makeItem,
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: () => fileTooLargeError('60 MB', '50 MB'),
+  });
+  assert.equal(sizeBlocked.kind, 'rejected');
+  if (sizeBlocked.kind === 'rejected') {
+    assert.equal(sizeBlocked.focusResult, false);
+    assert.ok(sizeBlocked.error.why.includes('huge.csv'));
+    assert.equal(sizeBlocked.handoffState?.source, 'notice');
+    assert.equal(sizeBlocked.handoffState?.offers[0]?.targetTab, 'extract');
+  }
+
+  // 3. Accepted mixed batch keeps valid files and attaches skipped handoff.
+  const accepted = prepareTabUploadBatch([csv, hwpx], [], {
+    currentTab: 'database',
+    hasActiveResult: false,
+    fromHandoff: false,
+    validateFile: checkDatabaseFile,
+    createItem: makeItem,
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: () => null,
+  });
+  assert.equal(accepted.kind, 'accepted');
+  if (accepted.kind === 'accepted') {
+    assert.equal(accepted.focusWhenEmpty, true);
+    assert.deepEqual(
+      accepted.combined.map((item) => item.name),
+      ['customers.csv'],
+    );
+    assert.ok(accepted.skippedNotice);
+    assert.equal(accepted.handoffState?.source, 'skipped');
+  }
+});

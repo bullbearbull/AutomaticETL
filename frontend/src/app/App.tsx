@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { appCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
 import { confirmLeaving } from '../lib/leaveGuard.ts';
+import {
+  enqueueHandoff,
+  hasPendingTabHandoffs,
+  isFileTabId,
+  type FileTabId,
+  type TabHandoff,
+} from '../lib/tabFormats.ts';
+import { clearTabMemory } from '../lib/tabMemory.ts';
 import { AppTabs, StatusBar, TrustBadge, type AppTabItem, type AppTabStatus } from '../components/index.ts';
 import styles from './App.module.css';
 import { TabContent, type TabSource } from './TabContent.tsx';
@@ -66,12 +74,35 @@ export function App() {
   const reportActivity = useCallback((id: TabId, activity: AppTabStatus) => {
     setActivities((current) => (current[id] === activity ? current : { ...current, [id]: activity }));
   }, []);
+  const handoffSeq = useRef(0);
+  const [pendingHandoffs, setPendingHandoffs] = useState<Partial<Record<FileTabId, TabHandoff>>>({});
+  const handleHandoffFiles = useCallback((targetTab: FileTabId, files: File[]) => {
+    if (files.length === 0) return;
+    handoffSeq.current += 1;
+    const id = handoffSeq.current;
+    setPendingHandoffs((current) => enqueueHandoff(current, targetTab, files, id));
+    fromAddress.current = false;
+    setSelected(targetTab);
+  }, []);
+  const handleConsumeHandoff = useCallback((tabId: FileTabId, handoffId: number) => {
+    setPendingHandoffs((current) =>
+      current[tabId]?.id === handoffId ? { ...current, [tabId]: undefined } : current,
+    );
+  }, []);
+  const [memoryResetVersion, setMemoryResetVersion] = useState(0);
+  const handleClearTabMemory = useCallback((): boolean => {
+    const cleared = clearTabMemory();
+    setMemoryResetVersion((version) => version + 1);
+    return cleared;
+  }, []);
+
+  const hasPendingHandoffs = hasPendingTabHandoffs(pendingHandoffs);
 
   useEffect(() => {
-    if (holding.size === 0) return undefined;
+    if (holding.size === 0 && !hasPendingHandoffs) return undefined;
     window.addEventListener('beforeunload', confirmLeaving);
     return () => window.removeEventListener('beforeunload', confirmLeaving);
-  }, [holding]);
+  }, [holding, hasPendingHandoffs]);
 
   useEffect(() => {
     window.addEventListener('dragover', blockStrayFileDrop);
@@ -148,6 +179,13 @@ export function App() {
         fallback={<TabLoading />}
         onHoldsChange={(holds) => reportHolds(id, holds)}
         onActivityChange={(activity) => reportActivity(id, activity)}
+        onHandoffFiles={handleHandoffFiles}
+        incomingHandoff={isFileTabId(id) ? (pendingHandoffs[id] ?? null) : null}
+        onConsumeHandoff={
+          isFileTabId(id) ? (handoffId) => handleConsumeHandoff(id, handoffId) : undefined
+        }
+        memoryResetVersion={memoryResetVersion}
+        onClearTabMemory={id === 'settings' ? handleClearTabMemory : undefined}
       />
     ),
   }));

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { TabProps } from '../../app/TabContent.tsx';
 import {
   ConfirmDialog,
   StatusBar,
@@ -10,6 +11,19 @@ import {
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
+import {
+  planHandoffFollowup,
+  prepareTabUploadBatch,
+  rebindSkippedHandoffState,
+  resolveActiveHandoff,
+  type HandoffOffer,
+  type HandoffState,
+} from '../../lib/tabFormats.ts';
+import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
+import {
+  loadRememberedDatabaseSettings,
+  saveRememberedDatabaseSettings,
+} from '../../lib/tabMemory.ts';
 import {
   analyzeTables,
   buildDbDownloadFilename,
@@ -55,6 +69,8 @@ import {
   activityFor,
   canSaveDatabase,
   databaseReducer,
+  DEFAULT_DATABASE_SETTINGS,
+  didAnalysisSettingsChange,
   initialDatabaseState,
   isAnalysisOutOfSync,
   isAnalysisStale,
@@ -66,14 +82,17 @@ import {
 import { TableList } from './TableList.tsx';
 import styles from './DatabaseTab.module.css';
 
-type FocusTarget = 'result' | 'start';
+type FocusTarget = TabFocusTarget;
 
-export interface DatabaseTabProps {
-  /** Told whether this tab holds something a refresh or a closed tab would discard. */
-  onHoldsChange?: (holds: boolean) => void;
-  /** Told this tab's current background status badge. */
-  onActivityChange?: (activity: AppTabStatus) => void;
-}
+export type DatabaseTabProps = Pick<
+  TabProps,
+  | 'onHoldsChange'
+  | 'onActivityChange'
+  | 'onHandoffFiles'
+  | 'incomingHandoff'
+  | 'onConsumeHandoff'
+  | 'memoryResetVersion'
+>;
 
 const REVALIDATE_DEBOUNCE_MS = 400;
 
@@ -90,8 +109,20 @@ const REVALIDATE_DEBOUNCE_MS = 400;
  *   column is still `"none"` (unless purpose is `"archive"`), then builds and
  *   downloads the DB file in one step.
  */
-export default function DatabaseTab({ onHoldsChange, onActivityChange }: DatabaseTabProps = {}) {
-  const [state, dispatch] = useReducer(databaseReducer, initialDatabaseState);
+export default function DatabaseTab({
+  onHoldsChange,
+  onActivityChange,
+  onHandoffFiles,
+  incomingHandoff = null,
+  onConsumeHandoff,
+  memoryResetVersion = 0,
+}: Readonly<DatabaseTabProps> = {}) {
+  const [state, dispatch] = useReducer(databaseReducer, undefined, () => ({
+    ...initialDatabaseState,
+    settings: loadRememberedDatabaseSettings(DEFAULT_DATABASE_SETTINGS),
+  }));
+  const appliedMemoryReset = useRef(memoryResetVersion);
+  const [handoffState, setHandoffState] = useState<HandoffState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
   const [piiDialogOpen, setPiiDialogOpen] = useState(false);
@@ -99,7 +130,8 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
   const [downloadState, setDownloadState] = useState<{
     status: DbDownloadState;
     filename: string | null;
-  }>({ status: 'idle', filename: null });
+    editRevision: number | null;
+  }>({ status: 'idle', filename: null, editRevision: null });
   const [maskingKeyStatus, setMaskingKeyStatus] = useState<MaskingKeyStatus | null>(null);
   const [backingUpKey, setBackingUpKey] = useState(false);
   const [keyBackupFeedback, setKeyBackupFeedback] = useState<{ text: string; ok: boolean } | null>(
@@ -139,7 +171,15 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
   }, [onHoldsChange, state.files.length, state.analysis]);
 
   useEffect(() => {
-    const activity: AppTabStatus = activityFor(state, downloadState.status);
+    setDownloadState((prev) =>
+      prev.status !== 'idle' && prev.editRevision !== state.editRevision
+        ? { status: 'idle', filename: null, editRevision: null }
+        : prev,
+    );
+  }, [state.editRevision]);
+
+  useEffect(() => {
+    const activity: AppTabStatus = activityFor(state, downloadState.status, downloadState.editRevision);
     onActivityChange?.(activity);
   }, [
     onActivityChange,
@@ -150,7 +190,9 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     state.noticeError,
     state.analysis,
     state.loadOutcome,
+    state.editRevision,
     downloadState.status,
+    downloadState.editRevision,
   ]);
 
   const status = statusFor(state);
@@ -203,19 +245,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     return () => observer.disconnect();
   }, [status]);
 
-  useLayoutEffect(() => {
-    const target = pendingFocus.current;
-    if (target !== null) {
-      pendingFocus.current = null;
-      (target === 'result' ? resultHeading.current : startHeading.current)?.focus();
-      return;
-    }
-    const last = lastFocused.current;
-    const active = document.activeElement;
-    if (last && !last.isConnected && (active === null || active === document.body)) {
-      (resultHeading.current ?? startHeading.current)?.focus();
-    }
-  });
+  useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
   const pushFeedback = (text: string, ok: boolean) => {
     feedbackSeq.current += 1;
@@ -318,10 +348,19 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
           if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) {
             return false;
           }
+          const rebuiltNotice = buildRejectedFilesError(skippedInRun, activeItems.length);
+          setHandoffState((prev) =>
+            rebindSkippedHandoffState(
+              prev,
+              rebuiltNotice,
+              { file: offending.file, name: offending.name, error: appErr },
+              activeItems.length,
+            ),
+          );
           dispatch({
             type: 'dropFailedFiles',
             fileNames: [offending.name],
-            notice: buildRejectedFilesError(skippedInRun, activeItems.length),
+            notice: rebuiltNotice,
           });
         }
       }
@@ -438,73 +477,112 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     }, REVALIDATE_DEBOUNCE_MS);
   };
 
-  const addFiles = (incoming: File[], focus?: FocusTarget) => {
+  const consumedHandoffId = useRef<number | null>(null);
+  const addFiles = (
+    incoming: File[],
+    focus?: FocusTarget,
+    options?: { fromHandoff?: boolean },
+  ) => {
     if (incoming.length === 0 || stateRef.current.savingDb) return;
 
-    const validIncoming: File[] = [];
-    const rejected: Array<{ name: string; error: AppError }> = [];
-    for (const file of incoming) {
-      const fileError = checkDatabaseFile(file);
-      if (fileError) {
-        rejected.push({ name: file.name, error: fileError });
-      } else {
-        validIncoming.push(file);
-      }
-    }
-
-    if (validIncoming.length === 0) {
-      const err =
-        rejected.length > 1 ? buildRejectedFilesError(rejected, 0) : rejected[0]!.error;
-      if (!stateRef.current.analysis) pendingFocus.current = 'result';
-      dispatch({ type: 'setValidationError', error: err });
-      return;
-    }
-
-    const newItems: DatabaseFileItem[] = validIncoming.map((file) => {
-      nextId.current += 1;
-      return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
+    const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
+      currentTab: 'database',
+      hasActiveResult: Boolean(stateRef.current.analysis),
+      fromHandoff: Boolean(options?.fromHandoff),
+      validateFile: checkDatabaseFile,
+      createItem: (file): DatabaseFileItem => {
+        nextId.current += 1;
+        return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
+      },
+      buildRejectedError: buildRejectedFilesError,
+      checkCombinedSize: checkCombinedUploadSize,
     });
 
-    const combined = [...stateRef.current.files];
-    for (const item of newItems) {
-      const existingIdx = combined.findIndex((cur) => cur.name === item.name);
-      if (existingIdx >= 0) combined[existingIdx] = item;
-      else combined.push(item);
-    }
-
-    const totalError = checkCombinedUploadSize(combined);
-    if (totalError) {
-      if (!stateRef.current.analysis) pendingFocus.current = 'result';
-      dispatch({ type: 'setValidationError', error: totalError });
+    if (batch.kind === 'rejected') {
+      if (batch.focusResult) pendingFocus.current = 'result';
+      setHandoffState(batch.handoffState);
+      dispatch({ type: 'setValidationError', error: batch.error });
       return;
     }
 
-    if (focus && !stateRef.current.analysis) pendingFocus.current = focus;
+    if (focus && batch.focusWhenEmpty) pendingFocus.current = focus;
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
-    const skippedNotice =
-      rejected.length > 0 ? buildRejectedFilesError(rejected, validIncoming.length) : null;
+    setHandoffState(batch.handoffState);
     downloadSeq.current += 1;
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
-    setDownloadState({ status: 'idle', filename: null });
-    dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
+    setDownloadState({ status: 'idle', filename: null, editRevision: null });
+    dispatch({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
     if (activeTab === 'saved') setActiveTab('schema');
-    void runUploadAnalyze(
-      combined,
+    runUploadAnalyze(
+      batch.combined,
       stateRef.current.settings,
       stateRef.current.overrides,
       'initial',
       nextFileRevision,
       stateRef.current.analysis,
-      rejected,
+      batch.rejected,
       nextAnalysisRevision,
+    ).catch(() => undefined);
+  };
+
+  useEffect(() => {
+    if (!incomingHandoff || incomingHandoff.id === consumedHandoffId.current || state.savingDb) {
+      return;
+    }
+    consumedHandoffId.current = incomingHandoff.id;
+    onConsumeHandoff?.(incomingHandoff.id);
+    addFiles(incomingHandoff.files, 'result', { fromHandoff: true });
+  }, [incomingHandoff, state.savingDb, onConsumeHandoff]);
+
+  const handleHandoffOffer = (offer: HandoffOffer) => {
+    if (!onHandoffFiles || offer.files.length === 0) return;
+    const { nextState, action } = planHandoffFollowup(
+      handoffState,
+      offer.targetTab,
+      buildRejectedFilesError,
+      stateRef.current.files.length > 0,
     );
+    setHandoffState(nextState);
+    switch (action.type) {
+      case 'updateSkipped':
+        dispatch({ type: 'dropFailedFiles', fileNames: [], notice: action.notice });
+        break;
+      case 'updateError':
+        dispatch({ type: 'setValidationError', error: action.notice });
+        break;
+      case 'dismissSkipped':
+        dispatch({ type: 'dismissSkippedNotice' });
+        break;
+      case 'dismissNotice':
+        dispatch({ type: 'dismissNoticeError' });
+        break;
+      case 'retryFiles':
+        if (!stateRef.current.savingDb && stateRef.current.files.length > 0 && !stateRef.current.analysis) {
+          runUploadAnalyze(
+            stateRef.current.files,
+            stateRef.current.settings,
+            stateRef.current.overrides,
+            'initial',
+            stateRef.current.fileRevision,
+            null,
+            [],
+            stateRef.current.analysisRevision,
+          ).catch(() => undefined);
+        }
+        break;
+      case 'clearAll':
+        dispatch({ type: 'clearAll' });
+        break;
+    }
+    onHandoffFiles(offer.targetTab, offer.files);
   };
 
   const removeFile = (id: string) => {
     if (stateRef.current.savingDb) return;
+    setHandoffState(null);
     const removed = stateRef.current.files.find((f) => f.id === id);
     const remaining = stateRef.current.files.filter((f) => f.id !== id);
     const nextFileRevision = stateRef.current.fileRevision + 1;
@@ -513,7 +591,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
-    setDownloadState({ status: 'idle', filename: null });
+    setDownloadState({ status: 'idle', filename: null, editRevision: null });
     if (remaining.length === 0) {
       window.clearTimeout(debounceTimer.current);
       pendingNameEditRef.current = false;
@@ -548,24 +626,20 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     );
   };
 
-  const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
+  const applyDatabaseSettings = (patch: Partial<DatabaseSettings>, persist: boolean): boolean => {
     const cur = stateRef.current;
-    if (cur.savingDb) return;
+    if (cur.savingDb) return false;
     const nextSettings = { ...cur.settings, ...patch };
+    if (persist) saveRememberedDatabaseSettings(nextSettings);
     dispatch({ type: 'setSettings', patch });
 
-    const affectsAnalysis =
-      patch.purpose !== undefined ||
-      patch.decomposeStrings !== undefined ||
-      patch.orphanPolicy !== undefined ||
-      patch.includeAuditColumns !== undefined ||
-      patch.includeManagementTables !== undefined;
-    if (!affectsAnalysis || cur.files.length === 0) return;
+    const affectsAnalysis = didAnalysisSettingsChange(cur.settings, patch);
+    if (!affectsAnalysis || cur.files.length === 0) return true;
 
     const nextAnalysisRevision = cur.analysisRevision + 1;
     if (cur.phase === 'analyzing' || isAnalysisStale(cur)) {
       // An initial/replacement upload analysis is still running or failed: re-upload with new settings.
-      void runUploadAnalyze(
+      runUploadAnalyze(
         cur.files,
         nextSettings,
         cur.overrides,
@@ -574,11 +648,23 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
         cur.analysis,
         [],
         nextAnalysisRevision,
-      );
+      ).catch(() => undefined);
     } else if (cur.analysis) {
-      void runSessionRevalidate(cur.overrides, nextSettings, nextAnalysisRevision);
+      runSessionRevalidate(cur.overrides, nextSettings, nextAnalysisRevision).catch(() => undefined);
     }
+    return true;
   };
+
+  const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
+    applyDatabaseSettings(patch, true);
+  };
+
+  useEffect(() => {
+    if (appliedMemoryReset.current === memoryResetVersion || state.savingDb) return;
+    if (applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, false)) {
+      appliedMemoryReset.current = memoryResetVersion;
+    }
+  }, [memoryResetVersion, state.savingDb]);
 
   const handleUpdateColumnName = (table: string, sourceColumn: string, targetColumn: string) => {
     const cur = stateRef.current;
@@ -648,7 +734,11 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     const controller = new AbortController();
     redownloadController.current = controller;
     setRedownloadingDb(true);
-    setDownloadState({ status: 'downloading', filename: outcome.downloadFilename });
+    setDownloadState({
+      status: 'downloading',
+      filename: outcome.downloadFilename,
+      editRevision: startEditRev,
+    });
     const dl = await fetchDownloadFile(
       outcome.downloadToken,
       outcome.downloadFilename,
@@ -665,20 +755,32 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
       latest.fileRevision !== startFileRev ||
       latest.editRevision !== startEditRev
     ) {
-      setDownloadState({ status: 'idle', filename: null });
+      setDownloadState({ status: 'idle', filename: null, editRevision: null });
       return;
     }
     if (dl.type === 'ok') {
       const downloadName = outcome.downloadFilename.trim() || dl.fileName;
       saveBlobAsFile(dl.blob, downloadName);
-      setDownloadState({ status: 'downloaded', filename: downloadName });
+      setDownloadState({
+        status: 'downloaded',
+        filename: downloadName,
+        editRevision: startEditRev,
+      });
       dispatch({ type: 'markExported', fileRevision: startFileRev, editRevision: startEditRev });
       pushFeedback(exportCopy.savedDb(downloadName), true);
     } else if (dl.type === 'missing') {
-      setDownloadState({ status: 'missing', filename: outcome.downloadFilename });
+      setDownloadState({
+        status: 'missing',
+        filename: outcome.downloadFilename,
+        editRevision: startEditRev,
+      });
       pushFeedback(exportCopy.dbDownloadMissing, false);
     } else if (dl.type === 'failed') {
-      setDownloadState({ status: 'failed', filename: outcome.downloadFilename });
+      setDownloadState({
+        status: 'failed',
+        filename: outcome.downloadFilename,
+        editRevision: startEditRev,
+      });
       pushFeedback(exportCopy.dbDownloadFailed, false);
     }
   };
@@ -741,7 +843,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     redownloadController.current = null;
     setRedownloadingDb(false);
     setDownloadState((prev) =>
-      prev.status === 'downloading' ? { status: 'idle', filename: null } : prev,
+      prev.status === 'downloading' ? { status: 'idle', filename: null, editRevision: null } : prev,
     );
     const controller = new AbortController();
     saveController.current = controller;
@@ -842,7 +944,11 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
 
       if (resolvedOutcome.loadResult.status !== 'failed' && resolvedOutcome.downloadToken) {
         const myDlSeq = ++downloadSeq.current;
-        setDownloadState({ status: 'downloading', filename: resolvedOutcome.downloadFilename });
+        setDownloadState({
+          status: 'downloading',
+          filename: resolvedOutcome.downloadFilename,
+          editRevision: expectedEditRevision,
+        });
         const dl = await fetchDownloadFile(
           resolvedOutcome.downloadToken,
           resolvedOutcome.downloadFilename,
@@ -855,7 +961,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
           afterDl.fileRevision !== startFileRev ||
           afterDl.editRevision !== expectedEditRevision
         ) {
-          setDownloadState({ status: 'idle', filename: null });
+          setDownloadState({ status: 'idle', filename: null, editRevision: null });
           return;
         }
         if (dl.type === 'ok') {
@@ -864,7 +970,11 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
             unmaskedPiiCount: savedUnmasked,
           });
           saveBlobAsFile(dl.blob, downloadName);
-          setDownloadState({ status: 'downloaded', filename: downloadName });
+          setDownloadState({
+            status: 'downloaded',
+            filename: downloadName,
+            editRevision: expectedEditRevision,
+          });
           dispatch({
             type: 'markExported',
             fileRevision: startFileRev,
@@ -872,14 +982,22 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
           });
           pushFeedback(exportCopy.savedDb(downloadName), true);
         } else if (dl.type === 'missing') {
-          setDownloadState({ status: 'missing', filename: resolvedOutcome.downloadFilename });
+          setDownloadState({
+            status: 'missing',
+            filename: resolvedOutcome.downloadFilename,
+            editRevision: expectedEditRevision,
+          });
           pushFeedback(exportCopy.dbDownloadMissing, false);
         } else if (dl.type === 'failed') {
-          setDownloadState({ status: 'failed', filename: resolvedOutcome.downloadFilename });
+          setDownloadState({
+            status: 'failed',
+            filename: resolvedOutcome.downloadFilename,
+            editRevision: expectedEditRevision,
+          });
           pushFeedback(exportCopy.dbDownloadFailed, false);
         }
       } else {
-        setDownloadState({ status: 'idle', filename: null });
+        setDownloadState({ status: 'idle', filename: null, editRevision: null });
       }
     };
 
@@ -1061,7 +1179,16 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     />
   );
 
+  const effectiveDownloadStatus: DbDownloadState =
+    downloadState.editRevision === state.editRevision ? downloadState.status : 'idle';
+  const effectiveDownloadedFilename =
+    downloadState.editRevision === state.editRevision ? downloadState.filename : null;
   const showWorkspace = state.files.length > 0 || state.analysis !== null || state.error !== null;
+  const activeHandoff = resolveActiveHandoff(handoffState, {
+    error: state.error,
+    noticeError: state.noticeError,
+    skippedFilesNotice: state.skippedFilesNotice,
+  });
   const piiGroups = groupPiiByTable(unmaskedForPrompt);
   const piiExamples = formatPiiPreviewList(unmaskedForPrompt);
 
@@ -1102,10 +1229,19 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
               purpose={state.settings.purpose}
               error={state.error}
               noticeError={state.noticeError}
-              onDismissNotice={() => dispatch({ type: 'dismissNoticeError' })}
+              onDismissNotice={() => {
+                if (handoffState?.source === 'notice') setHandoffState(null);
+                dispatch({ type: 'dismissNoticeError' });
+              }}
               skippedFilesNotice={state.skippedFilesNotice}
-              onDismissSkippedNotice={() => dispatch({ type: 'dismissSkippedNotice' })}
+              onDismissSkippedNotice={() => {
+                if (handoffState?.source === 'skipped') setHandoffState(null);
+                dispatch({ type: 'dismissSkippedNotice' });
+              }}
               hasFiles={state.files.length > 0}
+              handoffOffers={activeHandoff.offers}
+              handoffSource={activeHandoff.source}
+              onHandoff={onHandoffFiles ? handleHandoffOffer : undefined}
               onPickOther={(files) => addFiles(files, 'result')}
               onRetryAnalyze={() =>
                 void runUploadAnalyze(
@@ -1133,8 +1269,8 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
               onMaskAndResave={handleConfirmMaskAndSave}
               dbEngine={state.settings.dbEngine}
               savingDb={state.savingDb}
-              downloadState={downloadState.status}
-              downloadedFilename={downloadState.filename}
+              downloadState={effectiveDownloadStatus}
+              downloadedFilename={effectiveDownloadedFilename}
               onRedownloadDb={(outcome) => void downloadOutcomeFile(outcome)}
               redownloadingDb={redownloadingDb}
               maskingKeyAvailable={maskingKeyAvailable}

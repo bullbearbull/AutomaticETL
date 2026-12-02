@@ -4,19 +4,11 @@
  */
 import { AppError, fileTooLargeError, unsupportedFileError } from '../../lib/errors.ts';
 import { checkFile, fileExtension, formatBytes, MAX_UPLOAD_BYTES } from '../../lib/files.ts';
+import { suggestTabForExtension, TAB_EXTENSIONS } from '../../lib/tabFormats.ts';
 import { extractErrorCopy, formatCopy } from './copy.ts';
 
 /** The server's `supported_extensions()` for documents (GET /api/doctor). */
-export const SUPPORTED_EXTENSIONS: readonly string[] = [
-  '.doc',
-  '.docx',
-  '.hwp',
-  '.hwpx',
-  '.pdf',
-  '.ppt',
-  '.pptx',
-  '.xlsx',
-];
+export const SUPPORTED_EXTENSIONS: readonly string[] = TAB_EXTENSIONS.extract;
 
 /** 쪽 for PDF, 한글 and 워드; slides for 파워포인트; sheets for 엑셀. */
 export type PageUnit = 'page' | 'slide' | 'sheet';
@@ -53,6 +45,7 @@ export function checkExtractFile(file: { name: string; size: number }): AppError
   if (!check.ok && check.reason === 'extension') {
     return unsupportedFileError(check.extension, {
       supported: formatCopy.supportedList,
+      suggestedTab: suggestTabForExtension(check.extension, 'extract'),
       detail: extractErrorCopy.detail.extension(file.name, check.extension, SUPPORTED_EXTENSIONS.join(', ')),
     });
   }

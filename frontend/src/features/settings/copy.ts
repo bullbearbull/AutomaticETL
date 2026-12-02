@@ -71,4 +71,15 @@ export const settingsCopy = {
     why: 'AutoETL과 연결이 끊겼거나, 이 화면이 점검 결과를 받지 못했어요.',
     how: 'AutoETL이 켜져 있는지 확인하고 [다시 불러오기]를 눌러 주세요. 다른 탭은 그대로 쓸 수 있어요.',
   },
+  memory: {
+    heading: '기억한 탭 옵션',
+    description:
+      '문서 내용 검색의 세부 옵션(검색 방식·결과 수·비슷한 말)과 DB 만들기 옵션(DB 종류·저장 목적·관리 표 만들기)을 이 브라우저에 기억해 다음에도 같은 값으로 시작해요.',
+    clearButton: '기억한 것 지우기',
+    clearedNotice: '기억한 옵션을 지우고 기본값으로 되돌렸어요.',
+    dialogTitle: '기억한 탭 옵션을 지울까요?',
+    dialogBody:
+      '검색 탭과 DB 탭에서 바꿔 둔 옵션을 처음 기본값으로 되돌려요. 이미 열어 둔 파일이나 저장한 결과 파일은 지워지지 않아요.',
+    dialogConfirm: '기억한 것 지우기',
+  },
 } as const;

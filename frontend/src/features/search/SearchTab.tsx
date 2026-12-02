@@ -1,8 +1,21 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import type { TabProps } from '../../app/TabContent.tsx';
 import { StatusBar, StepIndicator, Workspace, type AppTabStatus } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
+import {
+  planHandoffFollowup,
+  prepareTabUploadBatch,
+  resolveActiveHandoff,
+  type HandoffOffer,
+  type HandoffState,
+} from '../../lib/tabFormats.ts';
+import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
+import {
+  loadRememberedSearchSettings,
+  saveRememberedSearchSettings,
+} from '../../lib/tabMemory.ts';
 import {
   buildDocIndex,
   queryDocIndex,
@@ -26,6 +39,7 @@ import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
 import {
   canSearch,
+  DEFAULT_SEARCH_SETTINGS,
   shouldRerunSearchOnScopeChange,
   initialSearchState,
   isIndexStale,
@@ -34,17 +48,41 @@ import {
   stepFor,
   type SearchFileItem,
   type SearchSettings,
+  type SearchState,
 } from './state.ts';
 import styles from './SearchTab.module.css';
 
-type FocusTarget = 'result' | 'start';
+type FocusTarget = TabFocusTarget;
 
-export interface SearchTabProps {
-  /** Told whether this tab holds something a refresh or a closed tab would discard. */
-  onHoldsChange?: (holds: boolean) => void;
-  /** Told this tab's current background status badge. */
-  onActivityChange?: (activity: AppTabStatus) => void;
+function hasUnappliedSearchSettings(
+  state: SearchState,
+  stale: boolean,
+  lastSearchedSettings: SearchSettings | null,
+): boolean {
+  if (!state.searchResult || stale || !state.query.trim() || !lastSearchedSettings) return false;
+  return (
+    lastSearchedSettings.topK !== state.settings.topK ||
+    lastSearchedSettings.synonyms.trim() !== state.settings.synonyms.trim() ||
+    lastSearchedSettings.reranker !== state.settings.reranker ||
+    (state.settings.reranker === 'onnx' &&
+      lastSearchedSettings.rerankerModel.trim() !== state.settings.rerankerModel.trim())
+  );
 }
+
+function visibleTablesForScope(index: DocIndexBuildResult | null, docFilterId: string) {
+  if (!index) return [];
+  return docFilterId ? index.tables.filter((t) => t.docId === docFilterId) : index.tables;
+}
+
+export type SearchTabProps = Pick<
+  TabProps,
+  | 'onHoldsChange'
+  | 'onActivityChange'
+  | 'onHandoffFiles'
+  | 'incomingHandoff'
+  | 'onConsumeHandoff'
+  | 'memoryResetVersion'
+>;
 
 const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
 
@@ -59,8 +97,20 @@ const DEFAULT_TABLE_SQL = 'SELECT * FROM tbl';
  * - No bottom export bar: results have nothing to download as a file; copy lives
  *   in the 근거 panel and tables.
  */
-export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTabProps = {}) {
-  const [state, dispatch] = useReducer(searchReducer, initialSearchState);
+export default function SearchTab({
+  onHoldsChange,
+  onActivityChange,
+  onHandoffFiles,
+  incomingHandoff = null,
+  onConsumeHandoff,
+  memoryResetVersion = 0,
+}: Readonly<SearchTabProps> = {}) {
+  const [state, dispatch] = useReducer(searchReducer, undefined, () => ({
+    ...initialSearchState,
+    settings: loadRememberedSearchSettings(DEFAULT_SEARCH_SETTINGS),
+  }));
+  const appliedMemoryReset = useRef(memoryResetVersion);
+  const [handoffState, setHandoffState] = useState<HandoffState | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [queryInput, setQueryInput] = useState('');
@@ -139,19 +189,7 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     return () => observer.disconnect();
   }, [state.files.length, state.index, state.error]);
 
-  useLayoutEffect(() => {
-    const target = pendingFocus.current;
-    if (target !== null) {
-      pendingFocus.current = null;
-      (target === 'result' ? resultHeading.current : startHeading.current)?.focus();
-      return;
-    }
-    const last = lastFocused.current;
-    const active = document.activeElement;
-    if (last && !last.isConnected && (active === null || active === document.body)) {
-      (resultHeading.current ?? startHeading.current)?.focus();
-    }
-  });
+  useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
   const resetSubViews = () => {
     sectionController.current?.abort();
@@ -275,60 +313,92 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     return promise;
   };
 
-  const addFiles = (incoming: File[], focus?: FocusTarget) => {
+  const consumedHandoffId = useRef<number | null>(null);
+  const addFiles = (
+    incoming: File[],
+    focus?: FocusTarget,
+    options?: { fromHandoff?: boolean },
+  ) => {
     if (incoming.length === 0) return;
 
-    const validIncoming: File[] = [];
-    const rejected: Array<{ name: string; error: AppError }> = [];
-    for (const file of incoming) {
-      const fileError = checkSearchFile(file);
-      if (fileError) {
-        rejected.push({ name: file.name, error: fileError });
-      } else {
-        validIncoming.push(file);
-      }
-    }
-
-    if (validIncoming.length === 0) {
-      const err =
-        rejected.length > 1 ? buildRejectedSearchFilesError(rejected, 0) : rejected[0]!.error;
-      if (!stateRef.current.index) pendingFocus.current = 'result';
-      dispatch({ type: 'setValidationError', error: err });
-      return;
-    }
-
-    const newItems: SearchFileItem[] = validIncoming.map((file) => {
-      nextId.current += 1;
-      return { id: `searchfile-${nextId.current}`, file, name: file.name, size: file.size };
+    const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
+      currentTab: 'search',
+      hasActiveResult: Boolean(stateRef.current.index),
+      fromHandoff: Boolean(options?.fromHandoff),
+      validateFile: checkSearchFile,
+      createItem: (file): SearchFileItem => {
+        nextId.current += 1;
+        return { id: `searchfile-${nextId.current}`, file, name: file.name, size: file.size };
+      },
+      buildRejectedError: buildRejectedSearchFilesError,
+      checkCombinedSize: checkCombinedUploadSize,
     });
 
-    const combined = [...stateRef.current.files];
-    for (const item of newItems) {
-      const existingIdx = combined.findIndex((cur) => cur.name === item.name);
-      if (existingIdx >= 0) combined[existingIdx] = item;
-      else combined.push(item);
-    }
-
-    const totalError = checkCombinedUploadSize(combined);
-    if (totalError) {
-      if (!stateRef.current.index) pendingFocus.current = 'result';
-      dispatch({ type: 'setValidationError', error: totalError });
+    if (batch.kind === 'rejected') {
+      if (batch.focusResult) pendingFocus.current = 'result';
+      setHandoffState(batch.handoffState);
+      dispatch({ type: 'setValidationError', error: batch.error });
       return;
     }
 
-    if (focus && !stateRef.current.index) pendingFocus.current = focus;
+    if (focus && batch.focusWhenEmpty) pendingFocus.current = focus;
     const nextFileRevision = stateRef.current.fileRevision + 1;
-    const skippedNotice =
-      rejected.length > 0 ? buildRejectedSearchFilesError(rejected, validIncoming.length) : null;
+    setHandoffState(batch.handoffState);
     const prevDocFilterId = stateRef.current.docFilterId;
     expiredRebuildRef.current = null;
     resetSubViews();
     setActiveTab('results');
-    dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
-    void buildIndexForFiles(combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId });
+    dispatch({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
+    buildIndexForFiles(batch.combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId }).catch(
+      () => undefined,
+    );
+  };
+
+  useEffect(() => {
+    if (!incomingHandoff || incomingHandoff.id === consumedHandoffId.current) return;
+    consumedHandoffId.current = incomingHandoff.id;
+    onConsumeHandoff?.(incomingHandoff.id);
+    addFiles(incomingHandoff.files, 'result', { fromHandoff: true });
+  }, [incomingHandoff, onConsumeHandoff]);
+
+  const handleHandoffOffer = (offer: HandoffOffer) => {
+    if (!onHandoffFiles || offer.files.length === 0) return;
+    const { nextState, action } = planHandoffFollowup(
+      handoffState,
+      offer.targetTab,
+      buildRejectedSearchFilesError,
+      stateRef.current.files.length > 0,
+    );
+    setHandoffState(nextState);
+    switch (action.type) {
+      case 'updateSkipped':
+        dispatch({ type: 'setSkippedNotice', notice: action.notice });
+        break;
+      case 'updateError':
+        dispatch({ type: 'setValidationError', error: action.notice });
+        break;
+      case 'dismissSkipped':
+        dispatch({ type: 'dismissSkippedNotice' });
+        break;
+      case 'dismissNotice':
+        dispatch({ type: 'dismissNoticeError' });
+        break;
+      case 'retryFiles':
+        if (stateRef.current.files.length > 0 && !stateRef.current.index) {
+          buildIndexForFiles(stateRef.current.files, stateRef.current.fileRevision, {
+            preferredDocFilterId: stateRef.current.docFilterId,
+          }).catch(() => undefined);
+        }
+        break;
+      case 'clearAll':
+        dispatch({ type: 'clearAll' });
+        break;
+    }
+    onHandoffFiles(offer.targetTab, offer.files);
   };
 
   const removeFile = (id: string) => {
+    setHandoffState(null);
     const remaining = stateRef.current.files.filter((f) => f.id !== id);
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const prevDocFilterId = stateRef.current.docFilterId;
@@ -662,34 +732,37 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
   const status = statusFor(state);
   const renderFileRevision = state.fileRevision;
   const showWorkspace = state.files.length > 0 || state.index !== null || state.error !== null;
-  const hasUnappliedSettings = Boolean(
-    state.searchResult &&
-      !stale &&
-      state.query.trim() &&
-      lastSearchedSettings &&
-      (lastSearchedSettings.topK !== state.settings.topK ||
-        lastSearchedSettings.synonyms.trim() !== state.settings.synonyms.trim() ||
-        lastSearchedSettings.reranker !== state.settings.reranker ||
-        (state.settings.reranker === 'onnx' &&
-          lastSearchedSettings.rerankerModel.trim() !== state.settings.rerankerModel.trim())),
-  );
+  const hasUnappliedSettings = hasUnappliedSearchSettings(state, stale, lastSearchedSettings);
+
+  useEffect(() => {
+    if (appliedMemoryReset.current === memoryResetVersion) return;
+    appliedMemoryReset.current = memoryResetVersion;
+    setModelPathError(null);
+    dispatch({ type: 'setSettings', patch: DEFAULT_SEARCH_SETTINGS });
+  }, [memoryResetVersion]);
+
+  const updateSearchSettings = (patch: Partial<SearchSettings>) => {
+    const nextSettings = { ...stateRef.current.settings, ...patch };
+    saveRememberedSearchSettings(nextSettings);
+    if (
+      patch.reranker === 'none' ||
+      (patch.rerankerModel !== undefined && patch.rerankerModel.trim() !== '')
+    ) {
+      setModelPathError(null);
+    }
+    dispatch({ type: 'setSettings', patch });
+  };
 
   const settingsPanel = (
     <SettingsPanel
       settings={state.settings}
-      onChange={(patch) => {
-        if (patch.reranker === 'none' || (patch.rerankerModel !== undefined && patch.rerankerModel.trim() !== '')) {
-          setModelPathError(null);
-        }
-        dispatch({ type: 'setSettings', patch });
-      }}
+      onChange={updateSearchSettings}
       isExpanded={settingsOpen}
       onExpandedChange={setSettingsOpen}
       disabled={state.buildPhase === 'building'}
       modelPathError={modelPathError}
       onSwitchToFastSearch={() => {
-        setModelPathError(null);
-        dispatch({ type: 'setSettings', patch: { reranker: 'none' } });
+        updateSearchSettings({ reranker: 'none' });
         dispatch({ type: 'dismissNoticeError' });
       }}
       hasUnappliedChanges={hasUnappliedSettings}
@@ -708,11 +781,7 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
     primaryHits[0] ??
     null;
 
-  const visibleTables = state.index
-    ? state.docFilterId
-      ? state.index.tables.filter((t) => t.docId === state.docFilterId)
-      : state.index.tables
-    : [];
+  const visibleTables = visibleTablesForScope(state.index, state.docFilterId);
   const selectedTable =
     visibleTables.find((t) => t.tableUid === selectedTableUid) ?? visibleTables[0] ?? null;
 
@@ -721,9 +790,15 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
       ? sectionContent
       : null;
   const matchedTableResult =
-    selectedTable && tableResult && tableResult.tableUid === selectedTable.tableUid
+    selectedTable && tableResult?.tableUid === selectedTable.tableUid
       ? tableResult
       : null;
+
+  const activeHandoff = resolveActiveHandoff(handoffState, {
+    error: state.error,
+    noticeError: state.noticeError,
+    skippedFilesNotice: state.skippedFilesNotice,
+  });
 
   const hasEvidencePrimaryAction =
     (activeTab === 'results' && selectedHit !== null) ||
@@ -765,9 +840,18 @@ export default function SearchTab({ onHoldsChange, onActivityChange }: SearchTab
               docFilterId={state.docFilterId}
               error={state.error}
               noticeError={state.noticeError}
-              onDismissNotice={() => dispatch({ type: 'dismissNoticeError' })}
+              onDismissNotice={() => {
+                if (handoffState?.source === 'notice') setHandoffState(null);
+                dispatch({ type: 'dismissNoticeError' });
+              }}
               skippedFilesNotice={state.skippedFilesNotice}
-              onDismissSkippedNotice={() => dispatch({ type: 'dismissSkippedNotice' })}
+              onDismissSkippedNotice={() => {
+                if (handoffState?.source === 'skipped') setHandoffState(null);
+                dispatch({ type: 'dismissSkippedNotice' });
+              }}
+              handoffOffers={activeHandoff.offers}
+              handoffSource={activeHandoff.source}
+              onHandoff={onHandoffFiles ? handleHandoffOffer : undefined}
               onPickOther={(files) => addFiles(files, 'result')}
               onRetryBuild={() => void buildIndexForFiles(state.files, state.fileRevision)}
               queryInput={queryInput}

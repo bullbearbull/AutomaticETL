@@ -1,7 +1,16 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type Key, type Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
-import { Button, DataTable, Details, ErrorNotice, Icon } from '../../components/index.ts';
+import {
+  Button,
+  DataTable,
+  Details,
+  ErrorNotice,
+  HandoffButtons,
+  Icon,
+  UploadNotices,
+} from '../../components/index.ts';
 import type { AppError } from '../../lib/errors.ts';
+import type { HandoffOffer, HandoffSource } from '../../lib/tabFormats.ts';
 import type {
   DocIndexBuildResult,
   DocSectionContent,
@@ -36,6 +45,9 @@ export interface ResultPanelProps {
   onDismissNotice: () => void;
   skippedFilesNotice: AppError | null;
   onDismissSkippedNotice: () => void;
+  handoffOffers?: readonly HandoffOffer[];
+  handoffSource?: HandoffSource | null;
+  onHandoff?: (offer: HandoffOffer) => void;
   onPickOther: (files: File[]) => void;
   onRetryBuild: () => void;
   queryInput: string;
@@ -84,6 +96,9 @@ export function ResultPanel({
   onDismissNotice,
   skippedFilesNotice,
   onDismissSkippedNotice,
+  handoffOffers = [],
+  handoffSource = null,
+  onHandoff,
   onPickOther,
   onRetryBuild,
   queryInput,
@@ -129,6 +144,7 @@ export function ResultPanel({
   };
 
   if (error && !index) {
+    const showErrorHandoff = handoffSource === 'error' && handoffOffers.length > 0 && Boolean(onHandoff);
     return (
       <div className={styles.root}>
         <header className={styles.header}>
@@ -136,23 +152,32 @@ export function ResultPanel({
             {resultCopy.errorTitle}
           </h2>
         </header>
-        {skippedFilesNotice ? (
-          <ErrorNotice
-            error={skippedFilesNotice}
-            actions={<Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>}
-          />
-        ) : null}
+        <UploadNotices
+          skippedFilesNotice={skippedFilesNotice}
+          onDismissSkippedNotice={onDismissSkippedNotice}
+          handoffOffers={handoffOffers}
+          handoffSource={handoffSource === 'skipped' ? 'skipped' : null}
+          onHandoff={onHandoff}
+          onPickOther={onPickOther}
+          pickOtherLabel={resultCopy.pickOtherFiles}
+          dismissLabel={resultCopy.dismissNotice}
+        />
         <ErrorNotice
           error={error}
           actions={
             <>
+              {showErrorHandoff && onHandoff ? (
+                <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
+              ) : null}
               <FileTrigger
                 onSelect={(list) => {
                   const files = list ? Array.from(list) : [];
                   if (files.length > 0) onPickOther(files);
                 }}
               >
-                <Button variant="primary">{resultCopy.pickOtherFiles}</Button>
+                <Button variant={showErrorHandoff ? 'secondary' : 'primary'}>
+                  {resultCopy.pickOtherFiles}
+                </Button>
               </FileTrigger>
               {hasFiles ? <Button onPress={onRetryBuild}>{resultCopy.retryPrepare}</Button> : null}
             </>
@@ -314,34 +339,18 @@ export function ResultPanel({
         </div>
       ) : null}
 
-      {skippedFilesNotice ? (
-        <ErrorNotice
-          error={skippedFilesNotice}
-          actions={
-            <>
-              {skippedFilesNotice.kind === 'unsupportedFile' ? (
-                <FileTrigger
-                  allowsMultiple
-                  onSelect={(list) => {
-                    const files = list ? Array.from(list) : [];
-                    if (files.length > 0) onPickOther(files);
-                  }}
-                >
-                  <Button variant="primary">{resultCopy.pickOtherFiles}</Button>
-                </FileTrigger>
-              ) : null}
-              <Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>
-            </>
-          }
-        />
-      ) : null}
-
-      {noticeError ? (
-        <ErrorNotice
-          error={noticeError}
-          actions={<Button onPress={onDismissNotice}>{resultCopy.dismissNotice}</Button>}
-        />
-      ) : null}
+      <UploadNotices
+        skippedFilesNotice={skippedFilesNotice}
+        onDismissSkippedNotice={onDismissSkippedNotice}
+        noticeError={noticeError}
+        onDismissNotice={onDismissNotice}
+        handoffOffers={handoffOffers}
+        handoffSource={handoffSource}
+        onHandoff={onHandoff}
+        onPickOther={onPickOther}
+        pickOtherLabel={resultCopy.pickOtherFiles}
+        dismissLabel={resultCopy.dismissNotice}
+      />
 
       <form role="search" onSubmit={handleFormSubmit} className={styles.searchForm}>
         <label htmlFor={queryInputId} className={styles.searchLabel}>

@@ -1,7 +1,17 @@
 import { useEffect, useId, useRef, useState, type Key, type Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
-import { Button, DataTable, Details, ErrorNotice, Icon, MarkdownView } from '../../components/index.ts';
+import {
+  Button,
+  DataTable,
+  Details,
+  ErrorNotice,
+  HandoffButtons,
+  Icon,
+  MarkdownView,
+  UploadNotices,
+} from '../../components/index.ts';
 import type { AppError } from '../../lib/errors.ts';
+import type { HandoffOffer, HandoffSource } from '../../lib/tabFormats.ts';
 import {
   formatDatabaseWarning,
   formatPlainDatabaseNote,
@@ -58,6 +68,9 @@ export interface ResultPanelProps {
   skippedFilesNotice: AppError | null;
   onDismissSkippedNotice: () => void;
   hasFiles: boolean;
+  handoffOffers?: readonly HandoffOffer[];
+  handoffSource?: HandoffSource | null;
+  onHandoff?: (offer: HandoffOffer) => void;
   onPickOther: (files: File[]) => void;
   onRetryAnalyze: () => void;
   overrides: Readonly<Record<string, ColumnOverrideDraft>>;
@@ -113,6 +126,9 @@ export function ResultPanel({
   skippedFilesNotice,
   onDismissSkippedNotice,
   hasFiles,
+  handoffOffers = [],
+  handoffSource = null,
+  onHandoff,
   onPickOther,
   onRetryAnalyze,
   overrides,
@@ -170,6 +186,7 @@ export function ResultPanel({
   }, [focusColumnRequest, currentTable, effectiveTab]);
 
   if (error && !analysis) {
+    const showErrorHandoff = handoffSource === 'error' && handoffOffers.length > 0 && Boolean(onHandoff);
     return (
       <div className={styles.root}>
         <header className={styles.header}>
@@ -177,10 +194,23 @@ export function ResultPanel({
             {resultCopy.errorTitle}
           </h2>
         </header>
+        <UploadNotices
+          skippedFilesNotice={skippedFilesNotice}
+          onDismissSkippedNotice={onDismissSkippedNotice}
+          handoffOffers={handoffOffers}
+          handoffSource={handoffSource === 'skipped' ? 'skipped' : null}
+          onHandoff={onHandoff}
+          onPickOther={onPickOther}
+          pickOtherLabel={resultCopy.pickOtherFiles}
+          dismissLabel={resultCopy.dismissNotice}
+        />
         <ErrorNotice
           error={error}
           actions={
             <>
+              {showErrorHandoff && onHandoff ? (
+                <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
+              ) : null}
               <FileTrigger
                 allowsMultiple
                 onSelect={(list) => {
@@ -188,7 +218,9 @@ export function ResultPanel({
                   if (files.length > 0) onPickOther(files);
                 }}
               >
-                <Button variant="primary">{resultCopy.pickOtherFiles}</Button>
+                <Button variant={showErrorHandoff ? 'secondary' : 'primary'}>
+                  {resultCopy.pickOtherFiles}
+                </Button>
               </FileTrigger>
               {hasFiles ? <Button onPress={onRetryAnalyze}>{resultCopy.retryAnalyze}</Button> : null}
             </>
@@ -300,34 +332,18 @@ export function ResultPanel({
         </p>
       </header>
 
-      {skippedFilesNotice ? (
-        <ErrorNotice
-          error={skippedFilesNotice}
-          actions={
-            <>
-              {skippedFilesNotice.kind === 'unsupportedFile' ? (
-                <FileTrigger
-                  allowsMultiple
-                  onSelect={(list) => {
-                    const files = list ? Array.from(list) : [];
-                    if (files.length > 0) onPickOther(files);
-                  }}
-                >
-                  <Button variant="primary">{resultCopy.pickOtherFiles}</Button>
-                </FileTrigger>
-              ) : null}
-              <Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>
-            </>
-          }
-        />
-      ) : null}
-
-      {noticeError ? (
-        <ErrorNotice
-          error={noticeError}
-          actions={<Button onPress={onDismissNotice}>{resultCopy.dismissNotice}</Button>}
-        />
-      ) : null}
+      <UploadNotices
+        skippedFilesNotice={skippedFilesNotice}
+        onDismissSkippedNotice={onDismissSkippedNotice}
+        noticeError={noticeError}
+        onDismissNotice={onDismissNotice}
+        handoffOffers={handoffOffers}
+        handoffSource={handoffSource}
+        onHandoff={onHandoff}
+        onPickOther={onPickOther}
+        pickOtherLabel={resultCopy.pickOtherFiles}
+        dismissLabel={resultCopy.dismissNotice}
+      />
 
       <p role="status" className={styles.revalidating}>
         {!isStale && phase === 'revalidating' ? (
