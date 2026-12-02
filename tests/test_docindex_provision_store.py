@@ -216,11 +216,15 @@ def test_deleting_a_version_cascades_and_restores_the_remaining_timeline(tmp_pat
     with DocumentIndex(tmp_path / "index.sqlite") as index:
         old_id, *_ = index.index_parsed_document(first, doc_type="provision")
         new_id, *_ = index.index_parsed_document(second, doc_type="provision")
+        previous_ids = {p.provision_id for p in index.list_provisions(old_id)}
+        assert previous_ids
         assert index.list_provision_references(new_id)
         index._delete_document(new_id)
         assert index.list_provisions(new_id) == []
         assert index.list_provision_references(new_id) == []
-        assert all(p.effective_end_date == "2999-12-31" for p in index.list_provisions(old_id))
+        remaining = index.list_provisions(old_id)
+        assert {p.provision_id for p in remaining} == previous_ids
+        assert all(p.effective_end_date == "2999-12-31" for p in remaining)
 
 
 def test_version_order_uses_effective_date_then_insert_date(tmp_path: Path) -> None:

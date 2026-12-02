@@ -9,6 +9,53 @@ from autoetl.docindex.effective_dates import (
     detect_provision_dates,
 )
 from autoetl.docindex.provisions import parse_provisions
+from autoetl.parser.contracts import ElementKind, ParsedDocument
+
+
+def _parsed_document(*blocks: tuple[ElementKind, str]) -> ParsedDocument:
+    metadata = {
+        "source_path": "synthetic.pdf",
+        "format": "pdf",
+        "file_size_bytes": 0,
+        "sha256": "0" * 64,
+        "page_count": 1,
+    }
+    bbox = dict.fromkeys(
+        ("x0", "top", "x1", "bottom", "norm_x0", "norm_top", "norm_x1", "norm_bottom"), 0
+    )
+    return ParsedDocument.model_validate(
+        {
+            "document": metadata,
+            "routing_plan": {
+                "document": metadata,
+                "summary": {"total_pages": 1, "analyzed_pages": 1},
+            },
+            "pages": [
+                {
+                    "page": 1,
+                    "route": {
+                        "page": 1,
+                        "category": "digital_text",
+                        "primary_strategy": "native_text",
+                        "confidence": 1,
+                        "metrics": {"page": 1, "width_pt": 1, "height_pt": 1, "aspect_ratio": 1},
+                    },
+                    "blocks": [
+                        {
+                            "block_id": f"synthetic-{order}",
+                            "page": 1,
+                            "reading_order": order,
+                            "kind": kind,
+                            "strategy": "native_text",
+                            "bbox": bbox,
+                            "text": text,
+                        }
+                        for order, (kind, text) in enumerate(blocks)
+                    ],
+                }
+            ],
+        }
+    )
 
 
 @pytest.mark.parametrize("date_text", ["2031년 3월 1일", "2031. 3. 1.", "2031-03-01"])
@@ -510,3 +557,119 @@ def test_promulgation_review_only_follows_dates_that_use_it(
     ]
     article = detect_provision_dates(document, parse_provisions(document))["제1조"]
     assert (article.start_date, article.needs_review) == (expected, needs_review)
+
+
+def test_reversed_date_ranges_flag_endpoints_without_assigning_dates() -> None:
+    document = [
+        "제1조(목적) 모형의 관리 방법을 정한다.",
+        "제2조(등록) 모형을 등록한다.",
+        "제3조(보관) 모형을 보관한다.",
+        "제5조(폐기) 모형을 폐기한다.",
+        "부칙",
+        "제5조부터 제2조까지는 2031-06-01부터 시행한다.",
+        "제9조부터 제5조까지는 2031-07-01부터 시행한다.",
+        "제2조는 2031-04-01부터 시행한다.",
+        "제2조부터 제5조까지는 2032-12-31까지 효력을 가진다.",
+        "제5조부터 제2조까지는 2033-12-31까지 효력을 가진다.",
+    ]
+
+    dates = detect_provision_dates(document, parse_provisions(document))
+
+    assert {label: (item.start_date, item.end_date) for label, item in dates.items()} == {
+        "제1조": (None, None),
+        "제2조": ("2031-04-01", "2032-12-31"),
+        "제3조": (None, "2032-12-31"),
+        "제5조": (None, "2032-12-31"),
+        "제9조": (None, None),
+    }
+    assert {label for label, item in dates.items() if item.needs_review} == {
+        "제2조",
+        "제5조",
+        "제9조",
+    }
+
+
+def test_reversed_range_preserves_independent_document_dates() -> None:
+    document = [
+        "제1조(목적) 모형의 관리 방법을 정한다.",
+        "제2조(등록) 모형을 등록한다.",
+        "부칙",
+        "이 규정은 2031-03-01부터 시행한다.",
+        "이 규정은 2032-12-31까지 효력을 가진다.",
+        "제2조부터 제1조까지는 2031-06-01부터 시행한다.",
+        "제2조부터 제1조까지는 2033-12-31까지 효력을 가진다.",
+    ]
+
+    dates = detect_provision_dates(document, parse_provisions(document))
+
+    assert (dates["제1조"].start_date, dates["제1조"].end_date) == ("2031-03-01", "2032-12-31")
+    assert all(item.needs_review for item in dates.values())
+
+
+@pytest.mark.parametrize("separator", [" ", "\n"])
+@pytest.mark.parametrize("common_start", [None, "2031-03-01"])
+def test_supplementary_article_date_cannot_become_common(
+    separator: str, common_start: str | None
+) -> None:
+    document = [
+        "제1조(목적) 모형의 관리 방법을 정한다.",
+        "제2조(등록) 모형을 등록한다.",
+        "제3조(보관) 모형을 보관한다.",
+        "부칙",
+        f"부칙 제2조는{separator}2031-05-01부터 시행한다.",
+        f"제3조는{separator}2031-06-01부터 시행한다.",
+        f"부칙 제2조는{separator}2032-12-31까지 효력을 가진다.",
+    ]
+    if common_start is not None:
+        document.append(f"이 규정은 {common_start}부터 시행한다.")
+
+    start = detect_document_start(document, "provision")
+    dates = detect_provision_dates(document, parse_provisions(document), start)
+
+    assert (start.start_date, start.needs_review) == (common_start, False)
+    assert (dates["제2조"].start_date, dates["제2조"].end_date) == (common_start, None)
+    assert dates["제3조"].start_date == "2031-06-01"
+    assert detect_document_end(document, start) == (None, False)
+
+
+def test_general_commencement_ignores_code_blocks() -> None:
+    document = _parsed_document(
+        (ElementKind.FORMULA_OR_CODE, "시행일: 2031-06-01"),
+        (ElementKind.PARAGRAPH, "시행일: 2031-03-01"),
+    )
+
+    start = detect_document_start(document, "general")
+
+    assert (start.start_date, start.needs_review) == ("2031-03-01", False)
+
+
+def test_provision_commencement_ignores_code_blocks_and_reads_body() -> None:
+    document = _parsed_document(
+        (ElementKind.PARAGRAPH, "제1조(목적) 모형을 보관한다."),
+        (ElementKind.PARAGRAPH, "이 규정은 2031-03-01부터 시행한다."),
+        (ElementKind.FORMULA_OR_CODE, "부칙\n이 규정은 2031-06-01부터 시행한다."),
+    )
+
+    start = detect_document_start(document, "provision")
+
+    assert (start.start_date, start.needs_review) == ("2031-03-01", False)
+
+
+def test_code_blocks_cannot_supply_promulgation_expiry_or_article_exceptions() -> None:
+    document = _parsed_document(
+        (ElementKind.PARAGRAPH, "공포일: 2031-03-01\n제1조(목적) 모형을 보관한다.\n부칙"),
+        (ElementKind.FORMULA_OR_CODE, "공포일: 2031-06-01"),
+        (ElementKind.PARAGRAPH, "이 규정은 공포일부터 시행한다."),
+        (ElementKind.FORMULA_OR_CODE, "다만, 제1조는 2031-07-01부터 시행한다."),
+        (ElementKind.FORMULA_OR_CODE, "이 규정은 2032-12-31까지 효력을 가진다."),
+        (ElementKind.PARAGRAPH, "이 규정은 2033-12-31까지 효력을 가진다."),
+        (ElementKind.FORMULA_OR_CODE, "다만, 제1조는 2032-11-30까지 효력을 가진다."),
+    )
+
+    start = detect_document_start(document, "provision")
+    dates = detect_provision_dates(document, parse_provisions(document), start)
+
+    assert (start.start_date, start.needs_review) == ("2031-03-01", False)
+    assert detect_document_end(document, start) == ("2033-12-31", False)
+    assert (dates["제1조"].start_date, dates["제1조"].end_date) == ("2031-03-01", "2033-12-31")
+    assert dates["제1조"].needs_review is False
