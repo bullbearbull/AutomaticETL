@@ -12,7 +12,7 @@
  *
  * Lines inside fenced code blocks are never touched.
  */
-import { spreadsheetSafe } from '../../lib/tableClipboard.ts';
+import { rowToTsvLine } from '../../lib/tableClipboard.ts';
 import type { ExtractedTable, VisualRegion } from './api.ts';
 import { unitCopy, visualCopy } from './copy.ts';
 import type { PageUnit } from './formats.ts';
@@ -61,11 +61,12 @@ const TITLE = /^#[ \t]+(.*?)[ \t]*$/;
 function stripInlineFormatting(text: string): string {
   return text
     .replace(/!?\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/\*([^*\n]+)\*/g, '$1')
-    .replace(/(^|[^\p{L}\p{N}])_([^_\n]+)_(?=[^\p{L}\p{N}]|$)/gu, '$1$2');
+    .replace(/\*\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*\*/g, '$1')
+    .replace(/\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*/g, '$1')
+    .replace(/__(?!\s)([^_\n]+?)(?<!\s)__/g, '$1')
+    .replace(/~~(?!\s)([^~\n]+?)(?<!\s)~~/g, '$1')
+    .replace(/\*(?!\s)([^*\n]+?)(?<!\s)\*/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}])_(?!\s)([^_\n]+?)(?<!\s)_(?=[^\p{L}\p{N}]|$)/gu, '$1$2');
 }
 
 /** Strips markdown formatting outside inline code spans while keeping code content verbatim. */
@@ -369,7 +370,7 @@ export function buildBody(input: BodyInput): BodyModel {
           continue;
         }
         sawHeaderRow = true;
-        pushCopy(cells.map((cell) => spreadsheetSafe(stripInlineMarkdown(cell))).join('\t'), true);
+        pushCopy(rowToTsvLine(cells.map((cell) => stripInlineMarkdown(cell))), true);
       }
       index += tableText.length - 1;
       continue;

@@ -60,6 +60,7 @@ test('plain copy keeps numbered headings without # and strips inline markdown wh
     '',
     '- **강조**된 _기울임_ 및 [링크 텍스트](https://example.com)와 `**x**` `inline_code`',
     '> 인용문 안의 **굵은** snake_case_identifier',
+    '계산: 2 * 3 * 4 및 *기울임*',
     '1) 숫자 항목',
   ].join('\n');
   const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page' });
@@ -70,21 +71,38 @@ test('plain copy keeps numbered headings without # and strips inline markdown wh
       '',
       '강조된 기울임 및 링크 텍스트와 **x** inline_code',
       '인용문 안의 굵은 snake_case_identifier',
+      '계산: 2 * 3 * 4 및 기울임',
       '1) 숫자 항목',
     ].join('\n'),
   );
   assert.ok(body.segments.some((segment) => segment.kind === 'text' && segment.markdown.includes('##### 1. 개요')));
 });
 
-test('plain copy table rows keep hyphen cells, trailing empty tabs, and formula neutralization', () => {
-  const table = ['| 항목 | 값 |', '| --- | --- |', '| - | - |', '| =SUM(A1) | |'].join('\n');
+test('plain copy table rows keep hyphen cells, trailing empty tabs, formula safety, and TSV quoting', () => {
+  const table = [
+    '| 항목 | 값 |',
+    '| --- | --- |',
+    '| - | - |',
+    '| =SUM(A1) | |',
+    '| safe\t=1+1 | =2\t=3 |',
+    '| "인용" 값 | 일반 |',
+  ].join('\n');
   const body = buildBody({
     markdown: table,
     tables: [{ markdown: table, caption: null }],
     visuals: [],
     unit: 'page',
   });
-  assert.equal(body.copyText, "항목\t값\n-\t-\n'=SUM(A1)\t");
+  assert.equal(
+    body.copyText,
+    [
+      '항목\t값',
+      '-\t-',
+      "'=SUM(A1)\t",
+      '"safe\t=1+1"\t"\'=2\t=3"',
+      '"""인용"" 값"\t일반',
+    ].join('\n'),
+  );
 });
 
 test('a table is matched only as a block of its own', () => {
