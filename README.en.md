@@ -115,7 +115,7 @@ autoetl load ./sales_data --db ./warehouse.sqlite --name-style english
 
 For example, `고객` becomes `customer`, `고객목록` becomes `customer_list`, and `주문일자` becomes `order_date`.
 
-> **Note:** Re-loading the same file into a database created by an older version can create a separate table under the new name. Re-loading after changing the name style has the same effect. To keep using the existing database, load into a new database or rename the existing tables to match.
+> **Note:** Re-loading the same file into a database created by an older version can create a separate table under the new name. Re-loading after changing the name style has the same effect. After the naming rules or name style change, load into a fresh database. Continuing with an existing database by matching its table and column names is not supported yet (column names also change, and protection history may not carry over).
 
 #### Back up and move the ETL masking key
 
