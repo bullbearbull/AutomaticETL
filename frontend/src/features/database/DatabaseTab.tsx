@@ -12,15 +12,12 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
-  buildCombinedSizeRejection,
-  createHandoffState,
-  mergeIncomingFileItems,
   planHandoffFollowup,
+  prepareTabUploadBatch,
   rebindSkippedHandoffState,
   resolveActiveHandoff,
   type HandoffOffer,
   type HandoffState,
-  type RejectedFileWithSource,
 } from '../../lib/tabFormats.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import {
@@ -488,76 +485,45 @@ export default function DatabaseTab({
   ) => {
     if (incoming.length === 0 || stateRef.current.savingDb) return;
 
-    const validIncoming: File[] = [];
-    const rejected: RejectedFileWithSource[] = [];
-    for (const file of incoming) {
-      const fileError = checkDatabaseFile(file);
-      if (fileError) {
-        rejected.push({ file, name: file.name, error: fileError });
-      } else {
-        validIncoming.push(file);
-      }
-    }
-
-    if (validIncoming.length === 0) {
-      const err =
-        rejected.length > 1 ? buildRejectedFilesError(rejected, 0) : rejected[0]!.error;
-      const source = stateRef.current.analysis ? 'notice' : 'error';
-      if (!stateRef.current.analysis) pendingFocus.current = 'result';
-      setHandoffState(createHandoffState(source, rejected, 0, 'database', err));
-      dispatch({ type: 'setValidationError', error: err });
-      return;
-    }
-
-    const { newItems, combined } = mergeIncomingFileItems(
-      stateRef.current.files,
-      validIncoming,
-      (file) => {
+    const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
+      currentTab: 'database',
+      hasActiveResult: Boolean(stateRef.current.analysis),
+      fromHandoff: Boolean(options?.fromHandoff),
+      validateFile: checkDatabaseFile,
+      createItem: (file): DatabaseFileItem => {
         nextId.current += 1;
         return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
       },
-    );
+      buildRejectedError: buildRejectedFilesError,
+      checkCombinedSize: checkCombinedUploadSize,
+    });
 
-    const totalError = checkCombinedUploadSize(combined);
-    if (totalError) {
-      const source = stateRef.current.analysis ? 'notice' : 'error';
-      if (!stateRef.current.analysis) pendingFocus.current = 'result';
-      const { error, handoffState: nextHandoff } = buildCombinedSizeRejection(
-        totalError,
-        validIncoming,
-        rejected,
-        { currentTab: 'database', source, fromHandoff: Boolean(options?.fromHandoff) },
-      );
-      setHandoffState(nextHandoff);
-      dispatch({ type: 'setValidationError', error });
+    if (batch.kind === 'rejected') {
+      if (batch.focusResult) pendingFocus.current = 'result';
+      setHandoffState(batch.handoffState);
+      dispatch({ type: 'setValidationError', error: batch.error });
       return;
     }
 
-    if (focus && !stateRef.current.analysis) pendingFocus.current = focus;
+    if (focus && batch.focusWhenEmpty) pendingFocus.current = focus;
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
-    const skippedNotice =
-      rejected.length > 0 ? buildRejectedFilesError(rejected, validIncoming.length) : null;
-    setHandoffState(
-      skippedNotice
-        ? createHandoffState('skipped', rejected, validIncoming.length, 'database', skippedNotice)
-        : null,
-    );
+    setHandoffState(batch.handoffState);
     downloadSeq.current += 1;
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
     setDownloadState({ status: 'idle', filename: null, editRevision: null });
-    dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
+    dispatch({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
     if (activeTab === 'saved') setActiveTab('schema');
     runUploadAnalyze(
-      combined,
+      batch.combined,
       stateRef.current.settings,
       stateRef.current.overrides,
       'initial',
       nextFileRevision,
       stateRef.current.analysis,
-      rejected,
+      batch.rejected,
       nextAnalysisRevision,
     ).catch(() => undefined);
   };

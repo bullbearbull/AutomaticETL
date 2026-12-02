@@ -14,6 +14,7 @@ import {
   mergeIncomingFileItems,
   partitionFilesForTab,
   planHandoffFollowup,
+  prepareTabUploadBatch,
   rebindSkippedHandoffState,
   resolveActiveHandoff,
   suggestTabForExtension,
@@ -264,4 +265,72 @@ test('hasPendingTabHandoffs reports whether any destination still holds files', 
     hasPendingTabHandoffs({ database: { id: 2, targetTab: 'database', files: [file] } }),
     true,
   );
+});
+
+test('prepareTabUploadBatch covers zero-valid rejection, combined size block, and mixed accepted batch', () => {
+  const hwpx = fakeBlobFile('plan.hwpx', 'x');
+  const txt = fakeBlobFile('bad.txt', 'x');
+  const csv = fakeBlobFile('customers.csv', 'a,b');
+  const huge = fakeBlobFile('huge.csv', '1234567890');
+  let seq = 0;
+  const makeItem = (file: File) => {
+    seq += 1;
+    return { id: `item-${seq}`, file, name: file.name, size: file.size };
+  };
+
+  // 1. All rejected without active result -> blocking error + handoff offer.
+  const onlyBad = prepareTabUploadBatch([hwpx, txt], [], {
+    currentTab: 'database',
+    hasActiveResult: false,
+    fromHandoff: false,
+    validateFile: checkDatabaseFile,
+    createItem: makeItem,
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: () => null,
+  });
+  assert.equal(onlyBad.kind, 'rejected');
+  if (onlyBad.kind === 'rejected') {
+    assert.equal(onlyBad.focusResult, true);
+    assert.equal(onlyBad.handoffState?.source, 'error');
+    assert.equal(onlyBad.handoffState?.offers[0]?.targetTab, 'extract');
+  }
+
+  // 2. Combined size exceeded during handoff with sibling unsupported file.
+  const sizeBlocked = prepareTabUploadBatch([huge, hwpx], [], {
+    currentTab: 'database',
+    hasActiveResult: true,
+    fromHandoff: true,
+    validateFile: checkDatabaseFile,
+    createItem: makeItem,
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: () => fileTooLargeError('60 MB', '50 MB'),
+  });
+  assert.equal(sizeBlocked.kind, 'rejected');
+  if (sizeBlocked.kind === 'rejected') {
+    assert.equal(sizeBlocked.focusResult, false);
+    assert.ok(sizeBlocked.error.why.includes('huge.csv'));
+    assert.equal(sizeBlocked.handoffState?.source, 'notice');
+    assert.equal(sizeBlocked.handoffState?.offers[0]?.targetTab, 'extract');
+  }
+
+  // 3. Accepted mixed batch keeps valid files and attaches skipped handoff.
+  const accepted = prepareTabUploadBatch([csv, hwpx], [], {
+    currentTab: 'database',
+    hasActiveResult: false,
+    fromHandoff: false,
+    validateFile: checkDatabaseFile,
+    createItem: makeItem,
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: () => null,
+  });
+  assert.equal(accepted.kind, 'accepted');
+  if (accepted.kind === 'accepted') {
+    assert.equal(accepted.focusWhenEmpty, true);
+    assert.deepEqual(
+      accepted.combined.map((item) => item.name),
+      ['customers.csv'],
+    );
+    assert.ok(accepted.skippedNotice);
+    assert.equal(accepted.handoffState?.source, 'skipped');
+  }
 });

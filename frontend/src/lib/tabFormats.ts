@@ -366,7 +366,7 @@ export function rebindSkippedHandoffState(
   additionalSkipped: RejectedFileWithSource,
   acceptedCount: number,
 ): HandoffState | null {
-  if (!current || current.source !== 'skipped') return current;
+  if (current?.source !== 'skipped') return current;
   const alreadyTracked = current.remainingRejected.some(
     (item) => item.file === additionalSkipped.file && item.name === additionalSkipped.name,
   );
@@ -421,4 +421,99 @@ export function hasPendingTabHandoffs(
   pending: Partial<Record<FileTabId, TabHandoff>>,
 ): boolean {
   return Object.values(pending).some((handoff) => (handoff?.files.length ?? 0) > 0);
+}
+
+export type PreparedUploadBatch<T> =
+  | {
+      kind: 'rejected';
+      error: AppError;
+      handoffState: HandoffState | null;
+      focusResult: boolean;
+    }
+  | {
+      kind: 'accepted';
+      newItems: T[];
+      combined: T[];
+      rejected: RejectedFileWithSource[];
+      skippedNotice: AppError | null;
+      handoffState: HandoffState | null;
+      focusWhenEmpty: boolean;
+    };
+
+function partitionValidatedFiles(
+  incoming: readonly File[],
+  validateFile: (file: File) => AppError | null,
+): { validIncoming: File[]; rejected: RejectedFileWithSource[] } {
+  const validIncoming: File[] = [];
+  const rejected: RejectedFileWithSource[] = [];
+  for (const file of incoming) {
+    const fileError = validateFile(file);
+    if (fileError) rejected.push({ file, name: file.name, error: fileError });
+    else validIncoming.push(file);
+  }
+  return { validIncoming, rejected };
+}
+
+/** Validates, splits, and merges an incoming file batch for a file-handling tab. */
+export function prepareTabUploadBatch<T extends { name: string; size: number }>(
+  incoming: readonly File[],
+  existing: readonly T[],
+  options: {
+    currentTab: FileTabId;
+    hasActiveResult: boolean;
+    fromHandoff: boolean;
+    validateFile: (file: File) => AppError | null;
+    createItem: (file: File) => T;
+    buildRejectedError: (
+      rejected: ReadonlyArray<{ name: string; error: AppError }>,
+      acceptedCount: number,
+    ) => AppError;
+    checkCombinedSize: (files: ReadonlyArray<{ size: number }>) => AppError | null;
+  },
+): PreparedUploadBatch<T> {
+  const source = options.hasActiveResult ? 'notice' : 'error';
+  const focusWhenEmpty = !options.hasActiveResult;
+  const { validIncoming, rejected } = partitionValidatedFiles(incoming, options.validateFile);
+
+  if (validIncoming.length === 0) {
+    const err =
+      rejected.length > 1 ? options.buildRejectedError(rejected, 0) : rejected[0]!.error;
+    return {
+      kind: 'rejected',
+      error: err,
+      handoffState: createHandoffState(source, rejected, 0, options.currentTab, err),
+      focusResult: focusWhenEmpty,
+    };
+  }
+
+  const { newItems, combined } = mergeIncomingFileItems(existing, validIncoming, options.createItem);
+  const totalError = options.checkCombinedSize(combined);
+  if (totalError) {
+    const { error, handoffState } = buildCombinedSizeRejection(totalError, validIncoming, rejected, {
+      currentTab: options.currentTab,
+      source,
+      fromHandoff: options.fromHandoff,
+    });
+    return {
+      kind: 'rejected',
+      error,
+      handoffState,
+      focusResult: focusWhenEmpty,
+    };
+  }
+
+  const skippedNotice =
+    rejected.length > 0 ? options.buildRejectedError(rejected, validIncoming.length) : null;
+  const handoffState = skippedNotice
+    ? createHandoffState('skipped', rejected, validIncoming.length, options.currentTab, skippedNotice)
+    : null;
+  return {
+    kind: 'accepted',
+    newItems,
+    combined,
+    rejected,
+    skippedNotice,
+    handoffState,
+    focusWhenEmpty,
+  };
 }

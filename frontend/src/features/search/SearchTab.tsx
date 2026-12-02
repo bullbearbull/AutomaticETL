@@ -5,14 +5,11 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
 import {
-  buildCombinedSizeRejection,
-  createHandoffState,
-  mergeIncomingFileItems,
   planHandoffFollowup,
+  prepareTabUploadBatch,
   resolveActiveHandoff,
   type HandoffOffer,
   type HandoffState,
-  type RejectedFileWithSource,
 } from '../../lib/tabFormats.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import {
@@ -324,66 +321,35 @@ export default function SearchTab({
   ) => {
     if (incoming.length === 0) return;
 
-    const validIncoming: File[] = [];
-    const rejected: RejectedFileWithSource[] = [];
-    for (const file of incoming) {
-      const fileError = checkSearchFile(file);
-      if (fileError) {
-        rejected.push({ file, name: file.name, error: fileError });
-      } else {
-        validIncoming.push(file);
-      }
-    }
-
-    if (validIncoming.length === 0) {
-      const err =
-        rejected.length > 1 ? buildRejectedSearchFilesError(rejected, 0) : rejected[0]!.error;
-      const source = stateRef.current.index ? 'notice' : 'error';
-      if (!stateRef.current.index) pendingFocus.current = 'result';
-      setHandoffState(createHandoffState(source, rejected, 0, 'search', err));
-      dispatch({ type: 'setValidationError', error: err });
-      return;
-    }
-
-    const { newItems, combined } = mergeIncomingFileItems(
-      stateRef.current.files,
-      validIncoming,
-      (file) => {
+    const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
+      currentTab: 'search',
+      hasActiveResult: Boolean(stateRef.current.index),
+      fromHandoff: Boolean(options?.fromHandoff),
+      validateFile: checkSearchFile,
+      createItem: (file): SearchFileItem => {
         nextId.current += 1;
         return { id: `searchfile-${nextId.current}`, file, name: file.name, size: file.size };
       },
-    );
+      buildRejectedError: buildRejectedSearchFilesError,
+      checkCombinedSize: checkCombinedUploadSize,
+    });
 
-    const totalError = checkCombinedUploadSize(combined);
-    if (totalError) {
-      const source = stateRef.current.index ? 'notice' : 'error';
-      if (!stateRef.current.index) pendingFocus.current = 'result';
-      const { error, handoffState: nextHandoff } = buildCombinedSizeRejection(
-        totalError,
-        validIncoming,
-        rejected,
-        { currentTab: 'search', source, fromHandoff: Boolean(options?.fromHandoff) },
-      );
-      setHandoffState(nextHandoff);
-      dispatch({ type: 'setValidationError', error });
+    if (batch.kind === 'rejected') {
+      if (batch.focusResult) pendingFocus.current = 'result';
+      setHandoffState(batch.handoffState);
+      dispatch({ type: 'setValidationError', error: batch.error });
       return;
     }
 
-    if (focus && !stateRef.current.index) pendingFocus.current = focus;
+    if (focus && batch.focusWhenEmpty) pendingFocus.current = focus;
     const nextFileRevision = stateRef.current.fileRevision + 1;
-    const skippedNotice =
-      rejected.length > 0 ? buildRejectedSearchFilesError(rejected, validIncoming.length) : null;
-    setHandoffState(
-      skippedNotice
-        ? createHandoffState('skipped', rejected, validIncoming.length, 'search', skippedNotice)
-        : null,
-    );
+    setHandoffState(batch.handoffState);
     const prevDocFilterId = stateRef.current.docFilterId;
     expiredRebuildRef.current = null;
     resetSubViews();
     setActiveTab('results');
-    dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
-    buildIndexForFiles(combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId }).catch(
+    dispatch({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
+    buildIndexForFiles(batch.combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId }).catch(
       () => undefined,
     );
   };
