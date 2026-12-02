@@ -235,11 +235,11 @@ def _write_multi_sheet_xlsx(path: Path) -> Path:
 
 
 def test_sanitize_table_names_unique_and_safe() -> None:
-    """중복·특수문자·순수 한글 테이블명이 안전한 유일 식별자로 정규화된다."""
+    """중복·특수문자·한글 테이블명이 원본(유니코드 보존) 유일 식별자로 정규화된다."""
     names = sanitize_table_names(
         ["Orders-2026", "orders 2026", "지점목록", "123_sales", "지점목록"]
     )
-    assert names == ["orders_2026", "orders_2026_2", "table_3", "table_4", "table_5"]
+    assert names == ["orders_2026", "orders_2026_2", "지점목록", "t_123_sales", "지점목록_2"]
 
 
 def test_multi_table_context_loads_csv_tsv_cp949_xlsx_and_joins(tmp_path: Path) -> None:

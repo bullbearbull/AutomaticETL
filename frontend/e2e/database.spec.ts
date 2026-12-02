@@ -469,9 +469,13 @@ test('keeps valid files in mixed/header-only upload, jumps to invalid column, wa
   await phoneMaskSelect.selectOption('hash');
   await expect(result.getByText(maskingKeyCopy.hashSelectedTitle)).toBeVisible({ timeout: 20_000 });
 
-  // Invalid column name on 고객.csv + switch to branches.csv -> ExportBar explains reason and [그 열로 가기] focuses it.
+  // Korean identifiers are valid; a digit-leading name remains invalid. Switching to branches.csv
+  // makes ExportBar explain the reason, and [그 열로 가기] focuses the invalid input.
   const nameColInput = result.getByRole('textbox', { name: '고객명의 DB 열 이름' });
   await nameColInput.fill('이름');
+  await expect(nameColInput).not.toHaveAttribute('aria-invalid', 'true');
+  await nameColInput.fill('1이름');
+  await expect(nameColInput).toHaveAttribute('aria-invalid', 'true');
   await listRegion.getByRole('option', { name: /branches\.csv/i }).click();
   await expect(panel.getByText(/고객\.csv의 DB 열 이름 1곳을 고쳐 주세요/).first()).toBeVisible();
   const jumpBtn = panel.getByRole('button', { name: exportCopy.jumpToInvalidColumn });

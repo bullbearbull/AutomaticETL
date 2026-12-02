@@ -511,6 +511,7 @@ def _detect_ruled_grid_tables(
     list[tuple[float, float, float, float]],
     set[_HSeg],
     list[tuple[float, float, float, float]],
+    dict[_HSeg, int],
 ]:
     """교차하는 가로·세로 선분 연결 요소에서 격자형 표(병합 셀 포함)를 추출한다.
 
@@ -518,10 +519,13 @@ def _detect_ruled_grid_tables(
     가로선 표 탐지는 표 영역만 점유 영역으로 보고, 보호 상자는 자기 표 선 중심을 덮지
     않아 안쪽 표 선 후보를 걸러내지 않는다. 네 번째 반환값은 보호 영역으로 남긴 거절된
     열린 격자 자신의 가로선 집합으로, 가로선 표 탐지에서 이 선들이 안쪽 표 선과 묶이지
-    않도록 후보에서 제외하는 데 쓴다.
+    않도록 후보에서 제외하는 데 쓴다. 여섯 번째는 다른 표 선이 없어 가로선 표 후보로
+    남겨 둔 거절된 두 선 격자의 가로선을 격자(연결 요소) 식별자에 대응시킨 사전이다.
+    가로선 표 탐지에서 복원 후보선이 다른 격자나 일반 표 선과 한 그룹으로 묶이지 않게
+    하는 데 쓴다.
     """
     if len(h_segs) < 2 or len(v_segs) < 2:
-        return [], set(), [], set(), []
+        return [], set(), [], set(), [], {}
 
     n_h = len(h_segs)
     n_total = n_h + len(v_segs)
@@ -554,6 +558,9 @@ def _detect_ruled_grid_tables(
     used_spans: set[int] = set()
     used_boxes: list[tuple[float, float, float, float]] = []
     rejected_h_lines: set[_HSeg] = set()
+    # 복원 후보선 -> 격자 식별자. 같은 두 선 격자의 선끼리만 한 표로 묶기 위해 출처를 남긴다.
+    recoverable_h_lines: dict[_HSeg, int] = {}
+    next_recoverable_grid = 0
     occupied_table_boxes: list[tuple[float, float, float, float]] = []
 
     components: list[tuple[float, float, list[_HSeg], list[_VSeg]]] = []
@@ -634,7 +641,8 @@ def _detect_ruled_grid_tables(
                 # 않아, 가운데 열의 제외 칸이 보호를 잃고 삭제되는 일을 막는다.
                 # 세로로 맞붙은 테두리 사각형 두 개(안쪽 표)는 사각형 출처가 달라 한 사각형의
                 # 변 쌍으로 걸러지지 않으므로 선 군집으로 판정된다.
-                if _is_other_table_cluster(other_lines, v_segs=v_segs):
+                other_cluster = _is_other_table_cluster(other_lines, v_segs=v_segs)
+                if other_cluster:
                     wing_guards = [
                         g
                         for g, failed in ((left_guard, left_failed), (right_guard, right_failed))
@@ -669,7 +677,15 @@ def _detect_ruled_grid_tables(
                     used_boxes.append(wing_box)
                 # 거절된 격자 자신의 가로선은 보호 영역을 좁혔는지와 무관하게 가로선 표
                 # 후보에서 제외해, 안쪽 표 선과 묶여 안쪽 표 영역이 너무 넓어지지 않게 한다.
-                rejected_h_lines.update(hs)
+                # 다만 다른 표 선이 전혀 없고 행이 하나뿐인 두 선 격자는 그 두 선 자체가
+                # 가로선 표의 경계이므로 후보로 남겨 두어 두 본문 행을 잃지 않게 한다. 이때도
+                # 전체 폭 날개 보호 상자는 글자 보호용으로만 쓰고 점유 IoU에는 넘기지 않는다.
+                if other_cluster or n_rows >= 2:
+                    rejected_h_lines.update(hs)
+                else:
+                    next_recoverable_grid += 1
+                    for h in hs:
+                        recoverable_h_lines[h] = next_recoverable_grid
             continue
 
         tx0, ttop, tx1, tbot = xs[0], ys[0], xs[-1], ys[-1]
@@ -1010,7 +1026,14 @@ def _detect_ruled_grid_tables(
     # 가로선 표 후보 검사에서 걸러내는 점유 영역은 표 영역만 쓴다. 글자 보호 상자는 다른
     # 표 선의 중심을 덮지 않아 안쪽 표 탐지를 막지 않으므로, 그 상자로 안쪽 표 선 후보를
     # 걸러내지 않도록 표 영역과 분리해 돌려준다.
-    return tables, used_spans, used_boxes, rejected_h_lines, occupied_table_boxes
+    return (
+        tables,
+        used_spans,
+        used_boxes,
+        rejected_h_lines,
+        occupied_table_boxes,
+        recoverable_h_lines,
+    )
 
 
 def _group_spans_into_rows(spans: list[RawTextSpan]) -> list[list[RawTextSpan]]:
@@ -1164,7 +1187,13 @@ def _build_table_from_rows_and_cols(
     strategy: ParseStrategy,
     confidence: float,
     reason: str,
+    skip_span_ids: frozenset[int] = frozenset(),
 ) -> ExtractedTable:
+    """행·열 구간으로 표를 만든다.
+
+    `skip_span_ids`의 스팬은 행 구조(행 띠)에는 남기되 셀 텍스트에는 넣지 않는다. 쪽번호
+    후보로 제외된 칸을 표 구조는 유지하면서 본문 셀로 새지 않게 할 때 쓴다.
+    """
     n_rows = len(rows)
     n_cols = len(col_intervals)
     col_centers = [(a + b) / 2.0 for a, b in col_intervals]
@@ -1175,11 +1204,12 @@ def _build_table_from_rows_and_cols(
 
     for r, row_spans in enumerate(rows):
         buckets: list[list[RawTextSpan]] = [[] for _ in range(n_cols)]
-        bold_cnt = sum(1 for sp in row_spans if sp.is_bold)
-        row_bold_ratios.append(bold_cnt / max(1, len(row_spans)))
+        visible_row = [sp for sp in row_spans if id(sp) not in skip_span_ids]
+        bold_cnt = sum(1 for sp in visible_row if sp.is_bold)
+        row_bold_ratios.append(bold_cnt / max(1, len(visible_row)))
         # 같은 행 안에서 밀접하게 이어진 인라인 스팬(예: '3.3 · 10^18')은 한 단위로 묶어
         # 열 경계에서 수식·어절이 반으로 찢어지지 않게 한다.
-        ordered_row = sorted(row_spans, key=lambda s: s.x0)
+        ordered_row = sorted(visible_row, key=lambda s: s.x0)
         phrases: list[list[RawTextSpan]] = []
         for sp in ordered_row:
             if not phrases:
@@ -1445,6 +1475,71 @@ def _digit_like_span_near_center(nb: RawTextSpan, box: tuple[float, float]) -> b
     return box[0] <= nb.x_center <= box[1] and bool(_HEADER_DIGIT_RE.match(nb.text))
 
 
+def _split_rule_group_by_provenance(
+    grp: list[_HSeg], recoverable: dict[_HSeg, int]
+) -> list[tuple[list[_HSeg], int | None]]:
+    """가로선 그룹을 복원 후보의 격자 출처별 부분 그룹으로 나눈다.
+
+    복원 후보선은 같은 격자(연결 요소)의 선끼리, 일반 표 선(`None`)은 사이에 낀 복원
+    후보선과 무관하게 하나로 묶는다. 일반 표 경계선은 복원 후보선이 그 사이를 가로질러도
+    한 표 영역으로 검증돼야 하기 때문이다. 반환한 부분 그룹은 첫 선의 y 순서를 따르며,
+    둘째 값이 `None`이 아니면 그 부분 그룹 전체가 한 격자에서 나온 복원 후보선이다.
+    """
+    if not recoverable:
+        return [(grp, None)]
+    by_source: dict[int | None, list[_HSeg]] = {}
+    for seg in grp:
+        by_source.setdefault(recoverable.get(seg), []).append(seg)
+    return sorted(((segs, gid) for gid, segs in by_source.items()), key=lambda item: item[0][0].y)
+
+
+def _group_horizontal_rules(
+    cand_lines: list[_HSeg],
+    recoverable: dict[_HSeg, int],
+    page_height: float,
+) -> list[list[_HSeg]]:
+    """x 범위가 70% 이상 겹치고 수직 간격이 합리적인 가로선들을 y 순서대로 묶는다.
+
+    일반 표 선은 같은 그룹의 마지막 일반 표 선과 간격·겹침을 비교한다. 복원 후보선은 같은
+    격자 출처의 마지막 복원 후보선과만 비교해, 후보선이 일반 표 선의 묶음 기준(`grp[-1]`)을
+    바꾸지 않게 한다. 후보선이 기준을 바꾸면 그 뒤의 일반 선이 후보선과 8pt 안쪽으로
+    붙어 새 그룹으로 갈라지고, 일반 표의 첫 선 위 밴드가 24pt로 넓어져 영역이 달라진다.
+    일반 표 선만 있는 그룹에서는 마지막 선이 곧 마지막 일반 표 선이라 기존과 같다.
+    각 그룹의 선은 y 오름차순을 유지한다.
+    """
+    max_gap = page_height * 0.45
+    groups: list[list[_HSeg]] = []
+    for seg in cand_lines:
+        seg_source = recoverable.get(seg)
+        placed = False
+        for grp in groups:
+            ref: _HSeg | None
+            if seg_source is None:
+                # 일반 표 선은 마지막 일반 표 선과 비교한다. 그룹에 일반 표 선이 없으면
+                # (복원 후보선만 있으면) 기존처럼 마지막 선과 비교한다.
+                ref = next(
+                    (prev for prev in reversed(grp) if recoverable.get(prev) is None),
+                    grp[-1],
+                )
+            else:
+                # 복원 후보선은 같은 격자 출처의 복원 후보선에만 이어 붙인다.
+                ref = next(
+                    (prev for prev in reversed(grp) if recoverable.get(prev) == seg_source),
+                    None,
+                )
+                if ref is None:
+                    continue
+            ov = min(seg.x1, ref.x1) - max(seg.x0, ref.x0)
+            min_len = min(seg.length, ref.length)
+            if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= max_gap:
+                grp.append(seg)
+                placed = True
+                break
+        if not placed:
+            groups.append([seg])
+    return groups
+
+
 def _detect_horizontal_ruled_tables(
     page: RawPageData,
     h_segs: list[_HSeg],
@@ -1452,13 +1547,22 @@ def _detect_horizontal_ruled_tables(
     existing_boxes: list[tuple[float, float, float, float]],
     next_index: int,
     rejected_h_lines: set[_HSeg] | None = None,
+    recoverable_h_lines: dict[_HSeg, int] | None = None,
+    consumed_span_indices: set[int] | None = None,
 ) -> tuple[list[ExtractedTable], set[int], list[tuple[float, float, float, float]]]:
     """세로선 없는 가로선 표(재무제표·보고서·booktabs)를 탐지한다.
 
     `rejected_h_lines`(거절된 열린 격자 자신의 가로선)는 보호 영역과 별개로 후보에서
     제외해, 그 선들이 안쪽 표 선과 묶여 안쪽 표 영역이 너무 넓어지는 것을 막는다.
+    `recoverable_h_lines`는 다른 표 선이 없어 후보로 남긴 거절된 두 선 격자의 가로선을
+    격자 식별자에 대응시킨 사전이다. 복원 후보선은 같은 격자의 선끼리만 묶고, 일반 표
+    선과 섞인 그룹에서는 복원하지 않는다. 복원한 표는 제외 스팬을 행 구조에만 쓰고 셀
+    텍스트에서는 빼서 두 본문 행을 되살린다. `consumed_span_indices`(앞선 격자 표가 이미
+    쓴 스팬)는 밴드 수집에서 빼, 아래 격자의 첫 선 위 쪽번호 후보로 잘못 세지 않게 한다.
     """
     rejected = rejected_h_lines or set()
+    recoverable = recoverable_h_lines or {}
+    consumed = consumed_span_indices or set()
     cand_lines = [
         h
         for h in h_segs
@@ -1475,102 +1579,153 @@ def _detect_horizontal_ruled_tables(
 
     cand_lines.sort(key=lambda h: h.y)
     # x 범위가 70% 이상 겹치고 수직 간격이 합리적인 가로선들을 그룹으로 묶음
-    groups: list[list[_HSeg]] = []
-    for seg in cand_lines:
-        placed = False
-        for grp in groups:
-            ref = grp[-1]
-            ov = min(seg.x1, ref.x1) - max(seg.x0, ref.x0)
-            min_len = min(seg.length, ref.length)
-            if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= page.height * 0.45:
-                grp.append(seg)
-                placed = True
-                break
-        if not placed:
-            groups.append([seg])
+    groups = _group_horizontal_rules(cand_lines, recoverable, page.height)
 
     tables: list[ExtractedTable] = []
     used_spans: set[int] = set()
+    consumed_spans: set[int] = set()
     used_boxes: list[tuple[float, float, float, float]] = []
 
-    for grp in groups:
-        if len(grp) < 2:
+    for group in groups:
+        if len(group) < 2:
             continue
-        gx0 = min(s.x0 for s in grp)
-        gx1 = max(s.x1 for s in grp)
-        gtop = grp[0].y
-        gbot = grp[-1].y
-        if gbot - gtop < 20.0:
-            continue
+        # 출처별 부분 그룹을 일반 표 선부터 검증한다. 일반 표 선이 실제 표로 검증되면
+        # 복원 후보선은 복원하지 않고, 표를 만들지 못하면(홀로 남은 구분선 등) 복원한다.
+        # 이렇게 해야 복원 후보선이 다른 표의 선과 한 영역으로 합쳐지지 않으면서도,
+        # 표가 되지 못하는 구분선 하나가 격자 복원을 막지 않는다.
+        sub_groups = _split_rule_group_by_provenance(group, recoverable)
+        ordered_groups = [sub for sub in sub_groups if sub[1] is None]
+        ordered_groups += [sub for sub in sub_groups if sub[1] is not None]
+        regular_table_found = False
+        for grp, grid_id in ordered_groups:
+            if grid_id is not None and regular_table_found:
+                continue
+            if len(grp) < 2:
+                continue
+            gx0 = min(s.x0 for s in grp)
+            gx1 = max(s.x1 for s in grp)
+            gtop = grp[0].y
+            gbot = grp[-1].y
+            if gbot - gtop < 20.0:
+                continue
 
-        # 2선(헤더 아래선 + 하단선)만 있는 경우도 위쪽 1행 헤더를 포함해 확인
-        search_top = gtop - 24.0 if len(grp) == 2 else gtop - 2.0
-        band_spans = [
-            (idx, sp)
-            for idx, sp in enumerate(page.spans)
-            if idx not in used_spans
-            and gx0 - 6.0 <= sp.x_center <= gx1 + 6.0
-            and search_top <= sp.y_center <= gbot + 2.0
-        ]
-        band_indices = [idx for idx, _ in band_spans if idx not in excluded_span_indices]
-        evaluated = _evaluate_horizontal_ruled_band(
-            page, grp, band_indices, existing_boxes + used_boxes
-        )
-        if evaluated is None:
-            # 정수 셀이 확실한 머리글/바닥글(쪽번호성) 스팬으로 제외돼 검증에 실패한 소형
-            # 가로선 표는 제외 스팬을 포함해 재검증하고, 통과하면 보호 영역만 남긴다.
-            # 영역이 사라지면 그 안의 셀이 쪽번호로 삭제된다. 선 밖의 실제 쪽번호는
-            # 밴드(y <= gbot + 2) 밖이라 재검증에 포함되지 않아 그대로 제거된다.
-            if any(idx in excluded_span_indices for idx, _ in band_spans):
-                relaxed = _evaluate_horizontal_ruled_band(
-                    page, grp, [idx for idx, _ in band_spans], existing_boxes + used_boxes
+            # 2선(헤더 아래선 + 하단선)만 있는 경우도 위쪽 1행 헤더를 포함해 확인
+            search_top = gtop - 24.0 if len(grp) == 2 else gtop - 2.0
+            band_spans = [
+                (idx, sp)
+                for idx, sp in enumerate(page.spans)
+                if idx not in used_spans
+                and idx not in consumed_spans
+                and idx not in consumed
+                and gx0 - 6.0 <= sp.x_center <= gx1 + 6.0
+                and search_top <= sp.y_center <= gbot + 2.0
+            ]
+            band_indices = [idx for idx, _ in band_spans if idx not in excluded_span_indices]
+            evaluated = _evaluate_horizontal_ruled_band(
+                page, grp, band_indices, existing_boxes + used_boxes
+            )
+            if evaluated is None:
+                # 정수 셀이 확실한 머리글/바닥글(쪽번호성) 스팬으로 제외돼 검증에 실패한 소형
+                # 가로선 표는 제외 스팬을 포함해 재검증한다. 영역이 사라지면 그 안의 셀이
+                # 쪽번호로 삭제된다. 선 밖의 실제 쪽번호는 밴드(y <= gbot + 2) 밖이라 재검증에
+                # 포함되지 않아 그대로 제거된다. 다만 첫 가로선 위(gtop 위)의 제외 스팬은
+                # 격자 밖의 실제 쪽번호·머리글이므로 재검증 밴드와 표 영역에서 뺀다. 같은
+                # 격자의 복원 후보선으로 이루어진 그룹은 재검증에 통과하면 표로 복원하되,
+                # 제외 스팬은 행 구조에만 쓰고 셀 텍스트에서는 빼서 쪽번호성 숫자 칸이 본문
+                # 셀로 새지 않게 한다. 그 밖에는 기존처럼 보호 영역만 남긴다.
+                if any(idx in excluded_span_indices for idx, _ in band_spans):
+                    relaxed_band = [
+                        (idx, sp)
+                        for idx, sp in band_spans
+                        if not (idx in excluded_span_indices and sp.y_center < gtop)
+                    ]
+                    dropped_above = len(relaxed_band) != len(band_spans)
+                    relaxed = _evaluate_horizontal_ruled_band(
+                        page,
+                        grp,
+                        [idx for idx, _ in relaxed_band],
+                        existing_boxes + used_boxes,
+                    )
+                    if relaxed is not None:
+                        if grid_id is not None and not dropped_above:
+                            rows, col_intervals, tbox = relaxed
+                            skipped = frozenset(
+                                id(sp) for idx, sp in relaxed_band if idx in excluded_span_indices
+                            )
+                            table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
+                            tables.append(
+                                _build_table_from_rows_and_cols(
+                                    page,
+                                    rows,
+                                    col_intervals,
+                                    tbox,
+                                    table_id=table_id,
+                                    strategy=ParseStrategy.HORIZONTAL_RULED_TABLE,
+                                    confidence=0.88,
+                                    reason=(
+                                        f"평행 가로선 {len(grp)}개와 제외 칸의 행 구조로 "
+                                        f"{len(rows)}행x{len(col_intervals)}열 가로선 표를 복원함"
+                                    ),
+                                    skip_span_ids=skipped,
+                                )
+                            )
+                            used_spans.update(
+                                idx for idx, _ in relaxed_band if idx not in excluded_span_indices
+                            )
+                            consumed_spans.update(idx for idx, _ in relaxed_band)
+                            used_boxes.append(tbox)
+                        elif grid_id is None:
+                            used_boxes.append(relaxed[2])
+                        # grid_id가 있는데 dropped_above이면 첫 선 위 제외 스팬이 밴드에
+                        # 섞여 있으므로 복원하지 않는다. 격자 자신의 보호 상자가 이미 선
+                        # 범위를 덮으므로 새 상자를 더하지 않는다.
+                continue
+
+            rows, col_intervals, tbox = evaluated
+            # 첫 가로선 바로 위(헤더 위치)의 맨숫자 전용 셀이 쪽번호로 제외됐더라도, 표 열
+            # 위치와 정렬된 칸은 보호 영역으로 남겨 삭제되지 않게 한다. 꾸민 쪽번호 표기
+            # (`Page 1` 등)는 맨숫자가 아니라 보호하지 않고, 표 열과 무관한(가운데 정렬)
+            # 실제 쪽번호도 열 정렬 조건에서 걸러져 그대로 제거된다. 선에서 멀리 떨어진
+            # 쪽번호는 밴드(첫 선 위 24pt 안) 밖이라 애초에 보호되지 않는다.
+            guarded = [
+                sp
+                for idx, sp in band_spans
+                if idx in excluded_span_indices
+                and sp.y_center < gtop
+                and in_top_page_number_zone(sp.top, page.height)
+                and _HEADER_DIGIT_RE.match(sp.text)
+                and _aligned_column_interval(sp, col_intervals) is not None
+            ]
+            used_boxes.extend(
+                _header_digit_guard_boxes(
+                    guarded,
+                    col_intervals,
+                    gtop,
+                    row_spans=[sp for _, sp in band_spans],
+                    page_width=page.width,
                 )
-                if relaxed is not None:
-                    used_boxes.append(relaxed[2])
-            continue
-
-        rows, col_intervals, tbox = evaluated
-        # 첫 가로선 바로 위(헤더 위치)의 맨숫자 전용 셀이 쪽번호로 제외됐더라도, 표 열
-        # 위치와 정렬된 칸은 보호 영역으로 남겨 삭제되지 않게 한다. 꾸민 쪽번호 표기
-        # (`Page 1` 등)는 맨숫자가 아니라 보호하지 않고, 표 열과 무관한(가운데 정렬)
-        # 실제 쪽번호도 열 정렬 조건에서 걸러져 그대로 제거된다. 선에서 멀리 떨어진
-        # 쪽번호는 밴드(첫 선 위 24pt 안) 밖이라 애초에 보호되지 않는다.
-        guarded = [
-            sp
-            for idx, sp in band_spans
-            if idx in excluded_span_indices
-            and sp.y_center < gtop
-            and in_top_page_number_zone(sp.top, page.height)
-            and _HEADER_DIGIT_RE.match(sp.text)
-            and _aligned_column_interval(sp, col_intervals) is not None
-        ]
-        used_boxes.extend(
-            _header_digit_guard_boxes(
-                guarded,
-                col_intervals,
-                gtop,
-                row_spans=[sp for _, sp in band_spans],
-                page_width=page.width,
             )
-        )
-        table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
-        tables.append(
-            _build_table_from_rows_and_cols(
-                page,
-                rows,
-                col_intervals,
-                tbox,
-                table_id=table_id,
-                strategy=ParseStrategy.HORIZONTAL_RULED_TABLE,
-                confidence=0.88,
-                reason=(
-                    f"평행 가로선 {len(grp)}개 내부의 텍스트 열 정렬로 "
-                    f"{len(rows)}행x{len(col_intervals)}열 가로선 표를 복원함"
-                ),
+            table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
+            tables.append(
+                _build_table_from_rows_and_cols(
+                    page,
+                    rows,
+                    col_intervals,
+                    tbox,
+                    table_id=table_id,
+                    strategy=ParseStrategy.HORIZONTAL_RULED_TABLE,
+                    confidence=0.88,
+                    reason=(
+                        f"평행 가로선 {len(grp)}개 내부의 텍스트 열 정렬로 "
+                        f"{len(rows)}행x{len(col_intervals)}열 가로선 표를 복원함"
+                    ),
+                )
             )
-        )
-        used_spans.update(band_indices)
-        used_boxes.append(tbox)
+            used_spans.update(band_indices)
+            consumed_spans.update(idx for idx, _ in band_spans)
+            if grid_id is None:
+                regular_table_found = True
+            used_boxes.append(tbox)
 
     return tables, used_spans, used_boxes
 
@@ -1779,11 +1934,16 @@ def extract_ruled_tables(
     # 가로선 표 탐지에는 표 영역만 점유 영역으로 넘긴다. 격자가 넘긴 글자 보호 상자는
     # 표 영역이 아니므로 뺀다(보호 상자는 자기 표 선 중심을 덮지 않아 안쪽 표 선 후보를
     # 막지 않는다). 거절된 열린 격자의 날개 보호 상자 등은 후보 선 자체를
-    # rejected_h_lines로 걸러 처리한다.
+    # rejected_h_lines로 걸러 처리하고, 다른 표 선이 없는 두 선 격자의 선은 후보로 남긴다.
 
-    ruled_tables, ruled_spans, ruled_boxes, rejected_h_lines, occupied_boxes = (
-        _detect_ruled_grid_tables(page, h_segs, v_segs, excluded, next_index=1)
-    )
+    (
+        ruled_tables,
+        ruled_spans,
+        ruled_boxes,
+        rejected_h_lines,
+        occupied_boxes,
+        recoverable_h_lines,
+    ) = _detect_ruled_grid_tables(page, h_segs, v_segs, excluded, next_index=1)
     all_tables.extend(ruled_tables)
     consumed_spans.update(ruled_spans)
     consumed_boxes.extend(ruled_boxes)
@@ -1795,6 +1955,8 @@ def extract_ruled_tables(
         occupied_boxes,
         next_index=len(all_tables) + 1,
         rejected_h_lines=rejected_h_lines,
+        recoverable_h_lines=recoverable_h_lines,
+        consumed_span_indices=set(consumed_spans),
     )
     all_tables.extend(h_tables)
     consumed_spans.update(h_spans)

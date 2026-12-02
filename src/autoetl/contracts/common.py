@@ -89,6 +89,13 @@ class Purpose(str, Enum):
     ARCHIVE = "archive"
 
 
+class NameStyle(str, Enum):
+    """테이블·컬럼 이름 생성 방식. ``original``이 기본값이다."""
+
+    ORIGINAL = "original"
+    ENGLISH = "english"
+
+
 class AllowedSchemaOp(str, Enum):
     """S9 후보 보정·S12 선택 수정에서 LLM이 쓸 수 있는 연산."""
 
