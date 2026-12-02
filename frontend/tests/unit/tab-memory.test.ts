@@ -135,3 +135,46 @@ test('tabMemory stays silent when storage is null or throws SecurityError / Quot
   assert.equal(saveRememberedSearchSettings(DEFAULT_SEARCH_SETTINGS, null), false);
   assert.equal(clearTabMemory(null), false);
 });
+
+test('tabMemory writes only patched keys so clearing from another window does not resurrect stale fields', () => {
+  const storage = memoryStorage();
+  assert.equal(
+    saveRememberedSearchSettings(
+      { topK: 12, synonyms: 'a=b', reranker: 'onnx', rerankerModel: '/m' },
+      storage,
+    ),
+    true,
+  );
+  assert.equal(
+    saveRememberedDatabaseSettings(
+      { purpose: 'analytics', dbEngine: 'duckdb', orphanPolicy: 'reject_all' },
+      storage,
+    ),
+    true,
+  );
+
+  // Simulate another browser tab/window clearing remembered settings.
+  assert.equal(clearTabMemory(storage), true);
+  assert.deepEqual(loadTabMemory(storage), {});
+
+  // Changing only topK or only dbEngine writes only that key rather than re-saving stale siblings.
+  assert.equal(saveRememberedSearchSettings({ topK: 8 }, storage), true);
+  assert.equal(saveRememberedDatabaseSettings({ dbEngine: 'duckdb' }, storage), true);
+  assert.deepEqual(loadTabMemory(storage), {
+    search: { topK: 8 },
+    database: { dbEngine: 'duckdb' },
+  });
+
+  // Patching only non-remembered fields (`notes`) performs no write and leaves storage untouched.
+  const beforeNotes = storage.store.get(TAB_MEMORY_STORAGE_KEY);
+  assert.equal(saveRememberedDatabaseSettings({ notes: 'session-only memo' }, storage), false);
+  assert.equal(storage.store.get(TAB_MEMORY_STORAGE_KEY), beforeNotes);
+  assert.equal(saveRememberedSearchSettings({}, storage), false);
+
+  // Subsequent partial patch merges cleanly with existing remembered values.
+  assert.equal(saveRememberedSearchSettings({ synonyms: 'x=y' }, storage), true);
+  assert.deepEqual(loadTabMemory(storage), {
+    search: { topK: 8, synonyms: 'x=y' },
+    database: { dbEngine: 'duckdb' },
+  });
+});

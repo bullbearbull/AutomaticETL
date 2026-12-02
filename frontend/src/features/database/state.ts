@@ -64,6 +64,13 @@ export interface DatabaseState {
   editRevision: number;
   /** Blocking error shown when no analysis result is available. */
   error: AppError | null;
+  /** Blocking error/phase/timestamps captured before a validation error temporarily overlaid `error`. */
+  errorBeforeValidation: {
+    error: AppError | null;
+    phase: AnalyzePhase;
+    startedAt: number | null;
+    endedAt: number | null;
+  } | null;
   /** Non-blocking alert banner shown while keeping an existing analysis on screen. */
   noticeError: AppError | null;
   /** Non-blocking alert for skipped files out of a mixed upload; persists across analyze. */
@@ -94,6 +101,7 @@ export const initialDatabaseState: DatabaseState = {
   analyzedRevision: null,
   editRevision: 0,
   error: null,
+  errorBeforeValidation: null,
   noticeError: null,
   skippedFilesNotice: null,
   revalidationFailed: false,
@@ -112,6 +120,7 @@ export type DatabaseAction =
   | { type: 'removeFile'; id: string }
   | { type: 'clearAll' }
   | { type: 'setValidationError'; error: AppError }
+  | { type: 'dismissValidationError' }
   | { type: 'dismissNoticeError' }
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<DatabaseSettings> }
@@ -221,6 +230,130 @@ export function canSaveDatabase(state: DatabaseState): boolean {
   );
 }
 
+export interface PendingDatabaseEffectsInput {
+  savingDb: boolean;
+  downloadingDb: boolean;
+  isActive: boolean;
+  hasFiles: boolean;
+  hasPendingReset: boolean;
+  hasPendingHandoff: boolean;
+  analysisSettingsChanged: boolean;
+}
+
+export interface PendingDatabaseEffectsPlan {
+  deferResetUntilActive: boolean;
+  applyMemoryReset: boolean;
+  revalidateAfterReset: boolean;
+  consumeHandoff: boolean;
+}
+
+/**
+ * Coordinates deferred DB tab memory resets and incoming handoffs so settings
+ * resets wait for saves/downloads and hidden tabs do not trigger background analysis.
+ */
+export function planPendingDatabaseEffects(
+  input: PendingDatabaseEffectsInput,
+): PendingDatabaseEffectsPlan {
+  if (input.savingDb || input.downloadingDb) {
+    return {
+      deferResetUntilActive: false,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    };
+  }
+  if (input.hasPendingReset && !input.hasPendingHandoff && input.hasFiles && !input.isActive) {
+    return {
+      deferResetUntilActive: true,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    };
+  }
+  const applyMemoryReset = input.hasPendingReset;
+  const consumeHandoff = input.hasPendingHandoff;
+  const revalidateAfterReset =
+    applyMemoryReset && !consumeHandoff && input.hasFiles && input.analysisSettingsChanged;
+  return {
+    deferResetUntilActive: false,
+    applyMemoryReset,
+    revalidateAfterReset,
+    consumeHandoff,
+  };
+}
+
+/**
+ * Overlays a user settings edit onto `DEFAULT_DATABASE_SETTINGS` when a memory reset is
+ * still pending so untouched fields match cleared storage instead of keeping stale values.
+ */
+export function resolveUserSettingsPatchWithPendingReset(
+  patch: Partial<DatabaseSettings>,
+  hasPendingReset: boolean,
+): Partial<DatabaseSettings> {
+  return hasPendingReset ? { ...DEFAULT_DATABASE_SETTINGS, ...patch } : patch;
+}
+
+/**
+ * Marks any deferred memory reset as applied when a user settings change succeeds
+ * so finishing downloads do not overwrite newer user selections with defaults.
+ */
+export function resolveAppliedMemoryResetAfterUserEdit(
+  appliedMemoryReset: number,
+  memoryResetVersion: number,
+  editApplied: boolean,
+): number {
+  return editApplied ? memoryResetVersion : appliedMemoryReset;
+}
+
+export function shouldRevalidateAfterRejectedHandoff(
+  state: Pick<DatabaseState, 'analysis' | 'files'>,
+  appliedMemoryReset: boolean,
+  analysisSettingsChanged: boolean,
+): boolean {
+  return (
+    appliedMemoryReset &&
+    analysisSettingsChanged &&
+    state.analysis !== null &&
+    state.files.length > 0
+  );
+}
+
+function applyDbValidationError(state: DatabaseState, error: AppError): DatabaseState {
+  if (state.analysis) {
+    return { ...state, noticeError: error, endedAt: Date.now() };
+  }
+  return {
+    ...state,
+    phase: 'error',
+    error,
+    errorBeforeValidation: state.errorBeforeValidation ?? {
+      error: state.error,
+      phase: state.phase,
+      startedAt: state.startedAt,
+      endedAt: state.endedAt,
+    },
+    startedAt: null,
+    endedAt: null,
+  };
+}
+
+function dismissDbValidationError(state: DatabaseState): DatabaseState {
+  const prev = state.errorBeforeValidation;
+  const restoredError = prev?.error ?? null;
+  let restoredPhase: AnalyzePhase = 'idle';
+  if (state.analysis) restoredPhase = 'ready';
+  else if (restoredError) restoredPhase = 'error';
+  else if (prev?.phase === 'analyzing') restoredPhase = 'analyzing';
+  return {
+    ...state,
+    error: restoredError,
+    errorBeforeValidation: null,
+    phase: restoredPhase,
+    startedAt: prev ? prev.startedAt : state.startedAt,
+    endedAt: prev ? prev.endedAt : state.endedAt,
+  };
+}
+
 export function databaseReducer(state: DatabaseState, action: DatabaseAction): DatabaseState {
   switch (action.type) {
     case 'mergeFiles':
@@ -231,6 +364,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         error: null,
+        errorBeforeValidation: null,
         noticeError: null,
         skippedFilesNotice: action.skippedNotice ?? null,
         revalidationFailed: false,
@@ -272,6 +406,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         error: null,
+        errorBeforeValidation: null,
         noticeError: null,
         skippedFilesNotice: null,
         revalidationFailed: false,
@@ -290,9 +425,9 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         editRevision: state.editRevision + 1,
       };
     case 'setValidationError':
-      return state.analysis
-        ? { ...state, noticeError: action.error, endedAt: Date.now() }
-        : { ...state, phase: 'error', error: action.error, startedAt: null, endedAt: null };
+      return applyDbValidationError(state, action.error);
+    case 'dismissValidationError':
+      return dismissDbValidationError(state);
     case 'dismissNoticeError':
       return { ...state, noticeError: null };
     case 'dismissSkippedNotice':
@@ -345,6 +480,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         phase: action.mode === 'revalidate' && state.analysis ? 'revalidating' : 'analyzing',
         error: null,
+        errorBeforeValidation: null,
         noticeError: action.preserveNoticeError ? state.noticeError : null,
         revalidationFailed: false,
         bundleExpired: false,
@@ -364,6 +500,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         selectedTable: resolveSelectedTable(state.selectedTable, action.result),
         phase: 'ready',
         error: null,
+        errorBeforeValidation: null,
         noticeError: action.preserveNoticeError ? state.noticeError : null,
         revalidationFailed: false,
         bundleExpired: false,
@@ -375,6 +512,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         return {
           ...state,
           phase: 'error',
+          errorBeforeValidation: null,
           revalidationFailed: !isAnalysisStale(state),
           noticeError: action.error,
           endedAt: action.now,
@@ -384,6 +522,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         phase: 'error',
         error: action.error,
+        errorBeforeValidation: null,
         endedAt: action.now,
       };
     case 'startSaveDb':

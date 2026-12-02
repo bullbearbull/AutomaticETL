@@ -3,6 +3,11 @@ import { test } from 'node:test';
 import { normalizeAnalyzeResponse, normalizeLoadDbResponse } from '../../src/features/database/api.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
 import {
+  buildRejectedFilesError,
+  checkCombinedUploadSize,
+  checkDatabaseFile,
+} from '../../src/features/database/formats.ts';
+import {
   activityFor,
   canSaveDatabase,
   databaseReducer,
@@ -11,10 +16,25 @@ import {
   initialDatabaseState,
   isAnalysisOutOfSync,
   isAnalysisStale,
+  planPendingDatabaseEffects,
+  resolveAppliedMemoryResetAfterUserEdit,
+  resolveUserSettingsPatchWithPendingReset,
+  shouldRevalidateAfterRejectedHandoff,
   statusFor,
   stepFor,
 } from '../../src/features/database/state.ts';
 import { AppError } from '../../src/lib/errors.ts';
+import {
+  checkCombinedSizeWithReservedHandoff,
+  checkHandoffCapacity,
+  prepareTabUploadBatch,
+} from '../../src/lib/tabFormats.ts';
+import {
+  clearTabMemory,
+  loadRememberedDatabaseSettings,
+  saveRememberedDatabaseSettings,
+  type StorageLike,
+} from '../../src/lib/tabMemory.ts';
 
 function fakeFile(name: string, size = 100): File {
   return new File([new Uint8Array(size)], name, { type: 'text/csv' });
@@ -605,4 +625,368 @@ test('no-op and engine-only setSettings keep analysis in sync consistently', () 
   assert.equal(isAnalysisOutOfSync(afterEngineOnly), false);
   assert.equal(canSaveDatabase(afterEngineOnly), true);
   assert.equal(didAnalysisSettingsChange(afterEngineOnly.settings, DEFAULT_DATABASE_SETTINGS), false);
+});
+
+test('planPendingDatabaseEffects coordinates saving/downloading, concurrent handoff+reset, and hidden tab deferral', () => {
+  // 1. Both save and download block reset & handoff consumption.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: true,
+      downloadingDb: false,
+      isActive: true,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: true,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    },
+  );
+  // Both save and download defer memory reset AND incoming handoff so active downloads are never discarded.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: true,
+      isActive: true,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: true,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    },
+  );
+
+  // 2. Concurrent handoff + memory reset after save settles: apply reset without stale revalidate, then consume handoff.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: false,
+      isActive: true,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: true,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: true,
+      revalidateAfterReset: false,
+      consumeHandoff: true,
+    },
+  );
+
+  // 3. Hidden tab with files: defer reset until user returns to Database tab.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: false,
+      isActive: false,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: false,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: true,
+      applyMemoryReset: false,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    },
+  );
+
+  // 4. Hidden tab without files: reset settings locally without revalidating.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: false,
+      isActive: false,
+      hasFiles: false,
+      hasPendingReset: true,
+      hasPendingHandoff: false,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: true,
+      revalidateAfterReset: false,
+      consumeHandoff: false,
+    },
+  );
+
+  // 5. Active tab with files and analysis-affecting reset: apply reset and trigger single revalidate.
+  assert.deepEqual(
+    planPendingDatabaseEffects({
+      savingDb: false,
+      downloadingDb: false,
+      isActive: true,
+      hasFiles: true,
+      hasPendingReset: true,
+      hasPendingHandoff: false,
+      analysisSettingsChanged: true,
+    }),
+    {
+      deferResetUntilActive: false,
+      applyMemoryReset: true,
+      revalidateAfterReset: true,
+      consumeHandoff: false,
+    },
+  );
+});
+
+test('dismissValidationError restores prior blocking analyze error, timestamps, or returns cleanly to idle/ready', () => {
+  const analyzeErr = new AppError({ kind: 'unreadable', what: 'broken csv', why: 'bad', how: 'fix' });
+  const hwpxErr = new AppError({ kind: 'unsupportedFile', what: 'hwpx', why: 'unsupported', how: 'move' });
+  const pdfErr = new AppError({ kind: 'unsupportedFile', what: 'pdf', why: 'unsupported', how: 'move' });
+
+  // Prior analyze error on existing file is preserved with startedAt/endedAt across consecutive validation errors.
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('broken.csv'), name: 'broken.csv', size: 100 }],
+  });
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 1000 });
+  state = databaseReducer(state, { type: 'analyzeFailed', error: analyzeErr, now: 1250 });
+  state = databaseReducer(state, { type: 'setValidationError', error: hwpxErr });
+  state = databaseReducer(state, { type: 'setValidationError', error: pdfErr });
+  assert.equal(state.error, pdfErr);
+  assert.equal(state.startedAt, null);
+  assert.equal(state.endedAt, null);
+  state = databaseReducer(state, { type: 'dismissValidationError' });
+  assert.equal(state.phase, 'error');
+  assert.equal(state.error, analyzeErr);
+  assert.equal(state.startedAt, 1000);
+  assert.equal(state.endedAt, 1250);
+  assert.equal(state.errorBeforeValidation, null);
+
+  // In-flight analyzing state restores phase: 'analyzing' with startedAt intact and endedAt null.
+  let analyzingState = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1b', file: fakeFile('in_flight.csv'), name: 'in_flight.csv', size: 100 }],
+  });
+  analyzingState = databaseReducer(analyzingState, { type: 'startAnalyze', mode: 'initial', now: 2000 });
+  analyzingState = databaseReducer(analyzingState, { type: 'setValidationError', error: hwpxErr });
+  analyzingState = databaseReducer(analyzingState, { type: 'dismissValidationError' });
+  assert.equal(analyzingState.phase, 'analyzing');
+  assert.equal(analyzingState.startedAt, 2000);
+  assert.equal(analyzingState.endedAt, null);
+
+  // When existing files were idle (e.g. restored before analysis), dismissing clears validation error without analyze.
+  let idleWithFile = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f2', file: fakeFile('waiting.csv'), name: 'waiting.csv', size: 100 }],
+  });
+  idleWithFile = databaseReducer(idleWithFile, { type: 'setValidationError', error: hwpxErr });
+  assert.equal(idleWithFile.phase, 'error');
+  idleWithFile = databaseReducer(idleWithFile, { type: 'dismissValidationError' });
+  assert.equal(idleWithFile.phase, 'idle');
+  assert.equal(idleWithFile.error, null);
+
+  // With existing analysis, setValidationError writes to noticeError leaving errorBeforeValidation untouched.
+  let withAnalysis = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f3', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+  });
+  withAnalysis = databaseReducer(withAnalysis, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: withAnalysis.fileRevision,
+    now: 20,
+  });
+  withAnalysis = databaseReducer(withAnalysis, { type: 'setValidationError', error: hwpxErr });
+  assert.equal(withAnalysis.noticeError, hwpxErr);
+  assert.equal(withAnalysis.errorBeforeValidation, null);
+});
+
+test('shouldRevalidateAfterRejectedHandoff skips when analysis is null and preserves rejection notice when revalidating', () => {
+  const emptyCsvErr = new AppError({
+    kind: 'unreadable',
+    what: 'empty csv',
+    why: 'empty.csv: header only',
+    how: 'pick another file',
+  });
+  const fileItem = { id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 };
+
+  // Without existing analysis: skip fallback revalidate so blocking handoff rejection error & offer stay visible.
+  assert.equal(
+    shouldRevalidateAfterRejectedHandoff({ analysis: null, files: [fileItem] }, true, true),
+    false,
+  );
+  // With existing analysis & files: revalidate with preserveNoticeError: true so noticeError remains visible.
+  let state = databaseReducer(initialDatabaseState, { type: 'mergeFiles', items: [fileItem] });
+  state = databaseReducer(state, {
+    type: 'setSettings',
+    patch: { purpose: 'analytics' },
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 10,
+  });
+  assert.equal(shouldRevalidateAfterRejectedHandoff(state, false, true), false);
+  assert.equal(shouldRevalidateAfterRejectedHandoff(state, true, false), false);
+  assert.equal(shouldRevalidateAfterRejectedHandoff(state, true, true), true);
+
+  // Simulate memory reset + rejected handoff + preserveNoticeError revalidate in one pass.
+  state = databaseReducer(state, { type: 'setSettings', patch: DEFAULT_DATABASE_SETTINGS });
+  state = databaseReducer(state, { type: 'setValidationError', error: emptyCsvErr });
+  assert.equal(state.noticeError, emptyCsvErr);
+
+  state = databaseReducer(state, {
+    type: 'startAnalyze',
+    mode: 'revalidate',
+    now: 20,
+    preserveNoticeError: true,
+  });
+  assert.equal(state.noticeError, emptyCsvErr);
+
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    preserveNoticeError: true,
+    now: 30,
+  });
+  assert.equal(state.noticeError, emptyCsvErr);
+  assert.equal(canSaveDatabase(state), true);
+  assert.equal(state.settings.purpose, DEFAULT_DATABASE_SETTINGS.purpose);
+});
+
+test('direct 5MB upload reserves space for a download-deferred 10MB handoff and 10MB merges once download finishes', () => {
+  const existing40 = { id: 'f1', file: fakeFile('existing.csv', 40), name: 'existing.csv', size: 40 };
+  const handoff10 = fakeFile('handoff.csv', 10);
+  const local5 = fakeFile('local.csv', 5);
+  const maxBytes = 50;
+
+  // Step 1: Source tab pre-check accepts 10MB handoff alongside 40MB DB files.
+  assert.equal(
+    checkHandoffCapacity('database', [existing40], [handoff10], maxBytes),
+    null,
+  );
+
+  // Step 2: While DB download runs, handoff stays queued so download state and Saved tab stay intact.
+  const whileDownloading = planPendingDatabaseEffects({
+    savingDb: false,
+    downloadingDb: true,
+    isActive: true,
+    hasFiles: true,
+    hasPendingReset: false,
+    hasPendingHandoff: true,
+    analysisSettingsChanged: false,
+  });
+  assert.equal(whileDownloading.consumeHandoff, false);
+
+  // Step 3: Direct 5MB upload during download reserves capacity for queued handoff10 -> rejects cleanly!
+  const directBatch = prepareTabUploadBatch([local5], [existing40], {
+    currentTab: 'database',
+    hasActiveResult: true,
+    fromHandoff: false,
+    validateFile: checkDatabaseFile,
+    createItem: (file) => ({ id: 'f2', file, name: file.name, size: file.size }),
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: (files) =>
+      checkCombinedSizeWithReservedHandoff(files, [handoff10], 'database', maxBytes),
+  });
+  assert.equal(directBatch.kind, 'rejected');
+  if (directBatch.kind === 'rejected') {
+    assert.ok(directBatch.error.why.includes('handoff.csv'));
+    assert.ok(directBatch.error.why.includes('자리를 남겨'));
+  }
+
+  // Step 4: Download ends -> deferred handoff applies immediately (40 + 10 = 50MB) with zero lost files!
+  const afterDownload = planPendingDatabaseEffects({
+    savingDb: false,
+    downloadingDb: false,
+    isActive: true,
+    hasFiles: true,
+    hasPendingReset: false,
+    hasPendingHandoff: true,
+    analysisSettingsChanged: false,
+  });
+  assert.equal(afterDownload.consumeHandoff, true);
+
+  const handoffBatch = prepareTabUploadBatch([handoff10], [existing40], {
+    currentTab: 'database',
+    hasActiveResult: true,
+    fromHandoff: true,
+    validateFile: checkDatabaseFile,
+    createItem: (file) => ({ id: 'f3', file, name: file.name, size: file.size }),
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: (files) => checkCombinedUploadSize(files, maxBytes),
+  });
+  assert.equal(handoffBatch.kind, 'accepted');
+  if (handoffBatch.kind === 'accepted') {
+    assert.deepEqual(
+      handoffBatch.combined.map((f) => f.name),
+      ['existing.csv', 'handoff.csv'],
+    );
+    assert.equal(handoffBatch.combined.reduce((sum, f) => sum + f.size, 0), 50);
+  }
+});
+
+test('editing DB settings during deferred memory reset resets untouched fields to defaults and persists only changed key', () => {
+  const store = new Map<string, string>();
+  const storage: StorageLike = {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => {
+      store.set(key, value);
+    },
+    removeItem: (key) => {
+      store.delete(key);
+    },
+  };
+
+  // Initial remembered state had includeAuditColumns: false.
+  saveRememberedDatabaseSettings({ includeAuditColumns: false }, storage);
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'setSettings',
+    patch: loadRememberedDatabaseSettings(DEFAULT_DATABASE_SETTINGS, storage),
+  });
+  assert.equal(state.settings.includeAuditColumns, false);
+
+  // Settings tab clears storage while DB download defers memoryResetVersion=2.
+  clearTabMemory(storage);
+  assert.equal(resolveAppliedMemoryResetAfterUserEdit(1, 2, false), 1);
+
+  // During download, user changes only dbEngine -> overlay onto defaults so untouched includeAuditColumns resets to true.
+  const userPatch = { dbEngine: 'duckdb' as const };
+  const statePatch = resolveUserSettingsPatchWithPendingReset(userPatch, true);
+  assert.deepEqual(statePatch, { ...DEFAULT_DATABASE_SETTINGS, dbEngine: 'duckdb' });
+  assert.equal(didAnalysisSettingsChange(state.settings, statePatch), true);
+
+  saveRememberedDatabaseSettings(userPatch, storage);
+  state = databaseReducer(state, { type: 'setSettings', patch: statePatch });
+  const appliedVersion = resolveAppliedMemoryResetAfterUserEdit(1, 2, true);
+  assert.equal(appliedVersion, 2);
+
+  // Live screen matches reloaded storage (both have dbEngine: 'duckdb' and includeAuditColumns: true).
+  assert.deepEqual(
+    state.settings,
+    loadRememberedDatabaseSettings(DEFAULT_DATABASE_SETTINGS, storage),
+  );
+
+  // After download ends, pending reset is marked applied so dbEngine: 'duckdb' is preserved.
+  const planAfterDownload = planPendingDatabaseEffects({
+    savingDb: false,
+    downloadingDb: false,
+    isActive: true,
+    hasFiles: true,
+    hasPendingReset: appliedVersion !== 2,
+    hasPendingHandoff: false,
+    analysisSettingsChanged: false,
+  });
+  assert.equal(planAfterDownload.applyMemoryReset, false);
+
+  // When no reset is pending, resolveUserSettingsPatchWithPendingReset keeps plain partial patch.
+  assert.deepEqual(resolveUserSettingsPatchWithPendingReset(userPatch, false), userPatch);
 });
