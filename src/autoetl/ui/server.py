@@ -478,7 +478,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         if status == HTTPStatus.INTERNAL_SERVER_ERROR:
             # 화면에는 일반 문구만 보내는 내부 오류다. 개발용 오류 보고가 켜져 있으면
             # 지금 처리 중인 예외를 보낸다(꺼져 있거나 처리 중인 예외가 없으면 아무 일도 없다).
-            report_current_exception("ui")
+            # 응답을 쓰다 브라우저가 연결을 끊은 경우(`ConnectionError`)는 버그가 아니므로 뺀다.
+            report_current_exception("ui", ignore=(ConnectionError,))
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send_bytes(
             status,

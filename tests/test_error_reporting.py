@@ -266,9 +266,17 @@ def test_ui_internal_error_response_reports_the_handled_exception(
     except ValueError:
         send_json(cast(Any, stub), HTTPStatus.UNPROCESSABLE_ENTITY, {"error": "bad input"})
         send_json(cast(Any, stub), HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal"})
+    try:
+        raise BrokenPipeError("browser went away while the response was written")
+    except BrokenPipeError:
+        send_json(cast(Any, stub), HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal"})
     error_reporting.shutdown_error_reporting()
 
-    assert stub.statuses == [HTTPStatus.UNPROCESSABLE_ENTITY, HTTPStatus.INTERNAL_SERVER_ERROR]
+    assert stub.statuses == [
+        HTTPStatus.UNPROCESSABLE_ENTITY,
+        HTTPStatus.INTERNAL_SERVER_ERROR,
+        HTTPStatus.INTERNAL_SERVER_ERROR,
+    ]
     (event,) = capture.events()
     assert event["tags"] == {"where": "ui"}
     assert event["exception"]["values"][0]["type"] == "ValueError"
