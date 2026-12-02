@@ -7,6 +7,7 @@ import {
   canSaveDatabase,
   databaseReducer,
   DEFAULT_DATABASE_SETTINGS,
+  didAnalysisSettingsChange,
   initialDatabaseState,
   isAnalysisOutOfSync,
   isAnalysisStale,
@@ -569,4 +570,39 @@ test('activityFor reflects DB download failure or missing status as error', () =
   assert.equal(afterEngineChange.loadOutcome, null);
   assert.notEqual(afterEngineChange.editRevision, staleDownloadRev);
   assert.equal(activityFor(afterEngineChange, 'failed', staleDownloadRev), 'done');
+});
+
+test('no-op and engine-only setSettings keep analysis in sync consistently', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 30,
+  });
+
+  assert.equal(isAnalysisOutOfSync(state), false);
+  assert.equal(didAnalysisSettingsChange(state.settings, DEFAULT_DATABASE_SETTINGS), false);
+
+  const afterNoop = databaseReducer(state, {
+    type: 'setSettings',
+    patch: DEFAULT_DATABASE_SETTINGS,
+  });
+  assert.equal(afterNoop, state);
+  assert.equal(isAnalysisOutOfSync(afterNoop), false);
+  assert.equal(canSaveDatabase(afterNoop), true);
+
+  const afterEngineOnly = databaseReducer(state, {
+    type: 'setSettings',
+    patch: { ...DEFAULT_DATABASE_SETTINGS, dbEngine: 'duckdb' },
+  });
+  assert.equal(afterEngineOnly.analysisRevision, state.analysisRevision);
+  assert.notEqual(afterEngineOnly.editRevision, state.editRevision);
+  assert.equal(isAnalysisOutOfSync(afterEngineOnly), false);
+  assert.equal(canSaveDatabase(afterEngineOnly), true);
+  assert.equal(didAnalysisSettingsChange(afterEngineOnly.settings, DEFAULT_DATABASE_SETTINGS), false);
 });

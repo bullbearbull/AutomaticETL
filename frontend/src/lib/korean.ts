@@ -39,12 +39,24 @@ const ENGLISH_WORD_HAS_FINAL: Readonly<Record<string, boolean>> = {
   sql: false,
 };
 
+const TRAILING_CLOSING = new Set(['"', "'", '”', '’', ')', ']', '}', '>', '»', '」', '』']);
+
+function trimTrailingClosing(word: string): string {
+  let end = word.length;
+  while (end > 0) {
+    const ch = word[end - 1]!;
+    if (ch.trim() !== '' && !TRAILING_CLOSING.has(ch)) break;
+    end -= 1;
+  }
+  return word.slice(0, end);
+}
+
 /**
  * Whether the last readable character of `word` ends in a final consonant
  * (받침). Trailing spaces, quotes and closing brackets are skipped.
  */
 export function endsWithFinalConsonant(word: string): boolean {
-  const trimmed = word.replace(/[\s"'”’)\]}>»」』]+$/u, '');
+  const trimmed = trimTrailingClosing(word);
   const last = trimmed.at(-1);
   if (last === undefined) return false;
   const code = last.codePointAt(0) ?? 0;
@@ -64,7 +76,7 @@ export function endsWithFinalConsonant(word: string): boolean {
 const HANGUL_RIEUL = 8;
 
 function endsWithRieul(word: string): boolean {
-  const trimmed = word.replace(/[\s"'”’)\]}>»」』]+$/u, '');
+  const trimmed = trimTrailingClosing(word);
   const last = trimmed.at(-1);
   if (last === undefined) return false;
   const code = last.codePointAt(0) ?? 0;

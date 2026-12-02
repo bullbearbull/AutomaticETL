@@ -7,19 +7,19 @@ type TabModule = { default: ComponentType<TabProps> };
 
 export interface TabProps {
   /** Shared by every tab module; only the three tabs with results report. */
-  onHoldsChange?: ((holds: boolean) => void) | undefined;
+  onHoldsChange?: (holds: boolean) => void;
   /** Activity indicator reported to the tab bar when this tab sits in the background. */
-  onActivityChange?: ((activity: AppTabStatus) => void) | undefined;
+  onActivityChange?: (activity: AppTabStatus) => void;
   /** Sends files that belong to another tab and switches to that tab. */
-  onHandoffFiles?: ((targetTab: FileTabId, files: File[]) => void) | undefined;
+  onHandoffFiles?: (targetTab: FileTabId, files: File[]) => void;
   /** Files queued for this tab after clicking a handoff button on another tab. */
-  incomingHandoff?: TabHandoff | null | undefined;
+  incomingHandoff?: TabHandoff | null;
   /** Marks `handoffId` as received so the tab does not re-ingest it on re-render. */
-  onConsumeHandoff?: ((handoffId: number) => void) | undefined;
+  onConsumeHandoff?: (handoffId: number) => void;
   /** Incremented whenever remembered tab settings are cleared in Settings. */
-  memoryResetVersion?: number | undefined;
+  memoryResetVersion?: number;
   /** Clears remembered tab settings across tabs (passed to the Settings tab). */
-  onClearTabMemory?: (() => void) | undefined;
+  onClearTabMemory?: () => void;
 }
 
 /** One tab's entry module and the name of its files in the build. */
@@ -232,7 +232,7 @@ export function TabContent({
   onConsumeHandoff,
   memoryResetVersion,
   onClearTabMemory,
-}: TabContentProps) {
+}: Readonly<TabContentProps>) {
   const [attempt, setAttempt] = useState(0);
   const [Screen, setScreen] = useState(() => lazy(source.load));
   // Numbers the tab components. A tab stays mounted while the tab moves to

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { appCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
 import { confirmLeaving } from '../lib/leaveGuard.ts';
-import { isFileTabId, type FileTabId, type TabHandoff } from '../lib/tabFormats.ts';
+import {
+  enqueueHandoff,
+  isFileTabId,
+  type FileTabId,
+  type TabHandoff,
+} from '../lib/tabFormats.ts';
 import { clearTabMemory } from '../lib/tabMemory.ts';
 import { AppTabs, StatusBar, TrustBadge, type AppTabItem, type AppTabStatus } from '../components/index.ts';
 import styles from './App.module.css';
@@ -74,7 +79,7 @@ export function App() {
     if (files.length === 0) return;
     handoffSeq.current += 1;
     const id = handoffSeq.current;
-    setPendingHandoffs((current) => ({ ...current, [targetTab]: { id, targetTab, files } }));
+    setPendingHandoffs((current) => enqueueHandoff(current, targetTab, files, id));
     fromAddress.current = false;
     setSelected(targetTab);
   }, []);

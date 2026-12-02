@@ -8,10 +8,13 @@ import { unsupportedFileError } from '../../src/lib/errors.ts';
 import {
   consumeHandoffTarget,
   createHandoffState,
+  enqueueHandoff,
+  mergeIncomingFileItems,
   partitionFilesForTab,
   suggestTabForExtension,
   TAB_EXTENSIONS,
   type RejectedFileWithSource,
+  type TabHandoff,
 } from '../../src/lib/tabFormats.ts';
 
 function fakeBlobFile(name: string, content = 'x'): File {
@@ -89,4 +92,37 @@ test('partitionFilesForTab and handoff state split mixed batches cleanly', () =>
     consumed.remaining.map((r) => r.name),
     ['notes.txt'],
   );
+});
+
+test('enqueueHandoff preserves earlier unconsumed files and deduplicates same File instances', () => {
+  const first = fakeBlobFile('a.csv', '1');
+  const second = fakeBlobFile('b.csv', '2');
+  const sameNameDifferentBlob = fakeBlobFile('a.csv', 'updated');
+
+  let pending: Partial<Record<'extract' | 'database' | 'search', TabHandoff>> = {};
+  pending = enqueueHandoff(pending, 'database', [first], 1);
+  pending = enqueueHandoff(pending, 'database', [first, second, sameNameDifferentBlob], 2);
+
+  assert.equal(pending.database?.id, 2);
+  assert.deepEqual(pending.database?.files, [first, second, sameNameDifferentBlob]);
+  assert.equal(enqueueHandoff(pending, 'database', [], 3), pending);
+});
+
+test('mergeIncomingFileItems replaces same-named items and appends new ones', () => {
+  const oldA = { name: 'a.csv', tag: 'old' };
+  const oldB = { name: 'b.csv', tag: 'keep' };
+  const fileA = fakeBlobFile('a.csv', 'new');
+  const fileC = fakeBlobFile('c.csv', 'added');
+
+  const { newItems, combined } = mergeIncomingFileItems([oldA, oldB], [fileA, fileC], (file) => ({
+    name: file.name,
+    tag: file.name === 'a.csv' ? 'replaced' : 'new',
+  }));
+
+  assert.equal(newItems.length, 2);
+  assert.deepEqual(combined, [
+    { name: 'a.csv', tag: 'replaced' },
+    { name: 'b.csv', tag: 'keep' },
+    { name: 'c.csv', tag: 'new' },
+  ]);
 });

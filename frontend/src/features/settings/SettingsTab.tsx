@@ -84,9 +84,7 @@ export default function SettingsTab({
             </Button>
           </div>
           {memoryCleared ? (
-            <p role="status" className={styles.clearedNotice}>
-              {settingsCopy.memory.clearedNotice}
-            </p>
+            <output className={styles.clearedNotice}>{settingsCopy.memory.clearedNotice}</output>
           ) : null}
         </section>
 

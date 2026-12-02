@@ -10,6 +10,7 @@ export { DataTable, type DataTableProps, type DataTableSpanCell } from './DataTa
 export { Details, type DetailsProps } from './Details/Details.tsx';
 export { ErrorNotice, type ErrorNoticeContent, type ErrorNoticeProps } from './ErrorNotice/ErrorNotice.tsx';
 export { HandoffButtons, type HandoffButtonsProps } from './ErrorNotice/HandoffButtons.tsx';
+export { UploadNotices, type UploadNoticesProps } from './ErrorNotice/UploadNotices.tsx';
 export { FileDropZone, type FileDropZoneProps } from './FileDropZone/FileDropZone.tsx';
 export { Icon, type IconName, type IconProps } from './Icon/Icon.tsx';
 export { MarkdownView, type MarkdownViewProps } from './MarkdownView/MarkdownView.tsx';

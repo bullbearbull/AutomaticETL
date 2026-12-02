@@ -5,12 +5,14 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
 import {
-  consumeHandoffTarget,
   createHandoffState,
+  mergeIncomingFileItems,
+  planHandoffFollowup,
   type HandoffOffer,
   type HandoffState,
   type RejectedFileWithSource,
 } from '../../lib/tabFormats.ts';
+import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import {
   loadRememberedSearchSettings,
   saveRememberedSearchSettings,
@@ -50,7 +52,29 @@ import {
 } from './state.ts';
 import styles from './SearchTab.module.css';
 
-type FocusTarget = 'result' | 'start';
+import type { SearchState } from './state.ts';
+
+type FocusTarget = TabFocusTarget;
+
+function hasUnappliedSearchSettings(
+  state: SearchState,
+  stale: boolean,
+  lastSearchedSettings: SearchSettings | null,
+): boolean {
+  if (!state.searchResult || stale || !state.query.trim() || !lastSearchedSettings) return false;
+  return (
+    lastSearchedSettings.topK !== state.settings.topK ||
+    lastSearchedSettings.synonyms.trim() !== state.settings.synonyms.trim() ||
+    lastSearchedSettings.reranker !== state.settings.reranker ||
+    (state.settings.reranker === 'onnx' &&
+      lastSearchedSettings.rerankerModel.trim() !== state.settings.rerankerModel.trim())
+  );
+}
+
+function visibleTablesForScope(index: DocIndexBuildResult | null, docFilterId: string) {
+  if (!index) return [];
+  return docFilterId ? index.tables.filter((t) => t.docId === docFilterId) : index.tables;
+}
 
 export type SearchTabProps = Pick<
   TabProps,
@@ -167,19 +191,7 @@ export default function SearchTab({
     return () => observer.disconnect();
   }, [state.files.length, state.index, state.error]);
 
-  useLayoutEffect(() => {
-    const target = pendingFocus.current;
-    if (target !== null) {
-      pendingFocus.current = null;
-      (target === 'result' ? resultHeading.current : startHeading.current)?.focus();
-      return;
-    }
-    const last = lastFocused.current;
-    const active = document.activeElement;
-    if (last && !last.isConnected && (active === null || active === document.body)) {
-      (resultHeading.current ?? startHeading.current)?.focus();
-    }
-  });
+  useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
   const resetSubViews = () => {
     sectionController.current?.abort();
@@ -328,17 +340,14 @@ export default function SearchTab({
       return;
     }
 
-    const newItems: SearchFileItem[] = validIncoming.map((file) => {
-      nextId.current += 1;
-      return { id: `searchfile-${nextId.current}`, file, name: file.name, size: file.size };
-    });
-
-    const combined = [...stateRef.current.files];
-    for (const item of newItems) {
-      const existingIdx = combined.findIndex((cur) => cur.name === item.name);
-      if (existingIdx >= 0) combined[existingIdx] = item;
-      else combined.push(item);
-    }
+    const { newItems, combined } = mergeIncomingFileItems(
+      stateRef.current.files,
+      validIncoming,
+      (file) => {
+        nextId.current += 1;
+        return { id: `searchfile-${nextId.current}`, file, name: file.name, size: file.size };
+      },
+    );
 
     const totalError = checkCombinedUploadSize(combined);
     if (totalError) {
@@ -362,7 +371,9 @@ export default function SearchTab({
     resetSubViews();
     setActiveTab('results');
     dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
-    buildIndexForFiles(combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId });
+    buildIndexForFiles(combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId }).catch(
+      () => undefined,
+    );
   };
 
   useEffect(() => {
@@ -374,25 +385,31 @@ export default function SearchTab({
 
   const handleHandoffOffer = (offer: HandoffOffer) => {
     if (!onHandoffFiles || offer.files.length === 0) return;
-    const { nextState, remaining, acceptedCount } = consumeHandoffTarget(handoffState, offer.targetTab);
-    const prevSource = handoffState?.source ?? 'error';
+    const { nextState, action } = planHandoffFollowup(
+      handoffState,
+      offer.targetTab,
+      buildRejectedSearchFilesError,
+      stateRef.current.files.length > 0,
+    );
     setHandoffState(nextState);
-    if (remaining.length > 0) {
-      const updatedErr =
-        acceptedCount === 0 && remaining.length === 1
-          ? remaining[0]!.error
-          : buildRejectedSearchFilesError(remaining, acceptedCount);
-      if (prevSource === 'skipped') {
-        dispatch({ type: 'setSkippedNotice', notice: updatedErr });
-      } else {
-        dispatch({ type: 'setValidationError', error: updatedErr });
-      }
-    } else if (prevSource === 'skipped') {
-      dispatch({ type: 'dismissSkippedNotice' });
-    } else if (prevSource === 'notice') {
-      dispatch({ type: 'dismissNoticeError' });
-    } else if (stateRef.current.files.length === 0) {
-      dispatch({ type: 'clearAll' });
+    switch (action.type) {
+      case 'updateSkipped':
+        dispatch({ type: 'setSkippedNotice', notice: action.notice });
+        break;
+      case 'updateError':
+        dispatch({ type: 'setValidationError', error: action.notice });
+        break;
+      case 'dismissSkipped':
+        dispatch({ type: 'dismissSkippedNotice' });
+        break;
+      case 'dismissNotice':
+        dispatch({ type: 'dismissNoticeError' });
+        break;
+      case 'clearAll':
+        dispatch({ type: 'clearAll' });
+        break;
+      case 'none':
+        break;
     }
     onHandoffFiles(offer.targetTab, offer.files);
   };
@@ -732,17 +749,7 @@ export default function SearchTab({
   const status = statusFor(state);
   const renderFileRevision = state.fileRevision;
   const showWorkspace = state.files.length > 0 || state.index !== null || state.error !== null;
-  const hasUnappliedSettings = Boolean(
-    state.searchResult &&
-      !stale &&
-      state.query.trim() &&
-      lastSearchedSettings &&
-      (lastSearchedSettings.topK !== state.settings.topK ||
-        lastSearchedSettings.synonyms.trim() !== state.settings.synonyms.trim() ||
-        lastSearchedSettings.reranker !== state.settings.reranker ||
-        (state.settings.reranker === 'onnx' &&
-          lastSearchedSettings.rerankerModel.trim() !== state.settings.rerankerModel.trim())),
-  );
+  const hasUnappliedSettings = hasUnappliedSearchSettings(state, stale, lastSearchedSettings);
 
   useEffect(() => {
     if (appliedMemoryReset.current === memoryResetVersion) return;
@@ -791,11 +798,7 @@ export default function SearchTab({
     primaryHits[0] ??
     null;
 
-  const visibleTables = state.index
-    ? state.docFilterId
-      ? state.index.tables.filter((t) => t.docId === state.docFilterId)
-      : state.index.tables
-    : [];
+  const visibleTables = visibleTablesForScope(state.index, state.docFilterId);
   const selectedTable =
     visibleTables.find((t) => t.tableUid === selectedTableUid) ?? visibleTables[0] ?? null;
 

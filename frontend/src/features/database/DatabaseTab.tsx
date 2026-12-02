@@ -12,12 +12,14 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
-  consumeHandoffTarget,
   createHandoffState,
+  mergeIncomingFileItems,
+  planHandoffFollowup,
   type HandoffOffer,
   type HandoffState,
   type RejectedFileWithSource,
 } from '../../lib/tabFormats.ts';
+import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import {
   loadRememberedDatabaseSettings,
   saveRememberedDatabaseSettings,
@@ -68,6 +70,7 @@ import {
   canSaveDatabase,
   databaseReducer,
   DEFAULT_DATABASE_SETTINGS,
+  didAnalysisSettingsChange,
   initialDatabaseState,
   isAnalysisOutOfSync,
   isAnalysisStale,
@@ -79,7 +82,7 @@ import {
 import { TableList } from './TableList.tsx';
 import styles from './DatabaseTab.module.css';
 
-type FocusTarget = 'result' | 'start';
+type FocusTarget = TabFocusTarget;
 
 export type DatabaseTabProps = Pick<
   TabProps,
@@ -242,19 +245,7 @@ export default function DatabaseTab({
     return () => observer.disconnect();
   }, [status]);
 
-  useLayoutEffect(() => {
-    const target = pendingFocus.current;
-    if (target !== null) {
-      pendingFocus.current = null;
-      (target === 'result' ? resultHeading.current : startHeading.current)?.focus();
-      return;
-    }
-    const last = lastFocused.current;
-    const active = document.activeElement;
-    if (last && !last.isConnected && (active === null || active === document.body)) {
-      (resultHeading.current ?? startHeading.current)?.focus();
-    }
-  });
+  useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
   const pushFeedback = (text: string, ok: boolean) => {
     feedbackSeq.current += 1;
@@ -502,17 +493,14 @@ export default function DatabaseTab({
       return;
     }
 
-    const newItems: DatabaseFileItem[] = validIncoming.map((file) => {
-      nextId.current += 1;
-      return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
-    });
-
-    const combined = [...stateRef.current.files];
-    for (const item of newItems) {
-      const existingIdx = combined.findIndex((cur) => cur.name === item.name);
-      if (existingIdx >= 0) combined[existingIdx] = item;
-      else combined.push(item);
-    }
+    const { newItems, combined } = mergeIncomingFileItems(
+      stateRef.current.files,
+      validIncoming,
+      (file) => {
+        nextId.current += 1;
+        return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
+      },
+    );
 
     const totalError = checkCombinedUploadSize(combined);
     if (totalError) {
@@ -548,7 +536,7 @@ export default function DatabaseTab({
       stateRef.current.analysis,
       rejected,
       nextAnalysisRevision,
-    );
+    ).catch(() => undefined);
   };
 
   useEffect(() => {
@@ -562,25 +550,31 @@ export default function DatabaseTab({
 
   const handleHandoffOffer = (offer: HandoffOffer) => {
     if (!onHandoffFiles || offer.files.length === 0) return;
-    const { nextState, remaining, acceptedCount } = consumeHandoffTarget(handoffState, offer.targetTab);
-    const prevSource = handoffState?.source ?? 'error';
+    const { nextState, action } = planHandoffFollowup(
+      handoffState,
+      offer.targetTab,
+      buildRejectedFilesError,
+      stateRef.current.files.length > 0,
+    );
     setHandoffState(nextState);
-    if (remaining.length > 0) {
-      const updatedErr =
-        acceptedCount === 0 && remaining.length === 1
-          ? remaining[0]!.error
-          : buildRejectedFilesError(remaining, acceptedCount);
-      if (prevSource === 'skipped') {
-        dispatch({ type: 'dropFailedFiles', fileNames: [], notice: updatedErr });
-      } else {
-        dispatch({ type: 'setValidationError', error: updatedErr });
-      }
-    } else if (prevSource === 'skipped') {
-      dispatch({ type: 'dismissSkippedNotice' });
-    } else if (prevSource === 'notice') {
-      dispatch({ type: 'dismissNoticeError' });
-    } else if (stateRef.current.files.length === 0) {
-      dispatch({ type: 'clearAll' });
+    switch (action.type) {
+      case 'updateSkipped':
+        dispatch({ type: 'dropFailedFiles', fileNames: [], notice: action.notice });
+        break;
+      case 'updateError':
+        dispatch({ type: 'setValidationError', error: action.notice });
+        break;
+      case 'dismissSkipped':
+        dispatch({ type: 'dismissSkippedNotice' });
+        break;
+      case 'dismissNotice':
+        dispatch({ type: 'dismissNoticeError' });
+        break;
+      case 'clearAll':
+        dispatch({ type: 'clearAll' });
+        break;
+      case 'none':
+        break;
     }
     onHandoffFiles(offer.targetTab, offer.files);
   };
@@ -631,23 +625,15 @@ export default function DatabaseTab({
     );
   };
 
-  const applyDatabaseSettings = (patch: Partial<DatabaseSettings>, persist: boolean) => {
+  const applyDatabaseSettings = (patch: Partial<DatabaseSettings>, persist: boolean): boolean => {
     const cur = stateRef.current;
-    if (cur.savingDb) return;
+    if (cur.savingDb) return false;
     const nextSettings = { ...cur.settings, ...patch };
     if (persist) saveRememberedDatabaseSettings(nextSettings);
     dispatch({ type: 'setSettings', patch });
 
-    const affectsAnalysis =
-      (patch.purpose !== undefined && patch.purpose !== cur.settings.purpose) ||
-      (patch.decomposeStrings !== undefined &&
-        patch.decomposeStrings !== cur.settings.decomposeStrings) ||
-      (patch.orphanPolicy !== undefined && patch.orphanPolicy !== cur.settings.orphanPolicy) ||
-      (patch.includeAuditColumns !== undefined &&
-        patch.includeAuditColumns !== cur.settings.includeAuditColumns) ||
-      (patch.includeManagementTables !== undefined &&
-        patch.includeManagementTables !== cur.settings.includeManagementTables);
-    if (!affectsAnalysis || cur.files.length === 0) return;
+    const affectsAnalysis = didAnalysisSettingsChange(cur.settings, patch);
+    if (!affectsAnalysis || cur.files.length === 0) return true;
 
     const nextAnalysisRevision = cur.analysisRevision + 1;
     if (cur.phase === 'analyzing' || isAnalysisStale(cur)) {
@@ -661,10 +647,11 @@ export default function DatabaseTab({
         cur.analysis,
         [],
         nextAnalysisRevision,
-      );
+      ).catch(() => undefined);
     } else if (cur.analysis) {
-      runSessionRevalidate(cur.overrides, nextSettings, nextAnalysisRevision);
+      runSessionRevalidate(cur.overrides, nextSettings, nextAnalysisRevision).catch(() => undefined);
     }
+    return true;
   };
 
   const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
@@ -672,10 +659,11 @@ export default function DatabaseTab({
   };
 
   useEffect(() => {
-    if (appliedMemoryReset.current === memoryResetVersion) return;
-    appliedMemoryReset.current = memoryResetVersion;
-    applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, false);
-  }, [memoryResetVersion]);
+    if (appliedMemoryReset.current === memoryResetVersion || state.savingDb) return;
+    if (applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, false)) {
+      appliedMemoryReset.current = memoryResetVersion;
+    }
+  }, [memoryResetVersion, state.savingDb]);
 
   const handleUpdateColumnName = (table: string, sourceColumn: string, targetColumn: string) => {
     const cur = stateRef.current;

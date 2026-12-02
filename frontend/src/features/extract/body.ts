@@ -186,6 +186,26 @@ function findBalancedLinkClose(
   return { close: -1, hasNested };
 }
 
+function resolveLinkCandidate(
+  text: string,
+  start: number,
+  open: number,
+  lastCloseParen: number,
+): { chunk: string; nextIndex: number } {
+  const { close, hasNested } = findBalancedLinkClose(text, open, lastCloseParen);
+  const closeParen =
+    close > open + 1 && text[close + 1] === '(' ? scanLinkDestination(text, close + 2) : -1;
+  if (closeParen !== -1) {
+    const prefixEnd = open > start && text[open - 1] === '!' ? open - 1 : open;
+    return {
+      chunk: text.slice(start, prefixEnd) + text.slice(open + 1, close),
+      nextIndex: closeParen + 1,
+    };
+  }
+  const advanceTo = close === -1 || hasNested ? open + 1 : close + 1;
+  return { chunk: text.slice(start, advanceTo), nextIndex: advanceTo };
+}
+
 function stripMarkdownLinks(text: string): string {
   const lastCloseParen = text.lastIndexOf(')');
   if (lastCloseParen === -1) return text;
@@ -193,11 +213,7 @@ function stripMarkdownLinks(text: string): string {
   let i = 0;
   while (i < text.length) {
     const open = text.indexOf('[', i);
-    if (open === -1 || open >= lastCloseParen) {
-      out += text.slice(i);
-      break;
-    }
-    const nextClose = text.indexOf(']', open + 1);
+    const nextClose = open === -1 || open >= lastCloseParen ? -1 : text.indexOf(']', open + 1);
     if (nextClose === -1 || nextClose >= lastCloseParen) {
       out += text.slice(i);
       break;
@@ -208,18 +224,9 @@ function stripMarkdownLinks(text: string): string {
       i = jump;
       continue;
     }
-    const { close, hasNested } = findBalancedLinkClose(text, open, lastCloseParen);
-    const closeParen =
-      close > open + 1 && text[close + 1] === '(' ? scanLinkDestination(text, close + 2) : -1;
-    if (closeParen !== -1) {
-      const prefixEnd = open > i && text[open - 1] === '!' ? open - 1 : open;
-      out += text.slice(i, prefixEnd) + text.slice(open + 1, close);
-      i = closeParen + 1;
-      continue;
-    }
-    const advanceTo = close === -1 || hasNested ? open + 1 : close + 1;
-    out += text.slice(i, advanceTo);
-    i = advanceTo;
+    const resolved = resolveLinkCandidate(text, i, open, lastCloseParen);
+    out += resolved.chunk;
+    i = resolved.nextIndex;
   }
   return out;
 }

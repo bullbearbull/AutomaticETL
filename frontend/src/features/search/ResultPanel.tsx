@@ -1,6 +1,14 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type Key, type Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
-import { Button, DataTable, Details, ErrorNotice, HandoffButtons, Icon } from '../../components/index.ts';
+import {
+  Button,
+  DataTable,
+  Details,
+  ErrorNotice,
+  HandoffButtons,
+  Icon,
+  UploadNotices,
+} from '../../components/index.ts';
 import type { AppError } from '../../lib/errors.ts';
 import type { HandoffOffer, HandoffSource } from '../../lib/tabFormats.ts';
 import type {
@@ -37,9 +45,9 @@ export interface ResultPanelProps {
   onDismissNotice: () => void;
   skippedFilesNotice: AppError | null;
   onDismissSkippedNotice: () => void;
-  handoffOffers?: readonly HandoffOffer[] | undefined;
-  handoffSource?: HandoffSource | null | undefined;
-  onHandoff?: ((offer: HandoffOffer) => void) | undefined;
+  handoffOffers?: readonly HandoffOffer[];
+  handoffSource?: HandoffSource | null;
+  onHandoff?: (offer: HandoffOffer) => void;
   onPickOther: (files: File[]) => void;
   onRetryBuild: () => void;
   queryInput: string;
@@ -327,50 +335,18 @@ export function ResultPanel({
         </div>
       ) : null}
 
-      {skippedFilesNotice ? (
-        <ErrorNotice
-          error={skippedFilesNotice}
-          actions={
-            <>
-              {handoffSource === 'skipped' && onHandoff ? (
-                <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
-              ) : null}
-              {skippedFilesNotice.kind === 'unsupportedFile' ? (
-                <FileTrigger
-                  allowsMultiple
-                  onSelect={(list) => {
-                    const files = list ? Array.from(list) : [];
-                    if (files.length > 0) onPickOther(files);
-                  }}
-                >
-                  <Button
-                    variant={
-                      handoffSource === 'skipped' && handoffOffers.length > 0 ? 'secondary' : 'primary'
-                    }
-                  >
-                    {resultCopy.pickOtherFiles}
-                  </Button>
-                </FileTrigger>
-              ) : null}
-              <Button onPress={onDismissSkippedNotice}>{resultCopy.dismissNotice}</Button>
-            </>
-          }
-        />
-      ) : null}
-
-      {noticeError ? (
-        <ErrorNotice
-          error={noticeError}
-          actions={
-            <>
-              {handoffSource === 'notice' && onHandoff ? (
-                <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
-              ) : null}
-              <Button onPress={onDismissNotice}>{resultCopy.dismissNotice}</Button>
-            </>
-          }
-        />
-      ) : null}
+      <UploadNotices
+        skippedFilesNotice={skippedFilesNotice}
+        onDismissSkippedNotice={onDismissSkippedNotice}
+        noticeError={noticeError}
+        onDismissNotice={onDismissNotice}
+        handoffOffers={handoffOffers}
+        handoffSource={handoffSource}
+        onHandoff={onHandoff}
+        onPickOther={onPickOther}
+        pickOtherLabel={resultCopy.pickOtherFiles}
+        dismissLabel={resultCopy.dismissNotice}
+      />
 
       <form role="search" onSubmit={handleFormSubmit} className={styles.searchForm}>
         <label htmlFor={queryInputId} className={styles.searchLabel}>

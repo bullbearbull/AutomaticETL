@@ -2,8 +2,8 @@
  * Central table of file extensions accepted by each file-handling tab and pure
  * helpers for routing unsupported files across tabs.
  */
-import type { AppError } from './errors.ts';
-import { fileExtension } from './files.ts';
+import { AppError, fileTooLargeError, unsupportedFileError } from './errors.ts';
+import { checkFile, fileExtension, formatBytes, MAX_UPLOAD_BYTES } from './files.ts';
 
 export type FileTabId = 'extract' | 'database' | 'search';
 
@@ -167,4 +167,167 @@ export function consumeHandoffTarget(
     remaining: remainingRejected,
     acceptedCount: current.acceptedCount,
   };
+}
+
+/** Appends incoming handoff files onto any unconsumed handoff queued for `targetTab`. */
+export function enqueueHandoff(
+  current: Partial<Record<FileTabId, TabHandoff>>,
+  targetTab: FileTabId,
+  files: readonly File[],
+  id: number,
+): Partial<Record<FileTabId, TabHandoff>> {
+  if (files.length === 0) return current;
+  const existing = current[targetTab]?.files ?? [];
+  const seen = new Set<File>(existing);
+  const merged = [...existing];
+  for (const file of files) {
+    if (!seen.has(file)) {
+      seen.add(file);
+      merged.push(file);
+    }
+  }
+  return { ...current, [targetTab]: { id, targetTab, files: merged } };
+}
+
+/** Creates new tab items and replaces same-named items while appending new ones. */
+export function mergeIncomingFileItems<T extends { name: string }>(
+  existing: readonly T[],
+  incoming: readonly File[],
+  createItem: (file: File) => T,
+): { newItems: T[]; combined: T[] } {
+  const newItems = incoming.map(createItem);
+  const combined = [...existing];
+  for (const item of newItems) {
+    const existingIdx = combined.findIndex((cur) => cur.name === item.name);
+    if (existingIdx >= 0) combined[existingIdx] = item;
+    else combined.push(item);
+  }
+  return { newItems, combined };
+}
+
+export type HandoffFollowupAction =
+  | { type: 'updateSkipped'; notice: AppError }
+  | { type: 'updateError'; notice: AppError }
+  | { type: 'dismissSkipped' }
+  | { type: 'dismissNotice' }
+  | { type: 'clearAll' }
+  | { type: 'none' };
+
+/** Resolves updated handoff state and notice/error cleanup after routing one target tab. */
+export function planHandoffFollowup(
+  handoffState: HandoffState | null,
+  targetTab: FileTabId,
+  buildSummary: (remaining: RejectedFileWithSource[], acceptedCount: number) => AppError,
+  hasFiles: boolean,
+): { nextState: HandoffState | null; action: HandoffFollowupAction } {
+  const { nextState, remaining, acceptedCount } = consumeHandoffTarget(handoffState, targetTab);
+  const prevSource = handoffState?.source ?? 'error';
+  if (remaining.length > 0) {
+    const notice =
+      acceptedCount === 0 && remaining.length === 1
+        ? remaining[0]!.error
+        : buildSummary(remaining, acceptedCount);
+    return {
+      nextState,
+      action: prevSource === 'skipped' ? { type: 'updateSkipped', notice } : { type: 'updateError', notice },
+    };
+  }
+  if (prevSource === 'skipped') return { nextState, action: { type: 'dismissSkipped' } };
+  if (prevSource === 'notice') return { nextState, action: { type: 'dismissNotice' } };
+  if (!hasFiles) return { nextState, action: { type: 'clearAll' } };
+  return { nextState, action: { type: 'none' } };
+}
+
+/** Shared single-file upload validator producing consistent cross-tab guidance and empty-file errors. */
+export function validateTabUploadFile(
+  file: { name: string; size: number },
+  options: {
+    currentTab: FileTabId;
+    supportedLabel: string;
+    maxBytes: number;
+    emptyError: (name: string) => { what: string; why: string; how: string };
+  },
+): AppError | null {
+  const checked = checkFile(file, {
+    allowedExtensions: TAB_EXTENSIONS[options.currentTab],
+    maxBytes: options.maxBytes,
+  });
+  if (!checked.ok) {
+    if (checked.reason === 'extension') {
+      const base = unsupportedFileError(checked.extension, {
+        supported: options.supportedLabel,
+        suggestedTab: suggestTabForExtension(checked.extension, options.currentTab),
+        detail: `${file.name} (${checked.extension || '확장자 없음'})`,
+      });
+      return new AppError({
+        kind: base.kind,
+        what: base.what,
+        why: `${file.name}: ${base.why}`,
+        how: base.how,
+        detail: base.detail,
+      });
+    }
+    return fileTooLargeError(formatBytes(checked.size), formatBytes(checked.maxBytes));
+  }
+  if (file.size === 0) {
+    return new AppError({
+      kind: 'unreadable',
+      ...options.emptyError(file.name),
+    });
+  }
+  return null;
+}
+
+/** Shared summary builder for files skipped out of a mixed upload batch. */
+export function summarizeRejectedUploadFiles(
+  rejected: ReadonlyArray<{ name: string; error: AppError }>,
+  acceptedCount: number,
+  options: {
+    currentTab: FileTabId;
+    skippedWhat: (rejectedCount: number, nameSummary: string, acceptedCount: number) => string;
+  },
+): AppError {
+  const first = rejected[0]!;
+  const names = rejected.map((r) => r.name);
+  const hasXls = rejected.some((r) => fileExtension(r.name).toLowerCase() === '.xls');
+  const nameSummary =
+    names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} 외 ${names.length - 2}개`;
+  const what =
+    acceptedCount > 0
+      ? options.skippedWhat(rejected.length, nameSummary, acceptedCount)
+      : first.error.what;
+  const why = rejected
+    .map((r) => {
+      const trimmedWhy = r.error.why.replace(`${r.name}: `, '');
+      return trimmedWhy.includes(r.name) ? trimmedWhy : `${r.name}: ${trimmedWhy}`;
+    })
+    .join(' / ');
+  const suggestedTab = rejected.find(
+    (r) => suggestTabForExtension(fileExtension(r.name), options.currentTab) !== null,
+  );
+  const how = hasXls
+    ? '구형 엑셀(.xls)은 엑셀에서 .xlsx로 다시 저장한 뒤 넣어 주세요. 다른 파일로 바꾸려면 [다른 파일 넣기]를 눌러 주세요.'
+    : (suggestedTab?.error.how ?? first.error.how);
+  const detail = rejected
+    .map((r) => `[${r.name}] ${r.error.what} — ${r.error.why}${r.error.detail ? ` (${r.error.detail})` : ''}`)
+    .join('\n');
+  return new AppError({
+    kind: hasXls || rejected.some((r) => r.error.kind === 'unsupportedFile') ? 'unsupportedFile' : first.error.kind,
+    what,
+    why,
+    how,
+    detail,
+  });
+}
+
+/** Validates combined upload size against `maxBytes`. */
+export function checkTotalUploadBytes(
+  files: ReadonlyArray<{ size: number }>,
+  maxBytes: number = MAX_UPLOAD_BYTES,
+): AppError | null {
+  const total = files.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0);
+  if (total > maxBytes) {
+    return fileTooLargeError(formatBytes(total), formatBytes(maxBytes));
+  }
+  return null;
 }

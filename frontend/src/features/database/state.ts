@@ -178,6 +178,34 @@ export function isAnalysisOutOfSync(state: DatabaseState): boolean {
   return isAnalysisStale(state) || state.analyzedRevision !== state.analysisRevision;
 }
 
+/** Whether any analysis-affecting option in `patch` differs from `current`. */
+export function didAnalysisSettingsChange(
+  current: DatabaseSettings,
+  patch: Partial<DatabaseSettings>,
+): boolean {
+  return (
+    (patch.purpose !== undefined && patch.purpose !== current.purpose) ||
+    (patch.decomposeStrings !== undefined && patch.decomposeStrings !== current.decomposeStrings) ||
+    (patch.orphanPolicy !== undefined && patch.orphanPolicy !== current.orphanPolicy) ||
+    (patch.includeAuditColumns !== undefined &&
+      patch.includeAuditColumns !== current.includeAuditColumns) ||
+    (patch.includeManagementTables !== undefined &&
+      patch.includeManagementTables !== current.includeManagementTables)
+  );
+}
+
+/** Whether any DB setting in `patch` differs from `current`. */
+export function didAnySettingsChange(
+  current: DatabaseSettings,
+  patch: Partial<DatabaseSettings>,
+): boolean {
+  return (
+    didAnalysisSettingsChange(current, patch) ||
+    (patch.dbEngine !== undefined && patch.dbEngine !== current.dbEngine) ||
+    (patch.notes !== undefined && patch.notes !== current.notes)
+  );
+}
+
 /**
  * True only when `analysis` matches current `files`, `overrides`, and analysis
  * settings, analysis/revalidation is settled (`phase === 'ready'`), no save is
@@ -270,24 +298,16 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
     case 'dismissSkippedNotice':
       return { ...state, skippedFilesNotice: null };
     case 'setSettings': {
-      const affectsAnalysis =
-        action.patch.purpose !== undefined ||
-        action.patch.decomposeStrings !== undefined ||
-        action.patch.orphanPolicy !== undefined ||
-        action.patch.includeAuditColumns !== undefined ||
-        action.patch.includeManagementTables !== undefined;
+      if (!didAnySettingsChange(state.settings, action.patch)) return state;
+      const affectsAnalysis = didAnalysisSettingsChange(state.settings, action.patch);
       return {
         ...state,
         settings: { ...state.settings, ...action.patch },
         ...(affectsAnalysis ? { analysisRevision: state.analysisRevision + 1 } : {}),
-        ...(affectsAnalysis || action.patch.dbEngine !== undefined || action.patch.notes !== undefined
-          ? {
-              editRevision: state.editRevision + 1,
-              loadOutcome: null,
-              savedUnmaskedCount: 0,
-              exported: false,
-            }
-          : {}),
+        editRevision: state.editRevision + 1,
+        loadOutcome: null,
+        savedUnmaskedCount: 0,
+        exported: false,
       };
     }
     case 'setOverrides':

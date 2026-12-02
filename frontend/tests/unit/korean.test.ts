@@ -22,4 +22,6 @@ test('endsWithFinalConsonant handles empty and symbol-only text', () => {
   assert.equal(endsWithFinalConsonant(''), false);
   assert.equal(endsWithFinalConsonant('   '), false);
   assert.equal(endsWithFinalConsonant('책)'), true);
+  assert.equal(withParticle('표 "   """ )]}»」』  ', '은/는'), '표 "   """ )]}»」』  는');
+  assert.equal(withParticle('문서 글·표 추출   """ ))]  ', '으로/로'), '문서 글·표 추출   """ ))]  로');
 });

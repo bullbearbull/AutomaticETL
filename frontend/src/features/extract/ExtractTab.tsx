@@ -4,6 +4,7 @@ import { StatusBar, StepIndicator, tabStatusHeight, Workspace, type AppTabStatus
 import { AppError, errorFromResponse, networkError } from '../../lib/errors.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
 import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
+import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import { fetchZip } from './api.ts';
 import { buildBody } from './body.ts';
 import { exportCopy } from './copy.ts';
@@ -27,7 +28,7 @@ import {
 } from './state.ts';
 import styles from './ExtractTab.module.css';
 
-type FocusTarget = 'result' | 'start';
+type FocusTarget = TabFocusTarget;
 
 export type ExtractTabProps = Pick<
   TabProps,
@@ -140,19 +141,7 @@ export default function ExtractTab({
 
   // Move focus where the user expects it after a change that removed the
   // focused control; and never leave focus on <body>.
-  useLayoutEffect(() => {
-    const target = pendingFocus.current;
-    if (target !== null) {
-      pendingFocus.current = null;
-      (target === 'result' ? resultHeading.current : startHeading.current)?.focus();
-      return;
-    }
-    const last = lastFocused.current;
-    const active = document.activeElement;
-    if (last && !last.isConnected && (active === null || active === document.body)) {
-      (resultHeading.current ?? startHeading.current)?.focus();
-    }
-  });
+  useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
   const omitEntryKey = <T,>(map: Record<string, T>, id: string): Record<string, T> => {
     if (!(id in map)) return map;

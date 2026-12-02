@@ -38,6 +38,52 @@ export interface ResultViewProps {
   onExported: () => void;
 }
 
+interface ResultErrorActionsProps {
+  errorKind: NonNullable<ExtractEntry['error']>['kind'];
+  suggestedTab: FileTabId | null;
+  onHandoff?: (targetTab: FileTabId) => void;
+  onPickOther: (files: File[]) => void;
+  onRetry: () => void;
+  onRemove: () => void;
+}
+
+function ResultErrorActions({
+  errorKind,
+  suggestedTab,
+  onHandoff,
+  onPickOther,
+  onRetry,
+  onRemove,
+}: Readonly<ResultErrorActionsProps>) {
+  return (
+    <>
+      {suggestedTab && onHandoff ? (
+        <Button variant="primary" onPress={() => onHandoff(suggestedTab)}>
+          {errorCopy.unsupportedFile.goToTab(tabLabels[suggestedTab])}
+        </Button>
+      ) : null}
+      {errorAction(errorKind) === 'pickOther' ? (
+        <FileTrigger
+          allowsMultiple
+          onSelect={(list) => {
+            const files = list ? Array.from(list) : [];
+            if (files.length > 0) onPickOther(files);
+          }}
+        >
+          <Button variant={suggestedTab ? 'secondary' : 'primary'}>
+            {extractErrorCopy.actions.pickOther}
+          </Button>
+        </FileTrigger>
+      ) : (
+        <Button variant="primary" onPress={onRetry}>
+          {extractErrorCopy.actions.retry}
+        </Button>
+      )}
+      <Button onPress={onRemove}>{extractErrorCopy.actions.remove}</Button>
+    </>
+  );
+}
+
 /** The 결과 column: the shown file's name, then its result, progress or error. */
 export function ResultView({
   entry,
@@ -78,31 +124,14 @@ export function ResultView({
         <ErrorNotice
           error={entry.error}
           actions={
-            <>
-              {suggestedTab && onHandoff ? (
-                <Button variant="primary" onPress={() => onHandoff(suggestedTab)}>
-                  {errorCopy.unsupportedFile.goToTab(tabLabels[suggestedTab])}
-                </Button>
-              ) : null}
-              {errorAction(entry.error.kind) === 'pickOther' ? (
-                <FileTrigger
-                  allowsMultiple
-                  onSelect={(list) => {
-                    const files = list ? Array.from(list) : [];
-                    if (files.length > 0) onPickOther(files);
-                  }}
-                >
-                  <Button variant={suggestedTab ? 'secondary' : 'primary'}>
-                    {extractErrorCopy.actions.pickOther}
-                  </Button>
-                </FileTrigger>
-              ) : (
-                <Button variant="primary" onPress={onRetry}>
-                  {extractErrorCopy.actions.retry}
-                </Button>
-              )}
-              <Button onPress={onRemove}>{extractErrorCopy.actions.remove}</Button>
-            </>
+            <ResultErrorActions
+              errorKind={entry.error.kind}
+              suggestedTab={suggestedTab}
+              onHandoff={onHandoff}
+              onPickOther={onPickOther}
+              onRetry={onRetry}
+              onRemove={onRemove}
+            />
           }
         />
       ) : null}
