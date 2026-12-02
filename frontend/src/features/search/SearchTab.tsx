@@ -5,6 +5,7 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
 import {
+  buildCombinedSizeRejection,
   createHandoffState,
   mergeIncomingFileItems,
   planHandoffFollowup,
@@ -316,7 +317,11 @@ export default function SearchTab({
   };
 
   const consumedHandoffId = useRef<number | null>(null);
-  const addFiles = (incoming: File[], focus?: FocusTarget) => {
+  const addFiles = (
+    incoming: File[],
+    focus?: FocusTarget,
+    options?: { fromHandoff?: boolean },
+  ) => {
     if (incoming.length === 0) return;
 
     const validIncoming: File[] = [];
@@ -351,9 +356,16 @@ export default function SearchTab({
 
     const totalError = checkCombinedUploadSize(combined);
     if (totalError) {
+      const source = stateRef.current.index ? 'notice' : 'error';
       if (!stateRef.current.index) pendingFocus.current = 'result';
-      setHandoffState(null);
-      dispatch({ type: 'setValidationError', error: totalError });
+      const { error, handoffState: nextHandoff } = buildCombinedSizeRejection(
+        totalError,
+        validIncoming,
+        rejected,
+        { currentTab: 'search', source, fromHandoff: Boolean(options?.fromHandoff) },
+      );
+      setHandoffState(nextHandoff);
+      dispatch({ type: 'setValidationError', error });
       return;
     }
 
@@ -380,7 +392,7 @@ export default function SearchTab({
     if (!incomingHandoff || incomingHandoff.id === consumedHandoffId.current) return;
     consumedHandoffId.current = incomingHandoff.id;
     onConsumeHandoff?.(incomingHandoff.id);
-    addFiles(incomingHandoff.files, 'result');
+    addFiles(incomingHandoff.files, 'result', { fromHandoff: true });
   }, [incomingHandoff, onConsumeHandoff]);
 
   const handleHandoffOffer = (offer: HandoffOffer) => {

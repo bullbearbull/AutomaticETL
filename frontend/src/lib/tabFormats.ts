@@ -355,3 +355,70 @@ export function checkTotalUploadBytes(
   }
   return null;
 }
+
+/**
+ * Rebinds a `skipped` handoff state when an async retry rebuilds `skippedFilesNotice`
+ * (e.g. dropping a header-only CSV) so existing unsupported-file handoff offers stay visible.
+ */
+export function rebindSkippedHandoffState(
+  current: HandoffState | null,
+  newNotice: AppError,
+  additionalSkipped: RejectedFileWithSource,
+  acceptedCount: number,
+): HandoffState | null {
+  if (!current || current.source !== 'skipped') return current;
+  const alreadyTracked = current.remainingRejected.some(
+    (item) => item.file === additionalSkipped.file && item.name === additionalSkipped.name,
+  );
+  const remainingRejected = alreadyTracked
+    ? current.remainingRejected
+    : [...current.remainingRejected, additionalSkipped];
+  return {
+    ...current,
+    targetError: newNotice,
+    remainingRejected,
+    acceptedCount,
+  };
+}
+
+/**
+ * Preserves handed-off filenames + reduction guidance and keeps any rejected sibling
+ * files' handoff offers when `checkCombinedUploadSize` blocks a batch.
+ */
+export function buildCombinedSizeRejection(
+  baseError: AppError,
+  validIncoming: readonly File[],
+  rejected: readonly RejectedFileWithSource[],
+  options: {
+    currentTab: FileTabId;
+    source: 'error' | 'notice';
+    fromHandoff: boolean;
+  },
+): { error: AppError; handoffState: HandoffState | null } {
+  const names = validIncoming.map((file) => file.name);
+  let error = baseError;
+  if (options.fromHandoff && names.length > 0) {
+    const extraCount = names.length - 2;
+    const nameSummary =
+      names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} 외 ${extraCount}개`;
+    error = new AppError({
+      kind: baseError.kind,
+      what: baseError.what,
+      why: `넘겨받은 파일(${nameSummary})을 합치면 용량이 제한을 넘어요. ${baseError.why}`,
+      how: '이 탭의 파일을 줄인 뒤 다시 넣어 주세요.',
+      detail: names.join('\n'),
+    });
+  }
+  const handoffState =
+    rejected.length > 0
+      ? createHandoffState(options.source, rejected, 0, options.currentTab, error)
+      : null;
+  return { error, handoffState };
+}
+
+/** True when any tab still has an unconsumed incoming file handoff queued. */
+export function hasPendingTabHandoffs(
+  pending: Partial<Record<FileTabId, TabHandoff>>,
+): boolean {
+  return Object.values(pending).some((handoff) => (handoff?.files.length ?? 0) > 0);
+}

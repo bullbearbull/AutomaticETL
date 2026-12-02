@@ -12,9 +12,11 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
+  buildCombinedSizeRejection,
   createHandoffState,
   mergeIncomingFileItems,
   planHandoffFollowup,
+  rebindSkippedHandoffState,
   resolveActiveHandoff,
   type HandoffOffer,
   type HandoffState,
@@ -349,10 +351,19 @@ export default function DatabaseTab({
           if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) {
             return false;
           }
+          const rebuiltNotice = buildRejectedFilesError(skippedInRun, activeItems.length);
+          setHandoffState((prev) =>
+            rebindSkippedHandoffState(
+              prev,
+              rebuiltNotice,
+              { file: offending.file, name: offending.name, error: appErr },
+              activeItems.length,
+            ),
+          );
           dispatch({
             type: 'dropFailedFiles',
             fileNames: [offending.name],
-            notice: buildRejectedFilesError(skippedInRun, activeItems.length),
+            notice: rebuiltNotice,
           });
         }
       }
@@ -470,7 +481,11 @@ export default function DatabaseTab({
   };
 
   const consumedHandoffId = useRef<number | null>(null);
-  const addFiles = (incoming: File[], focus?: FocusTarget) => {
+  const addFiles = (
+    incoming: File[],
+    focus?: FocusTarget,
+    options?: { fromHandoff?: boolean },
+  ) => {
     if (incoming.length === 0 || stateRef.current.savingDb) return;
 
     const validIncoming: File[] = [];
@@ -505,9 +520,16 @@ export default function DatabaseTab({
 
     const totalError = checkCombinedUploadSize(combined);
     if (totalError) {
+      const source = stateRef.current.analysis ? 'notice' : 'error';
       if (!stateRef.current.analysis) pendingFocus.current = 'result';
-      setHandoffState(null);
-      dispatch({ type: 'setValidationError', error: totalError });
+      const { error, handoffState: nextHandoff } = buildCombinedSizeRejection(
+        totalError,
+        validIncoming,
+        rejected,
+        { currentTab: 'database', source, fromHandoff: Boolean(options?.fromHandoff) },
+      );
+      setHandoffState(nextHandoff);
+      dispatch({ type: 'setValidationError', error });
       return;
     }
 
@@ -546,7 +568,7 @@ export default function DatabaseTab({
     }
     consumedHandoffId.current = incomingHandoff.id;
     onConsumeHandoff?.(incomingHandoff.id);
-    addFiles(incomingHandoff.files, 'result');
+    addFiles(incomingHandoff.files, 'result', { fromHandoff: true });
   }, [incomingHandoff, state.savingDb, onConsumeHandoff]);
 
   const handleHandoffOffer = (offer: HandoffOffer) => {

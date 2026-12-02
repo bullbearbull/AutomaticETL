@@ -3,6 +3,7 @@ import { appCopy, tabIds, tabLabels, type TabId } from '../copy/common.ts';
 import { confirmLeaving } from '../lib/leaveGuard.ts';
 import {
   enqueueHandoff,
+  hasPendingTabHandoffs,
   isFileTabId,
   type FileTabId,
   type TabHandoff,
@@ -95,11 +96,13 @@ export function App() {
     return cleared;
   }, []);
 
+  const hasPendingHandoffs = hasPendingTabHandoffs(pendingHandoffs);
+
   useEffect(() => {
-    if (holding.size === 0) return undefined;
+    if (holding.size === 0 && !hasPendingHandoffs) return undefined;
     window.addEventListener('beforeunload', confirmLeaving);
     return () => window.removeEventListener('beforeunload', confirmLeaving);
-  }, [holding]);
+  }, [holding, hasPendingHandoffs]);
 
   useEffect(() => {
     window.addEventListener('dragover', blockStrayFileDrop);

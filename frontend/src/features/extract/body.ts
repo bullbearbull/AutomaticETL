@@ -195,7 +195,7 @@ function resolveLinkCandidate(
 ): { chunk: string; nextIndex: number } {
   const { close, hasNested } = findBalancedLinkClose(text, open, lastCloseParen);
   const closeParen =
-    close > open + 1 && text[close + 1] === '(' ? scanLinkDestination(text, close + 2) : -1;
+    close > open && text[close + 1] === '(' ? scanLinkDestination(text, close + 2) : -1;
   if (closeParen !== -1) {
     const prefixEnd = open > start && text[open - 1] === '!' ? open - 1 : open;
     const rawLabel = text.slice(open + 1, close);
@@ -472,6 +472,7 @@ function structuredTableCopyRows(tableData: BodyTableInput | undefined): string[
         }
       : {}),
   });
+  if (grid.copyRows.length === 0) return null;
   return grid.copyRows.map((row) =>
     row.map((cell) => (cell === null || cell === undefined ? '' : String(cell))),
   );

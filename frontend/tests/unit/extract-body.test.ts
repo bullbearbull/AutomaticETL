@@ -286,3 +286,32 @@ test('copyText strips nested images inside links while keeping plain brackets in
   const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page' });
   assert.equal(body.copyText, '상태 · 문서 [PDF]');
 });
+
+test('copyText strips empty-alt images and empty links while keeping literal or unclosed brackets', () => {
+  const markdown = '[![](/badge.svg)](/jobs)![](/x.png)[](/jobs) · literal [] and [![](/x';
+  const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page' });
+  assert.equal(body.copyText, ' · literal [] and [![](/x');
+});
+
+test('empty structured table grids fall back to Markdown pipe-table copy lines', () => {
+  const tableMarkdown = ['| A |', '| --- |', '| B |'].join('\n');
+  const markdown = ['<!-- Page 1 | category=digital_text | strategy=native_text -->', '', tableMarkdown].join('\n');
+  const body = buildBody({
+    markdown,
+    tables: [
+      {
+        markdown: tableMarkdown,
+        caption: null,
+        headers: [],
+        rows: [],
+        cells: [
+          { row: 0, col: 0, rowSpan: 1, colSpan: 1, text: 'A', isHeader: false },
+          { row: 1, col: 0, rowSpan: 1, colSpan: 1, text: 'B', isHeader: false },
+        ],
+      },
+    ],
+    visuals: [],
+    unit: 'page',
+  });
+  assert.equal(body.copyText, 'A\nB');
+});
