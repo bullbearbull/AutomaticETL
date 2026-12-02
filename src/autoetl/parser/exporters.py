@@ -7,6 +7,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Context, Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -81,11 +82,6 @@ class ExportManifest:
     chunk_count: int = 0
     tables_xlsx: Path | None = None
     xlsx_skipped_table_ids: tuple[str, ...] = ()
-    xlsx_blocked_by_source: bool = False
-    # 이번 내보내기에서 기존 `tables.xlsx`를 지웠는지(표가 없는 문서를 내보낼 때).
-    xlsx_deleted_existing: bool = False
-    # 이번 내보내기에서 이 번들 소속이 아닌 기존 `tables.xlsx`를 덮어썼는지.
-    xlsx_overwrote_foreign: bool = False
 
 
 def _escape_md_cell(value: str) -> str:
@@ -455,8 +451,11 @@ def export_table_csv(table: ExtractedTable, out_path: Path) -> None:
             writer.writerow([spreadsheet_safe_cell(cell) for cell in row])
 
 
-# 번들 안에서 표를 시트별로 모은 엑셀 파일의 이름.
+# 번들 안에서 표를 시트별로 모은 엑셀 파일의 예전 이름. 지금은 만든 시각을 넣은
+# `tables_YYYYMMDD_HHMMSS.xlsx`로 쓰지만, 예전 번들의 이 파일도 폴더 탐색에서 건너뛴다.
 TABLES_XLSX_NAME = "tables.xlsx"
+# 번들 속 표 엑셀 파일 이름: 예전 `tables.xlsx`, 또는 만든 시각(+같은 초에 겹치면 `_2`, `_3`…).
+_BUNDLE_TABLES_XLSX_RE = re.compile(r"tables(?:_\d{8}_\d{6}(?:_\d+)?)?\.xlsx")
 # 엑셀은 숫자를 15자리까지만 정확히 담는다. 더 긴 값은 글자로 둔다.
 _XLSX_MAX_NUMBER_DIGITS = 15
 # 엑셀의 셀 서식 화면이 받는 소수 자리는 30개까지다. 더 긴 소수는 글자로 둔다.
@@ -466,20 +465,48 @@ _XLSX_MAX_DECIMAL_PLACES = 30
 _XLSX_NUMBER_CONTEXT = Context(prec=60)
 
 
+def tables_xlsx_name(created_at: datetime) -> str:
+    """만든 시각을 넣은 번들 속 표 엑셀 파일 이름(`tables_20261201_170941.xlsx`)."""
+    return f"tables_{created_at:%Y%m%d_%H%M%S}.xlsx"
+
+
 def is_bundle_tables_workbook(path: Path) -> bool:
-    """`path`가 `export_parse_bundle`이 만든 번들 안의 `tables.xlsx`인지 본다.
+    """`path`가 `export_parse_bundle`이 만든 번들 안의 표 엑셀 파일인지 본다.
 
-    폴더를 훑어 입력 파일을 모으는 쪽이 자기가 내보낸 파일을 다시 읽지 않도록 쓴다.
+    이름이 `tables_YYYYMMDD_HHMMSS.xlsx`(겹치면 끝에 `_2` 등) 또는 예전 `tables.xlsx`이고
+    같은 폴더에 `parsed.json`이 있으면 번들 파일로 본다. 폴더를 훑어 입력 파일을 모으는
+    쪽이 자기가 내보낸 파일을 다시 읽지 않도록 쓴다.
     """
-    return path.name == TABLES_XLSX_NAME and (path.parent / "parsed.json").is_file()
+    return (
+        _BUNDLE_TABLES_XLSX_RE.fullmatch(path.name) is not None
+        and (path.parent / "parsed.json").is_file()
+    )
 
 
-def _is_same_file(a: Path, b: Path) -> bool:
-    """두 경로가 같은 파일을 가리키는지 본다(대소문자를 가리지 않는 파일 시스템, 링크 포함)."""
-    try:
-        return a.samefile(b)
-    except OSError:
-        return False
+def _local_now() -> datetime:
+    """표 엑셀 파일 이름에 넣을 지금 시각(이 컴퓨터의 현지 시각). 테스트가 바꿔 끼운다."""
+    return datetime.now()
+
+
+def _reserve_tables_xlsx_path(out_dir: Path) -> Path:
+    """`out_dir`에 아직 없는 표 엑셀 파일 이름을 골라 빈 파일로 자리를 잡아 둔다.
+
+    이름에 만든 시각을 넣고, 같은 이름이 이미 있으면 `_2`, `_3`…을 붙인다. 새로 만들 때만
+    여는 방식(`"x"`)으로 자리를 잡으므로 기존 파일을 덮어쓰지 않는다. 잡아 둔 빈 파일은
+    `write_xlsx_workbook`이 완성된 파일로 바꾼다.
+    """
+    base = tables_xlsx_name(_local_now())
+    stem = base.removesuffix(".xlsx")
+    number = 1
+    while True:
+        candidate = out_dir / (base if number == 1 else f"{stem}_{number}.xlsx")
+        try:
+            with candidate.open("x"):
+                pass
+        except FileExistsError:
+            number += 1
+            continue
+        return candidate
 
 
 def _xlsx_number_cell(value: str) -> XlsxNumber | None:
@@ -576,25 +603,18 @@ def export_parse_bundle(
     include_header_footer: bool = False,
     include_chunks: bool = True,
     chunk_options: ChunkOptions | None = None,
-    source_file: Path | None = None,
 ) -> ExportManifest:
     """통합 IR JSON, Markdown, 청크(JSONL), 전략 리포트(JSON·MD), 표 CSV/JSON/XLSX를 저장한다.
 
-    `source_file`은 `doc`을 읽어 온 원본 파일이다. 원본이 `out_dir` 바로 아래의
-    `tables.xlsx`이면 그 파일을 덮어쓰거나 지우지 않고 `tables.xlsx` 내보내기를 건너뛴다
-    (`ExportManifest.xlsx_blocked_by_source`). 기존 `tables.xlsx`를 지우거나 번들 소속이
-    아닌 같은 이름 파일을 덮어쓰면 `ExportManifest.xlsx_deleted_existing` /
-    `xlsx_overwrote_foreign`로 알린다.
+    표 엑셀 파일은 만든 시각을 넣은 새 이름(`tables_YYYYMMDD_HHMMSS.xlsx`)으로 쓰고, 같은
+    이름이 이미 있으면 `_2`, `_3`…을 붙인다. 그래서 같은 폴더에 다시 내보내도 기존 엑셀
+    파일을 덮어쓰거나 지우지 않는다. 표가 없는 문서는 엑셀 파일을 만들지 않는다.
 
     `parsed.json`은 다른 산출물이 다 성공한 뒤 맨 마지막에 쓴다. 같은 폴더에 이 파일이
-    있어야 `tables.xlsx`가 번들 소속으로 보이므로(`is_bundle_tables_workbook`), 실패한
-    실행이 `parsed.json`을 남기면 사용자의 `tables.xlsx`를 번들 파일로 잘못 알게 된다.
+    있어야 표 엑셀 파일이 번들 소속으로 보이므로(`is_bundle_tables_workbook`), 실패한
+    실행이 `parsed.json`을 남기면 사용자의 같은 이름 파일을 번들 파일로 잘못 알게 된다.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    xlsx_path = out_dir / TABLES_XLSX_NAME
-    # parsed.json을 쓰기 전에 확인해야 이전 실행의 번들 소속 여부를 정확히 알 수 있다.
-    xlsx_foreign_present = xlsx_path.is_file() and not is_bundle_tables_workbook(xlsx_path)
 
     # 직렬화 오류는 다른 파일을 쓰기 전에 드러나도록 텍스트는 미리 만들어 둔다.
     parsed_json = out_dir / "parsed.json"
@@ -644,19 +664,14 @@ def export_parse_bundle(
 
     tables_xlsx: Path | None = None
     xlsx_skipped: tuple[str, ...] = ()
-    xlsx_deleted_existing = False
-    xlsx_overwrote_foreign = False
-    xlsx_blocked = source_file is not None and _is_same_file(xlsx_path, source_file)
-    if xlsx_blocked:
-        pass  # 내보낼 자리에 원본 파일이 있다. 덮어쓰지도 지우지도 않는다.
-    elif doc.tables:
-        tables_xlsx = xlsx_path
-        xlsx_overwrote_foreign = xlsx_foreign_present
-        xlsx_skipped = export_tables_xlsx(doc.tables, xlsx_path)
-    else:
-        # 같은 폴더에 다시 내보낼 때, 이전 문서의 표 파일이 남아 이번 결과처럼 보이지 않게 한다.
-        xlsx_deleted_existing = xlsx_path.exists()
-        xlsx_path.unlink(missing_ok=True)
+    if doc.tables:
+        tables_xlsx = _reserve_tables_xlsx_path(out_dir)
+        try:
+            xlsx_skipped = export_tables_xlsx(doc.tables, tables_xlsx)
+        except BaseException:
+            # 쓰다가 실패하면 잡아 둔 빈 파일을 남기지 않는다.
+            tables_xlsx.unlink(missing_ok=True)
+            raise
 
     crop_paths = tuple(Path(v.crop_path) for v in doc.visual_regions if v.crop_path is not None)
 
@@ -676,7 +691,4 @@ def export_parse_bundle(
         chunk_count=chunk_count,
         tables_xlsx=tables_xlsx,
         xlsx_skipped_table_ids=xlsx_skipped,
-        xlsx_blocked_by_source=xlsx_blocked,
-        xlsx_deleted_existing=xlsx_deleted_existing,
-        xlsx_overwrote_foreign=xlsx_overwrote_foreign,
     )

@@ -62,6 +62,9 @@ from autoetl.core.stages.s00_ingest import (
 SUPPORTED_TABLE_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx"})
 _INTERNAL_SCHEMA_RE = re.compile(r"^t\d+$")
 _IGNORED_PREFIXES = ("~$", ".~lock.")
+# Auto Parser 번들 속 표 엑셀 파일 이름. `autoetl.parser.exporters._BUNDLE_TABLES_XLSX_RE`와
+# 같은 규칙이다(core가 parser를 불러오지 않도록 따로 둔다).
+_BUNDLE_TABLES_XLSX_RE = re.compile(r"tables(?:_\d{8}_\d{6}(?:_\d+)?)?\.xlsx")
 
 
 @dataclass(frozen=True)
@@ -105,9 +108,10 @@ def _is_ignored_file(path: Path) -> bool:
     name = path.name
     if name.startswith("."):
         return True
-    # Auto Parser 번들 속 tables.xlsx는 같은 번들의 tables/ CSV와 내용이 같다. 폴더를 훑을 때
-    # 같은 표를 두 번 읽지 않도록 건너뛴다(`autoetl.parser.exporters.is_bundle_tables_workbook`).
-    if name == "tables.xlsx" and (path.parent / "parsed.json").is_file():
+    # Auto Parser 번들 속 표 엑셀 파일(tables_YYYYMMDD_HHMMSS.xlsx, 예전 tables.xlsx)은 같은
+    # 번들의 tables/ CSV와 내용이 같다. 폴더를 훑을 때 같은 표를 두 번 읽지 않도록 건너뛴다
+    # (`autoetl.parser.exporters.is_bundle_tables_workbook`).
+    if _BUNDLE_TABLES_XLSX_RE.fullmatch(name) and (path.parent / "parsed.json").is_file():
         return True
     return any(name.startswith(prefix) for prefix in _IGNORED_PREFIXES)
 

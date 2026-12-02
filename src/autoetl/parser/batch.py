@@ -113,7 +113,7 @@ def discover_batch_files(
             continue
         if _is_temp_office_file(p.name):
             continue
-        # 이전 실행이 내보낸 번들 속 tables.xlsx는 입력 문서가 아니다.
+        # 이전 실행이 내보낸 번들 속 표 엑셀 파일은 입력 문서가 아니다.
         if is_bundle_tables_workbook(p):
             continue
         # 숨김 디렉터리 내부 제외
