@@ -7,6 +7,7 @@ import { checkSearchFile } from '../../src/features/search/formats.ts';
 import { AppError, fileTooLargeError, unsupportedFileError } from '../../src/lib/errors.ts';
 import {
   buildCombinedSizeRejection,
+  checkCombinedSizeWithReservedHandoff,
   checkHandoffCapacity,
   consumeHandoffTarget,
   consumePendingHandoff,
@@ -413,4 +414,56 @@ test('consumePendingHandoff clears only matching handoffId and preserves newer q
   const afterStaleConsume = consumePendingHandoff(queue, 'database', 1);
   assert.equal(afterStaleConsume, queue);
   assert.equal(afterStaleConsume.database?.files.length, 2);
+});
+
+test('checkCombinedSizeWithReservedHandoff reserves capacity for valid pending handoff files', () => {
+  const existing40 = { size: 40 };
+  const local5 = { size: 5 };
+  const handoff10 = fakeBlobFile('handoff.csv', '1234567890');
+  const invalidPdf = fakeBlobFile('doc.pdf', '123456789012345'); // invalid extension for database
+  const oversizedCsv = fakeBlobFile('huge.csv', 'x'.repeat(51)); // > maxBytes (50)
+
+  // Fits even with pending handoff (40 + 5 + 5 <= 50): allowed.
+  assert.equal(
+    checkCombinedSizeWithReservedHandoff(
+      [existing40, local5],
+      [fakeBlobFile('small.csv', '12345')],
+      'database',
+      50,
+    ),
+    null,
+  );
+
+  // Direct upload alone exceeds 50MB (40 + 15 > 50): direct size error without reservation hint.
+  const directErr = checkCombinedSizeWithReservedHandoff(
+    [existing40, { size: 15 }],
+    [handoff10],
+    'database',
+    50,
+  );
+  assert.ok(directErr);
+  assert.equal(directErr.why.includes('대기 중인 파일'), false);
+
+  // Direct upload fits (40 + 5 <= 50), but combined with valid 10MB pending handoff exceeds 50MB: blocked with handoff hint.
+  const reservedErr = checkCombinedSizeWithReservedHandoff(
+    [existing40, local5],
+    [handoff10],
+    'database',
+    50,
+  );
+  assert.ok(reservedErr);
+  assert.equal(reservedErr.kind, 'tooLarge');
+  assert.ok(reservedErr.why.includes('handoff.csv'));
+  assert.ok(reservedErr.why.includes('자리를 남겨'));
+
+  // Per-file-rejected pending handoff files (non-DB or oversized) do not reserve space.
+  assert.equal(
+    checkCombinedSizeWithReservedHandoff(
+      [existing40, local5],
+      [invalidPdf, oversizedCsv],
+      'database',
+      50,
+    ),
+    null,
+  );
 });

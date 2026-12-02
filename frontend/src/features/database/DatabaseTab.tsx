@@ -12,6 +12,7 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
+  checkCombinedSizeWithReservedHandoff,
   planHandoffFollowup,
   prepareTabUploadBatch,
   rebindSkippedHandoffState,
@@ -41,7 +42,7 @@ import {
 import { exportCopy, maskingKeyCopy, piiDialogCopy, validationCopy } from './copy.ts';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
-import { buildRejectedFilesError, checkCombinedUploadSize, checkDatabaseFile } from './formats.ts';
+import { buildRejectedFilesError, checkDatabaseFile } from './formats.ts';
 import {
   applyMaskToUnmaskedColumns,
   buildSchemaOverrideSpec,
@@ -76,6 +77,7 @@ import {
   isAnalysisStale,
   planPendingDatabaseEffects,
   resolveAppliedMemoryResetAfterUserEdit,
+  resolveUserSettingsPatchWithPendingReset,
   shouldRevalidateAfterRejectedHandoff,
   statusFor,
   stepFor,
@@ -535,6 +537,13 @@ export default function DatabaseTab({
   ): boolean => {
     if (incoming.length === 0 || stateRef.current.savingDb) return false;
 
+    const pendingHandoffFiles =
+      !options?.fromHandoff &&
+      incomingHandoff !== null &&
+      incomingHandoff.id !== consumedHandoffId.current
+        ? incomingHandoff.files
+        : [];
+
     const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
       currentTab: 'database',
       hasActiveResult: Boolean(stateRef.current.analysis),
@@ -545,7 +554,8 @@ export default function DatabaseTab({
         return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
       },
       buildRejectedError: buildRejectedFilesError,
-      checkCombinedSize: checkCombinedUploadSize,
+      checkCombinedSize: (files) =>
+        checkCombinedSizeWithReservedHandoff(files, pendingHandoffFiles, 'database'),
     });
 
     if (batch.kind === 'rejected') {
@@ -695,12 +705,12 @@ export default function DatabaseTab({
 
   const applyDatabaseSettings = (
     patch: Partial<DatabaseSettings>,
-    persist: boolean,
+    persistPatch: Partial<DatabaseSettings> | null,
     options?: { skipRevalidate?: boolean },
   ): boolean => {
     const cur = stateRef.current;
     if (cur.savingDb) return false;
-    if (persist) saveRememberedDatabaseSettings(patch);
+    if (persistPatch) saveRememberedDatabaseSettings(persistPatch);
     dispatchSynced({ type: 'setSettings', patch });
 
     if (options?.skipRevalidate) return true;
@@ -712,7 +722,9 @@ export default function DatabaseTab({
   };
 
   const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
-    const applied = applyDatabaseSettings(patch, true);
+    const hasPendingReset = appliedMemoryReset.current !== memoryResetVersion;
+    const statePatch = resolveUserSettingsPatchWithPendingReset(patch, hasPendingReset);
+    const applied = applyDatabaseSettings(statePatch, patch);
     appliedMemoryReset.current = resolveAppliedMemoryResetAfterUserEdit(
       appliedMemoryReset.current,
       memoryResetVersion,
@@ -744,7 +756,7 @@ export default function DatabaseTab({
 
     if (plan.applyMemoryReset) {
       appliedMemoryReset.current = memoryResetVersion;
-      applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, false, {
+      applyDatabaseSettings(DEFAULT_DATABASE_SETTINGS, null, {
         skipRevalidate: !plan.revalidateAfterReset,
       });
     }

@@ -254,20 +254,12 @@ export interface PendingDatabaseEffectsPlan {
 export function planPendingDatabaseEffects(
   input: PendingDatabaseEffectsInput,
 ): PendingDatabaseEffectsPlan {
-  if (input.savingDb) {
+  if (input.savingDb || input.downloadingDb) {
     return {
       deferResetUntilActive: false,
       applyMemoryReset: false,
       revalidateAfterReset: false,
       consumeHandoff: false,
-    };
-  }
-  if (input.downloadingDb) {
-    return {
-      deferResetUntilActive: false,
-      applyMemoryReset: false,
-      revalidateAfterReset: false,
-      consumeHandoff: input.hasPendingHandoff,
     };
   }
   if (input.hasPendingReset && !input.hasPendingHandoff && input.hasFiles && !input.isActive) {
@@ -288,6 +280,17 @@ export function planPendingDatabaseEffects(
     revalidateAfterReset,
     consumeHandoff,
   };
+}
+
+/**
+ * Overlays a user settings edit onto `DEFAULT_DATABASE_SETTINGS` when a memory reset is
+ * still pending so untouched fields match cleared storage instead of keeping stale values.
+ */
+export function resolveUserSettingsPatchWithPendingReset(
+  patch: Partial<DatabaseSettings>,
+  hasPendingReset: boolean,
+): Partial<DatabaseSettings> {
+  return hasPendingReset ? { ...DEFAULT_DATABASE_SETTINGS, ...patch } : patch;
 }
 
 /**
