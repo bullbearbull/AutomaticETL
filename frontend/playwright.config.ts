@@ -10,7 +10,15 @@ import { ORIGIN, PORT } from './e2e/support/server.ts';
 
 // One token for this run: the server only accepts requests that carry it, so
 // the readiness check and the browser both send it (see use.extraHTTPHeaders).
-const ACCESS_TOKEN = randomUUID();
+//
+// Playwright loads this config once in the main process and again in every
+// worker. Calling randomUUID() directly would give the server and the workers
+// different tokens, so the first load stores the token in the environment and
+// later loads reuse it: workers inherit the main process's environment, and
+// `webServer.env` is built from the same value in the process that starts the
+// server.
+process.env.AUTOETL_E2E_TOKEN ??= randomUUID();
+const ACCESS_TOKEN = process.env.AUTOETL_E2E_TOKEN;
 
 export default defineConfig({
   testDir: './e2e',
