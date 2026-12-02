@@ -16,9 +16,14 @@ permissions:
 jobs:
   sonarcloud:
     name: SonarCloud 분석
-    # Pull requests from forks get no secrets, so the scan cannot run there.
+    # Pull requests from forks get no GitHub sign-in token (OIDC), so the scan cannot run there.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets the job ask GitHub for a sign-in token (OIDC), which SonarCloud
+      # trades for a 30-minute analysis token. No SonarCloud token is stored.
+      id-token: write
     env:
       # The project is not installed (installing it would build it); tests import it from src/.
       PYTHONPATH: src
@@ -59,7 +64,14 @@ jobs:
             "tests/unit/*.test.ts"
           # Node writes paths relative to frontend/; SonarCloud reads them from the repository root.
           sed -i 's#^SF:src/#SF:frontend/src/#' coverage/lcov.info
+      # Right before the scan, because the analysis token expires after 30 minutes.
+      - name: SonarCloud 로그인
+        id: sonar-auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2
+        with:
+          # Hand the token only to the scan step below, not to every later step.
+          export-env: false
       - name: SonarCloud 분석
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_TOKEN: ${{ steps.sonar-auth.outputs.sonar-token }}
