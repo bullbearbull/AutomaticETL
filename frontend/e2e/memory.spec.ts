@@ -1,10 +1,11 @@
-import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
+import { appCopy, appTabStatusCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
 import {
   purposeCopy as dbPurposeCopy,
   settingsCopy as dbSettingsCopy,
 } from '../src/features/database/copy.ts';
 import { settingsCopy as searchSettingsCopy } from '../src/features/search/copy.ts';
 import { settingsCopy as appSettingsCopy } from '../src/features/settings/copy.ts';
+import { TAB_MEMORY_STORAGE_KEY } from '../src/lib/tabMemory.ts';
 import { openApp, tabPanel } from './support/app.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { expect, test } from './support/fixtures.ts';
@@ -125,4 +126,66 @@ test('tabs stay fully usable when browser storage throws SecurityError', async (
   await expect(dbPanel.getByRole('button', { name: buttonCopy.pickFiles })).toBeVisible();
 
   expect(errors).toEqual([]);
+});
+
+test('clearing remembered settings while Database tab is hidden defers re-analysis until tab is opened', async ({
+  page,
+}) => {
+  let analyzeCalls = 0;
+  page.on('request', (req) => {
+    if (req.url().includes('/api/analyze-tables') && req.method() === 'POST') {
+      analyzeCalls += 1;
+    }
+  });
+
+  await openApp(page);
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+
+  // Switch to Database tab, choose analytics, and upload a small CSV.
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  const dbPanel = tabPanel(page, tabLabels.database);
+  await dbPanel.getByText('통계·분석용', { exact: true }).click();
+  await expect(dbPanel.getByRole('radio', { name: /통계·분석용/ })).toBeChecked();
+
+  const chooserPromise = page.waitForEvent('filechooser');
+  await dbPanel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({
+    name: 'sales.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('id,amount\n1,100\n2,200\n', 'utf-8'),
+  });
+  await expect(dbPanel.getByRole('button', { name: /DB 파일로 저장하기/ })).toBeEnabled();
+  const callsBeforeClear = analyzeCalls;
+  expect(callsBeforeClear).toBeGreaterThanOrEqual(1);
+
+  // Clear remembered settings while Database tab is hidden in the background.
+  await tabList.getByRole('tab', { name: tabLabels.settings }).click();
+  const settingsPanel = tabPanel(page, tabLabels.settings);
+  await settingsPanel.getByRole('button', { name: appSettingsCopy.memory.clearButton }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: appSettingsCopy.memory.dialogConfirm }).click();
+  await expect(
+    settingsPanel.getByRole('status').filter({ hasText: appSettingsCopy.memory.clearedNotice }),
+  ).toBeVisible();
+
+  // Confirm storage cleared and Database tab stays idle with zero background /api/analyze-tables calls.
+  await expect
+    .poll(() => page.evaluate((key) => window.localStorage.getItem(key), TAB_MEMORY_STORAGE_KEY))
+    .toBeNull();
+  await expect(tabList.getByRole('tab', { name: tabLabels.database })).not.toContainText(
+    appTabStatusCopy.busy,
+  );
+  expect(analyzeCalls).toBe(callsBeforeClear);
+
+  // Returning to Database tab applies the reset and refreshes analysis once for default settings.
+  const reanalyzeResponse = page.waitForResponse(
+    (res) => res.url().includes('/api/analyze-tables') && res.request().method() === 'POST',
+  );
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  await reanalyzeResponse;
+  await expect(
+    dbPanel.getByRole('radio', { name: new RegExp(dbPurposeCopy.options[0].label) }),
+  ).toBeChecked();
+  await expect(dbPanel.getByRole('button', { name: /DB 파일로 저장하기/ })).toBeEnabled();
+  expect(analyzeCalls).toBe(callsBeforeClear + 1);
 });

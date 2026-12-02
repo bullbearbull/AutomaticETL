@@ -133,19 +133,23 @@ export function loadRememberedSearchSettings(
 }
 
 export function saveRememberedSearchSettings(
-  settings: SearchSettings,
+  patch: Partial<SearchSettings>,
   storage?: StorageLike | null,
 ): boolean {
+  const sanitized = sanitizeSearch({
+    ...(patch.topK !== undefined ? { topK: clampTopK(patch.topK) } : {}),
+    ...(patch.synonyms !== undefined ? { synonyms: patch.synonyms.slice(0, 4000) } : {}),
+    ...(patch.reranker !== undefined ? { reranker: patch.reranker } : {}),
+    ...(patch.rerankerModel !== undefined
+      ? { rerankerModel: patch.rerankerModel.slice(0, 1000) }
+      : {}),
+  });
+  if (!sanitized) return false;
   const current = loadTabMemory(storage);
   return writeTabMemory(
     {
       ...current,
-      search: {
-        topK: clampTopK(settings.topK) ?? 5,
-        synonyms: settings.synonyms.slice(0, 4000),
-        reranker: settings.reranker,
-        rerankerModel: settings.rerankerModel.slice(0, 1000),
-      },
+      search: { ...current.search, ...sanitized },
     },
     storage,
   );
@@ -160,21 +164,16 @@ export function loadRememberedDatabaseSettings(
 }
 
 export function saveRememberedDatabaseSettings(
-  settings: DatabaseSettings,
+  patch: Partial<DatabaseSettings>,
   storage?: StorageLike | null,
 ): boolean {
+  const sanitized = sanitizeDatabase(patch);
+  if (!sanitized) return false;
   const current = loadTabMemory(storage);
   return writeTabMemory(
     {
       ...current,
-      database: {
-        purpose: settings.purpose,
-        dbEngine: settings.dbEngine,
-        orphanPolicy: settings.orphanPolicy,
-        decomposeStrings: settings.decomposeStrings,
-        includeAuditColumns: settings.includeAuditColumns,
-        includeManagementTables: settings.includeManagementTables,
-      },
+      database: { ...current.database, ...sanitized },
     },
     storage,
   );

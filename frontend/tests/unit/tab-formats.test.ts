@@ -7,7 +7,10 @@ import { checkSearchFile } from '../../src/features/search/formats.ts';
 import { AppError, fileTooLargeError, unsupportedFileError } from '../../src/lib/errors.ts';
 import {
   buildCombinedSizeRejection,
+  checkCombinedSizeWithReservedHandoff,
+  checkHandoffCapacity,
   consumeHandoffTarget,
+  consumePendingHandoff,
   createHandoffState,
   enqueueHandoff,
   hasPendingTabHandoffs,
@@ -146,7 +149,7 @@ test('mergeIncomingFileItems replaces same-named items and appends new ones', ()
   ]);
 });
 
-test('planHandoffFollowup triggers retryFiles when clearing blocking error with existing files', () => {
+test('planHandoffFollowup dismisses validation error without re-running remaining files', () => {
   const hwpx = fakeBlobFile('plan.hwpx');
   const err = checkDatabaseFile(hwpx)!;
   const state = createHandoffState('error', [{ file: hwpx, name: hwpx.name, error: err }], 0, 'database', err);
@@ -154,7 +157,7 @@ test('planHandoffFollowup triggers retryFiles when clearing blocking error with 
 
   const followup = planHandoffFollowup(state, 'extract', () => err, true);
   assert.equal(followup.nextState, null);
-  assert.deepEqual(followup.action, { type: 'retryFiles' });
+  assert.deepEqual(followup.action, { type: 'dismissValidationError' });
 });
 
 test('rebindSkippedHandoffState preserves extract handoff when empty-CSV retry rebuilds skipped notice', () => {
@@ -333,4 +336,134 @@ test('prepareTabUploadBatch covers zero-valid rejection, combined size block, an
     assert.ok(accepted.skippedNotice);
     assert.equal(accepted.handoffState?.source, 'skipped');
   }
+});
+
+test('checkHandoffCapacity pre-checks target combined size and skips extract per-file tabs', () => {
+  const incomingSmall = fakeBlobFile('next.csv', '12345'); // 5 bytes
+  const incomingReplacedXlsx = fakeBlobFile('existing.xlsx', '123456'); // 6 bytes
+  const incomingExtraXlsx = fakeBlobFile('other.xlsx', '123456'); // 6 bytes
+
+  // Extract tab has no combined upload cap.
+  assert.equal(
+    checkHandoffCapacity('extract', [{ name: 'old.pdf', size: 100 }], [incomingSmall], 10),
+    null,
+  );
+  // Empty incoming list never blocks.
+  assert.equal(checkHandoffCapacity('database', [{ name: 'existing.csv', size: 10 }], [], 10), null);
+
+  // Within combined limit -> allowed.
+  assert.equal(
+    checkHandoffCapacity('database', [{ name: 'existing.csv', size: 5 }], [incomingSmall], 10),
+    null,
+  );
+
+  // Exceeds combined limit -> returns target-aware AppError.
+  const blocked = checkHandoffCapacity(
+    'database',
+    [{ name: 'existing.csv', size: 8 }],
+    [incomingSmall],
+    10,
+  );
+  assert.ok(blocked);
+  assert.equal(blocked.kind, 'tooLarge');
+  assert.ok(blocked.why.includes('next.csv'));
+  assert.ok(blocked.why.includes(tabLabels.database));
+
+  // Replacing a same-named file valid for search (.xlsx) uses its new size (6 <= 10) instead of double-counting (9 + 6 > 10).
+  assert.equal(
+    checkHandoffCapacity('search', [{ name: 'existing.xlsx', size: 9 }], [incomingReplacedXlsx], 10),
+    null,
+  );
+  assert.ok(
+    checkHandoffCapacity('search', [{ name: 'existing.xlsx', size: 9 }], [incomingExtraXlsx], 10),
+  );
+
+  // Per-file failures (> maxBytes, empty, unsupported extension) do not inflate combined pre-check size.
+  const oversized = fakeBlobFile('huge.csv', '12345678901'); // 11 bytes (> 10)
+  const empty = fakeBlobFile('empty.csv', '');
+  const unsupported = fakeBlobFile('note.pdf', '1234567890');
+  assert.equal(
+    checkHandoffCapacity(
+      'database',
+      [{ name: 'existing.csv', size: 5 }],
+      [oversized, empty, unsupported, incomingSmall],
+      10,
+    ),
+    null,
+  );
+  assert.equal(
+    checkHandoffCapacity('database', [{ name: 'existing.csv', size: 5 }], [oversized], 10),
+    null,
+  );
+});
+
+test('consumePendingHandoff clears only matching handoffId and preserves newer queued entries', () => {
+  const first = fakeBlobFile('first.csv');
+  const second = fakeBlobFile('second.csv');
+  let queue = enqueueHandoff({}, 'database', [first], 1);
+  // Mismatched handoffId leaves queue untouched by reference.
+  assert.equal(consumePendingHandoff(queue, 'database', 2), queue);
+  assert.equal(consumePendingHandoff(queue, 'search', 1), queue);
+
+  // Matching handoffId clears the slot synchronously.
+  const cleared = consumePendingHandoff(queue, 'database', 1);
+  assert.equal(cleared.database, undefined);
+
+  // Newer handoff on the same tab replaces id=1 -> consuming old id=1 must not drop id=2.
+  queue = enqueueHandoff(queue, 'database', [second], 2);
+  const afterStaleConsume = consumePendingHandoff(queue, 'database', 1);
+  assert.equal(afterStaleConsume, queue);
+  assert.equal(afterStaleConsume.database?.files.length, 2);
+});
+
+test('checkCombinedSizeWithReservedHandoff reserves capacity for valid pending handoff files', () => {
+  const existing40 = { size: 40 };
+  const local5 = { size: 5 };
+  const handoff10 = fakeBlobFile('handoff.csv', '1234567890');
+  const invalidPdf = fakeBlobFile('doc.pdf', '123456789012345'); // invalid extension for database
+  const oversizedCsv = fakeBlobFile('huge.csv', 'x'.repeat(51)); // > maxBytes (50)
+
+  // Fits even with pending handoff (40 + 5 + 5 <= 50): allowed.
+  assert.equal(
+    checkCombinedSizeWithReservedHandoff(
+      [existing40, local5],
+      [fakeBlobFile('small.csv', '12345')],
+      'database',
+      50,
+    ),
+    null,
+  );
+
+  // Direct upload alone exceeds 50MB (40 + 15 > 50): direct size error without reservation hint.
+  const directErr = checkCombinedSizeWithReservedHandoff(
+    [existing40, { size: 15 }],
+    [handoff10],
+    'database',
+    50,
+  );
+  assert.ok(directErr);
+  assert.equal(directErr.why.includes('대기 중인 파일'), false);
+
+  // Direct upload fits (40 + 5 <= 50), but combined with valid 10MB pending handoff exceeds 50MB: blocked with handoff hint.
+  const reservedErr = checkCombinedSizeWithReservedHandoff(
+    [existing40, local5],
+    [handoff10],
+    'database',
+    50,
+  );
+  assert.ok(reservedErr);
+  assert.equal(reservedErr.kind, 'tooLarge');
+  assert.ok(reservedErr.why.includes('handoff.csv'));
+  assert.ok(reservedErr.why.includes('자리를 남겨'));
+
+  // Per-file-rejected pending handoff files (non-DB or oversized) do not reserve space.
+  assert.equal(
+    checkCombinedSizeWithReservedHandoff(
+      [existing40, local5],
+      [invalidPdf, oversizedCsv],
+      'database',
+      50,
+    ),
+    null,
+  );
 });
