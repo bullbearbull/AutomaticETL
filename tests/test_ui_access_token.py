@@ -17,7 +17,7 @@ from autoetl.parser.adapters import ParserInputError
 from autoetl.parser.ui import create_ui_server
 from autoetl.ui.server import LocalParserUiServer
 
-# 16자 이상이며 공백·제어 문자가 없는 고정 토큰(테스트 간 재현성 확보).
+# 16자 이상이면서 영문·숫자·`-`·`_`만 쓰는 고정 토큰(테스트 간 재현성 확보).
 _TOKEN = "ui-access-token-0123456789abcdef"
 _COOKIE_PREFIX = "autoetl_ui_"
 
@@ -144,18 +144,24 @@ def test_whitespace_access_token_rejected() -> None:
 
 @pytest.mark.parametrize(
     "access_token",
-    ["0123456789abcde+", "0123456789abcde;", "0123456789abcd&x"],
+    # `+`·`&`는 로그인 주소의 질의 문자열(`parse_qs`)을 깨고, `;`는 `Set-Cookie` 쿠키 값을 깬다.
+    # 비ASCII(한글)는 `send_header`의 latin-1 인코딩에서 실패한다.
+    ["0123456789abcde+", "0123456789abcde;", "0123456789abcd&x", "0123456789abcde한"],
 )
 def test_url_breaking_access_token_rejected(access_token: str) -> None:
-    """`secrets.token_urlsafe`가 만들지 않는 문자(`+`·`;`·`&`)가 든 토큰은 거부한다."""
+    """`secrets.token_urlsafe`가 만들지 않는 문자(`+`·`;`·`&`·비ASCII)가 든 토큰은 거부한다."""
     with pytest.raises(ParserInputError) as excinfo:
         create_ui_server(host="127.0.0.1", port=0, access_token=access_token)
     assert access_token not in str(excinfo.value)
 
 
-def test_token_with_urlsafe_symbols_accepted() -> None:
+@pytest.mark.parametrize(
+    "access_token",
+    ["0123456789abc-_x", "ui-access-token-0123456789", "A-Z_a-z-0123456789", "-" * 16, "_" * 16],
+)
+def test_token_with_urlsafe_symbols_accepted(access_token: str) -> None:
     """하이픈·밑줄만 있는 16자 이상 토큰은 통과해 로그인·헤더·쿠키에 쓸 수 있다."""
-    token = "0123456789abc-_x"
+    token = access_token
     with _server(access_token=token) as srv:
         assert srv.access_token == token
         status, _, _ = _request(srv.port, "GET", "/", headers={"X-AutoETL-Token": token})
@@ -183,7 +189,26 @@ def test_rejection_body_hides_token() -> None:
         assert isinstance(payload.get("error"), str)
 
 
-def test_generated_token_when_not_provided() -> None:
-    """토큰을 지정하지 않으면 서버가 값을 생성하고 노출한다."""
+def test_generated_token_when_not_provided(monkeypatch: pytest.MonkeyPatch) -> None:
+    """토큰을 지정하지 않으면 서버가 값을 생성하고, 서버마다 서로 다른 값을 쓴다."""
+    monkeypatch.delenv("AUTOETL_UI_TOKEN", raising=False)
     with _server(access_token=None) as srv:
         assert len(srv.access_token) >= 16
+        first_token = srv.access_token
+    with _server(access_token=None) as other:
+        assert other.access_token != first_token
+
+
+def test_env_token_used_when_not_provided(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`access_token`이 `None`이면 `AUTOETL_UI_TOKEN` 환경변수 값을 쓴다."""
+    env_token = "env-provided-token-0123456789"
+    monkeypatch.setenv("AUTOETL_UI_TOKEN", env_token)
+    with _server(access_token=None) as srv:
+        assert srv.access_token == env_token
+
+
+def test_explicit_access_token_overrides_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`access_token` 인자는 `AUTOETL_UI_TOKEN` 환경변수보다 우선한다."""
+    monkeypatch.setenv("AUTOETL_UI_TOKEN", "env-provided-token-0123456789")
+    with _server(access_token=_TOKEN) as srv:
+        assert srv.access_token == _TOKEN

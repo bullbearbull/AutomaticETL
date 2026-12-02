@@ -8,8 +8,10 @@ import { ORIGIN, PORT } from './e2e/support/server.ts';
  * `npm run build` first so the server has the current build.
  */
 
-// One token for this run: the server only accepts requests that carry it, so
-// the readiness check and the browser both send it (see use.extraHTTPHeaders).
+// One token for this run: the server only accepts requests that carry it, and
+// the browser sends it on every request (see use.extraHTTPHeaders). The
+// readiness check is an exception: Playwright probes `webServer.url` without
+// these headers and treats 401 as ready.
 //
 // Playwright loads this config once in the main process and again in every
 // worker. Calling randomUUID() directly would give the server and the workers
@@ -19,7 +21,7 @@ import { ORIGIN, PORT } from './e2e/support/server.ts';
 // server.
 //
 // When an already running server is reused, adopt its token: pass the server's
-// AUTOETL_UI_TOKEN so the readiness check and the browser send the same value.
+// AUTOETL_UI_TOKEN so the browser sends a value the server accepts.
 process.env.AUTOETL_E2E_TOKEN ??= process.env.AUTOETL_UI_TOKEN ?? randomUUID();
 const ACCESS_TOKEN = process.env.AUTOETL_E2E_TOKEN;
 

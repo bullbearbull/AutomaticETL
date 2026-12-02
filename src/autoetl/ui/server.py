@@ -76,6 +76,8 @@ _MIN_ACCESS_TOKEN_LENGTH = 16
 # 허용 문자는 `secrets.token_urlsafe`가 만드는 문자 집합과 같다. `+`·`&`·`;`·`%` 같은
 # 문자는 로그인 URL(`parse_qs`)이나 쿠키 값이 깨져 UI에 접근할 수 없게 만든다.
 _ACCESS_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+# 평문 응답(리다이렉트·거절 시 빈 본문)에 쓰는 Content-Type.
+_TEXT_PLAIN_CONTENT_TYPE = "text/plain; charset=utf-8"
 # 로그인 성공 시 토큰을 저장하는 HttpOnly 쿠키 이름의 접두사(뒤에 실제 포트 번호가 붙는다).
 # 포트마다 쿠키 이름이 달라 서로 다른 포트의 서버가 쿠키를 덮어쓰지 않는다.
 _UI_ACCESS_COOKIE_PREFIX = "autoetl_ui_"
@@ -671,7 +673,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             self._send_bytes(
                 HTTPStatus.SEE_OTHER,
                 b"",
-                content_type="text/plain; charset=utf-8",
+                content_type=_TEXT_PLAIN_CONTENT_TYPE,
                 extra_headers={"Location": location, "Set-Cookie": cookie},
             )
         else:
@@ -715,7 +717,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             self._send_bytes(
                 HTTPStatus.TEMPORARY_REDIRECT,
                 b"",
-                content_type="text/plain; charset=utf-8",
+                content_type=_TEXT_PLAIN_CONTENT_TYPE,
                 extra_headers={"Location": "/next/"},
             )
             return
@@ -728,7 +730,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     self._send_bytes(
                         HTTPStatus.TEMPORARY_REDIRECT,
                         b"",
-                        content_type="text/plain; charset=utf-8",
+                        content_type=_TEXT_PLAIN_CONTENT_TYPE,
                         extra_headers={"Location": f"/next/#{tab_slug}"},
                     )
                     return
