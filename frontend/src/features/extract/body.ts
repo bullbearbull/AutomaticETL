@@ -94,34 +94,40 @@ function scanLinkTitle(text: string, start: number): number {
   return -1;
 }
 
+function finishLinkDestination(text: string, start: number, pos: number, parenDepth: number): number {
+  if (pos === start || parenDepth !== 0) return -1;
+  return text[pos] === ')' ? pos : scanLinkTitle(text, pos);
+}
+
 function scanLinkDestination(text: string, start: number): number {
   const limit = Math.min(text.length, start + MAX_LINK_DEST);
   let pos = start;
   let parenDepth = 0;
   while (pos < limit) {
-    const ch = text[pos];
-    if (ch === '\\') {
-      if (pos + 1 >= limit) return -1;
-      pos += 2;
-      continue;
+    switch (text[pos]) {
+      case '\\':
+        pos += 2;
+        break;
+      case '(':
+        parenDepth += 1;
+        if (parenDepth > MAX_PAREN_DEPTH) return -1;
+        pos += 1;
+        break;
+      case ')':
+        if (parenDepth === 0) return finishLinkDestination(text, start, pos, parenDepth);
+        parenDepth -= 1;
+        pos += 1;
+        break;
+      case ' ':
+      case '\t':
+        return finishLinkDestination(text, start, pos, parenDepth);
+      case '\n':
+      case '\r':
+        return -1;
+      default:
+        pos += 1;
+        break;
     }
-    if (ch === '(') {
-      parenDepth += 1;
-      if (parenDepth > MAX_PAREN_DEPTH) return -1;
-      pos += 1;
-      continue;
-    }
-    if (ch === ')') {
-      if (parenDepth === 0) return pos > start ? pos : -1;
-      parenDepth -= 1;
-      pos += 1;
-      continue;
-    }
-    if (ch === ' ' || ch === '\t') {
-      return pos > start && parenDepth === 0 ? scanLinkTitle(text, pos) : -1;
-    }
-    if (ch === '\n' || ch === '\r') return -1;
-    pos += 1;
   }
   return -1;
 }
