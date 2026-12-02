@@ -153,7 +153,8 @@ def test_hash_load_pins_key_and_restored_backup_resumes_load(
         load_tables(
             extra_tables=[_MEMBERS], db_path=database, engine=engine, overrides=_HASH_OVERRIDE
         )
-    assert key.key_id in str(mismatch.value) and other.key_id in str(mismatch.value)
+    assert key.key_id in str(mismatch.value)
+    assert other.key_id in str(mismatch.value)
     if any(item.key.hex() in str(mismatch.value) for item in (key, other)):
         pytest.fail("masking key data leaked in an error", pytrace=False)
     assert database.read_bytes() == before

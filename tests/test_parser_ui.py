@@ -80,11 +80,15 @@ def test_doctor_distinguishes_rhwp_load_vs_version_failure(
     assert "버전 조회 실패" in chk_ok.detail
 
 
-def test_ui_server_loopback_guard_and_safe_close() -> None:
-    """로컬 웹 UI는 비루프백 바인딩을 차단하고, 미기동 서버 close()도 안전하게 종료한다."""
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.0.10"])
+def test_ui_server_rejects_non_loopback_host(host: str) -> None:
+    """로컬 웹 UI는 `0.0.0.0`·사설 IP 같은 비루프백 바인딩을 `ParserInputError`로 차단한다."""
     with pytest.raises(ParserInputError, match="루프백"):
-        create_ui_server(host="0.0.0.0", port=0)
+        create_ui_server(host=host, port=0)
 
+
+def test_ui_server_cli_rejects_non_loopback_and_safe_close() -> None:
+    """CLI도 비루프백 요청 시 종료 코드 1을 반환하고, 미기동 서버 close()도 안전하게 종료한다."""
     # CLI도 비루프백 요청 시 종료 코드 1 반환
     assert main(["ui", "--host", "0.0.0.0", "--no-browser"]) == 1
 

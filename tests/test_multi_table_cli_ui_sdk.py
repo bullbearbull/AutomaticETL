@@ -268,9 +268,11 @@ def test_ui_server_overrides_reanalyze_and_load_db_e2e(tmp_path: Path) -> None:
             row = con.execute(
                 "SELECT cust_full_name FROM customers WHERE customer_id = 101"
             ).fetchone()
-            assert row is not None and row[0] == "김*수"
+            assert row is not None
+            assert row[0] == "김*수"
             ds_cnt = con.execute("SELECT COUNT(*) FROM _etl_datasets").fetchone()
-            assert ds_cnt is not None and ds_cnt[0] == 3
+            assert ds_cnt is not None
+            assert ds_cnt[0] == 3
         finally:
             con.close()
 

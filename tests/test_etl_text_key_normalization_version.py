@@ -114,7 +114,8 @@ def test_postgres_preflight_rejects_the_unversioned_text_key(
 ) -> None:
     class PostgresCatalog(_DbAdapter):
         def __init__(self, target: str | Path, engine: str, *, read_only: bool = False) -> None:
-            assert engine == "postgres" and read_only
+            assert engine == "postgres"
+            assert read_only
             self.engine = engine
             self.placeholder = "%s"
             self._conn = None
@@ -133,7 +134,8 @@ def test_postgres_preflight_rejects_the_unversioned_text_key(
             if 'FROM "_etl_masking_keys"' in sql:
                 return [("k_0123456789ab", "hmac-sha256-24")]
             if 'FROM "_etl_key_hash_columns"' in sql:
-                assert sql.endswith('WHERE "target_table" = %s') and params == ("items",)
+                assert sql.endswith('WHERE "target_table" = %s')
+                assert params == ("items",)
                 if sql.startswith('SELECT "target_column" FROM'):
                     return [("item_no",)]
                 return [("item_no", "string", 0)]

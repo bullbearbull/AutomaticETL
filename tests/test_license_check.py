@@ -12,7 +12,8 @@ import pytest
 _SPEC = importlib.util.spec_from_file_location(
     "license_check", Path(__file__).resolve().parents[1] / "tools" / "license_check.py"
 )
-assert _SPEC is not None and _SPEC.loader is not None
+assert _SPEC is not None
+assert _SPEC.loader is not None
 license_check = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(license_check)
 
