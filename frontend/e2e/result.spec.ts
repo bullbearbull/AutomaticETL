@@ -234,84 +234,66 @@ test('the evidence column reports stripped header/footer lines and sample text u
   await expect(evidence).toContainText('Repeated Header Notice');
 });
 
+function xmlPart(name: string, body: string) {
+  return { name, data: `<?xml version="1.0" encoding="UTF-8"?>${body}` };
+}
+
 function buildMergedHeaderXlsx(): Buffer {
+  const relNs = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const docRelNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const mainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const ooxml = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  const inline = (ref: string, text?: string) =>
+    text === undefined
+      ? `<c r="${ref}" s="1"/>`
+      : `<c r="${ref}" s="1" t="inlineStr"><is><t>${text}</t></is></c>`;
+  const sheetRows = [
+    [inline('A1', 'Item'), inline('B1', 'Score'), inline('C1')],
+    [inline('A2'), inline('B2', 'First Half'), inline('C2', 'Second Half')],
+    [inline('A3', 'Alpha'), '<c r="B3" s="1"><v>80</v></c>', '<c r="C3" s="1"><v>90</v></c>'],
+  ]
+    .map((cells, idx) => `<row r="${idx + 1}">${cells.join('')}</row>`)
+    .join('');
+
   return storeZip([
-    {
-      name: '[Content_Types].xml',
-      data:
-        '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    xmlPart(
+      '[Content_Types].xml',
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
         '<Default Extension="xml" ContentType="application/xml"/>' +
-        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
-        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        `<Override PartName="/xl/workbook.xml" ContentType="${ooxml}.sheet.main+xml"/>` +
+        `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="${ooxml}.worksheet+xml"/>` +
+        `<Override PartName="/xl/styles.xml" ContentType="${ooxml}.styles+xml"/>` +
         '</Types>',
-    },
-    {
-      name: '_rels/.rels',
-      data:
-        '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
-        '</Relationships>',
-    },
-    {
-      name: 'xl/workbook.xml',
-      data:
-        '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-        '<sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets>' +
-        '</workbook>',
-    },
-    {
-      name: 'xl/_rels/workbook.xml.rels',
-      data:
-        '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
-        '</Relationships>',
-    },
-    {
-      name: 'xl/styles.xml',
-      data:
-        '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-        '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+    ),
+    xmlPart(
+      '_rels/.rels',
+      `<Relationships xmlns="${relNs}"><Relationship Id="rId1" Type="${docRelNs}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    ),
+    xmlPart(
+      'xl/workbook.xml',
+      `<workbook xmlns="${mainNs}" xmlns:r="${docRelNs}"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    ),
+    xmlPart(
+      'xl/_rels/workbook.xml.rels',
+      `<Relationships xmlns="${relNs}">` +
+        `<Relationship Id="rId1" Type="${docRelNs}/worksheet" Target="worksheets/sheet1.xml"/>` +
+        `<Relationship Id="rId2" Type="${docRelNs}/styles" Target="styles.xml"/></Relationships>`,
+    ),
+    xmlPart(
+      'xl/styles.xml',
+      `<styleSheet xmlns="${mainNs}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>` +
         '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
         '<borders count="2"><border/><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders>' +
         '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
         '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
-        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/></cellXfs>' +
-        '</styleSheet>',
-    },
-    {
-      name: 'xl/worksheets/sheet1.xml',
-      data:
-        '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-        '<sheetData>' +
-        '<row r="1">' +
-        '<c r="A1" s="1" t="inlineStr"><is><t>Item</t></is></c>' +
-        '<c r="B1" s="1" t="inlineStr"><is><t>Score</t></is></c>' +
-        '<c r="C1" s="1"/>' +
-        '</row>' +
-        '<row r="2">' +
-        '<c r="A2" s="1"/>' +
-        '<c r="B2" s="1" t="inlineStr"><is><t>First Half</t></is></c>' +
-        '<c r="C2" s="1" t="inlineStr"><is><t>Second Half</t></is></c>' +
-        '</row>' +
-        '<row r="3">' +
-        '<c r="A3" s="1" t="inlineStr"><is><t>Alpha</t></is></c>' +
-        '<c r="B3" s="1"><v>80</v></c>' +
-        '<c r="C3" s="1"><v>90</v></c>' +
-        '</row>' +
-        '</sheetData>' +
-        '<mergeCells count="2"><mergeCell ref="A1:A2"/><mergeCell ref="B1:C1"/></mergeCells>' +
-        '</worksheet>',
-    },
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/></cellXfs></styleSheet>',
+    ),
+    xmlPart(
+      'xl/worksheets/sheet1.xml',
+      `<worksheet xmlns="${mainNs}"><sheetData>${sheetRows}</sheetData>` +
+        '<mergeCells count="2"><mergeCell ref="A1:A2"/><mergeCell ref="B1:C1"/></mergeCells></worksheet>',
+    ),
   ]);
 }
 

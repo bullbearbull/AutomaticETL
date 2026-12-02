@@ -52,6 +52,7 @@ import {
 import { SettingsPanel } from './SettingsPanel.tsx';
 import { StartScreen } from './StartScreen.tsx';
 import {
+  activityFor,
   canSaveDatabase,
   databaseReducer,
   initialDatabaseState,
@@ -138,14 +139,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
   }, [onHoldsChange, state.files.length, state.analysis]);
 
   useEffect(() => {
-    const busy = state.phase === 'analyzing' || state.phase === 'revalidating' || state.savingDb;
-    const hasErr =
-      state.error !== null ||
-      state.revalidationFailed ||
-      state.noticeError !== null ||
-      state.loadOutcome?.loadResult.status === 'failed';
-    const done = state.analysis !== null || state.loadOutcome !== null;
-    const activity: AppTabStatus = busy ? 'busy' : hasErr ? 'error' : done ? 'done' : 'idle';
+    const activity: AppTabStatus = activityFor(state, downloadState.status);
     onActivityChange?.(activity);
   }, [
     onActivityChange,
@@ -156,6 +150,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     state.noticeError,
     state.analysis,
     state.loadOutcome,
+    downloadState.status,
   ]);
 
   const status = statusFor(state);

@@ -58,9 +58,62 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^( {0,3})(#{1,6})(?=[ \t]|$)/;
 const TITLE = /^#[ \t]+(.*?)[ \t]*$/;
 
+const ATX_HEADING = /^ {0,3}#{1,6}[ \t]+/;
+
+function stripClosingHashes(body: string): string {
+  const trimmed = body.trimEnd();
+  let end = trimmed.length;
+  while (end > 0 && trimmed[end - 1] === '#') end -= 1;
+  if (end < trimmed.length && (end === 0 || trimmed[end - 1] === ' ' || trimmed[end - 1] === '\t')) {
+    return trimmed.slice(0, end).trimEnd();
+  }
+  return body;
+}
+
+function stripMarkdownLinks(text: string): string {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const open = text.indexOf('[', i);
+    if (open === -1) {
+      out += text.slice(i);
+      break;
+    }
+    const isImage = open > i && text[open - 1] === '!';
+    const prefixEnd = isImage ? open - 1 : open;
+    const closeBracket = text.indexOf(']', open + 1);
+    const label = closeBracket > open + 1 ? text.slice(open + 1, closeBracket) : '';
+    if (label !== '' && !label.includes('[') && text[closeBracket + 1] === '(') {
+      let urlEnd = closeBracket + 2;
+      while (urlEnd < text.length && text[urlEnd] !== ')' && !/\s/.test(text[urlEnd]!)) urlEnd += 1;
+      if (urlEnd > closeBracket + 2 && urlEnd < text.length) {
+        if (text[urlEnd] === ')') {
+          out += text.slice(i, prefixEnd) + label;
+          i = urlEnd + 1;
+          continue;
+        }
+        if (/\s/.test(text[urlEnd]!)) {
+          let pos = urlEnd;
+          while (pos < text.length && /\s/.test(text[pos]!)) pos += 1;
+          if (text[pos] === '"') {
+            const endQuote = text.indexOf('"', pos + 1);
+            if (endQuote !== -1 && text[endQuote + 1] === ')') {
+              out += text.slice(i, prefixEnd) + label;
+              i = endQuote + 2;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    out += text.slice(i, open + 1);
+    i = open + 1;
+  }
+  return out;
+}
+
 function stripInlineFormatting(text: string): string {
-  return text
-    .replace(/!?\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
+  return stripMarkdownLinks(text)
     .replace(/\*\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*\*/g, '$1')
     .replace(/\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*/g, '$1')
     .replace(/__(?!\s)([^_\n]+?)(?<!\s)__/g, '$1')
@@ -69,23 +122,27 @@ function stripInlineFormatting(text: string): string {
     .replace(/(^|[^\p{L}\p{N}])_(?!\s)([^_\n]+?)(?<!\s)_(?=[^\p{L}\p{N}]|$)/gu, '$1$2');
 }
 
-/** Strips markdown formatting outside inline code spans while keeping code content verbatim. */
+/** Strips markdown formatting across inline code spans while keeping code content verbatim. */
 function stripInlineMarkdown(line: string): string {
-  let out = '';
-  let lastIndex = 0;
-  for (const match of line.matchAll(/`([^`]+)`/g)) {
-    const start = match.index ?? 0;
-    if (start > lastIndex) out += stripInlineFormatting(line.slice(lastIndex, start));
-    out += match[1] ?? '';
-    lastIndex = start + match[0].length;
-  }
-  if (lastIndex < line.length) out += stripInlineFormatting(line.slice(lastIndex));
-  return out;
+  let marker = '\uE000';
+  while (line.includes(marker)) marker += '\uE000';
+  const codes: string[] = [];
+  const masked = line.replace(/`([^`]+)`/g, (_match, code: string) => {
+    const id = codes.length;
+    codes.push(code);
+    return `${marker}${id}${marker}`;
+  });
+  const stripped = stripInlineFormatting(masked);
+  if (codes.length === 0) return stripped;
+  const restorePattern = new RegExp(`${marker}(\\d+)${marker}`, 'g');
+  return stripped.replace(restorePattern, (_match, idText: string) => codes[Number(idText)] ?? '');
 }
 
 function stripBlockMarkdown(line: string): string {
   let out = line.replace(/^(?: {0,3}>\s?)+/, '');
-  out = out.replace(/^ {0,3}#{1,6}[ \t]+/, '').replace(/[ \t]+#+\s*$/, '');
+  if (ATX_HEADING.test(out)) {
+    out = stripClosingHashes(out.replace(ATX_HEADING, ''));
+  }
   out = out.replace(/^([ \t]*)[-*+][ \t]+/, '$1');
   if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(out)) return '';
   return stripInlineMarkdown(out);

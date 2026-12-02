@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { normalizeAnalyzeResponse, normalizeLoadDbResponse } from '../../src/features/database/api.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
 import {
+  activityFor,
   canSaveDatabase,
   databaseReducer,
   DEFAULT_DATABASE_SETTINGS,
@@ -518,4 +519,44 @@ test('resetOverrides scoped to a table keeps overrides on other tables intact', 
   state = databaseReducer(state, { type: 'resetOverrides', tableName: 'customers' });
   assert.equal(state.overrides['customers\0customer_name'], undefined);
   assert.deepEqual(state.overrides['orders\0amount'], { unique: true });
+});
+
+test('activityFor reflects DB download failure or missing status as error', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 30,
+  });
+  const outcome = normalizeLoadDbResponse({
+    session_id: 's1',
+    download_token: 'tok',
+    download_filename: 'out.db',
+    load_result: {
+      batch_id: 'b1',
+      loaded_at: '2026-11-28T01:00:00Z',
+      db_engine: 'sqlite',
+      status: 'succeeded',
+      tables: [],
+      total_rows_read: 2,
+      total_rows_loaded: 2,
+      total_rows_quarantined: 0,
+    },
+  });
+  state = databaseReducer(state, {
+    type: 'saveDbSucceeded',
+    outcome,
+    fileRevision: state.fileRevision,
+    editRevision: state.editRevision,
+    now: 40,
+  });
+
+  assert.equal(activityFor(state, 'downloaded'), 'done');
+  assert.equal(activityFor(state, 'failed'), 'error');
+  assert.equal(activityFor(state, 'missing'), 'error');
 });

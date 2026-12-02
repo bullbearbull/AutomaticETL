@@ -59,8 +59,12 @@ test('plain copy keeps numbered headings without # and strips inline markdown wh
     '##### 1. 개요',
     '',
     '- **강조**된 _기울임_ 및 [링크 텍스트](https://example.com)와 `**x**` `inline_code`',
+    '- **앞 `code` 뒤**, **`**x**`**, `$1` 코드와 ![그림](https://example.com/a.png "설명")',
     '> 인용문 안의 **굵은** snake_case_identifier',
     '계산: 2 * 3 * 4 및 *기울임*',
+    '# 제목 #',
+    '# C#',
+    '비밀번호 끝 문자: #',
     '1) 숫자 항목',
   ].join('\n');
   const body = buildBody({ markdown, tables: [], visuals: [], unit: 'page' });
@@ -70,8 +74,12 @@ test('plain copy keeps numbered headings without # and strips inline markdown wh
       '1. 개요',
       '',
       '강조된 기울임 및 링크 텍스트와 **x** inline_code',
+      '앞 code 뒤, **x**, $1 코드와 그림',
       '인용문 안의 굵은 snake_case_identifier',
       '계산: 2 * 3 * 4 및 기울임',
+      '제목',
+      'C#',
+      '비밀번호 끝 문자: #',
       '1) 숫자 항목',
     ].join('\n'),
   );
