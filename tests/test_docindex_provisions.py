@@ -418,3 +418,146 @@ def test_wrapped_explicit_paragraph_citations_remain_in_the_previous_paragraph(
         reference.from_seq == first.seq and "제2항" in reference.raw_text
         for reference in references
     )
+
+
+@pytest.mark.parametrize("scoped_citation", ["부칙 제1조를 따른다.", "부칙 제1조"])
+def test_supplement_and_its_article_can_share_one_source_line(scoped_citation: str) -> None:
+    head = "부 칙"
+    article = "　제１조(시행일) 이 규칙은 새해부터 시행한다."
+    provisions = parse_provisions(["제1조(목적)", scoped_citation, head + article])
+
+    assert [(p.label, p.parent, p.text) for p in provisions] == [
+        ("제1조", None, f"제1조(목적)\n{scoped_citation}"),
+        ("부칙", None, head),
+        ("제1조", 2, article),
+    ]
+    (first,) = find_provision_references(provisions)
+    assert (first.raw_text, first.target_seq) == ("부칙 제1조", 3)
+
+
+def test_compatibility_citations_preserve_exact_source_spelling_and_offsets() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(준비)",
+            "제2조(들기)",
+            "제3조(기록) ㎖가 든 「가상㎖법」 제１２조와 본칙 제０１조부터 제２조까지를 살핀다.",
+        ]
+    )
+
+    assert [
+        (r.raw_text, r.target_label, r.target_seq, r.external_law)
+        for r in find_provision_references(provisions)
+    ] == [
+        ("「가상㎖법」 제１２조", "제12조", None, "가상㎖법"),
+        ("본칙 제０１조부터 제２조까지", "제1조", 1, None),
+        ("본칙 제０１조부터 제２조까지", "제2조", 2, None),
+    ]
+
+
+def test_coordinated_paragraph_citations_inherit_the_last_explicit_article() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(준비)",
+            "① 첫째다.",
+            "② 둘째다.",
+            "제2조(정리)",
+            "① 첫째다.",
+            "② 둘째다.",
+            "제3조(기록) 제1조 제1항 및 제2항, 제2조 제1항과 제2항을 따른다. "
+            "제2항도 별도로 살핀다.",
+            "① 첫째다.",
+            "② 둘째다.",
+        ]
+    )
+
+    assert [
+        (r.raw_text, r.target_label, r.target_seq) for r in find_provision_references(provisions)
+    ] == [
+        ("제1조 제1항", "제1조제1항", 2),
+        ("제2항", "제1조제2항", 3),
+        ("제2조 제1항", "제2조제1항", 5),
+        ("제2항", "제2조제2항", 6),
+        ("제2항", "제3조제2항", 9),
+    ]
+
+
+def test_unlinked_figures_follow_their_column_and_anchor_to_the_correct_article() -> None:
+    def box(x: float, y: float) -> BBox:
+        return BBox(
+            x0=x,
+            x1=x + 40,
+            top=y,
+            bottom=y + 5,
+            norm_x0=x / 100,
+            norm_x1=(x + 40) / 100,
+            norm_top=y / 100,
+            norm_bottom=(y + 5) / 100,
+        )
+
+    strategy = ParseStrategy.NATIVE_TEXT
+    source = DocumentMetadata(
+        source_path="synthetic.pdf",
+        format=SourceFormat.PDF,
+        file_size_bytes=0,
+        sha256="0" * 64,
+        page_count=1,
+    )
+    route = PageRouteDecision(
+        page=1,
+        category=PageCategory.DIGITAL_TEXT,
+        primary_strategy=strategy,
+        confidence=1,
+        metrics=PageMetrics(page=1, width_pt=100, height_pt=100, aspect_ratio=1),
+    )
+    blocks = [
+        DocumentBlock(
+            block_id=str(order),
+            page=1,
+            reading_order=order,
+            column_index=column,
+            kind=ElementKind.PARAGRAPH,
+            strategy=strategy,
+            bbox=box(x, y),
+            text=text,
+        )
+        for order, column, x, y, text in [
+            (1, 0, 0, 25, "제1조(왼쪽) 왼쪽 내용을 적는다."),
+            (2, 0, 0, 80, "왼쪽 끝이다."),
+            (3, 1, 60, 10, "제2조(오른쪽) 오른쪽 내용을 적는다."),
+            (4, 1, 60, 45, "오른쪽 끝이다."),
+        ]
+    ]
+    figures = [
+        VisualRegion(
+            region_id=str(x),
+            page=1,
+            element_kind=ElementKind.FIGURE_IMAGE,
+            recommended_strategy=strategy,
+            bbox=box(x, y),
+            reason="가상 그림",
+            confidence=1,
+            caption=caption,
+        )
+        for x, y, caption in [(0, 90, "왼쪽 그림"), (60, 20, "오른쪽 그림")]
+    ]
+    doc = ParsedDocument(
+        document=source,
+        routing_plan=RoutingPlan(
+            document=source,
+            summary=RoutingSummary(total_pages=1, analyzed_pages=1),
+        ),
+        pages=[ParsedPage(page=1, route=route, blocks=blocks, visual_regions=figures)],
+    )
+
+    left, right = parse_provisions(doc)
+
+    assert left.text.splitlines() == [
+        "제1조(왼쪽) 왼쪽 내용을 적는다.",
+        "왼쪽 끝이다.",
+        "왼쪽 그림",
+    ]
+    assert right.text.splitlines() == [
+        "제2조(오른쪽) 오른쪽 내용을 적는다.",
+        "오른쪽 그림",
+        "오른쪽 끝이다.",
+    ]

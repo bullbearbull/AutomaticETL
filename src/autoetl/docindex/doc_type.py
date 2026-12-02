@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -16,13 +16,23 @@ DocumentInput = ParsedDocument | Sequence[str]
 _MIN_ARTICLES = 3
 _MIN_ARTICLE_RATIO = 0.10
 _ARTICLE_NUMBER = re.compile(r"^\s*제\s*([0-9]+)\s*조(?:\s*의\s*([0-9]+))?")
-_REFERENCE_NUMBER = re.compile(r"^제\s*[0-9]+\s*(?:조|항|호|목)")
+_REFERENCE_NUMBER = re.compile(r"^제\s*[0-9]+\s*[조항호목]")
 _REFERENCE_SUFFIX = re.compile(
     r"^(?:에|에서|의|은|는|을|를|과|와|로|으로|까지|부터|및|또는|내지"
     r"|(?:참조|참고)(?:한다|하다|했다)?)(?=\s|[.,!?。;]|$)"
 )
 _SUPPLEMENT_HEADING = re.compile(r"부\s*칙(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]))*")
 _ENFORCEMENT_CUE = re.compile(r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;]|$))")
+_NON_HEADING_KINDS = frozenset(
+    {
+        ElementKind.HEADER_FOOTER,
+        ElementKind.TABLE,
+        ElementKind.CAPTION,
+        ElementKind.FORMULA_OR_CODE,
+        ElementKind.FIGURE_IMAGE,
+        ElementKind.VECTOR_DIAGRAM,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -36,19 +46,31 @@ class DocumentTypeDetection:
     article_ratio: float
 
 
-def document_lines(document: DocumentInput) -> tuple[str, ...]:
-    """Return nonblank body lines in reading order with outer whitespace trimmed."""
-    texts: Iterable[str]
+def is_provision_heading_block(kind: ElementKind) -> bool:
+    """Indicate whether the block kind can supply provision structure."""
+    return kind not in _NON_HEADING_KINDS
+
+
+def _lines_with_block_kinds(document: DocumentInput) -> Iterator[tuple[str, ElementKind | None]]:
+    texts: Iterable[tuple[str, ElementKind | None]]
     if isinstance(document, ParsedDocument):
         texts = (
-            block.text
+            (block.text, block.kind)
             for page in sorted(document.pages, key=lambda page: page.page)
             for block in sorted(page.blocks, key=lambda block: block.reading_order)
             if block.kind is not ElementKind.HEADER_FOOTER
         )
     else:
-        texts = (document,) if isinstance(document, str) else document
-    return tuple(line for text in texts for raw in text.splitlines() if (line := raw.strip()))
+        texts = ((text, None) for text in ((document,) if isinstance(document, str) else document))
+    for text, kind in texts:
+        for raw in text.splitlines():
+            if line := raw.strip():
+                yield line, kind
+
+
+def document_lines(document: DocumentInput) -> tuple[str, ...]:
+    """Return nonblank body lines in reading order with outer whitespace trimmed."""
+    return tuple(line for line, _ in _lines_with_block_kinds(document))
 
 
 def source_offset(line: str, normalized: str, end: int) -> int:
@@ -119,20 +141,24 @@ def detect_document_type(
     """Detect provision text using distinct article heads and a supplementary or start cue.
 
     Automatic detection requires at least three article numbers and a ratio of at least
-    10% of nonblank body lines. A user override takes precedence without hiding evidence.
+    10% of nonblank body lines. Heading-eligible blocks supply the evidence.
+    A user override takes precedence without hiding evidence.
     """
-    lines = document_lines(document)
     articles: set[str] = set()
     has_supplement = False
     has_enforcement_cue = False
-    for original in lines:
+    line_count = 0
+    for original, kind in _lines_with_block_kinds(document):
+        line_count += 1
+        if kind is not None and not is_provision_heading_block(kind):
+            continue
         line = unicodedata.normalize("NFKC", original)
         if (article := article_heading(original, line)) is not None:
             articles.add(article[0])
         has_supplement = has_supplement or _SUPPLEMENT_HEADING.fullmatch(line) is not None
         has_enforcement_cue = has_enforcement_cue or _ENFORCEMENT_CUE.search(line) is not None
 
-    ratio = len(articles) / len(lines) if lines else 0.0
+    ratio = len(articles) / line_count if line_count else 0.0
     provision = (
         len(articles) >= _MIN_ARTICLES
         and ratio >= _MIN_ARTICLE_RATIO

@@ -19,17 +19,21 @@ if TYPE_CHECKING:
     from autoetl.docindex.provisions import Provision
 
 _OPENING_LINES = 8
+_ASCII_DIGITS = re.compile(r"[0-9]+")
 _DATE_TEXT = (
     r"(?<![0-9])(?:[0-9]{4}\s*년\s*[0-9]{1,2}\s*월\s*[0-9]{1,2}\s*일"
     r"|[0-9]{4}\s*\.\s*[0-9]{1,2}\s*\.\s*[0-9]{1,2}\s*\.?"
     r"|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2})(?![0-9])"
 )
-_ARTICLE_TEXT = r"제\s*[0-9]+\s*조(?:\s*의\s*[0-9]+)?"
-_ARTICLE = re.compile(_ARTICLE_TEXT)
+_ARTICLE_FORM = r"제\s*{digits}\s*조(?:\s*의\s*{digits})?"
+_ARTICLE = re.compile(_ARTICLE_FORM.format(digits=_ASCII_DIGITS.pattern))
+# Match fullwidth article labels in-place so commencement evidence keeps the original text.
+_ARTICLE_TEXT = _ARTICLE_FORM.format(digits=r"[0-9\uff10-\uff19]+")
 _SUPPLEMENT = re.compile(
     r"^부\s*칙(?=$|\s|[<(\[\u3014])"
     r"(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015))*"
 )
+_ANNEX = re.compile(r"^별\s*[표지](?=$|\s|[0-9<(\[\u3014])")
 _ARTICLE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08][^)\uff09\n]*[)\uff09]\s*"
 _RULE_TITLE = re.compile(r"시행일|유효\s*기간")
 _RULE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08]\s*(?:{_RULE_TITLE.pattern})\s*[)\uff09]\s*"
@@ -88,13 +92,14 @@ class ProvisionDates:
     end_date: str | None = None
     source: Literal["auto"] = "auto"
     needs_review: bool = False
+    end_years: int | None = None
 
 
 def _date_from_text(text: str | None) -> date | None:
     if not text:
         return None
     try:
-        year, month, day = (int(part) for part in re.findall(r"[0-9]+", text))
+        year, month, day = (int(part) for part in _ASCII_DIGITS.findall(text))
         return date(year, month, day)
     except ValueError:
         return None
@@ -121,35 +126,40 @@ def _supplementary_heading_tail(line: str) -> str | None:
     return line[source_offset(line, normalized, heading.end()) :].strip()
 
 
-def _supplementary_lines(lines: Sequence[str]) -> tuple[str, ...] | None:
-    active = False
-    has_heading = False
+def _body_and_supplement(lines: Sequence[str]) -> tuple[list[str], list[str]]:
+    body: list[str] = []
     supplement: list[str] = []
+    active: list[str] | None = body
     for line in lines:
         if (tail := _supplementary_heading_tail(line)) is not None:
-            active = has_heading = True
+            active = supplement
             line = tail
-        elif re.match(r"^(?:별표|별지)(?=$|\s|[0-9<(])", line):
-            active = False
-        if active and line:
-            supplement.append(line)
-    return tuple(supplement) if has_heading else None
+        elif _ANNEX.match(unicodedata.normalize("NFKC", line)):
+            active = None
+        if active is not None and line:
+            active.append(line)
+    return body, supplement
 
 
 def _expiry_sections(lines: Sequence[str]) -> Iterator[tuple[str, bool]]:
     """Keep line breaks inside the article that determines whether bare expiry applies."""
     section: list[str] = []
     allows_bare = True
+    in_annex = False
     for line in lines:
         supplement_tail = _supplementary_heading_tail(line)
         if supplement_tail is not None:
             line = supplement_tail
-        article = article_heading(line, unicodedata.normalize("NFKC", line))
-        if supplement_tail is not None or article is not None:
+            in_annex = False
+        normalized = unicodedata.normalize("NFKC", line)
+        annex = _ANNEX.match(normalized) is not None
+        in_annex = in_annex or annex
+        article = article_heading(line, normalized)
+        if annex or supplement_tail is not None or article is not None:
             if section:
                 yield "\n".join(section), allows_bare
                 section.clear()
-            allows_bare = (
+            allows_bare = not in_annex and (
                 article is None
                 or _RULE_TITLE.fullmatch(unicodedata.normalize("NFKC", article[1])) is not None
             )
@@ -237,31 +247,35 @@ def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> Do
     lines = document_lines(document)
     if doc_type == "provision":
         lines = _unquoted_lines(lines)
-        supplement = _supplementary_lines(lines)
-        rules = _START_RULE.finditer("\n".join(lines if supplement is None else supplement))
+        body, supplement = _body_and_supplement(lines)
+        promulgation = _promulgation_date(lines)
         value, review, evidence = _resolve_starts(
             (
                 match
-                for match in rules
+                for match in _START_RULE.finditer("\n".join(supplement))
                 if match.group("targets") is None
-                and (supplement is not None or match.group("subject") or match.group("heading"))
             ),
-            _promulgation_date(lines),
+            promulgation,
         )
+        if evidence is None:
+            value, review, evidence = _resolve_starts(
+                (
+                    match
+                    for match in _START_RULE.finditer("\n".join(body))
+                    if match.group("targets") is None
+                    and (match.group("subject") or match.group("heading"))
+                ),
+                promulgation,
+            )
     else:
         value, review, evidence = _opening_start(lines)
     return DocumentStart(start_date=_iso(value), needs_review=review, evidence=evidence)
 
 
-def _end_value(match: re.Match[str], start: date | None) -> date | None:
-    if match.group("date"):
-        return _date_from_text(match.group("date"))
-    if start is None:
+def _relative_end_value(start: date | None, years: int) -> date | None:
+    if start is None or years < 1:
         return None
     try:
-        years = int(match.group("years"))
-        if years == 0:
-            return None
         year = start.year + years
         last_day = monthrange(year, start.month)[1]
         if start.day > last_day:
@@ -272,29 +286,69 @@ def _end_value(match: re.Match[str], start: date | None) -> date | None:
         return None
 
 
-def _document_end(lines: Sequence[str], start: date | None) -> tuple[date | None, bool]:
-    value, review, _ = _resolve_dates(
-        (_end_value(match, start), match.group())
+def relative_end_date(start_date: str, years: int) -> str | None:
+    """Return the inclusive expiry of a calendar-year duration from an ISO start."""
+    return _iso(_relative_end_value(_date_from_text(start_date), years))
+
+
+def _relative_years(match: re.Match[str]) -> int | None:
+    if match["years"] is None:
+        return None
+    try:
+        years = int(match["years"])
+    except ValueError:
+        return None
+    return years if 0 < years < date.max.year else None
+
+
+def _resolve_ends(
+    rules: Iterable[re.Match[str]], start: date | None
+) -> tuple[date | None, bool, int | None]:
+    findings: list[tuple[date | None, str]] = []
+    durations: set[int | None] = set()
+    for match in rules:
+        years = _relative_years(match)
+        durations.add(years)
+        value = (
+            _date_from_text(match["date"]) if years is None else _relative_end_value(start, years)
+        )
+        findings.append((value, match.group()))
+    value, review, _ = _resolve_dates(findings)
+    years = next(iter(durations)) if len(durations) == 1 else None
+    return value, review or (start is not None and value is not None and value < start), years
+
+
+def _document_end(lines: Sequence[str], start: date | None) -> tuple[date | None, bool, int | None]:
+    rules = (
+        match
         for section, allows_bare in _expiry_sections(lines)
         for match in _END_RULE.finditer(section)
         if match.group("targets") is None and (allows_bare or match.group("subject"))
     )
-    return value, review or (start is not None and value is not None and value < start)
+    return _resolve_ends(rules, start)
+
+
+def detect_document_end_rule(
+    document: DocumentInput, document_start: DocumentStart
+) -> tuple[str | None, bool, int | None]:
+    """Return the inclusive end, review flag and any unambiguous relative year count."""
+    value, review, years = _document_end(
+        _unquoted_lines(document_lines(document)), _date_from_text(document_start.start_date)
+    )
+    return _iso(value), review, years
 
 
 def detect_document_end(
     document: DocumentInput, document_start: DocumentStart
 ) -> tuple[str | None, bool]:
     """Return the inclusive document-wide end and whether it needs review."""
-    value, review = _document_end(
-        _unquoted_lines(document_lines(document)), _date_from_text(document_start.start_date)
-    )
-    return _iso(value), review
+    value, review, _ = detect_document_end_rule(document, document_start)
+    return value, review
 
 
 def _article_order(label: str) -> tuple[tuple[int, str], ...]:
     # Digit count then lexical order compares integer labels without converting long numeric tokens.
-    return tuple((len(part), part) for part in re.findall(r"[0-9]+", label))
+    return tuple((len(part), part) for part in _ASCII_DIGITS.findall(label))
 
 
 def _article_labels(provisions: Sequence[Provision]) -> dict[str, tuple[tuple[int, str], ...]]:
@@ -316,8 +370,9 @@ def _by_article(
         target_text = match.group("targets")
         if target_text is None:
             continue
+        target_text = unicodedata.normalize("NFKC", target_text)
         targets = [
-            re.sub(r"[0-9]+", lambda number: number[0].lstrip("0") or "0", article.group())
+            _ASCII_DIGITS.sub(lambda number: number[0].lstrip("0") or "0", article.group())
             for article in _ARTICLE.finditer(re.sub(r"\s+", "", target_text))
         ]
         if "부터" in target_text:
@@ -338,12 +393,13 @@ def detect_provision_dates(
         document_start = detect_document_start(document, "provision")
     lines = _unquoted_lines(document_lines(document))
     labels = _article_labels(provisions)
-    supplement = "\n".join(_supplementary_lines(lines) or ())
+    _, supplementary_lines = _body_and_supplement(lines)
+    supplement = "\n".join(supplementary_lines)
     starts = _by_article(_START_RULE.finditer(supplement), labels)
     ends = _by_article(_END_RULE.finditer(supplement), labels)
     promulgation = _promulgation_date(lines)
     global_start = _date_from_text(document_start.start_date)
-    global_end, global_end_review = _document_end(lines, global_start)
+    global_end, global_end_review, global_end_years = _document_end(lines, global_start)
     result: dict[str, ProvisionDates] = {}
     for label in dict.fromkeys((*labels, *starts, *ends)):
         if label in starts:
@@ -351,14 +407,16 @@ def detect_provision_dates(
         else:
             start, start_review = global_start, document_start.needs_review
         if label in ends:
-            end, end_review, _ = _resolve_dates(
-                (_end_value(match, start), match.group()) for match in ends[label]
-            )
+            end, end_review, end_years = _resolve_ends(ends[label], start)
+        elif global_end_years is not None and start != global_start:
+            end = _relative_end_value(start, global_end_years)
+            end_review, end_years = end is None, global_end_years
         else:
-            end, end_review = global_end, global_end_review
+            end, end_review, end_years = global_end, global_end_review, global_end_years
         result[label] = ProvisionDates(
             start_date=_iso(start),
             end_date=_iso(end),
+            end_years=end_years,
             needs_review=(
                 label not in labels
                 or start_review

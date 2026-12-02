@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from autoetl.docindex.doc_type import detect_document_type, document_lines
+from autoetl.docindex.provisions import parse_provisions
 from autoetl.parser.contracts import (
     BBox,
     DocumentBlock,
@@ -146,14 +147,26 @@ def _page(number: int, blocks: tuple[tuple[int, ElementKind, str], ...]) -> Pars
     )
 
 
-def test_parsed_document_lines_follow_page_order_and_exclude_header_footer() -> None:
+def _parsed_document(*pages: ParsedPage) -> ParsedDocument:
     metadata = DocumentMetadata(
         source_path="synthetic.pdf",
         format=SourceFormat.PDF,
         file_size_bytes=0,
         sha256="0" * 64,
-        page_count=2,
+        page_count=len(pages),
     )
+    return ParsedDocument(
+        document=metadata,
+        routing_plan=RoutingPlan(
+            document=metadata,
+            summary=RoutingSummary(total_pages=len(pages), analyzed_pages=len(pages)),
+            pages=[page.route for page in sorted(pages, key=lambda item: item.page)],
+        ),
+        pages=list(pages),
+    )
+
+
+def test_parsed_document_lines_follow_page_order_and_exclude_header_footer() -> None:
     page_1 = _page(
         1,
         (
@@ -163,15 +176,7 @@ def test_parsed_document_lines_follow_page_order_and_exclude_header_footer() -> 
         ),
     )
     page_2 = _page(2, ((1, ElementKind.HEADING, _HEADS[2]),))
-    parsed = ParsedDocument(
-        document=metadata,
-        routing_plan=RoutingPlan(
-            document=metadata,
-            summary=RoutingSummary(total_pages=2, analyzed_pages=2),
-            pages=[page_1.route, page_2.route],
-        ),
-        pages=[page_2, page_1],
-    )
+    parsed = _parsed_document(page_2, page_1)
 
     assert document_lines(parsed) == (*_HEADS[:2], "보관 지침", _HEADS[2])
     assert document_lines([" 한\r\n 두 ", "\n", "세"]) == ("한", "두", "세")
@@ -180,6 +185,63 @@ def test_parsed_document_lines_follow_page_order_and_exclude_header_footer() -> 
     assert result.doc_type == "general"
     assert result.article_count == 3
     assert not result.has_supplement
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        ElementKind.CAPTION,
+        ElementKind.TABLE,
+        ElementKind.FORMULA_OR_CODE,
+        ElementKind.FIGURE_IMAGE,
+        ElementKind.VECTOR_DIAGRAM,
+    ],
+)
+def test_opaque_blocks_cannot_supply_article_headings(kind: ElementKind) -> None:
+    parsed = _parsed_document(
+        _page(
+            1,
+            (
+                (1, ElementKind.HEADING, "제1조(별빛)"),
+                (2, kind, "제2조 종이 상자 그림"),
+                (3, kind, "제3조 모형 보관 사진"),
+                (4, ElementKind.PARAGRAPH, "부칙"),
+            ),
+        )
+    )
+
+    assert [item.label for item in parse_provisions(parsed) if item.kind == "조"] == ["제1조"]
+    result = detect_document_type(parsed)
+    assert result.doc_type == "general"
+    assert result.article_count == 1
+    assert result.article_ratio == 0.25
+    assert result.has_supplement
+    assert document_lines(parsed) == (
+        "제1조(별빛)",
+        "제2조 종이 상자 그림",
+        "제3조 모형 보관 사진",
+        "부칙",
+    )
+
+
+def test_opaque_blocks_do_not_supply_supplement_or_enforcement_evidence() -> None:
+    parsed = _parsed_document(
+        _page(
+            1,
+            (
+                (1, ElementKind.SCANNED_PAGE, "\n".join(_HEADS)),
+                (2, ElementKind.CAPTION, "부칙"),
+                (3, ElementKind.FORMULA_OR_CODE, "가상의 문구는 다음 해부터 시행한다."),
+            ),
+        )
+    )
+
+    result = detect_document_type(parsed)
+
+    assert result.doc_type == "general"
+    assert result.article_count == 3
+    assert not result.has_supplement
+    assert not result.has_enforcement_cue
 
 
 @pytest.mark.parametrize("tail", [" 제2조를 따른다.", "제2조를 따른다."])

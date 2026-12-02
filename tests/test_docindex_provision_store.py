@@ -123,6 +123,7 @@ def test_old_index_and_forced_general_keep_the_existing_search_data(tmp_path: Pa
     with closing(sqlite3.connect(path)) as conn:
         for table in (
             "provision_refs",
+            "provision_relative_ends",
             "provisions",
             "provision_version_reviews",
             "provision_versions",
@@ -201,7 +202,8 @@ def test_version_chain_matches_normalized_name_and_labels(tmp_path: Path) -> Non
         other_articles = articles(other_id)
         assert new["제1조"].effective_end_date == fixed.effective_end_date
         assert new["제1조"].end_source == "user"
-        assert new["제1조"].needs_review and final["제1조"].needs_review
+        assert new["제1조"].needs_review
+        assert final["제1조"].needs_review
         assert final["제1조"].previous_provision_id == new["제1조"].provision_id
         assert new["제3조"].effective_end_date == "2035-12-31"
         assert other_articles["제1조"].previous_provision_id is None
@@ -273,9 +275,11 @@ def test_unknown_article_exception_flags_the_version_without_creating_a_provisio
     with DocumentIndex(path) as index:
         assert "제99조" not in {p.label for p in index.list_provisions(doc_id)}
         version = index.get_provision_version(doc_id)
-        assert version is not None and version.needs_review
+        assert version is not None
+        assert version.needs_review
         version = index.get_provision_version(known_id)
-        assert version is not None and not version.needs_review
+        assert version is not None
+        assert not version.needs_review
 
 
 def test_existing_version_table_gains_review_flag_without_losing_rows(tmp_path: Path) -> None:
@@ -309,7 +313,8 @@ def test_reappearing_article_marks_overlaps_across_missing_versions(tmp_path: Pa
         restored_id, *_ = index.index_parsed_document(restored, doc_type="provision")
         current = next(p for p in index.list_provisions(restored_id) if p.kind == "조")
         previous = next(p for p in index.list_provisions(old_id) if p.kind == "조")
-        assert previous.needs_review and current.needs_review
+        assert previous.needs_review
+        assert current.needs_review
 
         index.update_provision_dates(old.provision_id, end_date="2032-12-31")
         current = next(p for p in index.list_provisions(restored_id) if p.kind == "조")
@@ -373,3 +378,73 @@ def test_updating_parent_recalculates_inherited_dates_and_preserves_child_pins(
             "2034-01-01",
             "user",
         )
+
+
+def test_duplicate_with_type_override_only_changes_provision_index(tmp_path: Path) -> None:
+    first = _version("초안/모형.pdf", "첫째", "제1조 가상 모형 초안", "2031년 1월 1일")
+    second = _version("개정/모형.pdf", "둘째", "제1조 가상 모형 개정안", "2032년 1월 1일")
+    with DocumentIndex(tmp_path / "index.sqlite") as index:
+        old_id, *_ = index.index_parsed_document(first, doc_type="provision")
+        doc_id, *_ = index.index_parsed_document(second, doc_type="general")
+        documents = index.list_documents()
+        outline = index.get_outline(doc_id)
+        assert index.index_parsed_document(second) == (doc_id, False, 0, 0)
+        assert index.list_provisions(doc_id) == []
+
+        assert index.index_parsed_document(second, doc_type="provision") == (doc_id, True, 0, 0)
+        previous = next(p for p in index.list_provisions(old_id) if p.kind == "조")
+        current = next(p for p in index.list_provisions(doc_id) if p.kind == "조")
+        assert current.previous_provision_id == previous.provision_id
+        assert previous.effective_end_date == "2031-12-31"
+        assert index.get_provision_version(doc_id) is not None
+        assert index.index_parsed_document(second, doc_type="provision") == (doc_id, False, 0, 0)
+        assert index.list_documents() == documents
+        assert index.get_outline(doc_id) == outline
+        assert index.search("개정안").hits
+
+        assert index.index_parsed_document(second, doc_type="general") == (doc_id, True, 0, 0)
+        assert index.get_provision_version(doc_id) is None
+        assert index.list_provisions(doc_id) == []
+        previous = next(p for p in index.list_provisions(old_id) if p.kind == "조")
+        assert previous.effective_end_date == "2999-12-31"
+        assert index.list_documents() == documents
+        assert index.get_outline(doc_id) == outline
+
+
+def test_start_edit_recalculates_only_unpinned_relative_expiry_after_reopening(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "index.sqlite"
+    parsed = _version(
+        "모형.pdf",
+        "초안",
+        "제1조 첫째 기준\n① 접기\n제2조 종료일 고정 기준\n제3조 절대 종료 기준",
+        "2031년 3월 1일",
+        "이 규정은 시행일부터 2년간 효력을 가진다.\n다만, 제3조는 2033-02-28까지 효력을 가진다.",
+    )
+    with DocumentIndex(path) as index:
+        doc_id, *_ = index.index_parsed_document(parsed, doc_type="provision")
+        nodes = {p.label: p for p in index.list_provisions(doc_id)}
+        assert nodes["제1조"].effective_end_date == "2033-02-28"
+        index.update_provision_dates(nodes["제2조"].provision_id, end_date="2032-10-01")
+
+    with DocumentIndex(path) as index:
+        changed = index.update_provision_dates(nodes["제1조"].provision_id, start_date="2032-03-01")
+        assert changed.effective_end_date == "2034-02-28"
+        assert changed.end_source == "auto"
+        children = {p.label: p for p in index.list_provisions(doc_id)}
+        assert children["제1항"].effective_end_date == "2034-02-28"
+
+        index.update_provision_dates(changed.provision_id, end_date="2034-05-31")
+        children = {p.label: p for p in index.list_provisions(doc_id)}
+        assert children["제1항"].effective_end_date == "2034-05-31"
+
+        pinned = index.update_provision_dates(nodes["제2조"].provision_id, start_date="2032-03-01")
+        assert pinned.effective_end_date == "2032-10-01"
+        assert pinned.end_source == "user"
+
+        absolute = index.update_provision_dates(
+            nodes["제3조"].provision_id, start_date="2032-03-01"
+        )
+        assert absolute.effective_end_date == "2033-02-28"
+        assert absolute.end_source == "auto"

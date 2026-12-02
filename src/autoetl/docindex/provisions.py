@@ -7,11 +7,24 @@ import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, cast
 
-from autoetl.docindex.doc_type import article_heading, is_reference_continuation, source_offset
-from autoetl.parser.contracts import ElementKind, ExtractedTable, ParsedDocument, VisualRegion
+from autoetl.docindex.doc_type import (
+    article_heading,
+    is_provision_heading_block,
+    is_reference_continuation,
+    source_offset,
+)
+from autoetl.parser.contracts import (
+    BBox,
+    DocumentBlock,
+    ElementKind,
+    ExtractedTable,
+    ParsedDocument,
+    ParsedPage,
+    VisualRegion,
+)
 from autoetl.parser.exporters import render_table_markdown
 
 ProvisionKind = Literal["편", "장", "절", "관", "조", "항", "호", "목", "부칙"]
@@ -49,16 +62,7 @@ _REFERENCE = re.compile(
 )
 _CITATION_TOKEN = re.compile(rf"{_ARTICLE}|{_PARAGRAPH}|{_NUMBER}|{_SUBITEM}|같은조|이조|전항")
 _EXPLICIT_SCOPE = re.compile(_SCOPE)
-_REFERENCE_CONNECTOR = re.compile(r"\s*(?:(?:[,\uff0c、·ㆍ]|및|또는|와|과|내지)\s*)+")
-_OPAQUE_KINDS = frozenset(
-    {
-        ElementKind.TABLE,
-        ElementKind.CAPTION,
-        ElementKind.FORMULA_OR_CODE,
-        ElementKind.FIGURE_IMAGE,
-        ElementKind.VECTOR_DIAGRAM,
-    }
-)
+_REFERENCE_CONNECTOR = re.compile(r"\s*(?:(?:[,、·\u119e및와과]|또는|내지)\s*)+")
 
 
 @dataclass(frozen=True)
@@ -133,10 +137,7 @@ def _heading(line: str) -> _Heading | None:
             len(line),
         )
     if found := _SUPPLEMENT_HEAD.match(normalized):
-        if _SUPPLEMENT_CITATION.match(normalized[found.end() :]):
-            return None
-        title = line[source_offset(line, normalized, found.end()) :].strip()
-        return _Heading("부칙", "부칙", title, len(line))
+        return _supplement_heading(line, normalized, found.end())
     if article := article_heading(line, normalized):
         return _Heading("조", *article)
     if found := _PARAGRAPH_HEAD.match(normalized):
@@ -151,6 +152,18 @@ def _heading(line: str) -> _Heading | None:
         end = source_offset(line, normalized, found.end())
         return _Heading("목", f"{found[1]}목", "", end)
     return None
+
+
+def _supplement_heading(line: str, normalized: str, end: int) -> _Heading | None:
+    offset = source_offset(line, normalized, end)
+    suffix = line[offset:]
+    normalized_suffix = normalized[end:]
+    if _SUPPLEMENT_CITATION.match(normalized_suffix):
+        article = article_heading(suffix, normalized_suffix)
+        if article is None or not article[1]:
+            return None
+        return _Heading("부칙", "부칙", "", offset)
+    return _Heading("부칙", "부칙", suffix.strip(), len(line))
 
 
 def _table_text(table: ExtractedTable) -> str:
@@ -171,6 +184,106 @@ def _visual_text(region: VisualRegion, text: str = "") -> str:
     return "\n".join(parts) or "[그림]"
 
 
+@dataclass(frozen=True)
+class _Attachment:
+    bbox: BBox
+    text: str
+
+
+def _layout_position(bbox: BBox) -> tuple[float, float]:
+    return bbox.top, bbox.x0
+
+
+def _layout_distance(anchor: BBox, attachment: BBox) -> tuple[float, float]:
+    # Prefer blocks in the same horizontal region, then the closest vertical anchor.
+    center = (attachment.x0 + attachment.x1) / 2
+    horizontal = max(anchor.x0 - center, center - anchor.x1, 0)
+    return horizontal, abs(anchor.top - attachment.top)
+
+
+def _attachment_slot(blocks: Sequence[DocumentBlock], bbox: BBox, *, multiple_columns: bool) -> int:
+    position = _layout_position(bbox)
+    if not multiple_columns:
+        return next(
+            (
+                index
+                for index, block in enumerate(blocks)
+                if position < _layout_position(block.bbox)
+            ),
+            len(blocks),
+        )
+    index, anchor = min(enumerate(blocks), key=lambda item: _layout_distance(item[1].bbox, bbox))
+    return index + int(position >= _layout_position(anchor.bbox))
+
+
+def _unlinked_attachments(
+    blocks: Sequence[DocumentBlock],
+    tables: dict[str, ExtractedTable],
+    visuals: dict[str, VisualRegion],
+) -> dict[int, list[_Attachment]]:
+    linked_tables = {block.table_id for block in blocks}
+    linked_visuals = {block.visual_region_id for block in blocks}
+    attachments = [
+        _Attachment(table.bbox, _table_text(table))
+        for table_id, table in tables.items()
+        if table_id not in linked_tables
+    ] + [
+        _Attachment(region.bbox, _visual_text(region))
+        for region_id, region in visuals.items()
+        if region_id not in linked_visuals and region.element_kind is not ElementKind.SCANNED_PAGE
+    ]
+    slots: dict[int, list[_Attachment]] = defaultdict(list)
+    multiple_columns = len({block.column_index for block in blocks}) > 1
+    for attachment in sorted(attachments, key=lambda item: _layout_position(item.bbox)):
+        slot = _attachment_slot(blocks, attachment.bbox, multiple_columns=multiple_columns)
+        slots[slot].append(attachment)
+    return slots
+
+
+def _block_source_lines(
+    block: DocumentBlock,
+    tables: dict[str, ExtractedTable],
+    visuals: dict[str, VisualRegion],
+) -> Iterator[tuple[str, bool]]:
+    if block.table_id is not None and (table := tables.pop(block.table_id, None)) is not None:
+        yield _table_text(table), False
+        return
+    if (
+        block.visual_region_id is not None
+        and (region := visuals.pop(block.visual_region_id, None)) is not None
+    ):
+        text = _visual_text(region, block.text)
+        if block.kind is ElementKind.SCANNED_PAGE:
+            for line in text.splitlines():
+                yield line, True
+        else:
+            yield text, False
+        return
+    structural = is_provision_heading_block(block.kind)
+    for line in block.text.splitlines():
+        yield line, structural
+
+
+def _page_source_lines(
+    page: ParsedPage,
+    tables: dict[str, ExtractedTable],
+    visuals: dict[str, VisualRegion],
+) -> Iterator[tuple[str, bool]]:
+    tables.update((table.table_id, table) for table in page.tables)
+    visuals.update((region.region_id, region) for region in page.visual_regions)
+    blocks = sorted(
+        (block for block in page.blocks if block.kind is not ElementKind.HEADER_FOOTER),
+        key=lambda block: block.reading_order,
+    )
+    attachments = _unlinked_attachments(blocks, tables, visuals)
+    for index, block in enumerate(blocks):
+        for attachment in attachments.get(index, []):
+            yield attachment.text, False
+        yield from _block_source_lines(block, tables, visuals)
+    for attachment in attachments.get(len(blocks), []):
+        yield attachment.text, False
+
+
 def _source_lines(document: ParsedDocument | Sequence[str]) -> Iterator[tuple[str, bool]]:
     if not isinstance(document, ParsedDocument):
         for text in (document,) if isinstance(document, str) else document:
@@ -180,107 +293,70 @@ def _source_lines(document: ParsedDocument | Sequence[str]) -> Iterator[tuple[st
 
     tables_by_page: dict[int, dict[str, ExtractedTable]] = defaultdict(dict)
     visuals_by_page: dict[int, dict[str, VisualRegion]] = defaultdict(dict)
-    for doc_table in document.tables:
-        tables_by_page[doc_table.page][doc_table.table_id] = doc_table
-    for doc_region in document.visual_regions:
-        visuals_by_page[doc_region.page][doc_region.region_id] = doc_region
+    for table in document.tables:
+        tables_by_page[table.page][table.table_id] = table
+    for region in document.visual_regions:
+        visuals_by_page[region.page][region.region_id] = region
     for page in sorted(document.pages, key=lambda item: item.page):
-        tables = tables_by_page[page.page]
-        tables.update((table.table_id, table) for table in page.tables)
-        visuals = visuals_by_page[page.page]
-        visuals.update((region.region_id, region) for region in page.visual_regions)
-        blocks = sorted(
-            (block for block in page.blocks if block.kind is not ElementKind.HEADER_FOOTER),
-            key=lambda block: block.reading_order,
-        )
-        linked_tables = {block.table_id for block in blocks}
-        linked_visuals = {block.visual_region_id for block in blocks}
-        # 블록에 연결되지 않은 표·그림도 그 위치의 본문에 붙인다.
-        unlinked = sorted(
-            [
-                (table.bbox.top, table.bbox.x0, _table_text(table))
-                for table_id, table in tables.items()
-                if table_id not in linked_tables
-            ]
-            + [
-                (region.bbox.top, region.bbox.x0, _visual_text(region))
-                for region_id, region in visuals.items()
-                if region_id not in linked_visuals
-                and region.element_kind is not ElementKind.SCANNED_PAGE
-            ],
-            key=lambda item: (item[0], item[1]),
-        )
-        attachments = iter(unlinked)
-        attachment = next(attachments, None)
-        for block in blocks:
-            while attachment is not None and attachment[:2] < (block.bbox.top, block.bbox.x0):
-                yield attachment[2], False
-                attachment = next(attachments, None)
-            if (
-                block.table_id is not None
-                and (table := tables.pop(block.table_id, None)) is not None
-            ):
-                yield _table_text(table), False
-            elif (
-                block.visual_region_id is not None
-                and (region := visuals.pop(block.visual_region_id, None)) is not None
-            ):
-                text = _visual_text(region, block.text)
-                if block.kind is ElementKind.SCANNED_PAGE:
-                    for line in text.splitlines():
-                        yield line, True
-                else:
-                    yield text, False
-            else:
-                for line in block.text.splitlines():
-                    yield line, block.kind not in _OPAQUE_KINDS
-        if attachment is not None:
-            yield attachment[2], False
-        for _, _, text in attachments:
-            yield text, False
+        yield from _page_source_lines(page, tables_by_page[page.page], visuals_by_page[page.page])
 
 
-def parse_provisions(document: ParsedDocument | Sequence[str]) -> list[Provision]:
-    """읽기 순서의 본문에서 편·장·절·관, 조·항·호·목과 부칙을 분해한다."""
-    drafts: list[_Draft] = []
-    parents: list[_Draft] = []
-    preamble: list[str] = []
+def _structural_segments(line: str, heading: _Heading) -> Iterator[tuple[_Heading, str]]:
+    child_kind = {"부칙": "조", "조": "항"}.get(heading.kind)
+    if child_kind is not None:
+        body = line[heading.body_start :]
+        child = _heading(body)
+        if child is not None and child.kind == child_kind:
+            yield heading, line[: heading.body_start]
+            yield from _structural_segments(body, child)
+            return
+    yield heading, line
 
-    def add(heading: _Heading, line: str) -> None:
-        while parents and _LEVEL[parents[-1].heading.kind] >= _LEVEL[heading.kind]:
-            parents.pop()
-        parent = parents[-1] if parents else None
+
+class _ProvisionBuilder:
+    def __init__(self) -> None:
+        self.drafts: list[_Draft] = []
+        self.parents: list[_Draft] = []
+        self.preamble: list[str] = []
+
+    def add(self, heading: _Heading, line: str) -> None:
+        while self.parents and _LEVEL[self.parents[-1].heading.kind] >= _LEVEL[heading.kind]:
+            self.parents.pop()
+        parent = self.parents[-1] if self.parents else None
         path = parent.category_path if parent else ()
         if heading.kind in _CATEGORY_KINDS:
             path = (*path, heading.title or heading.label)
         draft = _Draft(
-            len(drafts) + 1,
+            len(self.drafts) + 1,
             heading,
             parent.seq if parent else None,
             path,
-            [*preamble, line],
+            [*self.preamble, line],
         )
-        preamble.clear()
-        drafts.append(draft)
-        parents.append(draft)
+        self.preamble.clear()
+        self.drafts.append(draft)
+        self.parents.append(draft)
 
-    for line, structural in _source_lines(document):
+    def append_line(self, line: str, structural: bool) -> None:
         heading = _heading(line) if structural else None
-        if heading is None or (
-            _LEVEL[heading.kind] > _LEVEL["조"]
-            and not any(parent.heading.kind in {"조", "부칙"} for parent in parents)
-        ):
-            (drafts[-1].lines if drafts else preamble).append(line)
-            continue
-        if heading.kind == "조":
-            body = line[heading.body_start :]
-            paragraph = _heading(body)
-            if paragraph is not None and paragraph.kind == "항":
-                add(heading, line[: heading.body_start])
-                add(paragraph, body)
-                continue
-        add(heading, line)
-    return [draft.finish() for draft in drafts]
+        if heading is None or not self.accepts(heading):
+            (self.drafts[-1].lines if self.drafts else self.preamble).append(line)
+            return
+        for segment_heading, segment in _structural_segments(line, heading):
+            self.add(segment_heading, segment)
+
+    def accepts(self, heading: _Heading) -> bool:
+        return _LEVEL[heading.kind] <= _LEVEL["조"] or any(
+            parent.heading.kind in {"조", "부칙"} for parent in self.parents
+        )
+
+
+def parse_provisions(document: ParsedDocument | Sequence[str]) -> list[Provision]:
+    """읽기 순서의 본문에서 편·장·절·관, 조·항·호·목과 부칙을 분해한다."""
+    builder = _ProvisionBuilder()
+    for line, structural in _source_lines(document):
+        builder.append_line(line, structural)
+    return [draft.finish() for draft in builder.drafts]
 
 
 def _provision_body(provision: Provision) -> str:
@@ -295,6 +371,20 @@ def _provision_body(provision: Provision) -> str:
             parts[index] = line[heading.body_start :]
             break
     return "\n".join(parts)
+
+
+@dataclass(frozen=True)
+class _CitationAnchor:
+    label: str
+    target: Provision | None
+
+
+@dataclass(frozen=True)
+class _ResolvedCitation:
+    label: str
+    target: Provision | None
+    law: str | None
+    article: _CitationAnchor | None = field(default=None, compare=False)
 
 
 class _ReferenceIndex:
@@ -343,53 +433,76 @@ class _ReferenceIndex:
                 matches = self.articles.get((None, label), [])
         return matches[0] if len(matches) == 1 else None
 
+    def _preceding_paragraph(self, origin: Provision) -> Provision | None:
+        paragraph = self.ancestor(origin, "항")
+        if paragraph is None:
+            return None
+        return next(
+            (p for p in reversed(self.groups[self.group(paragraph)]) if p.seq < paragraph.seq),
+            None,
+        )
+
+    def _article_anchor(self, target: Provision | None) -> _CitationAnchor | None:
+        article = self.ancestor(target, "조") if target is not None else None
+        return _CitationAnchor(article.label, article) if article is not None else None
+
+    def _relative_anchor(self, token: str, origin: Provision) -> _CitationAnchor:
+        if token == "전항":
+            target = self._preceding_paragraph(origin)
+        else:
+            target = self.ancestor(origin, "조")
+        label = {"같은조": "같은 조", "이조": "이 조", "전항": "전항"}[token]
+        return _CitationAnchor(self.full_labels[target.seq] if target else label, target)
+
+    def _implicit_anchor(self, token: str, origin: Provision) -> _CitationAnchor:
+        kinds: tuple[ProvisionKind, ...]
+        if token.endswith("항"):
+            kinds = ("조", "부칙")
+        elif token.endswith("호"):
+            kinds = ("항", "조", "부칙")
+        else:
+            kinds = ("호", "항", "조", "부칙")
+        target = self.ancestor(origin, *kinds)
+        label = self.full_labels[target.seq] if target and target.kind != "부칙" else ""
+        return _CitationAnchor(label, target)
+
+    def _walk(self, anchor: _CitationAnchor, tokens: Sequence[str]) -> Provision | None:
+        current = anchor.target
+        for token in tokens:
+            matches = self.children.get((current.seq, token), []) if current else []
+            current = matches[0] if len(matches) == 1 else None
+        return current
+
     def resolve(
         self,
         citation: str,
         origin: Provision,
-        external: bool,
-    ) -> tuple[str, Provision | None]:
+        law: str | None,
+        coordinated_article: _CitationAnchor | None = None,
+    ) -> _ResolvedCitation:
         compact = _number_label(citation)
         scope = compact[:2] if compact.startswith(("본칙", "부칙")) else ""
         tokens = _CITATION_TOKEN.findall(compact[len(scope) :])
-        first = tokens[0]
-        if external:
-            return "".join(tokens), None
+        if law is not None:
+            return _ResolvedCitation("".join(tokens), None, law)
 
+        first = tokens[0]
+        article: _CitationAnchor | None
         if "조" in first and first.startswith("제"):
-            current = self.article(first, origin, scope)
-            label = first
+            article = anchor = _CitationAnchor(first, self.article(first, origin, scope))
             tokens = tokens[1:]
         elif first in {"같은조", "이조", "전항"}:
-            if first != "전항":
-                current = self.ancestor(origin, "조")
-            else:
-                paragraph = self.ancestor(origin, "항")
-                siblings = reversed(self.groups[self.group(paragraph)]) if paragraph else ()
-                current = next(
-                    (item for item in siblings if paragraph and item.seq < paragraph.seq), None
-                )
-            label = (
-                self.full_labels[current.seq]
-                if current
-                else {"같은조": "같은 조", "이조": "이 조", "전항": "전항"}[first]
-            )
+            anchor = self._relative_anchor(first, origin)
+            article = self._article_anchor(anchor.target)
             tokens = tokens[1:]
+        elif coordinated_article is not None and not scope and first.endswith("항"):
+            article = anchor = coordinated_article
         else:
-            kinds: tuple[ProvisionKind, ...]
-            if first.endswith("항"):
-                kinds = ("조", "부칙")
-            elif first.endswith("호"):
-                kinds = ("항", "조", "부칙")
-            else:
-                kinds = ("호", "항", "조", "부칙")
-            current = self.ancestor(origin, *kinds)
-            label = self.full_labels[current.seq] if current and current.kind != "부칙" else ""
-        for token in tokens:
-            label += token
-            matches = self.children.get((current.seq, token), []) if current else []
-            current = matches[0] if len(matches) == 1 else None
-        return label, current
+            anchor = self._implicit_anchor(first, origin)
+            article = self._article_anchor(anchor.target)
+        return _ResolvedCitation(
+            anchor.label + "".join(tokens), self._walk(anchor, tokens), None, article
+        )
 
     def endpoints(
         self,
@@ -397,50 +510,71 @@ class _ReferenceIndex:
         last: str | None,
         origin: Provision,
         law: str | None,
-    ) -> list[tuple[str, Provision | None, str | None]]:
-        label, left = self.resolve(first, origin, law is not None)
-        start = (label, left, law)
+        coordinated_article: _CitationAnchor | None,
+    ) -> list[_ResolvedCitation]:
+        start = self.resolve(first, origin, law, coordinated_article)
         if last is None:
             return [start]
         if _EXPLICIT_SCOPE.match(last):
             law = None
-        label, right = self.resolve(last, left or origin, law is not None)
-        end = (label, right, law)
+        left = start.target
+        end = self.resolve(last, left or origin, law, start.article)
+        right = end.target
         if left and right and left.seq <= right.seq and self.group(left) == self.group(right):
             return [
-                (self.full_labels[item.seq], item, None)
+                _ResolvedCitation(
+                    self.full_labels[item.seq], item, None, self._article_anchor(item)
+                )
                 for item in self.groups[self.group(left)]
                 if left.seq <= item.seq <= right.seq
             ]
         return [start] if start == end else [start, end]
 
 
+def _source_match(body: str, normalized: str, match: re.Match[str], group: str | int) -> str:
+    if body == normalized:
+        return match[group]
+    start, end = match.span(group)
+    return body[source_offset(body, normalized, start) : source_offset(body, normalized, end)]
+
+
+def _references_for_provision(
+    index: _ReferenceIndex, provision: Provision
+) -> Iterator[ProvisionReference]:
+    body = _provision_body(provision)
+    normalized = unicodedata.normalize("NFKC", body)
+    law: str | None = None
+    article: _CitationAnchor | None = None
+    previous_end = 0
+    for match in _REFERENCE.finditer(normalized):
+        coordinated = _REFERENCE_CONNECTOR.fullmatch(normalized, previous_end, match.start())
+        if not coordinated or match["law"] is not None or _EXPLICIT_SCOPE.match(match["first"]):
+            law = None
+            article = None
+        if match["law"] is not None:
+            law = _source_match(body, normalized, match, "law")
+        endpoints = index.endpoints(match["first"], match["last"], provision, law, article)
+        raw = _source_match(body, normalized, match, 0)
+        for target in endpoints:
+            yield ProvisionReference(
+                provision.seq,
+                raw,
+                target.label,
+                target.target.seq if target.target else None,
+                target.law,
+            )
+        law, article = endpoints[-1].law, endpoints[-1].article
+        previous_end = match.end()
+
+
 def find_provision_references(provisions: Sequence[Provision]) -> list[ProvisionReference]:
     """같은 문서의 조항·상대 참조·범위와 법 이름을 붙인 외부 참조를 찾는다."""
     index = _ReferenceIndex(provisions)
-    references: list[ProvisionReference] = []
-    for provision in index.provisions:
-        body = _provision_body(provision)
-        law: str | None = None
-        previous_end = 0
-        for match in _REFERENCE.finditer(body):
-            if match["law"] is not None:
-                law = match["law"]
-            elif law is not None and (
-                _EXPLICIT_SCOPE.match(match["first"])
-                or not _REFERENCE_CONNECTOR.fullmatch(body, previous_end, match.start())
-            ):
-                law = None
-            previous_end = match.end()
-            endpoints = index.endpoints(match["first"], match["last"], provision, law)
-            for label, target, endpoint_law in endpoints:
-                references.append(
-                    ProvisionReference(
-                        provision.seq, match[0], label, target.seq if target else None, endpoint_law
-                    )
-                )
-            law = endpoints[-1][2]
-    return references
+    return [
+        reference
+        for provision in index.provisions
+        for reference in _references_for_provision(index, provision)
+    ]
 
 
 __all__ = [

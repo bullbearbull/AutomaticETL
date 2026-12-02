@@ -2,6 +2,7 @@
 
 import pytest
 
+from autoetl.docindex import effective_dates
 from autoetl.docindex.effective_dates import (
     detect_document_end,
     detect_document_start,
@@ -23,7 +24,8 @@ def test_document_start_from_supplementary_explicit_date(date_text: str) -> None
     assert start.start_date == "2031-03-01"
     assert start.source == "auto"
     assert start.needs_review is False
-    assert start.evidence and date_text in start.evidence
+    assert start.evidence is not None
+    assert date_text in start.evidence
 
 
 @pytest.mark.parametrize("heading", ["부칙", "부 칙 <가상규칙 제2호>"])
@@ -89,7 +91,8 @@ def test_document_start_resolves_matching_clauses(
 
     assert start.start_date == expected
     assert start.needs_review is needs_review
-    assert start.evidence and "2031-03-01" in start.evidence
+    assert start.evidence is not None
+    assert "2031-03-01" in start.evidence
 
 
 @pytest.mark.parametrize(
@@ -105,6 +108,42 @@ def test_document_start_from_independent_clause_without_supplement(clause: str) 
 
     assert start.start_date == "2031-03-01"
     assert start.needs_review is False
+
+
+@pytest.mark.parametrize(
+    ("supplemental_common", "expected", "needs_review"),
+    [
+        ("", "2031-03-01", False),
+        ("이 규정은 2031-05-01부터 시행한다.", "2031-05-01", False),
+        ("이 규정은 공포일부터 시행한다.", None, True),
+    ],
+)
+def test_body_start_is_fallback_when_supplement_has_no_common_clause(
+    supplemental_common: str, expected: str | None, needs_review: bool
+) -> None:
+    document = [
+        "제1조(목적) 기록을 관리한다. 이 규정은 2031-03-01부터 시행한다.",
+        "제2조(보관) 기록을 보관한다.",
+        "부칙",
+        supplemental_common,
+        "다만, 제2조는 2031-06-01부터 시행한다.",
+    ]
+
+    start = detect_document_start(document, "provision")
+    dates = detect_provision_dates(document, parse_provisions(document), start)
+
+    assert (start.start_date, start.needs_review) == (expected, needs_review)
+    assert dates["제1조"].start_date == expected
+    assert dates["제2조"].start_date == "2031-06-01"
+
+
+def test_document_start_date_requires_ascii_digits() -> None:
+    document = ["부칙", "이 규정은 203\u0661-03-01부터 시행한다."]
+
+    start = detect_document_start(document, "provision")
+
+    assert start.start_date is None
+    assert start.evidence is None
 
 
 @pytest.mark.parametrize(
@@ -172,6 +211,29 @@ def test_supplementary_implementation_exceptions_and_unknown_articles() -> None:
     }
     assert {key for key, value in dates.items() if value.needs_review} == {"제99조"}
     assert all(value.source == "auto" for value in dates.values())
+
+
+def test_fullwidth_exception_targets_use_main_article_labels() -> None:
+    document = [
+        "제1조(목적) 기록을 관리한다.",
+        "제2조(보관) 기록을 보관한다.",
+        "제3조(폐기) 기록을 폐기한다.",
+        "부칙",
+        "이 규정은 2031-03-01부터 시행한다.",
+        "다만, 제２조부터 제３조까지는 2031-04-01부터 시행한다.",
+        "부칙 제２조는 2031-05-01부터 시행한다.",
+        "다만, 제２조는 2032-12-31까지 효력을 가진다.",
+        "부칙 제２조는 2033-12-31까지 효력을 가진다.",
+    ]
+
+    start = detect_document_start(document, "provision")
+    dates = detect_provision_dates(document, parse_provisions(document), start)
+
+    assert start.start_date == "2031-03-01"
+    assert dates["제2조"].start_date == "2031-04-01"
+    assert dates["제3조"].start_date == "2031-04-01"
+    assert dates["제2조"].end_date == "2032-12-31"
+    assert dates["제2조"].needs_review is False
 
 
 @pytest.mark.parametrize("heading", ["", "부칙"])
@@ -304,6 +366,77 @@ def test_relative_expiry_without_document_start_needs_review() -> None:
     assert dates["제1조"].start_date is None
     assert dates["제1조"].end_date is None
     assert dates["제1조"].needs_review is True
+    assert dates["제1조"].end_years == 3
+    assert effective_dates.detect_document_end_rule(
+        document, detect_document_start(document, "provision")
+    ) == (None, True, 3)
+
+
+@pytest.mark.parametrize(
+    ("other_clause", "expected"),
+    [
+        ("이 규정은 시행일부터 2년간 효력을 가진다.", ("2033-02-28", False, 2)),
+        ("이 규정은 2033-02-28까지 효력을 가진다.", ("2033-02-28", False, None)),
+        ("이 규정은 시행일부터 3년간 효력을 가진다.", (None, True, None)),
+        ("이 규정은 시행일부터 0년간 효력을 가진다.", ("2033-02-28", True, None)),
+    ],
+)
+def test_end_rule_exposes_only_unambiguous_relative_duration(
+    other_clause: str, expected: tuple[str | None, bool, int | None]
+) -> None:
+    document = [
+        "부칙",
+        "이 규정은 2031-03-01부터 시행한다.",
+        "이 규정은 시행일부터 2년간 효력을 가진다.",
+        other_clause,
+    ]
+
+    start = detect_document_start(document, "provision")
+
+    assert effective_dates.detect_document_end_rule(document, start) == expected
+    assert detect_document_end(document, start) == expected[:2]
+
+
+def test_relative_expiry_inheritance_uses_article_start() -> None:
+    document = [
+        "제1조(목적) 기록을 관리한다.",
+        "제2조(보관) 기록을 보관한다.",
+        "제3조(폐기) 기록을 폐기한다.",
+        "부칙",
+        "이 규정은 2031-03-01부터 시행한다.",
+        "이 규정은 시행일부터 2년간 효력을 가진다.",
+        "다만, 제2조는 2031-04-01부터 시행한다.",
+        "다만, 제3조는 2032-12-31까지 효력을 가진다.",
+    ]
+
+    dates = detect_provision_dates(document, parse_provisions(document))
+
+    assert (dates["제1조"].end_date, dates["제1조"].end_years) == ("2033-02-28", 2)
+    assert (dates["제2조"].end_date, dates["제2조"].end_years) == ("2033-03-31", 2)
+    assert (dates["제3조"].end_date, dates["제3조"].end_years) == ("2032-12-31", None)
+
+
+def test_relative_end_date_uses_inclusive_leap_year_arithmetic() -> None:
+    assert effective_dates.relative_end_date("2032-02-29", 1) == "2033-02-28"
+    assert effective_dates.relative_end_date("2032-02-29", 4) == "2036-02-28"
+    assert effective_dates.relative_end_date("9999-01-01", 1) is None
+
+
+@pytest.mark.parametrize("heading", ["별표 1", "별지\uff11", "별 표 [가상 안내]"])
+def test_annex_ends_bare_expiry_scope(heading: str) -> None:
+    document = [
+        "제1조(목적) 이 규정은 기록을 관리한다.",
+        "부칙",
+        "제1조(유효기간) 시행일부터 2년간",
+        heading,
+        "2032-12-31까지 효력을 가진다.",
+    ]
+
+    start = detect_document_start(document, "provision")
+
+    assert detect_document_end(document, start) == (None, True)
+    dates = detect_provision_dates(document, parse_provisions(document), start)
+    assert dates["제1조"].end_date is None
 
 
 @pytest.mark.parametrize(
