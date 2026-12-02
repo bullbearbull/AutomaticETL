@@ -236,10 +236,10 @@ def collect_opendart(
             directory / "disclosures.csv",
         ),
     ]
-    if bsns_year:
+    if bsns_year and bsns_year.strip():
         paths.append(
             write_rows_csv(
-                client.financial_statements(corp_code, bsns_year, reprt_code),
+                client.financial_statements(corp_code, bsns_year.strip(), reprt_code),
                 directory / "financial_statements.csv",
             )
         )
@@ -254,20 +254,29 @@ def _text(value: Any) -> str:
 
 
 def _int_field(payload: Mapping[str, Any], name: str) -> int | None:
-    """JSON 값에서 정수를 꺼낸다. 정수나 숫자 문자열이 아니면 `None`."""
+    """JSON 값에서 정수를 꺼낸다. 정수나 ASCII 숫자 문자열이 아니면 `None`."""
     value = payload.get(name)
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
+    if isinstance(value, str):
+        token = value.strip()
+        if token.isascii() and token.isdigit():
+            return int(token)
     return None
 
 
 def _optional_params(**values: str | None) -> dict[str, str]:
-    """값이 있는 것만 골라 요청 인자 사전으로 만든다."""
-    return {name: value.strip() for name, value in values.items() if value}
+    """값을 다듬어 남은 것만 요청 인자 사전으로 만든다(빈 값·공백뿐인 값은 뺀다)."""
+    params: dict[str, str] = {}
+    for name, value in values.items():
+        if value is None:
+            continue
+        cleaned = value.strip()
+        if cleaned:
+            params[name] = cleaned
+    return params
 
 
 def _decode_json_object(body: bytes) -> dict[str, Any] | None:

@@ -6,6 +6,7 @@ import csv
 import io
 import urllib.error
 import urllib.request
+import xml.parsers.expat
 from email.message import Message
 from pathlib import Path
 
@@ -141,6 +142,13 @@ def test_resolve_api_key_rejects_a_blank_value(monkeypatch: pytest.MonkeyPatch) 
         resolve_api_key(None, ENV_NAME)
 
 
+def test_resolve_api_key_falls_back_to_the_environment_for_a_blank_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENV_NAME, TEST_KEY)
+    assert resolve_api_key("   ", ENV_NAME).secret == TEST_KEY
+
+
 def test_mask_secret_params_hides_named_query_values() -> None:
     url = f"https://opendart.fss.or.kr/api/list.json?corp_code=00000001&crtfc_key={TEST_KEY}"
     masked = mask_secret_params(url, ["crtfc_key"])
@@ -190,6 +198,27 @@ def test_urllib_transport_does_not_follow_a_302(monkeypatch: pytest.MonkeyPatch)
 
 def test_reject_dtd_declarations_accepts_plain_xml() -> None:
     reject_dtd_declarations(b"<result><status>000</status></result>")
+
+
+def test_reject_dtd_declarations_stops_at_the_declaration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    visited: list[str] = []
+    create = xml.parsers.expat.ParserCreate
+
+    def counting_create(encoding: str | None = None) -> xml.parsers.expat.XMLParserType:
+        parser = create(encoding)
+
+        def record(name: str, _attributes: dict[str, str]) -> None:
+            visited.append(name)
+
+        parser.StartElementHandler = record
+        return parser
+
+    monkeypatch.setattr(xml.parsers.expat, "ParserCreate", counting_create)
+    with pytest.raises(DtdDeclarationError):
+        reject_dtd_declarations(b"<!DOCTYPE result><result><item/></result>")
+    assert visited == []
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
