@@ -142,6 +142,32 @@ def test_whitespace_access_token_rejected() -> None:
         create_ui_server(host="127.0.0.1", port=0, access_token="has space in token")
 
 
+@pytest.mark.parametrize(
+    "access_token",
+    ["0123456789abcde+", "0123456789abcde;", "0123456789abcd&x"],
+)
+def test_url_breaking_access_token_rejected(access_token: str) -> None:
+    """`secrets.token_urlsafe`가 만들지 않는 문자(`+`·`;`·`&`)가 든 토큰은 거부한다."""
+    with pytest.raises(ParserInputError) as excinfo:
+        create_ui_server(host="127.0.0.1", port=0, access_token=access_token)
+    assert access_token not in str(excinfo.value)
+
+
+def test_token_with_urlsafe_symbols_accepted() -> None:
+    """하이픈·밑줄만 있는 16자 이상 토큰은 통과해 로그인·헤더·쿠키에 쓸 수 있다."""
+    token = "0123456789abc-_x"
+    with _server(access_token=token) as srv:
+        assert srv.access_token == token
+        status, _, _ = _request(srv.port, "GET", "/", headers={"X-AutoETL-Token": token})
+        assert status == 200
+        status, headers, _ = _request(srv.port, "GET", f"/?token={token}")
+        assert status == 303
+        cookie_value = headers["set-cookie"].split(";", 1)[0]
+        assert cookie_value == f"{_cookie_name(srv)}={token}"
+        status, _, _ = _request(srv.port, "GET", "/", headers={"Cookie": cookie_value})
+        assert status == 200
+
+
 def test_rejection_body_hides_token() -> None:
     """401 응답 본문·오류 메시지에 토큰 값이 노출되지 않는다."""
     with _server() as srv:

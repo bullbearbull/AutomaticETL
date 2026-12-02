@@ -73,6 +73,9 @@ _HISTORY_MIN_START_DATE = "0001-01-02"
 # 개발·테스트에서 재현 가능하게 `AUTOETL_UI_TOKEN` 환경변수나 `access_token` 인자로 덮어쓸 수 있다.
 _ACCESS_TOKEN_ENV = "AUTOETL_UI_TOKEN"
 _MIN_ACCESS_TOKEN_LENGTH = 16
+# 허용 문자는 `secrets.token_urlsafe`가 만드는 문자 집합과 같다. `+`·`&`·`;`·`%` 같은
+# 문자는 로그인 URL(`parse_qs`)이나 쿠키 값이 깨져 UI에 접근할 수 없게 만든다.
+_ACCESS_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 # 로그인 성공 시 토큰을 저장하는 HttpOnly 쿠키 이름의 접두사(뒤에 실제 포트 번호가 붙는다).
 # 포트마다 쿠키 이름이 달라 서로 다른 포트의 서버가 쿠키를 덮어쓰지 않는다.
 _UI_ACCESS_COOKIE_PREFIX = "autoetl_ui_"
@@ -104,11 +107,13 @@ def _sanitize_load_warning(warning: str) -> str:
 
 
 def _validate_access_token(token: str) -> None:
-    """UI 접근 토큰 값을 검사한다(길이·공백·제어 문자). 토큰 값 자체는 오류에 담지 않는다."""
+    """UI 접근 토큰 값을 검사한다(길이·허용 문자). 토큰 값 자체는 오류에 담지 않는다."""
     if len(token) < _MIN_ACCESS_TOKEN_LENGTH:
         raise ParserInputError(f"UI 접근 토큰은 {_MIN_ACCESS_TOKEN_LENGTH}자 이상이어야 한다.")
-    if any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in token):
-        raise ParserInputError("UI 접근 토큰에 공백이나 제어 문자를 포함할 수 없다.")
+    if _ACCESS_TOKEN_PATTERN.fullmatch(token) is None:
+        raise ParserInputError(
+            "UI 접근 토큰에는 영문 대소문자·숫자·하이픈(-)·밑줄(_)만 쓸 수 있다."
+        )
 
 
 def _resolve_access_token(access_token: str | None) -> str:
