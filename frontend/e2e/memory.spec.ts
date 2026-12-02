@@ -1,10 +1,11 @@
-import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
+import { appCopy, appTabStatusCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
 import {
   purposeCopy as dbPurposeCopy,
   settingsCopy as dbSettingsCopy,
 } from '../src/features/database/copy.ts';
 import { settingsCopy as searchSettingsCopy } from '../src/features/search/copy.ts';
 import { settingsCopy as appSettingsCopy } from '../src/features/settings/copy.ts';
+import { TAB_MEMORY_STORAGE_KEY } from '../src/lib/tabMemory.ts';
 import { openApp, tabPanel } from './support/app.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { expect, test } from './support/fixtures.ts';
@@ -167,8 +168,13 @@ test('clearing remembered settings while Database tab is hidden defers re-analys
     settingsPanel.getByRole('status').filter({ hasText: appSettingsCopy.memory.clearedNotice }),
   ).toBeVisible();
 
-  // Wait briefly to confirm zero background /api/analyze-tables calls while Database tab stays hidden.
-  await page.waitForTimeout(300);
+  // Confirm storage cleared and Database tab stays idle with zero background /api/analyze-tables calls.
+  await expect
+    .poll(() => page.evaluate((key) => window.localStorage.getItem(key), TAB_MEMORY_STORAGE_KEY))
+    .toBeNull();
+  await expect(tabList.getByRole('tab', { name: tabLabels.database })).not.toContainText(
+    appTabStatusCopy.busy,
+  );
   expect(analyzeCalls).toBe(callsBeforeClear);
 
   // Returning to Database tab applies the reset and refreshes analysis once for default settings.
