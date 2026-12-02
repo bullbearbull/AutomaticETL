@@ -147,7 +147,7 @@ out/
 ├── routing_report.md   # per-page/sheet structural diagnosis and routing plan
 ├── routing_report.json
 ├── tables/             # extracted tables as .csv and .json
-├── tables.xlsx         # all extracted tables in one Excel file, one sheet per table
+├── tables_20261201_170941.xlsx  # all extracted tables in one Excel file, one sheet per table (name holds creation time)
 └── crops/              # cropped figures, charts, diagrams, and scan regions
 ```
 
