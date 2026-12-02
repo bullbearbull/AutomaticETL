@@ -30,7 +30,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       # claude-agent-sdk는 Claude Code CLI를 함께 제공하므로 별도 설치가 필요 없습니다.
       - name: PR 리뷰 실행
         # 리뷰가 실패해도 PR 체크가 빨갛게 되지 않도록 합니다.
