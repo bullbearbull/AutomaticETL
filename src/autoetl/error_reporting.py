@@ -101,7 +101,8 @@ def init_error_reporting(
         if _STATE.enabled:
             if _STATE.dsn == dsn:
                 return True
-            _close_locked()
+            # DSN이 없어졌거나 바뀌었다: 이전 프로젝트로 더 보내지 않게 기다리지 않고 닫는다.
+            _close_locked(flush=False)
         if not dsn:
             return False
         try:
@@ -153,17 +154,21 @@ def shutdown_error_reporting() -> None:
     """남은 보고를 보내고 오류 보고를 끈다(켜져 있지 않으면 아무 일도 하지 않는다)."""
     with _STATE.lock:
         if _STATE.enabled:
-            _close_locked()
+            _close_locked(flush=True)
 
 
-def _close_locked() -> None:
-    """`_STATE.lock`을 쥔 채로 부른다. 남은 보고를 보내고 끈다."""
+def _close_locked(*, flush: bool) -> None:
+    """`_STATE.lock`을 쥔 채로 부른다. 오류 보고를 끄고 SDK 연결을 닫는다.
+
+    `flush`가 참이면 남은 보고를 최대 2초 동안 보낸 뒤 닫고, 거짓이면 기다리지 않고 닫는다.
+    닫기에 실패해도 꺼진 뒤 SDK에 남은 이벤트는 `_before_send`가 버린다.
+    """
     _STATE.enabled = False
     _STATE.dsn = ""
     with contextlib.suppress(Exception):
         import sentry_sdk
 
-        sentry_sdk.get_client().close(timeout=2.0)
+        sentry_sdk.get_client().close(timeout=2.0 if flush else 0.0)
 
 
 def report_current_exception(where: str, *, ignore: tuple[type[BaseException], ...] = ()) -> None:
@@ -262,6 +267,9 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 
 
 def _before_send(event: Any, hint: Any) -> Any:
+    # 꺼진 뒤(DSN 제거·닫기 실패 포함) SDK가 따로 잡은 예외는 보내지 않는다.
+    if not _STATE.enabled:
+        return None
     return scrub_event(event)
 
 

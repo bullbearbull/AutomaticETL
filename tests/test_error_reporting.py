@@ -136,6 +136,16 @@ def test_removing_or_changing_the_dsn_stops_the_old_reporting() -> None:
     assert [e["tags"] for e in second.events()] == [{"where": "second"}]
 
 
+def test_events_reaching_the_sdk_after_reporting_is_off_are_dropped(
+    capture: _CaptureTransport,
+) -> None:
+    raw = {"event_id": "e1", "exception": {"values": [{"type": "ValueError", "value": "x"}]}}
+    assert error_reporting._before_send(raw, {}) is not None
+    error_reporting.shutdown_error_reporting()
+    # e.g. the SDK's own excepthook firing after a failed close, or a capture racing shutdown
+    assert error_reporting._before_send(raw, {}) is None
+
+
 def test_reported_event_keeps_type_and_stack_but_no_private_data(
     capture: _CaptureTransport,
 ) -> None:
