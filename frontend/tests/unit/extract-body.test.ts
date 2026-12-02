@@ -141,6 +141,63 @@ test('plain copy handles balanced parentheses in URLs and completes linearly on 
   }
 });
 
+test('plain copy handles balanced brackets, angle-bracket URLs, multi-backtick spans, and structured table cells', () => {
+  const advanced = [
+    '[문서 [PDF]](/report.pdf)',
+    '![그림 [1]](/a.png)',
+    '[겉 [안](/u)]',
+    '[닫히지 않음 [PDF]',
+    '[a](<b)c>)',
+    '[a](<b)c> "제목")',
+    String.raw`[a](<b\>c>)`,
+    '[a](<unclosed)',
+    '``a`b``',
+    '`` `code` ``',
+    '**앞 ``a`b`` 뒤** 및 ``**x**`y``',
+  ].join('\n');
+  const advancedBody = buildBody({ markdown: advanced, tables: [], visuals: [], unit: 'page' });
+  assert.equal(
+    advancedBody.copyText,
+    [
+      '문서 [PDF]',
+      '그림 [1]',
+      '[겉 안]',
+      '[닫히지 않음 [PDF]',
+      'a',
+      'a',
+      'a',
+      '[a](<unclosed)',
+      'a`b',
+      '`code`',
+      '앞 a`b 뒤 및 **x**`y',
+    ].join('\n'),
+  );
+
+  // Server replaces raw cell newlines with <br> in markdown; copyText must use raw headers/rows.
+  const structuredMarkdown = '| 항목 | 수식 |\n| --- | --- |\n| A<br>B | =1+1 |';
+  const structuredBody = buildBody({
+    markdown: structuredMarkdown,
+    tables: [
+      {
+        markdown: structuredMarkdown,
+        caption: null,
+        headers: ['항목', '수식'],
+        rows: [['A\nB', '=1+1']],
+      },
+    ],
+    visuals: [],
+    unit: 'page',
+  });
+  assert.equal(structuredBody.copyText, '항목\t수식\n"A\nB"\t\'=1+1');
+
+  for (const unclosedTicks of ['text ' + '`'.repeat(50_000), 'text `` ' + 'a '.repeat(20_000) + '`x']) {
+    const start = performance.now();
+    const ticksOut = buildBody({ markdown: unclosedTicks, tables: [], visuals: [], unit: 'page' });
+    assert.ok(performance.now() - start < 200);
+    assert.equal(ticksOut.copyText, unclosedTicks);
+  }
+});
+
 test('a table is matched only as a block of its own', () => {
   const table = '| 가 | 나 |\n| --- | --- |\n| 1 | 2 |';
   const markdown = ['<!-- Page 1 | category=digital_text | strategy=native_text -->', '## Page 1 (디지털 본문 · 네이티브 텍스트 추출)', '', table, '', '끝'].join('\n');

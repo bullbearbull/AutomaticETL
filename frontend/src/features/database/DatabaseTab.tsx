@@ -99,7 +99,8 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
   const [downloadState, setDownloadState] = useState<{
     status: DbDownloadState;
     filename: string | null;
-  }>({ status: 'idle', filename: null });
+    editRevision: number | null;
+  }>({ status: 'idle', filename: null, editRevision: null });
   const [maskingKeyStatus, setMaskingKeyStatus] = useState<MaskingKeyStatus | null>(null);
   const [backingUpKey, setBackingUpKey] = useState(false);
   const [keyBackupFeedback, setKeyBackupFeedback] = useState<{ text: string; ok: boolean } | null>(
@@ -139,7 +140,15 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
   }, [onHoldsChange, state.files.length, state.analysis]);
 
   useEffect(() => {
-    const activity: AppTabStatus = activityFor(state, downloadState.status);
+    setDownloadState((prev) =>
+      prev.status !== 'idle' && prev.editRevision !== state.editRevision
+        ? { status: 'idle', filename: null, editRevision: null }
+        : prev,
+    );
+  }, [state.editRevision]);
+
+  useEffect(() => {
+    const activity: AppTabStatus = activityFor(state, downloadState.status, downloadState.editRevision);
     onActivityChange?.(activity);
   }, [
     onActivityChange,
@@ -150,7 +159,9 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     state.noticeError,
     state.analysis,
     state.loadOutcome,
+    state.editRevision,
     downloadState.status,
+    downloadState.editRevision,
   ]);
 
   const status = statusFor(state);
@@ -488,7 +499,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
-    setDownloadState({ status: 'idle', filename: null });
+    setDownloadState({ status: 'idle', filename: null, editRevision: null });
     dispatch({ type: 'mergeFiles', items: newItems, skippedNotice });
     if (activeTab === 'saved') setActiveTab('schema');
     void runUploadAnalyze(
@@ -513,7 +524,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
-    setDownloadState({ status: 'idle', filename: null });
+    setDownloadState({ status: 'idle', filename: null, editRevision: null });
     if (remaining.length === 0) {
       window.clearTimeout(debounceTimer.current);
       pendingNameEditRef.current = false;
@@ -648,7 +659,11 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     const controller = new AbortController();
     redownloadController.current = controller;
     setRedownloadingDb(true);
-    setDownloadState({ status: 'downloading', filename: outcome.downloadFilename });
+    setDownloadState({
+      status: 'downloading',
+      filename: outcome.downloadFilename,
+      editRevision: startEditRev,
+    });
     const dl = await fetchDownloadFile(
       outcome.downloadToken,
       outcome.downloadFilename,
@@ -665,20 +680,32 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
       latest.fileRevision !== startFileRev ||
       latest.editRevision !== startEditRev
     ) {
-      setDownloadState({ status: 'idle', filename: null });
+      setDownloadState({ status: 'idle', filename: null, editRevision: null });
       return;
     }
     if (dl.type === 'ok') {
       const downloadName = outcome.downloadFilename.trim() || dl.fileName;
       saveBlobAsFile(dl.blob, downloadName);
-      setDownloadState({ status: 'downloaded', filename: downloadName });
+      setDownloadState({
+        status: 'downloaded',
+        filename: downloadName,
+        editRevision: startEditRev,
+      });
       dispatch({ type: 'markExported', fileRevision: startFileRev, editRevision: startEditRev });
       pushFeedback(exportCopy.savedDb(downloadName), true);
     } else if (dl.type === 'missing') {
-      setDownloadState({ status: 'missing', filename: outcome.downloadFilename });
+      setDownloadState({
+        status: 'missing',
+        filename: outcome.downloadFilename,
+        editRevision: startEditRev,
+      });
       pushFeedback(exportCopy.dbDownloadMissing, false);
     } else if (dl.type === 'failed') {
-      setDownloadState({ status: 'failed', filename: outcome.downloadFilename });
+      setDownloadState({
+        status: 'failed',
+        filename: outcome.downloadFilename,
+        editRevision: startEditRev,
+      });
       pushFeedback(exportCopy.dbDownloadFailed, false);
     }
   };
@@ -741,7 +768,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     redownloadController.current = null;
     setRedownloadingDb(false);
     setDownloadState((prev) =>
-      prev.status === 'downloading' ? { status: 'idle', filename: null } : prev,
+      prev.status === 'downloading' ? { status: 'idle', filename: null, editRevision: null } : prev,
     );
     const controller = new AbortController();
     saveController.current = controller;
@@ -842,7 +869,11 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
 
       if (resolvedOutcome.loadResult.status !== 'failed' && resolvedOutcome.downloadToken) {
         const myDlSeq = ++downloadSeq.current;
-        setDownloadState({ status: 'downloading', filename: resolvedOutcome.downloadFilename });
+        setDownloadState({
+          status: 'downloading',
+          filename: resolvedOutcome.downloadFilename,
+          editRevision: expectedEditRevision,
+        });
         const dl = await fetchDownloadFile(
           resolvedOutcome.downloadToken,
           resolvedOutcome.downloadFilename,
@@ -855,7 +886,7 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
           afterDl.fileRevision !== startFileRev ||
           afterDl.editRevision !== expectedEditRevision
         ) {
-          setDownloadState({ status: 'idle', filename: null });
+          setDownloadState({ status: 'idle', filename: null, editRevision: null });
           return;
         }
         if (dl.type === 'ok') {
@@ -864,7 +895,11 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
             unmaskedPiiCount: savedUnmasked,
           });
           saveBlobAsFile(dl.blob, downloadName);
-          setDownloadState({ status: 'downloaded', filename: downloadName });
+          setDownloadState({
+            status: 'downloaded',
+            filename: downloadName,
+            editRevision: expectedEditRevision,
+          });
           dispatch({
             type: 'markExported',
             fileRevision: startFileRev,
@@ -872,14 +907,22 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
           });
           pushFeedback(exportCopy.savedDb(downloadName), true);
         } else if (dl.type === 'missing') {
-          setDownloadState({ status: 'missing', filename: resolvedOutcome.downloadFilename });
+          setDownloadState({
+            status: 'missing',
+            filename: resolvedOutcome.downloadFilename,
+            editRevision: expectedEditRevision,
+          });
           pushFeedback(exportCopy.dbDownloadMissing, false);
         } else if (dl.type === 'failed') {
-          setDownloadState({ status: 'failed', filename: resolvedOutcome.downloadFilename });
+          setDownloadState({
+            status: 'failed',
+            filename: resolvedOutcome.downloadFilename,
+            editRevision: expectedEditRevision,
+          });
           pushFeedback(exportCopy.dbDownloadFailed, false);
         }
       } else {
-        setDownloadState({ status: 'idle', filename: null });
+        setDownloadState({ status: 'idle', filename: null, editRevision: null });
       }
     };
 
@@ -1061,6 +1104,10 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
     />
   );
 
+  const effectiveDownloadStatus: DbDownloadState =
+    downloadState.editRevision === state.editRevision ? downloadState.status : 'idle';
+  const effectiveDownloadedFilename =
+    downloadState.editRevision === state.editRevision ? downloadState.filename : null;
   const showWorkspace = state.files.length > 0 || state.analysis !== null || state.error !== null;
   const piiGroups = groupPiiByTable(unmaskedForPrompt);
   const piiExamples = formatPiiPreviewList(unmaskedForPrompt);
@@ -1133,8 +1180,8 @@ export default function DatabaseTab({ onHoldsChange, onActivityChange }: Databas
               onMaskAndResave={handleConfirmMaskAndSave}
               dbEngine={state.settings.dbEngine}
               savingDb={state.savingDb}
-              downloadState={downloadState.status}
-              downloadedFilename={downloadState.filename}
+              downloadState={effectiveDownloadStatus}
+              downloadedFilename={effectiveDownloadedFilename}
               onRedownloadDb={(outcome) => void downloadOutcomeFile(outcome)}
               redownloadingDb={redownloadingDb}
               maskingKeyAvailable={maskingKeyAvailable}

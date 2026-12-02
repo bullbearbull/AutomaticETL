@@ -556,7 +556,17 @@ test('activityFor reflects DB download failure or missing status as error', () =
     now: 40,
   });
 
-  assert.equal(activityFor(state, 'downloaded'), 'done');
-  assert.equal(activityFor(state, 'failed'), 'error');
-  assert.equal(activityFor(state, 'missing'), 'error');
+  assert.equal(activityFor(state, 'downloaded', state.editRevision), 'done');
+  assert.equal(activityFor(state, 'failed', state.editRevision), 'error');
+  assert.equal(activityFor(state, 'missing', state.editRevision), 'error');
+
+  // After settings or overrides advance editRevision, stale download errors no longer keep the error badge.
+  const staleDownloadRev = state.editRevision;
+  const afterEngineChange = databaseReducer(state, {
+    type: 'setSettings',
+    patch: { dbEngine: 'duckdb' },
+  });
+  assert.equal(afterEngineChange.loadOutcome, null);
+  assert.notEqual(afterEngineChange.editRevision, staleDownloadRev);
+  assert.equal(activityFor(afterEngineChange, 'failed', staleDownloadRev), 'done');
 });

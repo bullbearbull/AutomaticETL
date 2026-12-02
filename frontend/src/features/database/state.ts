@@ -558,16 +558,21 @@ export function statusFor(state: DatabaseState): DatabaseStatusSummary {
 export function activityFor(
   state: DatabaseState,
   downloadStatus: DownloadActivityStatus = 'idle',
+  downloadEditRevision?: number | null,
 ): TabActivity {
   const busy = state.phase === 'analyzing' || state.phase === 'revalidating' || state.savingDb;
   if (busy) return 'busy';
+  const effectiveDownload =
+    downloadEditRevision !== undefined && downloadEditRevision !== state.editRevision
+      ? 'idle'
+      : downloadStatus;
   const hasErr =
     state.error !== null ||
     state.revalidationFailed ||
     state.noticeError !== null ||
     state.loadOutcome?.loadResult.status === 'failed' ||
-    downloadStatus === 'failed' ||
-    downloadStatus === 'missing';
+    effectiveDownload === 'failed' ||
+    effectiveDownload === 'missing';
   if (hasErr) return 'error';
   const done = state.analysis !== null || state.loadOutcome !== null;
   return done ? 'done' : 'idle';

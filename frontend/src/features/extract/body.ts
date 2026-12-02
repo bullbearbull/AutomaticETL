@@ -12,6 +12,7 @@
  *
  * Lines inside fenced code blocks are never touched.
  */
+import { buildTableGrid } from '../../components/DataTable/tableGrid.ts';
 import { rowToTsvLine } from '../../lib/tableClipboard.ts';
 import type { ExtractedTable, VisualRegion } from './api.ts';
 import { unitCopy, visualCopy } from './copy.ts';
@@ -34,9 +35,12 @@ export interface BodyModel {
   copyText: string;
 }
 
+export type BodyTableInput = Pick<ExtractedTable, 'markdown' | 'caption'> &
+  Partial<Pick<ExtractedTable, 'headers' | 'rows' | 'cells' | 'headerRowCount'>>;
+
 export interface BodyInput {
   markdown: string;
-  tables: readonly Pick<ExtractedTable, 'markdown' | 'caption'>[];
+  tables: readonly BodyTableInput[];
   visuals: readonly Pick<VisualRegion, 'id' | 'kind' | 'caption'>[];
   unit: PageUnit;
   /** A title line equal to the file name is left out of the view; the heading above shows it already. */
@@ -74,6 +78,7 @@ const MAX_LINK_LABEL = 999;
 const MAX_LINK_DEST = 2048;
 const MAX_LINK_TITLE = 2048;
 const MAX_PAREN_DEPTH = 32;
+const MAX_BRACKET_DEPTH = 16;
 
 function scanLinkTitle(text: string, start: number): number {
   const limit = Math.min(text.length, start + MAX_LINK_TITLE);
@@ -99,7 +104,27 @@ function finishLinkDestination(text: string, start: number, pos: number, parenDe
   return text[pos] === ')' ? pos : scanLinkTitle(text, pos);
 }
 
+function scanAngleLinkDestination(text: string, start: number): number {
+  const limit = Math.min(text.length, start + MAX_LINK_DEST);
+  let pos = start + 1;
+  while (pos < limit) {
+    const ch = text[pos];
+    if (ch === '\\') {
+      pos += 2;
+      continue;
+    }
+    if (ch === '<' || ch === '\n' || ch === '\r') return -1;
+    if (ch === '>') {
+      if (pos + 1 < text.length && text[pos + 1] === ')') return pos + 1;
+      return scanLinkTitle(text, pos + 1);
+    }
+    pos += 1;
+  }
+  return -1;
+}
+
 function scanLinkDestination(text: string, start: number): number {
+  if (text[start] === '<') return scanAngleLinkDestination(text, start);
   const limit = Math.min(text.length, start + MAX_LINK_DEST);
   let pos = start;
   let parenDepth = 0;
@@ -132,6 +157,35 @@ function scanLinkDestination(text: string, start: number): number {
   return -1;
 }
 
+function findBalancedLinkClose(
+  text: string,
+  open: number,
+  lastCloseParen: number,
+): { close: number; hasNested: boolean } {
+  const limit = Math.min(lastCloseParen, open + 1 + MAX_LINK_LABEL);
+  let depth = 1;
+  let hasNested = false;
+  let pos = open + 1;
+  while (pos < limit) {
+    const ch = text[pos];
+    if (ch === '\\') {
+      pos += 2;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') return { close: -1, hasNested };
+    if (ch === '[') {
+      hasNested = true;
+      depth += 1;
+      if (depth > MAX_BRACKET_DEPTH) return { close: -1, hasNested };
+    } else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return { close: pos, hasNested };
+    }
+    pos += 1;
+  }
+  return { close: -1, hasNested };
+}
+
 function stripMarkdownLinks(text: string): string {
   const lastCloseParen = text.lastIndexOf(')');
   if (lastCloseParen === -1) return text;
@@ -143,32 +197,29 @@ function stripMarkdownLinks(text: string): string {
       out += text.slice(i);
       break;
     }
-    const closeBracket = text.indexOf(']', open + 1);
-    if (closeBracket === -1 || closeBracket >= lastCloseParen) {
+    const nextClose = text.indexOf(']', open + 1);
+    if (nextClose === -1 || nextClose >= lastCloseParen) {
       out += text.slice(i);
       break;
     }
-    const nestedOpen = text.lastIndexOf('[', closeBracket - 1);
-    if (nestedOpen > open) {
-      out += text.slice(i, nestedOpen);
-      i = nestedOpen;
+    if (nextClose - open - 1 > MAX_LINK_LABEL) {
+      const jump = nextClose - MAX_LINK_LABEL - 1;
+      out += text.slice(i, jump);
+      i = jump;
       continue;
     }
-    const labelLen = closeBracket - open - 1;
-    if (labelLen <= 0 || labelLen > MAX_LINK_LABEL || text[closeBracket + 1] !== '(') {
-      out += text.slice(i, closeBracket + 1);
-      i = closeBracket + 1;
+    const { close, hasNested } = findBalancedLinkClose(text, open, lastCloseParen);
+    const closeParen =
+      close > open + 1 && text[close + 1] === '(' ? scanLinkDestination(text, close + 2) : -1;
+    if (closeParen !== -1) {
+      const prefixEnd = open > i && text[open - 1] === '!' ? open - 1 : open;
+      out += text.slice(i, prefixEnd) + text.slice(open + 1, close);
+      i = closeParen + 1;
       continue;
     }
-    const closeParen = scanLinkDestination(text, closeBracket + 2);
-    if (closeParen === -1) {
-      out += text.slice(i, closeBracket + 1);
-      i = closeBracket + 1;
-      continue;
-    }
-    const prefixEnd = open > i && text[open - 1] === '!' ? open - 1 : open;
-    out += text.slice(i, prefixEnd) + text.slice(open + 1, closeBracket);
-    i = closeParen + 1;
+    const advanceTo = close === -1 || hasNested ? open + 1 : close + 1;
+    out += text.slice(i, advanceTo);
+    i = advanceTo;
   }
   return out;
 }
@@ -183,16 +234,65 @@ function stripInlineFormatting(text: string): string {
     .replace(/(^|[^\p{L}\p{N}])_(?!\s)([^_\n]+?)(?<!\s)_(?=[^\p{L}\p{N}]|$)/gu, '$1$2');
 }
 
+function countLeadingTicks(line: string, start: number): number {
+  let pos = start;
+  while (pos < line.length && line[pos] === '`') pos += 1;
+  return pos - start;
+}
+
+function findClosingBackticks(line: string, from: number, ticks: number): number {
+  let pos = from;
+  while (pos < line.length) {
+    const tick = line.indexOf('`', pos);
+    if (tick === -1) return -1;
+    const len = countLeadingTicks(line, tick);
+    if (len === ticks) return tick;
+    pos = tick + len;
+  }
+  return -1;
+}
+
+function normalizeCodeSpan(raw: string): string {
+  if (raw.length >= 2 && raw.startsWith(' ') && raw.endsWith(' ') && /[^ ]/.test(raw)) {
+    return raw.slice(1, -1);
+  }
+  return raw;
+}
+
+function maskInlineCodeSpans(line: string, marker: string): { masked: string; codes: string[] } {
+  const codes: string[] = [];
+  const noCloseForLen = new Set<number>();
+  let out = '';
+  let pos = 0;
+  while (pos < line.length) {
+    const open = line.indexOf('`', pos);
+    if (open === -1) {
+      out += line.slice(pos);
+      break;
+    }
+    out += line.slice(pos, open);
+    const ticks = countLeadingTicks(line, open);
+    const openEnd = open + ticks;
+    const closeStart = noCloseForLen.has(ticks) ? -1 : findClosingBackticks(line, openEnd, ticks);
+    if (closeStart === -1) {
+      noCloseForLen.add(ticks);
+      out += line.slice(open, openEnd);
+      pos = openEnd;
+      continue;
+    }
+    const id = codes.length;
+    codes.push(normalizeCodeSpan(line.slice(openEnd, closeStart)));
+    out += `${marker}${id}${marker}`;
+    pos = closeStart + ticks;
+  }
+  return { masked: out, codes };
+}
+
 /** Strips markdown formatting across inline code spans while keeping code content verbatim. */
 function stripInlineMarkdown(line: string): string {
   let marker = '\uE000';
   while (line.includes(marker)) marker += '\uE000';
-  const codes: string[] = [];
-  const masked = line.replace(/`([^`]+)`/g, (_match, code: string) => {
-    const id = codes.length;
-    codes.push(code);
-    return `${marker}${id}${marker}`;
-  });
+  const { masked, codes } = maskInlineCodeSpans(line, marker);
   const stripped = stripInlineFormatting(masked);
   if (codes.length === 0) return stripped;
   const restorePattern = new RegExp(String.raw`${marker}(\d+)${marker}`, 'g');
@@ -343,6 +443,82 @@ function endsPage(lines: readonly string[], index: number): boolean {
   return true;
 }
 
+function structuredTableCopyRows(tableData: BodyTableInput | undefined): string[][] | null {
+  if (!tableData) return null;
+  const hasHeaders = (tableData.headers?.length ?? 0) > 0;
+  const hasRows = (tableData.rows?.length ?? 0) > 0;
+  const hasCells = (tableData.cells?.length ?? 0) > 0;
+  if (!hasHeaders && !hasRows && !hasCells) return null;
+  const grid = buildTableGrid({
+    rows: tableData.rows ?? [],
+    ...(hasHeaders ? { columns: tableData.headers } : {}),
+    ...(hasCells
+      ? {
+          cells: tableData.cells,
+          ...(tableData.headerRowCount !== undefined
+            ? { headerRowCount: tableData.headerRowCount }
+            : {}),
+        }
+      : {}),
+  });
+  return grid.copyRows.map((row) =>
+    row.map((cell) => (cell === null || cell === undefined ? '' : String(cell))),
+  );
+}
+
+function appendStructuredTableLines(
+  tableText: readonly string[],
+  structuredRows: readonly (readonly string[])[],
+  pushCopy: (line: string, literal?: boolean) => void,
+): void {
+  const firstPipe = tableText.findIndex((line) => splitPipeRow(line) !== null);
+  if (firstPipe === -1) {
+    for (const tableLine of tableText) pushCopy(stripBlockMarkdown(tableLine));
+    return;
+  }
+  let lastPipe = firstPipe;
+  for (let i = firstPipe + 1; i < tableText.length; i += 1) {
+    if (splitPipeRow(tableText[i] as string) !== null) lastPipe = i;
+  }
+  for (let i = 0; i < firstPipe; i += 1) pushCopy(stripBlockMarkdown(tableText[i] as string));
+  for (const row of structuredRows) pushCopy(rowToTsvLine(row), true);
+  for (let i = lastPipe + 1; i < tableText.length; i += 1) {
+    pushCopy(stripBlockMarkdown(tableText[i] as string));
+  }
+}
+
+function appendTableCopyLines(
+  tableText: readonly string[],
+  tableData: BodyTableInput | undefined,
+  pushCopy: (line: string, literal?: boolean) => void,
+): void {
+  const structuredRows = structuredTableCopyRows(tableData);
+  if (structuredRows) {
+    appendStructuredTableLines(tableText, structuredRows, pushCopy);
+    return;
+  }
+  let sawHeaderRow = false;
+  let sawDelimiter = false;
+  for (const tableLine of tableText) {
+    const cells = splitPipeRow(tableLine);
+    if (!cells) {
+      pushCopy(stripBlockMarkdown(tableLine));
+      continue;
+    }
+    if (
+      sawHeaderRow &&
+      !sawDelimiter &&
+      cells.length > 0 &&
+      cells.every((cell) => /^:?-+:?$/.test(cell))
+    ) {
+      sawDelimiter = true;
+      continue;
+    }
+    sawHeaderRow = true;
+    pushCopy(rowToTsvLine(cells.map((cell) => stripInlineMarkdown(cell))), true);
+  }
+}
+
 export function buildBody(input: BodyInput): BodyModel {
   const lines = splitLines(input.markdown);
   const tableLines = input.tables.map((table) => splitLines(table.markdown));
@@ -479,26 +655,7 @@ export function buildBody(input: BodyInput): BodyModel {
         caption: input.tables[table]?.caption ?? null,
         continued: isContinuedTable(input.tables[table]?.markdown ?? ''),
       });
-      let sawHeaderRow = false;
-      let sawDelimiter = false;
-      for (const tableLine of tableText) {
-        const cells = splitPipeRow(tableLine);
-        if (!cells) {
-          pushCopy(stripBlockMarkdown(tableLine));
-          continue;
-        }
-        if (
-          sawHeaderRow &&
-          !sawDelimiter &&
-          cells.length > 0 &&
-          cells.every((cell) => /^:?-+:?$/.test(cell))
-        ) {
-          sawDelimiter = true;
-          continue;
-        }
-        sawHeaderRow = true;
-        pushCopy(rowToTsvLine(cells.map((cell) => stripInlineMarkdown(cell))), true);
-      }
+      appendTableCopyLines(tableText, input.tables[table], pushCopy);
       index += tableText.length - 1;
       continue;
     }
