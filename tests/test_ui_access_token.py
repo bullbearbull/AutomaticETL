@@ -1,0 +1,146 @@
+"""로컬 웹 UI 서버의 접근 토큰(`autoetl ui` 실행 시 발급) 확인 테스트.
+
+토큰을 모르는 다른 계정·프로그램이 같은 PC에서 `127.0.0.1` UI에 접근하지 못하도록
+쿠키·헤더·로그인 쿼리 토큰을 검사하는지 확인한다.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import pytest
+
+from autoetl.parser.adapters import ParserInputError
+from autoetl.parser.ui import create_ui_server
+from autoetl.ui.server import LocalParserUiServer
+
+# 16자 이상이며 공백·제어 문자가 없는 고정 토큰(테스트 간 재현성 확보).
+_TOKEN = "ui-access-token-0123456789abcdef"
+_COOKIE_NAME = "autoetl_ui_port"
+
+
+@contextmanager
+def _server(*, access_token: str | None = _TOKEN) -> Iterator[LocalParserUiServer]:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=access_token) as srv:
+        yield srv
+
+
+def _request(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """요청을 보내고 (상태, 헤더(소문자 키), 본문)을 반환한다."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        resp = conn.getresponse()
+        data = resp.read()
+        return resp.status, {name.lower(): value for name, value in resp.getheaders()}, data
+    finally:
+        conn.close()
+
+
+def test_missing_token_rejected() -> None:
+    """토큰 없이 접근하면 HTML·API 경로 모두 401이다."""
+    with _server() as srv:
+        for path in ("/", "/next/", "/api/history"):
+            status, _, _ = _request(srv.port, "GET", path)
+            assert status == 401, path
+        status, _, _ = _request(
+            srv.port, "POST", "/api/parse", body=b"{}", headers={"Content-Type": "application/json"}
+        )
+        assert status == 401
+
+
+def test_wrong_token_rejected() -> None:
+    """틀린 헤더·쿠키 값은 401이다."""
+    with _server() as srv:
+        status, _, _ = _request(
+            srv.port, "GET", "/", headers={"X-AutoETL-Token": "wrong-token-value-xxxx"}
+        )
+        assert status == 401
+        status, _, _ = _request(
+            srv.port, "GET", "/", headers={"Cookie": f"{_COOKIE_NAME}=wrong-cookie-value-xxxx"}
+        )
+        assert status == 401
+
+
+def test_correct_header_allows_access() -> None:
+    """올바른 `X-AutoETL-Token` 헤더로는 접근할 수 있다."""
+    with _server() as srv:
+        status, _, _ = _request(srv.port, "GET", "/", headers={"X-AutoETL-Token": srv.access_token})
+        assert status == 200
+
+
+def test_correct_cookie_allows_access() -> None:
+    """올바른 `autoetl_ui_port` 쿠키로는 접근할 수 있다."""
+    with _server() as srv:
+        status, _, _ = _request(
+            srv.port, "GET", "/", headers={"Cookie": f"{_COOKIE_NAME}={srv.access_token}"}
+        )
+        assert status == 200
+
+
+def test_login_with_correct_token_sets_cookie_and_redirects() -> None:
+    """`?token=올바른값`은 쿠키를 심고 토큰을 뗀 경로로 303 리다이렉트한다."""
+    with _server() as srv:
+        status, headers, _ = _request(srv.port, "GET", f"/?token={srv.access_token}")
+        assert status == 303
+        location = headers["location"]
+        assert "token" not in location
+        assert location == "/"
+        set_cookie = headers["set-cookie"]
+        assert set_cookie.startswith(f"{_COOKIE_NAME}=")
+        assert "httponly" in set_cookie.lower()
+        assert "samesite=strict" in set_cookie.lower()
+        # 심은 쿠키로 다시 접근하면 통과한다.
+        cookie_value = set_cookie.split(";", 1)[0]
+        status, _, _ = _request(srv.port, "GET", "/", headers={"Cookie": cookie_value})
+        assert status == 200
+
+
+def test_login_with_wrong_token_rejected() -> None:
+    """`?token=틀린값`은 401이다."""
+    with _server() as srv:
+        status, _, _ = _request(srv.port, "GET", "/?token=wrong-token-value-xxxx")
+        assert status == 401
+
+
+def test_short_access_token_rejected() -> None:
+    """16자 미만 토큰으로는 서버를 시작할 수 없다."""
+    with pytest.raises(ParserInputError):
+        create_ui_server(host="127.0.0.1", port=0, access_token="short")
+
+
+def test_whitespace_access_token_rejected() -> None:
+    """공백이 든 토큰으로는 서버를 시작할 수 없다."""
+    with pytest.raises(ParserInputError):
+        create_ui_server(host="127.0.0.1", port=0, access_token="has space in token")
+
+
+def test_rejection_body_hides_token() -> None:
+    """401 응답 본문·오류 메시지에 토큰 값이 노출되지 않는다."""
+    with _server() as srv:
+        status, _, body = _request(srv.port, "GET", "/")
+        assert status == 401
+        assert srv.access_token.encode("utf-8") not in body
+        # API 경로의 JSON 오류에도 토큰 값이 없어야 한다.
+        status, headers, body = _request(srv.port, "GET", "/api/history")
+        assert status == 401
+        assert headers["content-type"].startswith("application/json")
+        assert srv.access_token.encode("utf-8") not in body
+        payload = json.loads(body.decode("utf-8"))
+        assert isinstance(payload.get("error"), str)
+
+
+def test_generated_token_when_not_provided() -> None:
+    """토큰을 지정하지 않으면 서버가 값을 생성하고 노출한다."""
+    with _server(access_token=None) as srv:
+        assert len(srv.access_token) >= 16

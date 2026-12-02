@@ -16,6 +16,7 @@ import csv
 import io
 import ipaddress
 import json
+import os
 import re
 import secrets
 import shutil
@@ -32,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
 from autoetl.contracts import NameStyle
 from autoetl.doctor import collect_doctor_report
@@ -68,6 +69,22 @@ _HISTORY_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # 적용 시작 날짜의 가장 이른 날: 같은 날 시작 규칙이 시작 하루 전 날짜를 쓰므로 0001-01-02부터다.
 _HISTORY_MIN_START_DATE = "0001-01-02"
 
+# 로컬 웹 UI 접근 토큰: 서버마다 새로 만들며, 이 값을 아는 클라이언트만 UI에 접근한다.
+# 개발·테스트에서 재현 가능하게 `AUTOETL_UI_TOKEN` 환경변수나 `access_token` 인자로 덮어쓸 수 있다.
+_ACCESS_TOKEN_ENV = "AUTOETL_UI_TOKEN"
+_MIN_ACCESS_TOKEN_LENGTH = 16
+# 로그인 성공 시 토큰을 저장하는 HttpOnly 쿠키 이름.
+_UI_ACCESS_COOKIE = "autoetl_ui_port"
+# 비-API 경로에서 토큰 없이 접근했을 때 보여 주는 짧은 안내 문구.
+_ACCESS_DENIED_HTML = (
+    '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+    "<title>접근 안내</title></head><body>"
+    "<h1>접근이 필요합니다</h1>"
+    "<p>보안을 위해 <code>autoetl ui</code>가 연 창이나 "
+    "터미널에 나온 주소로 다시 접속해 주세요.</p>"
+    "</body></html>"
+)
+
 # 파일 이력 POST API 경로와 처리 메서드 이름.
 _HISTORY_POST_HANDLERS: dict[str, str] = {
     "/api/history/add": "_handle_history_add",
@@ -83,6 +100,35 @@ _HISTORY_POST_HANDLERS: dict[str, str] = {
 def _sanitize_load_warning(warning: str) -> str:
     """적재 경고에 포함된 로컬 비밀 키 파일 경로를 제거해 응답/UI 노출을 막는다."""
     return _MASKING_KEY_PATH_WARNING_RE.sub(r"\1", warning)
+
+
+def _validate_access_token(token: str) -> None:
+    """UI 접근 토큰 값을 검사한다(길이·공백·제어 문자). 토큰 값 자체는 오류에 담지 않는다."""
+    if len(token) < _MIN_ACCESS_TOKEN_LENGTH:
+        raise ParserInputError(f"UI 접근 토큰은 {_MIN_ACCESS_TOKEN_LENGTH}자 이상이어야 한다.")
+    if any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in token):
+        raise ParserInputError("UI 접근 토큰에 공백이나 제어 문자를 포함할 수 없다.")
+
+
+def _resolve_access_token(access_token: str | None) -> str:
+    """접근 토큰을 결정한다: 인자 → 환경변수 → 새로 생성 순으로 우선한다.
+
+    인자나 환경변수에서 받은 값은 길이·문자 검사를 거치고, 없으면 `secrets.token_urlsafe(32)`로
+    새로 만든다.
+    """
+    if access_token is None:
+        access_token = os.environ.get(_ACCESS_TOKEN_ENV)
+    if access_token is None:
+        return secrets.token_urlsafe(32)
+    _validate_access_token(access_token)
+    return access_token
+
+
+def _tokens_equal(provided: str, expected: str) -> bool:
+    """상수 시간 비교로 두 토큰이 같은지 확인한다(타이밍 공격 완화)."""
+    return secrets.compare_digest(
+        provided.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass")
+    )
 
 
 def _parse_name_style_options(options: dict[str, Any]) -> NameStyle:
@@ -132,6 +178,16 @@ def _parse_host_header(raw: str | None) -> str | None:
 def _is_allowed_host(hostname: str) -> bool:
     """루프백 호스트명인지 판정한다."""
     return hostname in _LOOPBACK_HOSTS
+
+
+def _parse_cookie_header(raw: str | None) -> dict[str, str]:
+    """`Cookie` 헤더 값을 `이름 → 값` 딕셔너리로 파싱한다(빈 값·중복은 뒤 값 우선)."""
+    cookies: dict[str, str] = {}
+    for part in (raw or "").split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name:
+            cookies[name.strip()] = value.strip()
+    return cookies
 
 
 def _parse_content_length(raw: str) -> int | None:
@@ -393,6 +449,8 @@ class _ParserUiHttpServer(ThreadingHTTPServer):
         self,
         server_address: tuple[str, int],
         handler_cls: type[BaseHTTPRequestHandler],
+        *,
+        access_token: str,
     ):
         self.ui_html_bytes = _load_ui_html()
         self.static_bundle = load_static_bundle()
@@ -401,6 +459,7 @@ class _ParserUiHttpServer(ThreadingHTTPServer):
         self.etl_session_store = _EtlSessionStore()
         self._file_history_store: FileHistoryStore | None = None
         self._file_history_lock = threading.Lock()
+        self.access_token = access_token
         super().__init__(server_address, handler_cls)
 
     # 파일 이력 저장소 -----------------------------------------------------
@@ -535,8 +594,106 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         )
         return False
 
+    # 접근 토큰 확인 -----------------------------------------------------
+
+    def _check_access(self, *, drain_body: bool = False) -> bool:
+        """요청의 접근 자격(토큰)을 확인한다.
+
+        - GET ``?token=<TOKEN>``: 성공 시 HttpOnly 쿠키로 교환하고 303 리다이렉트, 실패 시 401.
+        - 그 외 모든 요청: 쿠키 ``autoetl_ui_port`` 또는 ``X-AutoETL-Token`` 헤더 값을 토큰과 비교.
+
+        자격 추출(`_extract_access_credentials`)과 검증(`_verify_access_credentials`)을 나눠,
+        엔터프라이즈 로그인 세션 검사(BUL-109)를 나중에 끼워 넣을 지점을 만든다.
+        """
+        # 로그인: GET ``?token=<TOKEN>`` 을 HttpOnly 쿠키로 교환한다.
+        if self.command == "GET" and self._login_with_token_query():
+            return False  # 303 또는 401 응답을 이미 보냈다.
+        credentials = self._extract_access_credentials()
+        if self._verify_access_credentials(credentials):
+            return True
+        self._reject_access(drain_body=drain_body)
+        return False
+
+    def _extract_access_credentials(self) -> list[str]:
+        """요청에서 접근 자격 후보를 모은다(헤더 우선, 그다음 쿠키)."""
+        credentials: list[str] = []
+        header = self.headers.get("X-AutoETL-Token")
+        if header is not None:
+            credentials.append(header)
+        cookie = _parse_cookie_header(self.headers.get("Cookie"))
+        value = cookie.get(_UI_ACCESS_COOKIE)
+        if value is not None:
+            credentials.append(value)
+        return credentials
+
+    def _verify_access_credentials(self, credentials: list[str]) -> bool:
+        """후보 자격 중 하나라도 토큰과 상수 시간 비교로 같으면 통과시킨다."""
+        token = self.server.access_token
+        return any(_tokens_equal(credential, token) for credential in credentials)
+
+    def _login_with_token_query(self) -> bool:
+        """GET ``?token=<TOKEN>`` 로그인 요청을 처리한다(처리했으면 True).
+
+        토큰이 맞으면 HttpOnly 쿠키를 심고 ``token`` 쿼리를 뗀 같은 경로로 303 리다이렉트하고,
+        틀리면 401을 보낸다. ``token`` 쿼리가 없으면 False를 돌려주며 아무 응답도 하지 않는다.
+        """
+        parsed = urlsplit(self.path)
+        provided_values = parse_qs(parsed.query, keep_blank_values=True).get("token")
+        if not provided_values:
+            return False
+        if _tokens_equal(provided_values[0], self.server.access_token):
+            remaining = [
+                (key, value)
+                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                if key != "token"
+            ]
+            location = parsed.path
+            if remaining:
+                location += "?" + urlencode(remaining)
+            cookie = (
+                f"{_UI_ACCESS_COOKIE}={self.server.access_token}; HttpOnly; SameSite=Strict; Path=/"
+            )
+            self._send_bytes(
+                HTTPStatus.SEE_OTHER,
+                b"",
+                content_type="text/plain; charset=utf-8",
+                extra_headers={"Location": location, "Set-Cookie": cookie},
+            )
+        else:
+            self._reject_access(drain_body=False)
+        return True
+
+    def _reject_access(self, *, drain_body: bool) -> None:
+        """접근 토큰이 없거나 틀렸을 때 401을 보낸다(토큰 값은 노출하지 않는다).
+
+        ``/api/`` 경로는 JSON 오류로, 그 외 경로는 짧은 안내 HTML로 답한다. POST 본문은
+        `drain_body=True`일 때 상한까지만 읽어 버린다.
+        """
+        path_only = self.path.split("?", 1)[0]
+        if path_only.startswith("/api/"):
+            error = {"error": "접근이 거부되었다."}
+            if drain_body:
+                self._reject_request(HTTPStatus.UNAUTHORIZED, error)
+            else:
+                self._send_json(HTTPStatus.UNAUTHORIZED, error)
+            return
+        if drain_body:
+            length = None if self._expects_continue() else self._unread_body_length()
+            if length is not None and 0 < length <= _MAX_REJECTED_BODY_DRAIN_BYTES:
+                with contextlib.suppress(OSError):
+                    self.rfile.read(length)
+            self.close_connection = True
+        self._send_bytes(
+            HTTPStatus.UNAUTHORIZED,
+            _ACCESS_DENIED_HTML.encode("utf-8"),
+            content_type="text/html; charset=utf-8",
+            extra_headers={"Connection": "close"} if drain_body else None,
+        )
+
     def do_GET(self) -> None:
         if not self._check_host():
+            return
+        if not self._check_access():
             return
         path_only = self.path.split("?", 1)[0]
         if path_only == "/next":
@@ -649,7 +806,11 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         return req
 
     def do_POST(self) -> None:
-        if not self._check_host(drain_body=True) or not self._check_origin():
+        if not self._check_host(drain_body=True):
+            return
+        if not self._check_access(drain_body=True):
+            return
+        if not self._check_origin():
             return
         path_only = self.path.split("?", 1)[0]
         if path_only == "/api/parse":
@@ -1905,12 +2066,16 @@ class LocalParserUiServer:
         *,
         host: str = "127.0.0.1",
         port: int = 8765,
+        access_token: str | None = None,
     ) -> None:
         if host not in _LOOPBACK_HOSTS:
             raise ParserInputError(
                 f"로컬 웹 UI는 보안상 루프백(127.0.0.1/localhost) 바인딩만 기본 허용한다: '{host}'"
             )
-        self._httpd = _ParserUiHttpServer((host, port), _ParserUiRequestHandler)
+        self._access_token = _resolve_access_token(access_token)
+        self._httpd = _ParserUiHttpServer(
+            (host, port), _ParserUiRequestHandler, access_token=self._access_token
+        )
         self._thread: threading.Thread | None = None
 
     @property
@@ -1920,6 +2085,11 @@ class LocalParserUiServer:
     @property
     def port(self) -> int:
         return int(self._httpd.server_address[1])
+
+    @property
+    def access_token(self) -> str:
+        """이 서버 인스턴스의 접근 토큰(로그인 주소·쿠키·헤더에 쓰는 값)."""
+        return self._access_token
 
     @property
     def url(self) -> str:
@@ -1956,9 +2126,10 @@ def create_ui_server(
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
+    access_token: str | None = None,
 ) -> LocalParserUiServer:
     """백그라운드 테스트 또는 인터랙티브 실행용 `LocalParserUiServer` 인스턴스를 생성한다."""
-    return LocalParserUiServer(host=host, port=port)
+    return LocalParserUiServer(host=host, port=port, access_token=access_token)
 
 
 def serve_ui(
@@ -1966,12 +2137,14 @@ def serve_ui(
     host: str = "127.0.0.1",
     port: int = 8765,
     open_browser: bool = True,
+    access_token: str | None = None,
 ) -> None:
     """`autoetl ui` CLI용 포그라운드 로컬 웹 UI 서버를 기동한다."""
-    srv = LocalParserUiServer(host=host, port=port)
-    print(f"Auto Parser 로컬 웹 UI 실행 중: {srv.url} (종료: Ctrl+C)")
+    srv = LocalParserUiServer(host=host, port=port, access_token=access_token)
+    login_url = f"{srv.url}/?token={srv.access_token}"
+    print(f"Auto Parser 로컬 웹 UI 실행 중: {login_url} (종료: Ctrl+C)")
     if open_browser:
-        webbrowser.open(srv.url)
+        webbrowser.open(login_url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
