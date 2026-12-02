@@ -9,7 +9,6 @@ import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import pytest
@@ -34,11 +33,32 @@ def _postgres_dsn() -> str | None:
     return os.environ.get(_DSN_ENV) or None
 
 
+def _append_options(dsn: str, *options: str) -> str:
+    conninfo = importlib.import_module("psycopg.conninfo")
+
+    params = conninfo.conninfo_to_dict(dsn)
+    existing = params.get("options")
+    additions = " ".join(options)
+    params["options"] = f"{existing} {additions}" if existing else additions
+    return str(conninfo.make_conninfo(**params))
+
+
 def _schema_dsn(dsn: str, schema: str) -> str:
-    parts = urlsplit(dsn)
-    query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    query["options"] = f"-c search_path={schema}"
-    return urlunsplit(parts._replace(query=urlencode(query, quote_via=quote)))
+    return _append_options(dsn, f"-c search_path={schema}")
+
+
+def test_schema_dsn_preserves_keyword_value_dsn_and_options() -> None:
+    try:
+        conninfo = importlib.import_module("psycopg.conninfo")
+    except ImportError:
+        pytest.skip("psycopg is not installed")
+
+    dsn = "dbname=autoetl host=localhost options='-c statement_timeout=1000'"
+    params = conninfo.conninfo_to_dict(_schema_dsn(dsn, "tenant_a"))
+    assert params["dbname"] == "autoetl"
+    assert params["host"] == "localhost"
+    assert "-c statement_timeout=1000" in params["options"]
+    assert "-c search_path=tenant_a" in params["options"]
 
 
 @pytest.fixture
@@ -57,20 +77,38 @@ def postgres_target() -> Iterator[str]:
             admin.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
 
 
+@pytest.fixture(params=["default", "repeatable_read"])
+def postgres_target_isolation(request: pytest.FixtureRequest, postgres_target: str) -> str:
+    if request.param == "default":
+        return postgres_target
+    return _append_options(postgres_target, "-c default_transaction_isolation=repeatable read")
+
+
 class _RecordingLockAdapter(_DbAdapter):
-    def __init__(self, target: str | Path, engine: str, *, read_only: bool = False) -> None:
+    def __init__(
+        self,
+        target: str | Path,
+        engine: str,
+        *,
+        read_only: bool = False,
+        schema: str = "public",
+    ) -> None:
         super().__init__(target, engine, read_only=read_only)
         self.locked_keys: list[int] = []
+        self.schema = schema
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
+        if sql == "SELECT current_schema()":
+            return super().execute("SELECT ?", (self.schema,))
         if sql == "SELECT pg_advisory_xact_lock(%s)":
             self.locked_keys.append(int(params[0]))
             return None
         return super().execute(sql, params)
 
 
-def test_source_locks_use_sorted_unique_sha_keys(tmp_path: Path) -> None:
-    adapter = _RecordingLockAdapter(tmp_path / "locks.sqlite", "sqlite")
+@pytest.mark.parametrize("schema", ["public", "tenant_a"])
+def test_source_locks_use_sorted_unique_sha_keys(tmp_path: Path, schema: str) -> None:
+    adapter = _RecordingLockAdapter(tmp_path / "locks.sqlite", "sqlite", schema=schema)
     try:
         adapter.engine = "postgres"
         adapter.lock_postgres_source_hashes(("ff" * 32, "00" * 32, "ff" * 32, ""))
@@ -80,7 +118,7 @@ def test_source_locks_use_sorted_unique_sha_keys(tmp_path: Path) -> None:
     digests = sorted({"ff" * 32, "00" * 32})
     expected = [
         int.from_bytes(
-            hashlib.sha256(f"autoetl:source:{digest}".encode()).digest()[:8],
+            hashlib.sha256(f"autoetl:source:{schema}:{digest}".encode()).digest()[:8],
             "big",
             signed=True,
         )
@@ -91,14 +129,14 @@ def test_source_locks_use_sorted_unique_sha_keys(tmp_path: Path) -> None:
 
 
 def test_concurrent_name_styles_load_one_source_once(
-    tmp_path: Path, postgres_target: str, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, postgres_target_isolation: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = tmp_path / "고객목록.csv"
     source.write_text(_CUSTOMER_CSV, encoding="utf-8")
     seed = tmp_path / "메모.csv"
     seed.write_text(_MEMO_CSV, encoding="utf-8")
     # 관리 테이블을 미리 만들어 동시 적재의 DDL 경합을 없앤다.
-    _, seeded = load_tables([seed], db_path=postgres_target, engine="postgres")
+    _, seeded = load_tables([seed], db_path=postgres_target_isolation, engine="postgres")
     assert seeded.status == "succeeded"
 
     # 두 적재가 사전 별칭 이력 확인을 모두 통과한 뒤에만 적재를 시작하게 한다.
@@ -119,7 +157,7 @@ def test_concurrent_name_styles_load_one_source_once(
         try:
             _, result = load_tables(
                 [source],
-                db_path=postgres_target,
+                db_path=postgres_target_isolation,
                 engine="postgres",
                 name_style=name_style,
             )
@@ -142,7 +180,7 @@ def test_concurrent_name_styles_load_one_source_once(
     assert isinstance(failures[0], InputError)
     assert "이전 이름" in str(failures[0])
 
-    adapter = _DbAdapter(postgres_target, "postgres", read_only=True)
+    adapter = _DbAdapter(postgres_target_isolation, "postgres", read_only=True)
     try:
         loaded = [table for table in ("customer_list", "고객목록") if adapter.table_exists(table)]
     finally:
@@ -150,7 +188,7 @@ def test_concurrent_name_styles_load_one_source_once(
     assert len(loaded) == 1
 
 
-def test_load_tables_acquires_source_locks_within_postgres_transaction(
+def test_load_tables_skips_source_locks_without_management_tables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = tmp_path / "고객목록.csv"
@@ -178,6 +216,38 @@ def test_load_tables_acquires_source_locks_within_postgres_transaction(
         db_path=tmp_path / "ordering.sqlite",
         engine="postgres",
         overrides=overrides,
+        name_style="english",
+    )
+    assert result.status == "succeeded"
+    assert events[:2] == ["begin", "targets"]
+    assert "sources" not in events
+
+
+def test_load_tables_acquires_source_locks_within_postgres_transaction(
+    tmp_path: Path, postgres_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "고객목록.csv"
+    source.write_text(_CUSTOMER_CSV, encoding="utf-8")
+    events: list[str] = []
+
+    class OrderingAdapter(_DbAdapter):
+        def lock_postgres_target_names(self, table_names: Sequence[str]) -> None:
+            events.append("targets")
+            super().lock_postgres_target_names(table_names)
+
+        def lock_postgres_source_hashes(self, source_hashes: Sequence[str]) -> None:
+            events.append("sources")
+            super().lock_postgres_source_hashes(source_hashes)
+
+        def begin(self) -> None:
+            events.append("begin")
+            super().begin()
+
+    monkeypatch.setattr(db_loader, "_DbAdapter", OrderingAdapter)
+    _, result = load_tables(
+        [source],
+        db_path=postgres_target,
+        engine="postgres",
         name_style="english",
     )
     assert result.status == "succeeded"

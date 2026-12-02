@@ -478,6 +478,9 @@ class _DbAdapter:
                     "추가 설치 없이 저장하려면 --engine sqlite 또는 duckdb를 선택하세요."
                 ) from exc
             self._conn = psycopg.connect(self.target_str, autocommit=False)
+            # 서버 기본값이 REPEATABLE READ여도 잠금 뒤 재확인이 동시 적재의 커밋을 보도록
+            # READ COMMITTED로 고정한다.
+            self._conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
             if read_only:
                 self._conn.read_only = True
 
@@ -518,10 +521,18 @@ class _DbAdapter:
         """
         if self.engine != "postgres":
             return
+        digests = sorted({digest for digest in source_hashes if digest})
+        if not digests:
+            return
+        row = self.fetchone("SELECT current_schema()")
+        if row is None or row[0] is None:
+            raise InputError("PostgreSQL 적재 대상 스키마를 확인할 수 없습니다.")
         # 적재마다 같은 순서로 번호를 잡아 여러 원본을 함께 잠가도 교착되지 않는다.
-        for digest in sorted({digest for digest in source_hashes if digest}):
+        # 스키마마다 적재 이력이 분리되므로 같은 원본이라도 다른 스키마의 적재와는
+        # 잠금을 공유하지 않는다.
+        for digest in digests:
             key = int.from_bytes(
-                hashlib.sha256(f"autoetl:source:{digest}".encode()).digest()[:8],
+                hashlib.sha256(f"autoetl:source:{row[0]}:{digest}".encode()).digest()[:8],
                 "big",
                 signed=True,
             )
@@ -3066,8 +3077,12 @@ def load_tables(
                 targets = sorted(column_policies)
                 adapter.lock_postgres_target_names(targets)
                 # 이름 규칙이 다른 동시 적재는 표 이름이 겹치지 않으므로 원본 해시도
-                # 잠가야 한 원본이 두 표에 함께 적재되는 것을 막을 수 있다.
-                adapter.lock_postgres_source_hashes([sha for sha in source_hashes.values() if sha])
+                # 잠가야 한 원본이 두 표에 함께 적재되는 것을 막을 수 있다. 관리
+                # 테이블을 남기지 않는 적재는 이력을 쓰지 않으므로 잠그지 않는다.
+                if spec.include_management_tables:
+                    adapter.lock_postgres_source_hashes(
+                        [sha for sha in source_hashes.values() if sha]
+                    )
                 for lock_tbl in targets:
                     if adapter.table_exists(lock_tbl):
                         adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
