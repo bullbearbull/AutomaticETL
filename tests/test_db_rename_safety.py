@@ -152,6 +152,50 @@ def test_contract_column_alias_colliding_with_another_column_stops_before_load(
     assert not database.exists()
 
 
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_case_only_column_alias_resolves_to_exact_column(tmp_path: Path, engine: str) -> None:
+    source = NamedTableInput(
+        "members",
+        ("Email", "name"),
+        (("quartz@example.invalid", "alpha"),),
+    )
+    overrides = SchemaOverrideSpec(
+        columns=[ColumnOverride(table="members", source_column="email", masking=MaskingPolicy.MASK)]
+    )
+    database = tmp_path / f"case-alias.{engine}"
+
+    _, loaded = load_tables(
+        extra_tables=[source],
+        db_path=database,
+        engine=engine,
+        overrides=overrides,
+    )
+
+    assert loaded.status == "succeeded"
+    assert loaded.total_rows_loaded == 1
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_alias_duplicate_requires_same_source_name(tmp_path: Path, engine: str) -> None:
+    contents = "고객번호,이메일\n1001,quartz@example.invalid\n1002,basalt@example.invalid\n"
+    first = tmp_path / "table_1.csv"
+    second = tmp_path / "고객목록.csv"
+    first.write_text(contents, encoding="utf-8")
+    second.write_text(contents, encoding="utf-8")
+    database = tmp_path / f"alias-different-source.{engine}"
+
+    _, initial = load_tables([first], db_path=database, engine=engine)
+    assert initial.status == "succeeded"
+
+    _, loaded = load_tables([second], db_path=database, engine=engine)
+    assert loaded.status == "succeeded"
+    assert loaded.total_rows_loaded == 2
+
+    with closing(_DbAdapter(database, engine, read_only=True)) as adapter:
+        assert adapter.table_exists("table_1")
+        assert adapter.table_exists("고객목록")
+
+
 def test_index_name_hash_input_is_unambiguous_for_different_segmentations() -> None:
     prefix = "a" * 35
     left = _index_name("idx", prefix, ["b" * 15, "c" * 15], 0)

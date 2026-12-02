@@ -2422,7 +2422,10 @@ def resolve_column_overrides(
         for alias, claimants in alias_claims.items():
             exact_match = exact_by_lower.get(ascii_lower(alias))
             if exact_match is not None:
-                if claimants != {exact_match}:
+                if claimants == {exact_match}:
+                    # 대소문자만 다른 별칭은 그 열 하나만 주장하므로 같은 열로 받는다.
+                    names[alias] = exact_match
+                else:
                     # 옛 별칭이 다른 열의 현재 이름과 겹치면 정확 일치로 조용히 고르지 않는다.
                     ambiguous.add(alias)
                     ambiguous.add(exact_match)

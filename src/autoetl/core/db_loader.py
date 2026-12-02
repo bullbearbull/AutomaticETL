@@ -1111,19 +1111,36 @@ def _has_loaded_source(
     source_sha: str,
     *,
     table_aliases: _TableAliases | None = None,
+    source_name: str | None = None,
 ) -> bool:
     if not adapter.table_exists("_etl_datasets"):
         return False
     p = adapter.placeholder
     rows = adapter.fetchall(
-        f'SELECT d."target_table" FROM "_etl_datasets" d '
+        f'SELECT d."target_table", d."source_name" FROM "_etl_datasets" d '
         f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
         f'WHERE d."source_sha256" = {p} '
         "AND b.\"status\" IN ('succeeded', 'partial')",
         (source_sha,),
     )
-    table_keys = _table_name_keys(adapter, table, table_aliases)
-    return any(_name_key(adapter, target) in table_keys for (target,) in rows)
+    table_key = _name_key(adapter, table)
+    alias_keys = {
+        _name_key(adapter, alias)
+        for alias in (table_aliases.get(table, ()) if table_aliases else ())
+    }
+    for target, stored_source_name in rows:
+        target_key = _name_key(adapter, target)
+        if target_key == table_key:
+            # 같은 표 이름으로 적재한 이력은 지금처럼 SHA만으로 중복을 판단한다.
+            return True
+        if (
+            target_key in alias_keys
+            and source_name is not None
+            and stored_source_name == source_name
+        ):
+            # 별칭으로만 이어지는 표는 같은 원본을 다시 적재했을 때만 중복으로 본다.
+            return True
+    return False
 
 
 def _verify_unhashed_columns(
@@ -1133,6 +1150,7 @@ def _verify_unhashed_columns(
     *,
     table_aliases: _TableAliases | None = None,
     column_aliases: _ColumnAliases | None = None,
+    source_names: Mapping[str, str] | None = None,
 ) -> None:
     """기존에 기록된 열의 보호 정책을 실제 적재에서 약화하지 않는다.
 
@@ -1200,7 +1218,11 @@ def _verify_unhashed_columns(
             continue
         source_sha = duplicate_sources.get(table)
         if source_sha is not None and _has_loaded_source(
-            adapter, table, source_sha, table_aliases=table_aliases
+            adapter,
+            table,
+            source_sha,
+            table_aliases=table_aliases,
+            source_name=source_names.get(table) if source_names else None,
         ):
             continue
         for column, policy in downgraded:
@@ -1224,6 +1246,7 @@ def _read_existing_hash_state(
     duplicate_sources: Mapping[str, str],
     table_aliases: _TableAliases | None = None,
     column_aliases: _ColumnAliases | None = None,
+    source_names: Mapping[str, str] | None = None,
 ) -> str | None:
     adapter = _DbAdapter(db_path, engine, read_only=read_only)
     try:
@@ -1251,6 +1274,7 @@ def _read_existing_hash_state(
             duplicate_sources,
             table_aliases=table_aliases,
             column_aliases=column_aliases,
+            source_names=source_names,
         )
         return database_id
     finally:
@@ -1267,6 +1291,7 @@ def _prepare_masking_key(
     duplicate_sources: Mapping[str, str],
     table_aliases: _TableAliases | None = None,
     column_aliases: _ColumnAliases | None = None,
+    source_names: Mapping[str, str] | None = None,
 ) -> tuple[MaskingKey | None, bool]:
     database_id = None
     if engine == "postgres" or (str(db_path) != ":memory:" and Path(db_path).exists()):
@@ -1281,6 +1306,7 @@ def _prepare_masking_key(
                 duplicate_sources=duplicate_sources,
                 table_aliases=table_aliases,
                 column_aliases=column_aliases,
+                source_names=source_names,
             )
         except (sqlite3.Error, duckdb.Error):
             # 읽기 전용으로 열 수 없는 파일(복구할 롤백 저널이 남은 SQLite, 같은 프로세스가
@@ -1295,6 +1321,7 @@ def _prepare_masking_key(
                 duplicate_sources=duplicate_sources,
                 table_aliases=table_aliases,
                 column_aliases=column_aliases,
+                source_names=source_names,
             )
 
     if not hash_columns:
@@ -2735,11 +2762,13 @@ def load_tables(
         column_policies: dict[str, dict[str, MaskingPolicy]] = {}
         hash_columns: dict[str, list[str]] = {}
         source_hashes: dict[str, str | None] = {}
+        source_names: dict[str, str] = {}
         key_hash_columns: dict[str, dict[str, tuple[str, int]]] = {}
         for tp in load_plan.table_plans:
             target = cand_table_by_name[tp.target_table]
             slot = mctx.get_by_name(tp.source_table)
             source_hashes[target.name] = slot.source_sha256 or _sha256_path(slot.spec.load_path)
+            source_names[target.name] = bundle_by_name[tp.source_table].source.display_name
             source_by_target = {cm.target_column: cm.source_column for cm in tp.column_mappings}
             column_policies[target.name] = {
                 col.name: _column_masking_policy(tp, col, source_by_target[col.name])
@@ -2773,6 +2802,7 @@ def load_tables(
             duplicate_sources=duplicate_sources,
             table_aliases=name_aliases.tables,
             column_aliases=name_aliases.columns,
+            source_names=source_names,
         )
         note_overrides: dict[str, str] = {}
         if masking_key is not None:
@@ -2809,6 +2839,7 @@ def load_tables(
                 duplicate_sources,
                 table_aliases=name_aliases.tables,
                 column_aliases=name_aliases.columns,
+                source_names=source_names,
             )
             if masking_key is not None:
                 _register_masking_key(
@@ -2885,6 +2916,7 @@ def load_tables(
                             t_name,
                             src_sha,
                             table_aliases=name_aliases.tables,
+                            source_name=source_names.get(t_name),
                         )
                         if duplicate_hit:
                             load_warnings.append(
