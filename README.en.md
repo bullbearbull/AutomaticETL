@@ -90,6 +90,33 @@ None of these 6 files, nor the `--format json` / `report` output, contains indiv
 
 Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback.
 
+#### DB table and column naming rules
+
+When loading into a DB, table and column names default to the original name (`original`). Korean names are preserved, and single-table loads and multi-table loads use the same rules.
+
+- Unicode letters (Korean, Latin, and others) and ASCII digits (`0`–`9`) are kept. Everything else, including spaces, symbols, and emoji, becomes `_`. Unicode digit characters (for example `Ⅷ`) are not kept.
+- Consecutive `_` characters are collapsed into one, and leading/trailing `_` are removed. Latin text is split at case boundaries and lowercased to snake_case (for example `CustomerName` → `customer_name`). Korean text is left as is.
+- If the result starts with a digit, tables get a `t_` prefix and columns get a `c_` prefix (for example `2023년 매출` → `t_2023년_매출`).
+- Names longer than 63 bytes in UTF-8 are truncated at a character boundary.
+- If a name collides with one already used after lowercasing ASCII uppercase letters only, `_2`, `_3`, … suffixes are appended. The comparison ignores case for ASCII characters only, so `Email` and `email` collide but `Å` and `å` remain distinct.
+- If no letters or digits remain, a fallback name is used: `table_<6 hex>` for tables or `c<6 hex>` for columns.
+
+To generate English identifiers, pass `--name-style english`.
+
+| Interface | Option |
+| --- | --- |
+| CLI | `autoetl analyze ... --name-style english`, `autoetl load ... --name-style english` |
+| Python | `analyze_tables([...], name_style="english")`, `load_tables([...], db_path=..., name_style="english")` |
+| Server API | `options.name_style` in the request body (`"original"` or `"english"`) |
+
+```bash
+autoetl load ./sales_data --db ./warehouse.sqlite --name-style english
+```
+
+For example, `고객` becomes `customer`, `고객목록` becomes `customer_list`, and `주문일자` becomes `order_date`.
+
+> **Note:** Re-loading the same file into a database created by an older version can create a separate table under the new name. Re-loading after changing the name style has the same effect. To keep using the existing database, load into a new database or rename the existing tables to match.
+
 #### Back up and move the ETL masking key
 
 Use the same key wherever you need key-based masked values to match. The default key file is `$XDG_CONFIG_HOME/autoetl/masking_key.json` on Linux (`~/.config/autoetl/masking_key.json` when the variable is not set), `~/Library/Application Support/autoetl/masking_key.json` on macOS, and `%APPDATA%\autoetl\masking_key.json` on Windows. Set `AUTOETL_MASKING_KEY_FILE` to use another location.
