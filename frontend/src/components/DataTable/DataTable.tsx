@@ -40,7 +40,7 @@ export function DataTable({
   headerRowCount,
   copyable = true,
   onCopied,
-}: DataTableProps) {
+}: Readonly<DataTableProps>) {
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const timer = useRef<number | undefined>(undefined);
 
@@ -92,11 +92,11 @@ export function DataTable({
       ) : (
         <div className={styles.scroll} role="region" aria-label={tableCopy.scrollRegion(name)} tabIndex={0}>
           <table className={`${styles.table} tabular-nums`}>
-            {grid.headRows.length > 0 ? (
+            {grid.headRowEntries.length > 0 ? (
               <thead>
-                {grid.headRows.map((headRow, rowIndex) => (
-                  <tr key={rowIndex}>
-                    {headRow.map((cell) => (
+                {grid.headRowEntries.map((row) => (
+                  <tr key={row.key}>
+                    {row.cells.map((cell) => (
                       <th
                         key={cell.key}
                         scope={cell.colSpan > 1 ? 'colgroup' : 'col'}
@@ -112,9 +112,9 @@ export function DataTable({
               </thead>
             ) : null}
             <tbody>
-              {grid.bodyRows.map((bodyRow, rowIndex) => (
-                <tr key={rowIndex}>
-                  {bodyRow.map((cell) => (
+              {grid.bodyRowEntries.map((row) => (
+                <tr key={row.key}>
+                  {row.cells.map((cell) => (
                     <td
                       key={cell.key}
                       colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}

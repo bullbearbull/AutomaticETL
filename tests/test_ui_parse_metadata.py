@@ -200,7 +200,8 @@ def test_parse_returns_table_header_row_count_and_merged_cells() -> None:
     with create_ui_server(port=0) as server:
         data = _post_parse(server.url, "merged.xlsx", _build_merged_header_xlsx())
     tables = data.get("tables")
-    assert isinstance(tables, list) and len(tables) == 1
+    assert isinstance(tables, list)
+    assert len(tables) == 1
     table = tables[0]
     assert isinstance(table, dict)
     assert table["header_row_count"] == 2

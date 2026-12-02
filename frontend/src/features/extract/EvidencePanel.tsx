@@ -12,6 +12,15 @@ export function hasEvidence(entry: ExtractEntry): boolean {
   return entry.error !== null && errorAction(entry.error.kind) === 'pickOther';
 }
 
+function keyedItems(items: readonly string[]): { key: string; text: string }[] {
+  const seen = new Map<string, number>();
+  return items.map((text) => {
+    const count = (seen.get(text) ?? 0) + 1;
+    seen.set(text, count);
+    return { key: `${text}:${count}`, text };
+  });
+}
+
 /**
  * The 근거 column, "어떻게 읽었나요": how each page was read in plain words,
  * what was found, notes, and the raw processing record under 자세히. Next
@@ -68,8 +77,8 @@ export function EvidencePanel({ entry }: { entry: ExtractEntry }) {
           {result.headerFooter.samples.length > 0 ? (
             <Details summary={evidenceCopy.headerFooterDetails}>
               <ul className={styles.rawList}>
-                {result.headerFooter.samples.map((sample, index) => (
-                  <li key={index}>{sample}</li>
+                {keyedItems(result.headerFooter.samples).map((item) => (
+                  <li key={item.key}>{item.text}</li>
                 ))}
               </ul>
             </Details>
@@ -82,8 +91,8 @@ export function EvidencePanel({ entry }: { entry: ExtractEntry }) {
           <p>{evidenceCopy.notesLead(result.warnings.length)}</p>
           <Details summary={evidenceCopy.notesDetails}>
             <ul className={styles.rawList}>
-              {result.warnings.map((warning, index) => (
-                <li key={index}>{warning}</li>
+              {keyedItems(result.warnings).map((item) => (
+                <li key={item.key}>{item.text}</li>
               ))}
             </ul>
           </Details>

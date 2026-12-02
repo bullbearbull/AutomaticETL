@@ -560,6 +560,7 @@ export function activityFor(
   downloadStatus: DownloadActivityStatus = 'idle',
 ): TabActivity {
   const busy = state.phase === 'analyzing' || state.phase === 'revalidating' || state.savingDb;
+  if (busy) return 'busy';
   const hasErr =
     state.error !== null ||
     state.revalidationFailed ||
@@ -567,6 +568,7 @@ export function activityFor(
     state.loadOutcome?.loadResult.status === 'failed' ||
     downloadStatus === 'failed' ||
     downloadStatus === 'missing';
+  if (hasErr) return 'error';
   const done = state.analysis !== null || state.loadOutcome !== null;
-  return busy ? 'busy' : hasErr ? 'error' : done ? 'done' : 'idle';
+  return done ? 'done' : 'idle';
 }

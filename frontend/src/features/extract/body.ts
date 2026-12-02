@@ -195,7 +195,7 @@ function stripInlineMarkdown(line: string): string {
   });
   const stripped = stripInlineFormatting(masked);
   if (codes.length === 0) return stripped;
-  const restorePattern = new RegExp(`${marker}(\\d+)${marker}`, 'g');
+  const restorePattern = new RegExp(String.raw`${marker}(\d+)${marker}`, 'g');
   return stripped.replace(restorePattern, (_match, idText: string) => codes[Number(idText)] ?? '');
 }
 
@@ -239,6 +239,23 @@ interface CopyLine {
   literal: boolean;
 }
 
+function collapseBlanks(blanks: readonly CopyLine[]): CopyLine {
+  return blanks.length > 1 ? { line: '', literal: false } : (blanks[0] as CopyLine);
+}
+
+function trimTrailingPlainLines(kept: CopyLine[]): void {
+  while (kept.length > 0) {
+    const last = kept.at(-1);
+    if (!last || last.literal || !BLANK.test(last.line)) break;
+    kept.pop();
+  }
+  const tail = kept.at(-1);
+  if (tail && !tail.literal) {
+    kept.pop();
+    kept.push({ line: tail.line.trimEnd(), literal: false });
+  }
+}
+
 function tidyPlain(entries: readonly CopyLine[], openFenceAtEnd: boolean): string {
   const kept: CopyLine[] = [];
   let blanks: CopyLine[] = [];
@@ -248,21 +265,13 @@ function tidyPlain(entries: readonly CopyLine[], openFenceAtEnd: boolean): strin
       continue;
     }
     if (blanks.length > 0 && kept.length > 0) {
-      kept.push(blanks.length > 1 ? { line: '', literal: false } : (blanks[0] as CopyLine));
+      kept.push(collapseBlanks(blanks));
     }
     blanks = [];
     kept.push(entry);
   }
   if (!openFenceAtEnd) {
-    while (kept.length > 0) {
-      const last = kept[kept.length - 1]!;
-      if (!last.literal && BLANK.test(last.line)) kept.pop();
-      else break;
-    }
-    if (kept.length > 0 && !kept[kept.length - 1]!.literal) {
-      const last = kept[kept.length - 1]!;
-      kept[kept.length - 1] = { line: last.line.trimEnd(), literal: false };
-    }
+    trimTrailingPlainLines(kept);
   }
   return kept.map((entry) => entry.line).join('\n');
 }
@@ -482,7 +491,7 @@ export function buildBody(input: BodyInput): BodyModel {
           sawHeaderRow &&
           !sawDelimiter &&
           cells.length > 0 &&
-          cells.every((cell) => /^:?-{1,}:?$/.test(cell))
+          cells.every((cell) => /^:?-+:?$/.test(cell))
         ) {
           sawDelimiter = true;
           continue;

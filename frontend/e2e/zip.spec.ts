@@ -22,6 +22,7 @@ function dispositionName(header: string | undefined): string {
 }
 
 test('[ZIP으로 저장하기] saves the ZIP under the name the server gives', async ({ page }) => {
+  await page.clock.install();
   await openWithDocx(page);
 
   const response = zipResponse(page);
@@ -46,7 +47,7 @@ test('[ZIP으로 저장하기] saves the ZIP under the name the server gives', a
   await expect(page.getByText('parsed.json')).toBeVisible();
 
   // Save notice stays visible past MESSAGE_MS (6s) instead of disappearing.
-  await page.waitForTimeout(6500);
+  await page.clock.fastForward(6500);
   await expect(statusLine(page, exportCopy.saveStarted(serverName))).toBeVisible();
 });
 
