@@ -1,8 +1,16 @@
+<div align="center">
+
 # AutoETL
+
+**문서·엑셀 자료를 DB로 옮기는 로컬 ETL 도구**
+
+PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 DB를 설계·적재하고, VectorDB 없이 원문을 찾습니다.<br>
+기본은 내 PC 안에서만 돌고, 스캔·차트처럼 코드로 읽을 수 없는 영역만 고른 AI 모델에 맡깁니다.
 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
+![Version](https://img.shields.io/badge/version-0.2.0--beta.4-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -14,16 +22,63 @@
 [![Duplicated Lines (%)](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=duplicated_lines_density)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=coverage)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 
-[English](README.en.md) · [파서 상세 문서](src/autoetl/parser/README.md) · [변경 이력](CHANGELOG.md)
+[English](README.en.md) · [빠른 시작](#빠른-시작) · [사용법](#사용법) · [파서 상세 문서](src/autoetl/parser/README.md) · [변경 이력](CHANGELOG.md)
+
+<img src="assets/screenshot-extract.png" alt="새 웹 화면의 문서 글·표 추출 탭. PDF 보고서에서 뽑은 표 두 개가 쪽별로 보인다." width="880">
+
+<sub>새 웹 화면(<code>autoetl ui</code> → <code>/next/</code>)의 <b>문서 글·표 추출</b> 탭. PDF 보고서의 표를 쪽마다 읽어 엑셀용으로 복사하거나 ZIP으로 저장합니다.</sub>
+
+</div>
+
+## 한눈에 보기
 
 로컬에서 바로 돌리는 문서 파서 겸 ETL 도구입니다.  
 PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 본문·표는 결정론 파서로 즉시 뽑아내고, 스캔 페이지·차트·도식·수식처럼 시각 이해가 필요한 영역만 잘라서 AI 모델(ONNX 레이아웃 탐지 + OCR/VLM)에 넘깁니다.
+
+| 기능 | 넣는 것 | 얻는 것 | AI 모델 |
+| --- | --- | --- | --- |
+| **문서 글·표 추출**<br>`autoetl parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV·엑셀, RAG 청크, 처리 리포트 | 필요 없음<br>(스캔·차트만 선택해서 연결) |
+| **엑셀·CSV로 DB 만들기**<br>`autoetl analyze` · `load` | CSV · TSV · 엑셀 여러 개 | 열 성격·표 연결(PK·FK), PostgreSQL DDL·ERD·적재 계획, SQLite·DuckDB·PostgreSQL 적재 | 필요 없음 |
+| **문서 내용 검색**<br>`autoetl index` · `query` | 문서 여러 개나 폴더 | 근거가 붙은 원문 섹션 전체, 문서 속 표 SQL 조회 | 필요 없음<br>(CPU 리랭커 선택) |
+
+<details>
+<summary><b>지금 상태와 기능 자세히</b> (<code>v0.2.0-beta.4</code>)</summary>
 
 > 현재 **`v0.2.0-beta.4`** 베타 상태입니다. 아직 PyPI에는 올리지 않았고 Git으로 설치해 쓸 수 있습니다.
 > - **문서 파서 (`parse`, `ui`, `doctor`)**: 8개 포맷 파싱, RAG 청킹, 폴더 일괄 처리, 로컬 웹 UI, 선택 레이아웃·OCR/VLM 연동까지 바로 사용 가능
 > - **결정론 정형 ETL (`analyze`, `ui`)**: 여러 CSV·TSV·XLSX 파일의 결측치·10종 칼럼 유형 분류·규칙 문자열 내부 분해·테이블 간 FK(숨은 문자열 슬롯 FK 포함)·최적 PK 선정·PostgreSQL DDL·Mermaid ERD·위상 적재 계획(Load Plan)을 **AI/LLM 없이(0MB)** 바로 생성
 > - **원문 문서 인덱스·리트리벌 (`index`, `query`)**: VectorDB·생성 LLM 없이 **SQLite FTS5(한글 2-gram) + 목차 트리 + DuckDB 표 SQL**(0MB 기본)과 선택 **초경량 CPU ONNX 리랭커**(100M–280M)로 청크 절단 없는 원문 `EvidencePack` 반환
 > - **새 웹 화면 미리 보기 (`autoetl ui` → `/next/`)**: `문서 글·표 추출` · `엑셀·CSV로 DB 만들기` · `문서 내용 검색` · `설정` 4개 탭을 모두 **넣기 → 확인·다듬기 → 내보내기** 순서로 쓰는 새 화면. 지금 기본 화면(`/`)도 그대로 쓸 수 있습니다.
+
+</details>
+
+## 화면
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="assets/screenshot-database.png" alt="엑셀·CSV로 DB 만들기 탭. 고객 표의 열 구조와 개인정보로 보이는 열이 표시된다."><br><sub><b>엑셀·CSV로 DB 만들기</b>. 여러 파일의 열 성격과 표 연결을 찾고, 개인정보로 보이는 열을 표시합니다.</sub></td>
+<td width="50%" valign="top"><img src="assets/screenshot-search.png" alt="문서 내용 검색 탭. 보관 기간을 찾은 결과 세 곳과 원문 근거가 보인다."><br><sub><b>문서 내용 검색</b>. 찾은 원문을 문서 이름·쪽·목차 위치와 함께 보여 줍니다.</sub></td>
+</tr>
+</table>
+
+<sub>화면의 파일과 값은 모두 연습용으로 지어낸 예시입니다.</sub>
+
+## 빠른 시작
+
+```bash
+# 설치 (Python 3.10 이상, Windows·macOS·Linux)
+pip install git+https://github.com/bullbearbull/AutomaticETL.git
+
+# 웹 화면 열기 (새 화면은 http://127.0.0.1:8765/next/)
+autoetl ui
+
+# 명령줄로 쓰기
+autoetl parse report.pdf --out ./out                # 문서 글·표 추출
+autoetl analyze ./sales_data --out ./etl_plan       # 엑셀·CSV로 DB 설계
+autoetl load ./sales_data --db ./warehouse.sqlite   # DB에 적재
+autoetl index ./docs --out ./doc_index.sqlite       # 문서 색인
+autoetl query ./doc_index.sqlite "개인정보 보관 기간"  # 원문 검색
+```
 
 ---
 
@@ -67,7 +122,10 @@ uv sync
 
 ## 사용법
 
-### 1. 다중 테이블 결정론 분석 및 DB 적재 계획 생성 (0MB AI)
+항목을 누르면 자세한 명령과 결과물이 펼쳐집니다.
+
+<details>
+<summary><b>1. 다중 테이블 결정론 분석 및 DB 적재 계획 생성 (0MB AI)</b></summary>
 
 연관된 CSV·TSV·다중 시트 XLSX 파일 여러 개나 폴더를 넘기면 칼럼 유형·결측치·규칙 문자열 내부 분해(공통 고정부 vs 가변 슬롯)·테이블 간 FK(문자열 슬롯 속 숨은 FK 포함)·최적 PK·검증된 PostgreSQL DDL과 위상 적재 계획을 한 번에 생성합니다.
 
@@ -141,7 +199,10 @@ autoetl key import ./masking_key.backup.json
 
 웹 화면에서는 새 화면의 **엑셀·CSV로 DB 만들기** 탭(결과 화면이나 세부 설정)에서 **비밀 키 백업 파일 저장하기**를 눌러 같은 백업 파일을 받을 수 있습니다.
 
-### 2. 문서 파일 하나 파싱하기 (기본 오프라인 모드)
+</details>
+
+<details>
+<summary><b>2. 문서 파일 하나 파싱하기 (기본 오프라인 모드)</b></summary>
 
 ```bash
 autoetl parse report.pdf --out ./out
@@ -171,7 +232,10 @@ autoetl parse report.pdf --format markdown # Markdown을 stdout으로 출력
 autoetl parse report.pdf --format chunks   # RAG 청크(JSONL)를 stdout으로 출력
 ```
 
-### 3. 스캔 문서·차트에 AI 모델 연결하기
+</details>
+
+<details>
+<summary><b>3. 스캔 문서·차트에 AI 모델 연결하기</b></summary>
 
 ```bash
 # 권장 2단계 로컬 구성: PP-DocLayoutV2(ONNX)로 영역 분할 → PaddleOCR-VL-1.6으로 영역별 해석
@@ -191,7 +255,10 @@ autoetl parse report.pdf --vision openai-compat --vision-model gpt-4o \
   --allow-external-vision --out ./out
 ```
 
-### 4. 문서 폴더 통째로 처리하기
+</details>
+
+<details>
+<summary><b>4. 문서 폴더 통째로 처리하기</b></summary>
 
 입력 경로에 폴더를 넘기면 지원되는 문서를 재귀적으로 찾아 일괄 처리합니다.
 
@@ -203,13 +270,16 @@ autoetl parse ./docs --out ./batch_out --workers 4 --resume
 - `--resume`을 켜면 SHA-256 기준으로 이미 끝난 파일은 건너뜁니다.
 - 끝나면 요약 리포트(`batch_summary.md`), 실행 기록(`batch_manifest.json`), 전체 문서 청크를 합친 `all_chunks.jsonl`이 함께 만들어집니다.
 
-### 5. 브라우저에서 바로 써보기
+</details>
+
+<details>
+<summary><b>5. 브라우저에서 바로 써보기</b></summary>
 
 ```bash
 autoetl ui
 ```
 
-별도 프런트엔드 빌드나 외부 서버 없이 `http://127.0.0.1:8765`에 로컬 웹 UI가 뜹니다. 기본적으로 내 PC(`127.0.0.1`)에서만 열리고, 다른 사이트에서 보낸 요청은 거절합니다.
+별도 프런트엔드 빌드나 외부 서버 없이 `http://127.0.0.1:8765`에 로컬 웹 UI가 뜹니다. 내 PC(`127.0.0.1`)에서만 열리고, 다른 사이트에서 보낸 요청은 거절합니다.
 
 **지금 기본 화면** (`http://127.0.0.1:8765/`)  
 **문서 글·표 추출**, **엑셀·CSV 구조 분석**, **문서 내용 검색** 3개 탭에서 파일을 끌어다 놓기만 하면 본문·표 추출, 표 관계·개인정보·DB 설계, 원문·표 검색까지 바로 실행하고 ZIP 또는 `.sqlite` 파일로 저장할 수 있으며, 세부 설정은 필요할 때만 펼쳐 조정할 수 있습니다.
@@ -224,7 +294,10 @@ autoetl ui
 | **문서 내용 검색** | 위 추출 탭과 같은 문서 여러 개 | 찾을 내용에 맞는 원문과 쪽(슬라이드·시트)을 근거와 함께 보여 줌. 같은 뜻 단어 함께 찾기, 내 PC의 정밀 검색 모델(선택) 사용 |
 | **설정** | – | 이 PC에서 어떤 기능을 쓸 수 있는지, 더 설치하면 좋은 프로그램이 무엇인지 확인 |
 
-### 6. VectorDB 없이 원문 문서 색인·검색하기 (0MB 기본 + 선택 CPU ONNX 리랭커)
+</details>
+
+<details>
+<summary><b>6. VectorDB 없이 원문 문서 색인·검색하기 (0MB 기본 + 선택 CPU ONNX 리랭커)</b></summary>
 
 파싱 번들(`parsed.json`)이나 원본 문서 폴더를 단일 SQLite 파일(`FTS5` 한글 2-gram + 목차 트리 + 추출 표)로 색인해 청크 절단 없는 원문 섹션 전체(`EvidencePack`)를 바로 꺼내 쓸 수 있습니다.
 
@@ -238,7 +311,10 @@ autoetl query ./doc_index.sqlite "개인정보 암호화 보관 기간" \
   --reranker onnx --reranker-model ./models/jina_v2_int8/onnx/model_int8.onnx --format json
 ```
 
-### 7. Python에서 불러 쓰기
+</details>
+
+<details>
+<summary><b>7. Python에서 불러 쓰기</b></summary>
 
 ```python
 import autoetl
@@ -262,13 +338,18 @@ manifest = autoetl.export_bundle(doc, "./out_hwp")
 batch = autoetl.parse_batch("./docs", "./batch_out", workers=4, resume=True)
 ```
 
-### 8. 환경 점검
+</details>
+
+<details>
+<summary><b>8. 환경 점검</b></summary>
 
 ```bash
 autoetl doctor
 ```
 
 현재 설치된 Python 환경에서 8개 기본 포맷과 선택 백엔드(LibreOffice, PDF 렌더러, ONNX, Tesseract) 중 무엇을 쓸 수 있는지 표로 보여줍니다.
+
+</details>
 
 ---
 
