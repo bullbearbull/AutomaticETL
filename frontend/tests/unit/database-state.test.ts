@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeAnalyzeResponse, normalizeLoadDbResponse } from '../../src/features/database/api.ts';
+import { exportCopy } from '../../src/features/database/copy.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
 import {
   buildRejectedFilesError,
@@ -886,7 +887,7 @@ test('direct 5MB upload reserves space for a download-deferred 10MB handoff and 
   });
   assert.equal(whileDownloading.consumeHandoff, false);
 
-  // Step 3: Direct 5MB upload during download reserves capacity for queued handoff10 -> rejects cleanly!
+  // Step 3: Direct 5MB upload during download reserves capacity for distinct-named handoff10 -> rejects cleanly!
   const directBatch = prepareTabUploadBatch([local5], [existing40], {
     currentTab: 'database',
     hasActiveResult: true,
@@ -901,7 +902,27 @@ test('direct 5MB upload reserves space for a download-deferred 10MB handoff and 
   if (directBatch.kind === 'rejected') {
     assert.ok(directBatch.error.why.includes('handoff.csv'));
     assert.ok(directBatch.error.why.includes('자리를 남겨'));
+    assert.ok(directBatch.error.how.includes('기존 파일을 일부 지운 뒤'));
+    assert.equal(directBatch.error.how.includes('받기가 끝난 뒤'), false);
   }
+
+  // Replacing same-named existing.csv (40 -> 10 pending handoff) leaves room for direct 5MB upload (10 + 5 = 15 <= 50).
+  const replaceBatch = prepareTabUploadBatch([local5], [existing40], {
+    currentTab: 'database',
+    hasActiveResult: true,
+    fromHandoff: false,
+    validateFile: checkDatabaseFile,
+    createItem: (file) => ({ id: 'f2b', file, name: file.name, size: file.size }),
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: (files) =>
+      checkCombinedSizeWithReservedHandoff(
+        files,
+        [fakeFile('existing.csv', 10)],
+        'database',
+        maxBytes,
+      ),
+  });
+  assert.equal(replaceBatch.kind, 'accepted');
 
   // Step 4: Download ends -> deferred handoff applies immediately (40 + 10 = 50MB) with zero lost files!
   const afterDownload = planPendingDatabaseEffects({
@@ -989,4 +1010,23 @@ test('editing DB settings during deferred memory reset resets untouched fields t
 
   // When no reset is pending, resolveUserSettingsPatchWithPendingReset keeps plain partial patch.
   assert.deepEqual(resolveUserSettingsPatchWithPendingReset(userPatch, false), userPatch);
+});
+
+test('canSaveDatabase blocks saving while deferred memory reset is pending and export notice copy is populated', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+
+  assert.equal(canSaveDatabase(state), true);
+  assert.equal(canSaveDatabase(state, false), true);
+  assert.equal(canSaveDatabase(state, true), false);
+  assert.ok(exportCopy.pendingMemoryResetNotice.length > 0);
 });

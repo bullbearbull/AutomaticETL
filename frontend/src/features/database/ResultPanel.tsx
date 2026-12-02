@@ -86,6 +86,7 @@ export interface ResultPanelProps {
   savedUnmaskedCount: number;
   onMaskAndResave: () => void;
   dbEngine: DbEngine;
+  canSave?: boolean;
   savingDb?: boolean;
   downloadState: DbDownloadState;
   downloadedFilename: string | null;
@@ -144,6 +145,7 @@ export function ResultPanel({
   savedUnmaskedCount,
   onMaskAndResave,
   dbEngine,
+  canSave = true,
   savingDb = false,
   downloadState,
   downloadedFilename,
@@ -153,7 +155,7 @@ export function ResultPanel({
   backingUpKey,
   keyBackupFeedback,
   onBackupKey,
-}: ResultPanelProps) {
+}: Readonly<ResultPanelProps>) {
   const [ddlMessage, setDdlMessage] = useState<string | null>(null);
   const ddlTimer = useRef<number | undefined>(undefined);
   const columnInputRefs = useRef(new Map<string, HTMLInputElement>());
@@ -873,7 +875,7 @@ export function ResultPanel({
                       {isUnmaskedWarn ? (
                         <Button
                           variant="primary"
-                          isDisabled={savingDb || redownloadingDb}
+                          isDisabled={!canSave || savingDb || redownloadingDb}
                           onPress={onMaskAndResave}
                         >
                           {resultCopy.saved.maskAndResave}
