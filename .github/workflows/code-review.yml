@@ -40,7 +40,7 @@ jobs:
             echo "ANTHROPIC_API_KEY 시크릿이 설정되지 않아 자동 코드 리뷰를 건너뜁니다."
             exit 0
           fi
-          uv run --no-project --python 3.12 \
+          uv run --no-project --no-build --python 3.12 \
             --with-requirements .github/pr-review/scripts/requirements.txt \
             python .github/pr-review/scripts/review.py
         env:
