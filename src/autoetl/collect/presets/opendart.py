@@ -14,9 +14,11 @@ from typing import Any
 from autoetl.collect.client import (
     ApiError,
     ApiLimitExceeded,
+    DtdDeclarationError,
     RateLimiter,
     Transport,
     read_limited,
+    reject_dtd_declarations,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -182,7 +184,11 @@ class OpenDartClient:
         return self._transport(url, self._timeout)
 
     def _call(self, endpoint: str, params: Mapping[str, str]) -> dict[str, Any]:
-        """공통 상태 코드를 검사하며 JSON 응답 하나를 받아 온다."""
+        """공통 상태 코드를 검사하며 JSON 응답 하나를 받아 온다.
+
+        `status`가 없거나 문자열이 아니거나 비어 있으면 성공으로 보지 않고
+        `invalid-response` 오류를 낸다.
+        """
         status, body = self._get(endpoint, params)
         payload = _decode_json_object(body)
         if status != HTTP_OK:
@@ -193,7 +199,11 @@ class OpenDartClient:
             raise ApiError(
                 SERVICE, "invalid-response", "응답이 JSON 객체가 아닙니다.", status=status
             )
-        code = _text(payload.get("status")) or STATUS_OK
+        code = _text(payload.get("status"))
+        if not code:
+            raise ApiError(
+                SERVICE, "invalid-response", "응답에 상태 코드가 없습니다.", status=status
+            )
         if code not in (STATUS_OK, STATUS_NO_DATA):
             raise _status_error(payload, status)
         return payload
@@ -281,7 +291,9 @@ def _decode_error_payload(body: bytes) -> dict[str, Any] | None:
 
 def _decode_xml_status(body: bytes) -> dict[str, Any] | None:
     """XML 오류 응답(`<result><status>…</status>`)에서 상태·메시지를 꺼낸다."""
-    if b"<!DOCTYPE" in body or b"<!ENTITY" in body:
+    try:
+        reject_dtd_declarations(body)
+    except DtdDeclarationError:
         return None
     try:
         root = ElementTree.fromstring(body)
@@ -339,25 +351,26 @@ def _zip_xml(data: bytes, *, max_bytes: int) -> bytes:
 
 
 def _first_xml(archive: zipfile.ZipFile, max_bytes: int) -> bytes:
-    """ZIP의 첫 XML 항목을 크기 상한 안에서 읽고 DTD 선언이 있으면 거부한다."""
+    """ZIP의 첫 XML 항목을 크기 상한 안에서 읽는다."""
     for info in archive.infolist():
         if info.is_dir() or not info.filename.lower().endswith(".xml"):
             continue
         with archive.open(info) as handle:
-            content = read_limited(handle, max_bytes)
-        _reject_dtd(content)
-        return content
+            return read_limited(handle, max_bytes)
     raise ApiError(SERVICE, "invalid-zip", "고유번호 ZIP 안에 XML 파일이 없습니다.")
 
 
-def _reject_dtd(content: bytes) -> None:
-    """DTD 선언(`<!DOCTYPE`, `<!ENTITY`)이 있는 XML은 외부 개체 위험으로 받지 않는다."""
-    if b"<!DOCTYPE" in content or b"<!ENTITY" in content:
-        raise ValueError("DTD 선언이 있는 XML은 받지 않습니다.")
-
-
 def _parse_corp_codes(xml_bytes: bytes) -> list[dict[str, str]]:
-    """고유번호 XML의 `<list>`마다 문서화된 다섯 필드를 꺼낸다."""
+    """고유번호 XML의 `<list>`마다 문서화된 다섯 필드를 꺼낸다.
+
+    DTD·엔티티 선언이 있는 XML은 인코딩과 상관없이 `invalid-xml` 오류로 거부한다.
+    """
+    try:
+        reject_dtd_declarations(xml_bytes)
+    except DtdDeclarationError:
+        raise ApiError(
+            SERVICE, "invalid-xml", "DTD·엔티티 선언이 있는 XML은 받지 않습니다."
+        ) from None
     try:
         root = ElementTree.fromstring(xml_bytes)
     except ElementTree.ParseError:

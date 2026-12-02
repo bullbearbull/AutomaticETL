@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import os
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.parsers.expat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from http.client import HTTPMessage
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 from autoetl.parser.exporters import spreadsheet_safe_cell
 
@@ -39,6 +42,10 @@ class ApiConnectionError(CollectError):
 
 class ApiResponseTooLargeError(CollectError):
     """응답 본문(또는 압축을 푼 결과)이 정한 크기 상한을 넘었을 때."""
+
+
+class DtdDeclarationError(CollectError):
+    """받지 않는 DTD·엔티티 선언이 XML에 있을 때."""
 
 
 class ApiError(CollectError):
@@ -138,6 +145,50 @@ def read_limited(stream: Readable, max_bytes: int) -> bytes:
             raise ApiResponseTooLargeError(f"응답 본문이 상한({max_bytes}바이트)을 넘었습니다.")
 
 
+def reject_dtd_declarations(data: bytes) -> None:
+    """XML에 DTD·엔티티 선언이 있으면 `DtdDeclarationError`를 낸다.
+
+    `xml.parsers.expat` 파서로 훑어 `<!DOCTYPE`·`<!ENTITY` 선언을 만나면 거부하므로
+    UTF-8은 물론 UTF-16처럼 인코딩이 다른 XML도 걸러 낸다. XML 자체가 깨진 경우는
+    여기서 다루지 않고, 부르는 쪽의 파싱 오류 처리로 넘긴다.
+    """
+    parser = xml.parsers.expat.ParserCreate()
+    declarations: list[str] = []
+
+    def _remember_doctype(*_args: object) -> None:
+        declarations.append("doctype")
+
+    def _remember_entity(*_args: object) -> None:
+        declarations.append("entity")
+
+    parser.StartDoctypeDeclHandler = _remember_doctype
+    parser.EntityDeclHandler = _remember_entity
+    with contextlib.suppress(xml.parsers.expat.ExpatError):
+        parser.Parse(data, True)
+    if declarations:
+        raise DtdDeclarationError("DTD·엔티티 선언이 있는 XML은 받지 않습니다.")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """리다이렉트를 따라가지 않는 핸들러 — 3xx는 `HTTPError`로 올라온다."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        """어떤 3xx에도 새 요청을 만들지 않는다(`None`)."""
+        return None
+
+
+#: 리다이렉트를 따라가지 않는 오프너. 3xx 응답은 `HTTPError`로 돌아온다.
+_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 def urllib_transport(
     url: str,
     timeout: float = DEFAULT_TIMEOUT,
@@ -147,20 +198,20 @@ def urllib_transport(
     """표준 라이브러리로 HTTPS GET을 보내 (상태 코드, 본문)을 돌려준다.
 
     HTTPS가 아닌 주소는 `ValueError`로 거부하고, HTTP 오류는 상태 코드와 본문으로
-    돌려준다. 연결 실패는 `ApiConnectionError`이며, 메시지의 주소에서 키 파라미터
-    값은 가린다.
+    돌려준다. 리다이렉트는 따라가지 않고 3xx 상태 코드로 돌려준다. 연결 실패는
+    `ApiConnectionError`이며, 메시지의 주소에서 키 파라미터 값은 가린다.
     """
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme != "https":
         raise ValueError(f"https 주소만 보낼 수 있습니다(받은 스킴: {scheme or '없음'}).")
     request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             return int(response.status), read_limited(response, max_bytes)
     except urllib.error.HTTPError as exc:
         with exc:
             return int(exc.code), read_limited(exc, max_bytes)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except OSError as exc:
         masked = mask_secret_params(url, SECRET_PARAM_NAMES)
         raise ApiConnectionError(f"연결하지 못했습니다({type(exc).__name__}): {masked}") from None
 

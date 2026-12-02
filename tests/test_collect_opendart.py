@@ -59,9 +59,13 @@ def _json_response(payload: Mapping[str, Any], status: int = 200) -> tuple[int, 
 
 
 def _zip_response(xml: str, name: str = "CORPCODE.xml") -> tuple[int, bytes]:
+    return _zip_bytes_response(xml.encode("utf-8"), name)
+
+
+def _zip_bytes_response(data: bytes, name: str = "CORPCODE.xml") -> tuple[int, bytes]:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(name, xml)
+        archive.writestr(name, data)
     return 200, buffer.getvalue()
 
 
@@ -168,23 +172,26 @@ def test_corp_codes_returns_empty_list_when_no_data() -> None:
 def test_corp_codes_raises_for_a_json_error_body() -> None:
     payload = {"status": "010", "message": "등록되지 않은 키입니다."}
     transport = FakeTransport({"corpCode.xml": [_json_response(payload)]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).corp_codes()
+        client.corp_codes()
     assert info.value.code == "010"
 
 
 def test_corp_codes_raises_limit_exceeded_for_a_json_limit_body() -> None:
     payload = {"status": "020", "message": "요청 제한을 초과하였습니다."}
     transport = FakeTransport({"corpCode.xml": [_json_response(payload)]})
+    client = _client(transport)
     with pytest.raises(ApiLimitExceeded):
-        _client(transport).corp_codes()
+        client.corp_codes()
 
 
 def test_corp_codes_reads_an_xml_error_body() -> None:
     xml = "<result><status>010</status><message>등록되지 않은 키입니다.</message></result>"
     transport = FakeTransport({"corpCode.xml": [(200, xml.encode("utf-8"))]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).corp_codes()
+        client.corp_codes()
     assert info.value.code == "010"
     assert info.value.message == "등록되지 않은 키입니다."
 
@@ -192,8 +199,9 @@ def test_corp_codes_reads_an_xml_error_body() -> None:
 def test_corp_codes_does_not_parse_a_dtd_error_body() -> None:
     xml = "<!DOCTYPE result><result><status>010</status></result>"
     transport = FakeTransport({"corpCode.xml": [(200, xml.encode("utf-8"))]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).corp_codes()
+        client.corp_codes()
     assert info.value.code == "200"
 
 
@@ -207,22 +215,52 @@ def test_corp_codes_does_not_parse_a_dtd_error_body() -> None:
 def test_corp_codes_rejects_dtd_declarations(declaration: str) -> None:
     xml = f"<?xml version='1.0' encoding='UTF-8'?>{declaration}<result></result>"
     transport = FakeTransport({"corpCode.xml": [_zip_response(xml)]})
-    with pytest.raises(ValueError):
-        _client(transport).corp_codes()
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.corp_codes()
+    assert info.value.code == "invalid-xml"
+
+
+def test_corp_codes_rejects_a_utf16_dtd_declaration() -> None:
+    xml = (
+        "<?xml version='1.0' encoding='UTF-16'?>"
+        "<!DOCTYPE result [<!ENTITY x 'y'>]>"
+        "<result><list><corp_code>00000001</corp_code></list></result>"
+    )
+    transport = FakeTransport({"corpCode.xml": [_zip_bytes_response(xml.encode("utf-16"))]})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.corp_codes()
+    assert info.value.code == "invalid-xml"
+
+
+def test_corp_codes_rejects_a_utf16_dtd_error_body() -> None:
+    xml = (
+        "<?xml version='1.0' encoding='UTF-16'?>"
+        "<!DOCTYPE result [<!ENTITY x 'y'>]>"
+        "<result><status>010</status><message>등록되지 않은 키입니다.</message></result>"
+    )
+    transport = FakeTransport({"corpCode.xml": [(200, xml.encode("utf-16"))]})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.corp_codes()
+    assert info.value.code == "200"
 
 
 def test_corp_codes_rejects_an_oversized_xml() -> None:
     entries = "<list><corp_code>00000001</corp_code></list>" * 200
     xml = f"<result>{entries}</result>"
     transport = FakeTransport({"corpCode.xml": [_zip_response(xml)]})
+    client = _client(transport)
     with pytest.raises(ApiResponseTooLargeError):
-        _client(transport).corp_codes(max_bytes=1024)
+        client.corp_codes(max_bytes=1024)
 
 
 def test_corp_codes_rejects_a_broken_zip() -> None:
     transport = FakeTransport({"corpCode.xml": [(200, b"PK broken zip body")]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).corp_codes()
+        client.corp_codes()
     assert info.value.code == "invalid-zip"
 
 
@@ -231,8 +269,9 @@ def test_corp_codes_rejects_a_zip_without_xml() -> None:
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("README.txt", "no xml here")
     transport = FakeTransport({"corpCode.xml": [(200, buffer.getvalue())]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).corp_codes()
+        client.corp_codes()
     assert info.value.code == "invalid-zip"
 
 
@@ -257,25 +296,47 @@ def test_company_returns_empty_dict_when_no_data() -> None:
     assert _client(transport).company("00000009") == {}
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"corp_name": "가나다전자"},
+        {"status": 0, "message": "정상"},
+        {"status": "   ", "message": "정상"},
+    ],
+)
+def test_company_rejects_a_response_without_a_usable_status(
+    payload: dict[str, Any],
+) -> None:
+    transport = FakeTransport({"company.json": [_json_response(payload)]})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.company("00000001")
+    assert info.value.code == "invalid-response"
+    assert info.value.status == 200
+
+
 def test_company_raises_for_an_unknown_status_code() -> None:
     payload = {"status": "100", "message": "필드의 부적절한 값입니다."}
     transport = FakeTransport({"company.json": [_json_response(payload)]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).company("00000001")
+        client.company("00000001")
     assert info.value.code == "100"
 
 
 def test_company_raises_for_an_http_error() -> None:
     transport = FakeTransport({"company.json": [(500, b"<html>server error</html>")]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).company("00000001")
+        client.company("00000001")
     assert info.value.status == 500
 
 
 def test_company_raises_for_a_non_json_body_with_http_200() -> None:
     transport = FakeTransport({"company.json": [(200, b"not json")]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).company("00000001")
+        client.company("00000001")
     assert info.value.code == "invalid-response"
 
 
@@ -327,27 +388,31 @@ def test_disclosures_returns_empty_list_when_no_data() -> None:
 def test_disclosures_raises_limit_exceeded() -> None:
     payload = {"status": "020", "message": "요청 제한을 초과하였습니다."}
     transport = FakeTransport({"list.json": [_json_response(payload)]})
+    client = _client(transport)
     with pytest.raises(ApiLimitExceeded) as info:
-        _client(transport).disclosures(corp_code="00000001")
+        client.disclosures(corp_code="00000001")
     assert info.value.code == "020"
 
 
 def test_disclosures_raises_for_another_status_code() -> None:
     payload = {"status": "800", "message": "시스템 점검으로 인한 서비스가 중지 중입니다."}
     transport = FakeTransport({"list.json": [_json_response(payload)]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).disclosures(corp_code="00000001")
+        client.disclosures(corp_code="00000001")
     assert info.value.code == "800"
 
 
 def test_disclosures_rejects_a_page_count_above_the_limit() -> None:
+    client = _client(FakeTransport({}))
     with pytest.raises(ValueError):
-        _client(FakeTransport({})).disclosures(page_count=101)
+        client.disclosures(page_count=101)
 
 
 def test_disclosures_rejects_a_zero_max_pages() -> None:
+    client = _client(FakeTransport({}))
     with pytest.raises(ValueError):
-        _client(FakeTransport({})).disclosures(max_pages=0)
+        client.disclosures(max_pages=0)
 
 
 def test_disclosures_reads_a_string_total_page() -> None:
@@ -379,30 +444,43 @@ def test_disclosures_skips_entries_that_are_not_objects() -> None:
 def test_company_raises_for_a_json_body_on_an_http_error() -> None:
     payload = {"status": "900", "message": "정의되지 않은 오류가 발생하였습니다."}
     transport = FakeTransport({"company.json": [_json_response(payload, status=500)]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).company("00000001")
+        client.company("00000001")
     assert info.value.code == "900"
     assert info.value.status == 500
 
 
 def test_corp_codes_raises_for_an_unreadable_error_body() -> None:
     transport = FakeTransport({"corpCode.xml": [(500, b"<html>server error</html>")]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).corp_codes()
+        client.corp_codes()
+    assert info.value.status == 500
+
+
+def test_corp_codes_falls_back_to_the_http_status_for_a_truncated_xml_body() -> None:
+    transport = FakeTransport({"corpCode.xml": [(500, b"<result><status>")]})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.corp_codes()
+    assert info.value.code == "500"
     assert info.value.status == 500
 
 
 def test_corp_codes_rejects_unparseable_xml() -> None:
     transport = FakeTransport({"corpCode.xml": [_zip_response("<result><list>")]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).corp_codes()
+        client.corp_codes()
     assert info.value.code == "invalid-xml"
 
 
 def test_status_message_falls_back_to_the_guide_text() -> None:
     transport = FakeTransport({"company.json": [_json_response({"status": "800"})]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).company("00000001")
+        client.company("00000001")
     assert info.value.message == STATUS_CODES["800"]
 
 
@@ -426,13 +504,15 @@ def test_financial_statements_returns_empty_list_when_no_data() -> None:
 
 
 def test_financial_statements_rejects_an_unknown_report_code() -> None:
+    client = _client(FakeTransport({}))
     with pytest.raises(ValueError):
-        _client(FakeTransport({})).financial_statements("00000001", "2024", "99999")
+        client.financial_statements("00000001", "2024", "99999")
 
 
 def test_financial_statements_rejects_an_unknown_fs_div() -> None:
+    client = _client(FakeTransport({}))
     with pytest.raises(ValueError):
-        _client(FakeTransport({})).financial_statements("00000001", "2024", "11011", "XYZ")
+        client.financial_statements("00000001", "2024", "11011", "XYZ")
 
 
 def test_collect_opendart_writes_three_csv_files(tmp_path: Path) -> None:
@@ -529,7 +609,8 @@ def test_collect_opendart_keeps_the_key_out_of_the_files(tmp_path: Path) -> None
 def test_status_error_message_keeps_the_key_out() -> None:
     payload = {"status": "010", "message": "등록되지 않은 키입니다."}
     transport = FakeTransport({"company.json": [_json_response(payload)]})
+    client = _client(transport)
     with pytest.raises(ApiError) as info:
-        _client(transport).company("00000001")
+        client.company("00000001")
     assert TEST_KEY not in str(info.value)
     assert TEST_KEY not in repr(info.value)
