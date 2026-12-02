@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -313,8 +314,69 @@ def union_area(rects: list[tuple[float, float, float, float]]) -> float:
     return total
 
 
-_BFCHAR_BLOCK_RE = re.compile(r"beginbfchar\s+(.*?)\s+endbfchar", re.DOTALL)
-_BFRANGE_BLOCK_RE = re.compile(r"beginbfrange\s+(.*?)\s+endbfrange", re.DOTALL)
+def _cmap_block_matches(
+    text: str, begin_marker: str, end_marker: str
+) -> list[tuple[int, int, int, int, str]]:
+    """Find CMap block spans and captures without rescanning unmatched opener tails."""
+    closing_candidates: list[tuple[int, int]] = []
+    position = 0
+    while True:
+        position = text.find(end_marker, position)
+        if position < 0:
+            break
+        if position > 0 and text[position - 1].isspace():
+            whitespace_start = position - 1
+            while whitespace_start > 0 and text[whitespace_start - 1].isspace():
+                whitespace_start -= 1
+            closing_candidates.append((whitespace_start, position))
+        position += 1
+    whitespace_starts = [start for start, _ in closing_candidates]
+    closing_positions = [position for _, position in closing_candidates]
+
+    matches: list[tuple[int, int, int, int, str]] = []
+    search_position = 0
+    while True:
+        begin_position = text.find(begin_marker, search_position)
+        if begin_position < 0:
+            break
+        content_position = begin_position + len(begin_marker)
+        if content_position >= len(text) or not text[content_position].isspace():
+            search_position = begin_position + 1
+            continue
+
+        # Preserve the former greedy prefix followed by a lazy block capture.
+        prefix_end = content_position
+        while prefix_end < len(text) and text[prefix_end].isspace():
+            prefix_end += 1
+        closing_index = bisect_left(whitespace_starts, prefix_end)
+        if closing_index < len(closing_candidates):
+            group_end, closing_position = closing_candidates[closing_index]
+            group_start = prefix_end
+        else:
+            direct_close_index = bisect_left(closing_positions, prefix_end)
+            if (
+                prefix_end - content_position < 2
+                or direct_close_index == len(closing_positions)
+                or closing_positions[direct_close_index] != prefix_end
+            ):
+                search_position = begin_position + 1
+                continue
+            closing_position = prefix_end
+            group_start = prefix_end - 1
+            group_end = group_start
+        match_end = closing_position + len(end_marker)
+        matches.append(
+            (begin_position, match_end, group_start, group_end, text[group_start:group_end])
+        )
+        search_position = match_end
+
+    return matches
+
+
+_BFCHAR_BEGIN = "beginbfchar"
+_BFCHAR_END = "endbfchar"
+_BFRANGE_BEGIN = "beginbfrange"
+_BFRANGE_END = "endbfrange"
 _BFCHAR_PAIR_RE = re.compile(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
 _BFRANGE_ENTRY_RE = re.compile(
     r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])"
@@ -400,7 +462,7 @@ def _extract_type0_unicode_widths(font_dict: Any) -> dict[str, float] | None:
         cmap_text = bytes(tu.get_data()).decode("latin-1", errors="ignore")
 
         uni_widths: dict[str, float] = {}
-        for block in _BFCHAR_BLOCK_RE.findall(cmap_text):
+        for _, _, _, _, block in _cmap_block_matches(cmap_text, _BFCHAR_BEGIN, _BFCHAR_END):
             for cid_hex, uni_hex in _BFCHAR_PAIR_RE.findall(block):
                 ch = _decode_cmap_hex(uni_hex)
                 if ch is None or len(ch) != 1:
@@ -410,7 +472,7 @@ def _extract_type0_unicode_widths(font_dict: Any) -> dict[str, float] | None:
                 if w_em > 0.0:
                     uni_widths.setdefault(ch, w_em)
 
-        for block in _BFRANGE_BLOCK_RE.findall(cmap_text):
+        for _, _, _, _, block in _cmap_block_matches(cmap_text, _BFRANGE_BEGIN, _BFRANGE_END):
             for lo_hex, hi_hex, dst_hex, arr_body in _BFRANGE_ENTRY_RE.findall(block):
                 lo = int(lo_hex, 16)
                 hi = int(hi_hex, 16)

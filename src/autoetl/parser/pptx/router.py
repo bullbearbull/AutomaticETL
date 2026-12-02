@@ -44,7 +44,7 @@ _EQUATION_IMAGE_RE = re.compile(
 )
 
 _LOCAL_PATH_RE = re.compile(
-    r"^(?:[A-Za-z]:[\\/]|/(?:Users|home|var|tmp|mnt|opt)/|file://)",
+    r"^(?:[A-Za-z]:(?:/|\\)|/(?:Users|home|var|tmp|mnt|opt)/|file://)",
     re.IGNORECASE,
 )
 
@@ -58,7 +58,23 @@ _SUPPORTED_RASTER_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".
 
 def _normalize_heading_text(text: str) -> str:
     """제목 안의 소프트 줄바꿈(`<a:br/>`)을 공백으로 합쳐 Markdown 제목 깨짐을 방지한다."""
-    return re.sub(r"\s*\r?\n\s*", " ", text).strip()
+    pieces: list[str] = []
+    copy_position = 0
+    position = 0
+    while position < len(text):
+        if not text[position].isspace():
+            position += 1
+            continue
+        whitespace_start = position
+        has_line_feed = False
+        while position < len(text) and text[position].isspace():
+            has_line_feed |= text[position] == "\n"
+            position += 1
+        if has_line_feed:
+            pieces.extend((text[copy_position:whitespace_start], " "))
+            copy_position = position
+    pieces.append(text[copy_position:])
+    return "".join(pieces).strip()
 
 
 def _sanitize_alt_text(alt_text: str) -> str:

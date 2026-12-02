@@ -47,11 +47,11 @@ _LIST_ITEM_RE = re.compile(
     r"[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮❶❷❸❹❺❻❼❽❾❿➊➋➌➍➎➏➐➑➒➓]\s*)"
 )
 _CAPTION_TABLE_RE = re.compile(
-    r"^\s*(?:<|\[)?\s*(?:표|table|tbl\.?)\s*\d+(?:[-.]\d+)*\s*(?:>|\]|:|\.)?",
+    r"^\s*(?:[<\[]\s*)?(?:표|table|tbl\.?)\s*\d+(?:[-.]\d+)*\s*[>\]:.]?",
     re.IGNORECASE,
 )
 _CAPTION_FIGURE_RE = re.compile(
-    r"^\s*(?:<|\[)?\s*(?:그림|도표|차트|figure|fig\.?)\s*\d+(?:[-.]\d+)*\s*(?:>|\]|:|\.)?",
+    r"^\s*(?:[<\[]\s*)?(?:그림|도표|차트|figure|fig\.?)\s*\d+(?:[-.]\d+)*\s*[>\]:.]?",
     re.IGNORECASE,
 )
 _MONOSPACE_HINTS = ("courier", "consolas", "mono", "menlo", "inconsolata", "fira code", "d2coding")
