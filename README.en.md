@@ -37,9 +37,9 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 
 | Feature | Input | Output | AI model |
 | --- | --- | --- | --- |
-| **Extract text & tables**<br>`autoetl parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV/XLSX, RAG chunks, routing report | Not needed<br>(optional, only for scans and charts) |
-| **Build a DB from Excel/CSV**<br>`autoetl analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL | Not needed |
-| **Search documents**<br>`autoetl index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents | Not needed<br>(optional CPU reranker) |
+| **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV/XLSX, RAG chunks, routing report | Not needed<br>(optional, only for scans and charts) |
+| **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL | Not needed |
+| **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents | Not needed<br>(optional CPU reranker) |
 
 <details>
 <summary><b>Current status and feature details</b> (<code>v0.2.0-beta.4</code>)</summary>

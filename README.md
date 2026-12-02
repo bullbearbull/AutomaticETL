@@ -37,9 +37,9 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 
 | 기능 | 넣는 것 | 얻는 것 | AI 모델 |
 | --- | --- | --- | --- |
-| **문서 글·표 추출**<br>`autoetl parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV·엑셀, RAG 청크, 처리 리포트 | 필요 없음<br>(스캔·차트만 선택해서 연결) |
-| **엑셀·CSV로 DB 만들기**<br>`autoetl analyze` · `load` | CSV · TSV · 엑셀 여러 개 | 열 성격·표 연결(PK·FK), PostgreSQL DDL·ERD·적재 계획, SQLite·DuckDB·PostgreSQL 적재 | 필요 없음 |
-| **문서 내용 검색**<br>`autoetl index` · `query` | 문서 여러 개나 폴더 | 근거가 붙은 원문 섹션 전체, 문서 속 표 SQL 조회 | 필요 없음<br>(CPU 리랭커 선택) |
+| **문서&nbsp;글·표&nbsp;추출**<br>`parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV·엑셀, RAG 청크, 처리 리포트 | 필요 없음<br>(스캔·차트만 선택해서 연결) |
+| **엑셀·CSV로&nbsp;DB&nbsp;만들기**<br>`analyze` · `load` | CSV · TSV · 엑셀 여러 개 | 열 성격·표 연결(PK·FK), PostgreSQL DDL·ERD·적재 계획, SQLite·DuckDB·PostgreSQL 적재 | 필요 없음 |
+| **문서&nbsp;내용&nbsp;검색**<br>`index` · `query` | 문서 여러 개나 폴더 | 근거가 붙은 원문 섹션 전체, 문서 속 표 SQL 조회 | 필요 없음<br>(CPU 리랭커 선택) |
 
 <details>
 <summary><b>지금 상태와 기능 자세히</b> (<code>v0.2.0-beta.4</code>)</summary>
