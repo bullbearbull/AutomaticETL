@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import csv
 import os
 import time
@@ -107,9 +106,10 @@ class Readable(Protocol):
 
 
 def resolve_api_key(explicit: str | None, env_var: str) -> ApiKey:
-    """직접 준 키를 먼저 쓰고, 없으면 `env_var` 환경 변수에서 읽는다."""
-    candidate = explicit if explicit is not None else os.environ.get(env_var)
-    token = "" if candidate is None else candidate.strip()
+    """직접 준 키를 먼저 쓰고, 없거나 공백뿐이면 `env_var` 환경 변수에서 읽는다."""
+    token = "" if explicit is None else explicit.strip()
+    if not token:
+        token = (os.environ.get(env_var) or "").strip()
     if not token:
         raise MissingApiKeyError(f"API 키가 없습니다. {env_var} 환경 변수를 설정하세요.")
     return ApiKey(token)
@@ -145,28 +145,30 @@ def read_limited(stream: Readable, max_bytes: int) -> bytes:
             raise ApiResponseTooLargeError(f"응답 본문이 상한({max_bytes}바이트)을 넘었습니다.")
 
 
+class _DtdDeclarationSeen(Exception):
+    """파서 처리기 안에서 DTD·엔티티 선언을 만나 파싱을 그 자리에서 멈출 때 쓴다."""
+
+
 def reject_dtd_declarations(data: bytes) -> None:
     """XML에 DTD·엔티티 선언이 있으면 `DtdDeclarationError`를 낸다.
 
-    `xml.parsers.expat` 파서로 훑어 `<!DOCTYPE`·`<!ENTITY` 선언을 만나면 거부하므로
-    UTF-8은 물론 UTF-16처럼 인코딩이 다른 XML도 걸러 낸다. XML 자체가 깨진 경우는
-    여기서 다루지 않고, 부르는 쪽의 파싱 오류 처리로 넘긴다.
+    `xml.parsers.expat` 파서로 훑어 `<!DOCTYPE`·`<!ENTITY` 선언을 만나면 그 자리에서
+    파싱을 멈추고 거부하므로 UTF-8은 물론 UTF-16처럼 인코딩이 다른 XML도 걸러 낸다.
+    XML 자체가 깨진 경우는 여기서 다루지 않고, 부르는 쪽의 파싱 오류 처리로 넘긴다.
     """
     parser = xml.parsers.expat.ParserCreate()
-    declarations: list[str] = []
 
-    def _remember_doctype(*_args: object) -> None:
-        declarations.append("doctype")
+    def _stop(*_args: object) -> None:
+        raise _DtdDeclarationSeen
 
-    def _remember_entity(*_args: object) -> None:
-        declarations.append("entity")
-
-    parser.StartDoctypeDeclHandler = _remember_doctype
-    parser.EntityDeclHandler = _remember_entity
-    with contextlib.suppress(xml.parsers.expat.ExpatError):
+    parser.StartDoctypeDeclHandler = _stop
+    parser.EntityDeclHandler = _stop
+    try:
         parser.Parse(data, True)
-    if declarations:
-        raise DtdDeclarationError("DTD·엔티티 선언이 있는 XML은 받지 않습니다.")
+    except _DtdDeclarationSeen:
+        raise DtdDeclarationError("DTD·엔티티 선언이 있는 XML은 받지 않습니다.") from None
+    except xml.parsers.expat.ExpatError:
+        return
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):

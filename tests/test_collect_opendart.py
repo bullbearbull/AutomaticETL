@@ -23,6 +23,7 @@ from autoetl.collect.presets.opendart import (
     KEY_ENV_VAR,
     STATUS_CODES,
     OpenDartClient,
+    _optional_params,
     collect_opendart,
 )
 
@@ -513,6 +514,31 @@ def test_financial_statements_rejects_an_unknown_fs_div() -> None:
     client = _client(FakeTransport({}))
     with pytest.raises(ValueError):
         client.financial_statements("00000001", "2024", "11011", "XYZ")
+
+
+def test_optional_params_drops_blank_values() -> None:
+    params = _optional_params(bgn_de="  ", end_de="20241231", pblntf_ty=None)
+    assert params == {"end_de": "20241231"}
+
+
+def test_collect_opendart_skips_a_blank_year(tmp_path: Path) -> None:
+    transport = FakeTransport(
+        {
+            "company.json": [_json_response(COMPANY_PAYLOAD)],
+            "list.json": [_json_response(_list_payload(1, 1, [_disclosure("가나다전자")]))],
+        }
+    )
+    paths = collect_opendart(
+        tmp_path / "out",
+        corp_code="00000001",
+        bgn_de="20240101",
+        end_de="20241231",
+        bsns_year="  ",
+        api_key=TEST_KEY,
+        transport=transport,
+        limiter=RateLimiter(0.0),
+    )
+    assert [path.name for path in paths] == ["company.csv", "disclosures.csv"]
 
 
 def test_collect_opendart_writes_three_csv_files(tmp_path: Path) -> None:
