@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from string import ascii_lowercase, ascii_uppercase
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import duckdb
 from sqlglot import exp
@@ -247,6 +247,12 @@ class _DraftSection:
     table_ids: list[str] = field(default_factory=list)
 
 
+class _NamedRow(Protocol):
+    """Row read by column name (sqlite3.Row with the connection's row factory)."""
+
+    def __getitem__(self, key: str, /) -> Any: ...
+
+
 @dataclass(frozen=True)
 class _ProvisionValidity:
     start: str
@@ -300,7 +306,7 @@ class _ProvisionEnd:
 
 
 def _provision_end(
-    row: sqlite3.Row, start: str, inherited_end: _ProvisionEnd | None
+    row: _NamedRow, start: str, inherited_end: _ProvisionEnd | None
 ) -> _ProvisionEnd:
     if row["end_source"] == "user":
         return _ProvisionEnd(str(row["effective_end_date"]), "user")
@@ -363,7 +369,7 @@ class _ProvisionTimeline:
                 self.review.add(successor_id)
 
     def _check_period(
-        self, key: str, row: sqlite3.Row, start: str, start_source: str, end: _ProvisionEnd
+        self, key: str, row: _NamedRow, start: str, start_source: str, end: _ProvisionEnd
     ) -> None:
         pid = str(row["provision_id"])
         both_dates_fixed = start_source == "user" and end.source == "user"
