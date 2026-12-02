@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import html
 import http.client
 import json
 import platform
+import re
 import stat
 import webbrowser
 from collections.abc import Iterator
@@ -110,14 +112,31 @@ def test_cookie_with_wrong_port_name_rejected() -> None:
         assert status == 401
 
 
+def _body_locations(body: bytes) -> list[str]:
+    """로그인 200 HTML 본문에서 meta refresh·script가 이동하는 위치들을 꺼낸다."""
+    text = body.decode("utf-8")
+    locations: list[str] = []
+    meta = re.search(r'http-equiv="refresh" content="0;url=([^"]*)"', text)
+    assert meta is not None
+    locations.append(html.unescape(meta.group(1)))
+    script = re.search(r"location\.replace\((\"[^\"]*\")\)", text)
+    assert script is not None
+    locations.append(json.loads(script.group(1)))
+    return locations
+
+
 def test_login_with_correct_token_sets_cookie_and_redirects() -> None:
-    """`?token=올바른값`은 쿠키를 심고 토큰을 뗀 경로로 303 리다이렉트한다."""
+    """`?token=올바른값`은 쿠키를 심고 토큰을 뗀 경로로 이동하는 200 HTML을 보낸다."""
     with _server() as srv:
-        status, headers, _ = _request(srv.port, "GET", f"/?token={srv.access_token}")
-        assert status == 303
-        location = headers["location"]
-        assert "token" not in location
-        assert location == "/"
+        status, headers, body = _request(srv.port, "GET", f"/?token={srv.access_token}")
+        assert status == 200
+        assert headers["content-type"].startswith("text/html")
+        assert headers.get("cache-control") == "no-store"
+        assert headers.get("referrer-policy") == "no-referrer"
+        assert "location" not in headers
+        # 3xx 리다이렉트가 아니라 같은 출처로 다시 이동하는 페이지라야 Strict 쿠키가 실린다.
+        assert _body_locations(body) == ["/", "/"]
+        assert srv.access_token.encode("utf-8") not in body
         set_cookie = headers["set-cookie"]
         assert set_cookie.startswith(f"{_COOKIE_PREFIX}{srv.port}=")
         assert "httponly" in set_cookie.lower()
@@ -126,6 +145,31 @@ def test_login_with_correct_token_sets_cookie_and_redirects() -> None:
         cookie_value = set_cookie.split(";", 1)[0]
         status, _, _ = _request(srv.port, "GET", "/", headers={"Cookie": cookie_value})
         assert status == 200
+
+
+def test_login_redirect_location_is_path_only() -> None:
+    """`//`로 시작하는 요청 경로는 외부 호스트가 아닌 서버 경로로 바뀌어 이동한다."""
+    with _server() as srv:
+        # 절대 URL(`http://host//path`)은 서버가 경로 `//path`로 받는다.
+        status, headers, body = _request(
+            srv.port, "GET", f"//evil.example/?token={srv.access_token}"
+        )
+        assert status == 200
+        assert "httponly" in headers["set-cookie"].lower()
+        assert "samesite=strict" in headers["set-cookie"].lower()
+        locations = _body_locations(body)
+        assert locations == ["/evil.example/", "/evil.example/"]
+        assert all(not location.startswith("//") for location in locations)
+        assert srv.access_token.encode("utf-8") not in body
+
+
+def test_login_keeps_other_query_parameters() -> None:
+    """`token`만 떼고 나머지 쿼리는 그대로 남긴 이동 위치를 쓴다."""
+    with _server() as srv:
+        status, _, body = _request(srv.port, "GET", f"/next/?tab=a%20b&token={srv.access_token}")
+        assert status == 200
+        assert _body_locations(body) == ["/next/?tab=a+b", "/next/?tab=a+b"]
+        assert srv.access_token.encode("utf-8") not in body
 
 
 def test_login_with_wrong_token_rejected() -> None:
@@ -171,8 +215,13 @@ def test_token_with_urlsafe_symbols_accepted(access_token: str) -> None:
         assert srv.access_token == token
         status, _, _ = _request(srv.port, "GET", "/", headers={"X-AutoETL-Token": token})
         assert status == 200
-        status, headers, _ = _request(srv.port, "GET", f"/?token={token}")
-        assert status == 303
+        status, headers, body = _request(srv.port, "GET", f"/?token={token}")
+        assert status == 200
+        for location in _body_locations(body):
+            assert location == "/"
+            assert not location.startswith("//")
+            assert token not in location
+        assert token.encode("utf-8") not in body
         cookie_value = headers["set-cookie"].split(";", 1)[0]
         assert cookie_value == f"{_cookie_name(srv)}={token}"
         status, _, _ = _request(srv.port, "GET", "/", headers={"Cookie": cookie_value})

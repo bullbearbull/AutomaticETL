@@ -133,6 +133,15 @@ def _resolve_access_token(access_token: str | None) -> str:
     return access_token
 
 
+def _path_only_location(location: str) -> str:
+    """이동 위치를 같은 서버의 경로로만 남긴다.
+
+    ``//example.com`` 처럼 ``/``가 두 번으로 시작하면 브라우저가 외부 호스트로 해석하므로
+    앞의 ``//``를 ``/``로 바꿔 경로로 만든다.
+    """
+    return "/" + location[1:] if location.startswith("//") else location
+
+
 def _tokens_equal(provided: str, expected: str) -> bool:
     """상수 시간 비교로 두 토큰이 같은지 확인한다(타이밍 공격 완화)."""
     return secrets.compare_digest(
@@ -608,7 +617,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
     def _check_access(self, *, drain_body: bool = False) -> bool:
         """요청의 접근 자격(토큰)을 확인한다.
 
-        - GET ``?token=<TOKEN>``: 성공 시 HttpOnly 쿠키로 교환하고 303 리다이렉트, 실패 시 401.
+        - GET ``?token=<TOKEN>``: 성공 시 HttpOnly 쿠키로 교환하고 200 HTML로 이동, 실패 시 401.
         - 그 외 모든 요청: 쿠키 ``autoetl_ui_<포트>`` 또는 ``X-AutoETL-Token`` 헤더 값을
           토큰과 비교.
 
@@ -617,7 +626,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         """
         # 로그인: GET ``?token=<TOKEN>`` 을 HttpOnly 쿠키로 교환한다.
         if self.command == "GET" and self._login_with_token_query():
-            return False  # 303 또는 401 응답을 이미 보냈다.
+            return False  # 로그인 응답(200 또는 401)을 이미 보냈다.
         credentials = self._extract_access_credentials()
         if self._verify_access_credentials(credentials):
             return True
@@ -651,7 +660,10 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
     def _login_with_token_query(self) -> bool:
         """GET ``?token=<TOKEN>`` 로그인 요청을 처리한다(처리했으면 True).
 
-        토큰이 맞으면 HttpOnly 쿠키를 심고 ``token`` 쿼리를 뗀 같은 경로로 303 리다이렉트하고,
+        토큰이 맞으면 HttpOnly ``SameSite=Strict`` 쿠키를 심고, ``token`` 쿼리를 뗀 같은 경로로
+        이동하는 200 HTML 페이지를 보낸다. 브라우저는 이 페이지에서 같은 출처로 다시 이동하므로
+        이후 요청에 Strict 쿠키가 실린다(``file:`` 페이지에서 시작해 3xx로 리다이렉트하면 첫 요청이
+        교차 사이트가 되어 쿠키가 빠진다). 이동 위치는 경로만 쓰고, 본문에는 토큰 값을 담지 않는다.
         틀리면 401을 보낸다. ``token`` 쿼리가 없으면 False를 돌려주며 아무 응답도 하지 않는다.
         """
         parsed = urlsplit(self.path)
@@ -667,15 +679,25 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             location = parsed.path
             if remaining:
                 location += "?" + urlencode(remaining)
+            location = _path_only_location(location)
             cookie = (
                 f"{self._access_cookie_name()}={self.server.access_token}; "
                 "HttpOnly; SameSite=Strict; Path=/"
             )
+            body = (
+                '<!doctype html><meta charset="utf-8">'
+                f'<meta http-equiv="refresh" content="0;url={html.escape(location, quote=True)}">'
+                f"<script>location.replace({json.dumps(location)});</script>"
+            ).encode()
             self._send_bytes(
-                HTTPStatus.SEE_OTHER,
-                b"",
-                content_type=_TEXT_PLAIN_CONTENT_TYPE,
-                extra_headers={"Location": location, "Set-Cookie": cookie},
+                HTTPStatus.OK,
+                body,
+                content_type="text/html; charset=utf-8",
+                extra_headers={
+                    "Set-Cookie": cookie,
+                    "Cache-Control": "no-store",
+                    "Referrer-Policy": "no-referrer",
+                },
             )
         else:
             self._reject_access(drain_body=False)

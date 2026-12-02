@@ -224,7 +224,7 @@ cd frontend && npm run dev
 
 ```bash
 # (b) `autoetl ui`가 찍은 주소에서 `?token=` 뒤 값을 그대로 복사해 쓴다
-export AUTOETL_UI_TOKEN=PASTE_TOKEN_FROM_TERMINAL
+export AUTOETL_UI_TOKEN="<터미널에-찍힌-토큰-값>"
 cd frontend && npm run dev
 ```
 
