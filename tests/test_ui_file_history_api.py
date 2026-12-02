@@ -17,6 +17,8 @@ from autoetl.ui.server import LocalParserUiServer
 
 _CSV_V1 = b"a,b\n1,2\n"
 _CSV_V2 = b"a,b\n3,4\n"
+# 이 테스트 파일의 서버들이 공유하는 고정 접근 토큰(16자 이상).
+_TOKEN = "ui-file-history-token-0123456789"
 # 저장소의 `OSError`를 옮긴 409 응답: 원인을 단정하지 않고 폴더·권한·공간을 함께 안내한다.
 _UNUSABLE_ERROR = "파일 이력 폴더를 읽거나 쓸 수 없어요"
 
@@ -29,7 +31,7 @@ def isolated_ui_server(
     key_path = tmp_path / "isolated_masking_key.json"
     monkeypatch.setenv("AUTOETL_HISTORY_DIR", str(history_dir))
     monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         yield srv, history_dir, key_path
 
 
@@ -48,6 +50,7 @@ def _request(
         conn.putheader("Host", host or f"127.0.0.1:{port}")
         for k, v in (headers or {}).items():
             conn.putheader(k, v)
+        conn.putheader("X-AutoETL-Token", _TOKEN)
         if body is not None:
             conn.putheader("Content-Length", str(len(body)))
         conn.endheaders(body)
@@ -247,7 +250,7 @@ def test_history_persists_across_server_restart(
     assert st == 200
     srv.close()
 
-    with create_ui_server(host="127.0.0.1", port=0) as restarted:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as restarted:
         st, listing, _ = _get_json(restarted.port, "/api/history")
         assert st == 200
         assert listing["policy"] == "oldest"
@@ -273,7 +276,7 @@ def test_starting_server_does_not_create_history_folder(
     monkeypatch.setenv("AUTOETL_HISTORY_DIR", str(history_dir))
     monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
 
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         assert not history_dir.exists()
         st, _, _ = _request(srv.port, "GET", "/")
         assert st == 200

@@ -338,13 +338,18 @@ def test_ui_bundle_zip_omits_personal_values_and_keeps_response_shape(tmp_path: 
             data=json.dumps({"files": files_payload, "options": {"purpose": "oltp"}}).encode(
                 "utf-8"
             ),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req) as resp:
             assert resp.status == 200
             body = json.loads(resp.read().decode("utf-8"))
-        with opener.open(f"{srv.url}/api/download/{body['bundle_id']}") as resp:
+        with opener.open(
+            urllib.request.Request(
+                f"{srv.url}/api/download/{body['bundle_id']}",
+                headers={"X-AutoETL-Token": srv.access_token},
+            )
+        ) as resp:
             assert resp.status == 200
             zbytes = resp.read()
 

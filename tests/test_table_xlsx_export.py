@@ -427,12 +427,17 @@ def test_ui_zip_download_holds_tables_xlsx(tmp_path: Path) -> None:
         req = urllib.request.Request(
             f"{srv.url}/api/parse",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req) as resp:
             parsed = json.loads(resp.read().decode("utf-8"))
-        with opener.open(f"{srv.url}/api/download/{parsed['bundle_id']}") as resp:
+        with opener.open(
+            urllib.request.Request(
+                f"{srv.url}/api/download/{parsed['bundle_id']}",
+                headers={"X-AutoETL-Token": srv.access_token},
+            )
+        ) as resp:
             zip_bytes = resp.read()
 
     table_id = parsed["tables"][0]["table_id"]

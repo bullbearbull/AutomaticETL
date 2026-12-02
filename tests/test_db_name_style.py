@@ -120,12 +120,12 @@ def test_cli_accepts_name_style_and_rejects_invalid(tmp_path: Path) -> None:
     assert exc_info.value.code == 2
 
 
-def _post(url: str, payload: dict[str, object]) -> tuple[int, dict[str, Any]]:
+def _post(url: str, payload: dict[str, object], token: str) -> tuple[int, dict[str, Any]]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "X-AutoETL-Token": token},
         method="POST",
     )
     try:
@@ -150,6 +150,7 @@ def test_server_accepts_name_style_and_rejects_invalid(tmp_path: Path) -> None:
         status, body = _post(
             f"{srv.url}/api/analyze-tables",
             {"files": _upload(source), "options": {"name_style": "english"}},
+            srv.access_token,
         )
         assert status == 200
         assert body["tables"][0]["source"]["table_name"] == "customer_list"
@@ -157,6 +158,7 @@ def test_server_accepts_name_style_and_rejects_invalid(tmp_path: Path) -> None:
         status, body = _post(
             f"{srv.url}/api/analyze-tables",
             {"files": _upload(source), "options": {"name_style": "klingon"}},
+            srv.access_token,
         )
         assert status == 400
         assert "name_style" in body["error"]
@@ -164,12 +166,14 @@ def test_server_accepts_name_style_and_rejects_invalid(tmp_path: Path) -> None:
         _, analyzed = _post(
             f"{srv.url}/api/analyze-tables",
             {"files": _upload(source), "options": {}},
+            srv.access_token,
         )
         session_id = analyzed["session_id"]
 
         status, loaded = _post(
             f"{srv.url}/api/etl/load-db",
             {"session_id": session_id, "db_engine": "sqlite", "options": {"name_style": "english"}},
+            srv.access_token,
         )
         assert status == 200
         assert loaded["catalog"]["business_tables"][0]["table"] == "customer_list"
@@ -177,6 +181,7 @@ def test_server_accepts_name_style_and_rejects_invalid(tmp_path: Path) -> None:
         status, body = _post(
             f"{srv.url}/api/etl/load-db",
             {"session_id": session_id, "db_engine": "sqlite", "options": {"name_style": "bad"}},
+            srv.access_token,
         )
         assert status == 400
         assert "name_style" in body["error"]
@@ -341,6 +346,7 @@ def test_server_rejects_falsy_name_style_values_on_both_endpoints(tmp_path: Path
             status, body = _post(
                 f"{srv.url}/api/analyze-tables",
                 {"files": _upload(source), "options": {"name_style": bad}},
+                srv.access_token,
             )
             assert status == 400
             assert "name_style" in body["error"]
@@ -348,6 +354,7 @@ def test_server_rejects_falsy_name_style_values_on_both_endpoints(tmp_path: Path
         _, analyzed = _post(
             f"{srv.url}/api/analyze-tables",
             {"files": _upload(source), "options": {}},
+            srv.access_token,
         )
         session_id = analyzed["session_id"]
 
@@ -359,6 +366,7 @@ def test_server_rejects_falsy_name_style_values_on_both_endpoints(tmp_path: Path
                     "db_engine": "sqlite",
                     "options": {"name_style": bad},
                 },
+                srv.access_token,
             )
             assert status == 400
             assert "name_style" in body["error"]

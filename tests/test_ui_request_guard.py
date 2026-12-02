@@ -25,6 +25,8 @@ from autoetl.ui.server import (
 
 _HOST_ERROR = "허용하지 않는 Host 헤더다."
 _ORIGIN_ERROR = "다른 출처에서 온 요청은 허용하지 않는다."
+# 이 테스트 파일의 서버가 쓰는 고정 접근 토큰(16자 이상).
+_TOKEN = "ui-request-guard-token-0123456789"
 _CONTENT_TYPE_ERROR = "요청 본문은 application/json 형식이어야 한다."
 _CONTENT_LENGTH_ERROR = "유효하지 않은 Content-Length다."
 _TOO_LARGE_ERROR = "요청 본문 크기가 허용 상한(50MB)을 초과했다."
@@ -103,6 +105,8 @@ def _request(
             conn.putheader("Host", host)
         for key, value in (headers or {}).items():
             conn.putheader(key, value)
+        if not any(key.lower() == "x-autoetl-token" for key in (headers or {})):
+            conn.putheader("X-AutoETL-Token", _TOKEN)
         if body is not None:
             conn.putheader("Content-Length", str(len(body)))
         conn.endheaders(body)
@@ -147,6 +151,7 @@ def _post_head(
         "Host": f"127.0.0.1:{port}",
         "Content-Type": "application/json",
         "Content-Length": str(content_length),
+        "X-AutoETL-Token": _TOKEN,
         **{name: value.format(port=port) for name, value in headers.items()},
     }
     lines = [f"POST {path} HTTP/1.1", *(f"{name}: {value}" for name, value in merged.items())]
@@ -205,7 +210,7 @@ def _assert_rejection(
 
 @pytest.fixture(scope="module")
 def ui_server() -> Iterator[LocalParserUiServer]:
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         yield srv
 
 
