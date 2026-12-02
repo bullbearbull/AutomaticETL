@@ -14,6 +14,7 @@ from autoetl.collect.presets.data_go_kr import (
     KEY_ENV_VAR,
     RESULT_CODES,
     DataGoKrClient,
+    _int_field,
     normalize_api_key,
 )
 
@@ -64,7 +65,7 @@ def _xml_page(rows: list[str], total: int, code: str = "00") -> bytes:
     return xml.encode("utf-8")
 
 
-def _json_page(items: object, total: int, code: str = "00") -> bytes:
+def _json_page(items: object, total: int | str, code: str = "00") -> bytes:
     payload: dict[str, Any] = {
         "response": {
             "header": {"resultCode": code, "resultMsg": "OK"},
@@ -212,6 +213,17 @@ def test_get_items_collects_every_page() -> None:
     assert _query(transport.urls[2])["pageNo"] == ["3"]
 
 
+def test_get_items_stops_on_an_empty_page_before_the_total_count() -> None:
+    pages = [
+        (200, _json_page([{"name": "가"}], total=25)),
+        (200, _json_page([], total=25)),
+    ]
+    transport = FakeTransport(pages)
+    rows = _client(transport).get_items(PATH, {}, num_of_rows=10)
+    assert len(rows) == 1
+    assert len(transport.urls) == 2
+
+
 def test_get_items_stops_at_max_pages() -> None:
     pages = [(200, _json_page([{"name": "가"}], total=100)) for _ in range(2)]
     transport = FakeTransport(pages)
@@ -337,27 +349,19 @@ def test_get_items_returns_empty_for_unknown_items_shape() -> None:
 
 
 def test_get_items_reads_a_string_total_count() -> None:
-    payload: dict[str, Any] = {
-        "response": {
-            "header": {"resultCode": "00"},
-            "body": {"items": {"item": {"a": "1"}}, "totalCount": "1"},
-        }
-    }
-    transport = FakeTransport([(200, json.dumps(payload).encode("utf-8"))])
-    _client(transport).get_items(PATH, {})
-    assert len(transport.urls) == 1
+    pages = [
+        (200, _json_page([{"name": f"가{n}"} for n in range(10)], total="25")),
+        (200, _json_page([{"name": f"나{n}"} for n in range(10)], total="25")),
+        (200, _json_page([{"name": f"다{n}"} for n in range(5)], total="25")),
+    ]
+    transport = FakeTransport(pages)
+    rows = _client(transport).get_items(PATH, {}, num_of_rows=10)
+    assert len(rows) == 25
+    assert len(transport.urls) == 3
 
 
-def test_get_items_ignores_a_boolean_total_count() -> None:
-    payload: dict[str, Any] = {
-        "response": {
-            "header": {"resultCode": "00"},
-            "body": {"items": {"item": {"a": "1"}}, "totalCount": True},
-        }
-    }
-    transport = FakeTransport([(200, json.dumps(payload).encode("utf-8"))])
-    _client(transport).get_items(PATH, {})
-    assert len(transport.urls) == 1
+def test_int_field_ignores_a_boolean_total_count() -> None:
+    assert _int_field({"totalCount": True}, "totalCount") is None
 
 
 def test_get_items_rejects_an_ok_code_on_an_http_error() -> None:
@@ -365,6 +369,24 @@ def test_get_items_rejects_an_ok_code_on_an_http_error() -> None:
     client = _client(FakeTransport([(502, body)]))
     with pytest.raises(ApiError) as info:
         client.get_items(PATH, {})
+    assert info.value.status == 502
+
+
+def test_get_items_rejects_a_no_data_code_on_an_http_error() -> None:
+    body = _xml_page([], total=0, code="03")
+    client = _client(FakeTransport([(502, body)]))
+    with pytest.raises(ApiError) as info:
+        client.get_items(PATH, {})
+    assert info.value.code == "03"
+    assert info.value.status == 502
+
+
+def test_get_items_reports_an_html_error_page_by_its_status() -> None:
+    body = b"<!DOCTYPE html><html><body>Bad Gateway</body></html>"
+    client = _client(FakeTransport([(502, body)]))
+    with pytest.raises(ApiError) as info:
+        client.get_items(PATH, {})
+    assert info.value.code == "502"
     assert info.value.status == 502
 
 

@@ -125,6 +125,7 @@ class DataGoKrClient:
         """`pageNo`를 1부터 넘기며 `totalCount`만큼 결과를 모은다.
 
         `max_pages`를 주면 그 수만큼만 받고, 데이터 없음(03)은 빈 목록으로 본다.
+        `totalCount`가 남았더라도 정상 응답의 빈 쪽이 오면 거기서 멈춘다.
         """
         if num_of_rows < 1:
             raise ValueError("num_of_rows는 1 이상이어야 합니다.")
@@ -141,6 +142,8 @@ class DataGoKrClient:
                 page_no=page_no,
             )
             rows.extend(page.items)
+            if not page.items:
+                break
             if max_pages is not None and page_no >= max_pages:
                 break
             if page.total_count is None or page_no * num_of_rows >= page.total_count:
@@ -172,7 +175,7 @@ class DataGoKrClient:
 
 def _parse_page(body: bytes, status: int) -> _Page:
     """응답 본문을 해석해 결과와 전체 건수를 돌려주거나, 코드에 맞는 오류를 낸다."""
-    envelope = _decode_envelope(body)
+    envelope = _decode_envelope(body, status)
     if envelope is None:
         code = "invalid-response" if status == HTTP_OK else str(status)
         raise ApiError(SERVICE, code, "응답을 해석하지 못했습니다.", status=status)
@@ -185,6 +188,8 @@ def _parse_page(body: bytes, status: int) -> _Page:
             raise ApiError(SERVICE, envelope.code, envelope.message, status=status)
         return _Page(items=envelope.items, total_count=envelope.total_count)
     if envelope.code == RESULT_NO_DATA:
+        if status != HTTP_OK:
+            raise ApiError(SERVICE, envelope.code, envelope.message, status=status)
         return _Page(items=[], total_count=0)
     raise _result_error(envelope.code, envelope.message, status)
 
@@ -197,11 +202,11 @@ def _result_error(code: str, message: str, status: int) -> ApiError:
     return ApiError(SERVICE, code, text, status=status)
 
 
-def _decode_envelope(body: bytes) -> _Envelope | None:
+def _decode_envelope(body: bytes, status: int) -> _Envelope | None:
     """본문이 `{`·`[`로 시작하면 JSON, 아니면 XML로 해석한다. 모르는 모양이면 `None`."""
     if body.lstrip()[:1] in (b"{", b"["):
         return _json_envelope(body)
-    return _xml_envelope(body)
+    return _xml_envelope(body, status)
 
 
 def _json_envelope(body: bytes) -> _Envelope | None:
@@ -227,11 +232,19 @@ def _json_envelope(body: bytes) -> _Envelope | None:
     )
 
 
-def _xml_envelope(body: bytes) -> _Envelope | None:
-    """XML 정상 응답과 게이트웨이 오류 응답을 해석한다(DTD·엔티티 선언은 거부)."""
+def _xml_envelope(body: bytes, status: int) -> _Envelope | None:
+    """XML 정상 응답과 게이트웨이 오류 응답을 해석한다(DTD·엔티티 선언은 거부).
+
+    HTTP 오류인데 본문이 DTD 선언이 있는 HTML 오류 페이지면, XML 거부가 아니라
+    HTTP 상태 코드로 `ApiError`를 낸다.
+    """
     try:
         reject_dtd_declarations(body)
     except DtdDeclarationError:
+        if status != HTTP_OK:
+            raise ApiError(
+                SERVICE, str(status), "응답을 해석하지 못했습니다.", status=status
+            ) from None
         raise ApiError(
             SERVICE, "invalid-xml", "DTD·엔티티 선언이 있는 XML은 받지 않습니다."
         ) from None

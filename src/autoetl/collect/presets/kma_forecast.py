@@ -16,8 +16,8 @@ DATA_TYPE = "JSON"
 #: 단기예보 발표 시각 — 하루 여덟 번, 2시간 간격.
 BASE_TIMES = ("0200", "0500", "0800", "1100", "1400", "1700", "2000", "2300")
 
-_DATE_PATTERN = re.compile(r"[0-9]{8}")
-_GRID_PATTERN = re.compile(r"[0-9]+")
+_DATE_PATTERN = re.compile(r"\d{8}", re.ASCII)
+_GRID_PATTERN = re.compile(r"\d+", re.ASCII)
 
 
 def village_forecast(
@@ -89,10 +89,12 @@ def _check_base_time(value: str) -> str:
 
 
 def _grid_value(value: int | str, name: str) -> int:
-    """격자 좌표를 0 이상의 정수로 바꾼다. 정수가 아니면 `ValueError`."""
+    """격자 좌표를 0 이상의 정수로 바꾼다. 정수가 아니거나 음수면 `ValueError`."""
     if isinstance(value, bool):
         raise ValueError(f"{name}는 정수여야 합니다.")
     if isinstance(value, int):
+        if value < 0:
+            raise ValueError(f"{name}는 0 이상의 정수여야 합니다.")
         return value
     text = value.strip()
     if _GRID_PATTERN.fullmatch(text) is None:

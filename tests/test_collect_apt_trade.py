@@ -92,14 +92,16 @@ def test_apt_trades_keeps_the_amount_text() -> None:
 
 @pytest.mark.parametrize("lawd_cd", ["1111", "111100", "1111a"])
 def test_apt_trades_rejects_a_bad_lawd_cd(lawd_cd: str) -> None:
+    transport = _transport()
     with pytest.raises(ValueError):
-        apt_trades(lawd_cd, "202411", api_key=TEST_KEY, transport=_transport())
+        apt_trades(lawd_cd, "202411", api_key=TEST_KEY, transport=transport)
 
 
 @pytest.mark.parametrize("deal_ymd", ["20241", "2024411", "202413", "202400", "2024-1"])
 def test_apt_trades_rejects_a_bad_deal_ymd(deal_ymd: str) -> None:
+    transport = _transport()
     with pytest.raises(ValueError):
-        apt_trades("11110", deal_ymd, api_key=TEST_KEY, transport=_transport())
+        apt_trades("11110", deal_ymd, api_key=TEST_KEY, transport=transport)
 
 
 def test_collect_apt_trades_writes_one_file_for_every_month(tmp_path: Path) -> None:

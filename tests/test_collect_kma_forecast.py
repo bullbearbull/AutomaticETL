@@ -134,6 +134,18 @@ def test_village_forecast_rejects_a_bool_grid() -> None:
         village_forecast("20261203", "0500", True, 127, api_key=TEST_KEY, transport=transport)
 
 
+def test_village_forecast_rejects_a_negative_nx() -> None:
+    transport = RecordingTransport(_forecast_page())
+    with pytest.raises(ValueError):
+        village_forecast("20261203", "0500", -1, 127, api_key=TEST_KEY, transport=transport)
+
+
+def test_village_forecast_rejects_a_negative_ny() -> None:
+    transport = RecordingTransport(_forecast_page())
+    with pytest.raises(ValueError):
+        village_forecast("20261203", "0500", 55, -1, api_key=TEST_KEY, transport=transport)
+
+
 def test_village_forecast_accepts_a_numeric_string_grid() -> None:
     transport = RecordingTransport(_forecast_page())
     village_forecast("20261203", "0500", " 55 ", "127", api_key=TEST_KEY, transport=transport)

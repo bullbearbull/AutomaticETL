@@ -13,8 +13,8 @@ from autoetl.collect.presets.data_go_kr import DataGoKrClient
 SERVICE_PATH = "/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev"
 CSV_NAME = "apt_trades.csv"
 
-_LAWD_CD_PATTERN = re.compile(r"[0-9]{5}")
-_DEAL_YMD_PATTERN = re.compile(r"([0-9]{4})([0-9]{2})")
+_LAWD_CD_PATTERN = re.compile(r"\d{5}", re.ASCII)
+_DEAL_YMD_PATTERN = re.compile(r"(\d{4})(\d{2})", re.ASCII)
 
 
 def apt_trades(
