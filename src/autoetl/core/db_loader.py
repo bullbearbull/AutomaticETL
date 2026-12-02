@@ -44,6 +44,7 @@ from autoetl.contracts import (
     MaskingPolicy,
     MultiTableAnalysisBundle,
     MultiTableRelationAnalysis,
+    NameStyle,
     OrphanPolicy,
     PhysicalType,
     Purpose,
@@ -2409,6 +2410,7 @@ def load_tables(
     recursive: bool = True,
     min_inclusion_rate: float = MIN_INCLUSION_RATE,
     notes: str = "",
+    name_style: NameStyle | str = NameStyle.ORIGINAL,
 ) -> tuple[MultiTableAnalysisBundle, DbLoadResult]:
     """여러 표 파일을 결정론 분석하고 실제 DB(SQLite/DuckDB/PostgreSQL)에 적재한다.
 
@@ -2419,6 +2421,7 @@ def load_tables(
     t0 = time.perf_counter()
     norm_engine = _normalize_engine(engine)
     resolved_purpose = purpose if isinstance(purpose, Purpose) else Purpose(purpose)
+    resolved_name_style = NameStyle(name_style)
     spec = overrides if overrides is not None else SchemaOverrideSpec()
 
     batch_stamp = datetime.now(timezone.utc)
@@ -2430,6 +2433,7 @@ def load_tables(
         inputs=inputs_arg,
         extra_tables=extra_tables,
         recursive=recursive,
+        name_style=resolved_name_style,
     ) as mctx:
         tables = profile_all_tables(mctx)
         relations = analyze_multi_table_relations(
@@ -2446,7 +2450,9 @@ def load_tables(
         if auto_mask_pii:
             from autoetl.contracts import ColumnOverride
 
-            spec, override_warnings = resolve_column_overrides(tables, relations, spec)
+            spec, override_warnings = resolve_column_overrides(
+                tables, relations, spec, name_style=resolved_name_style
+            )
             existing_keys = {(ov.table, ov.source_column) for ov in spec.columns}
             merged_cols = list(spec.columns)
             for t_name, smap in sensitivity_by_table.items():
@@ -2481,6 +2487,10 @@ def load_tables(
             decompose_strings=decompose_strings,
             mctx=mctx,
             overrides=spec,
+            name_style=resolved_name_style,
+            # `auto_mask_pii`는 위에서 표준 표 이름·원본 열 이름으로 확정했으므로 다시
+            # 해석하지 않는다. 재해석은 표준 이름과 다른 표의 별칭 충돌로 모호해질 수 있다.
+            overrides_resolved=auto_mask_pii,
         )
         load_plan = planning.plan
 
