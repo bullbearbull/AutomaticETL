@@ -39,11 +39,13 @@ export const settingsCopy = {
   },
   rerankerModel: {
     label: '내 PC의 정밀 검색 모델 파일 위치',
-    placeholder: '예: /models/reranker/model.onnx',
+    placeholder: '예: /models/reranker/model',
     description: '정밀 검색을 골랐을 때만 사용하며, 외부로 문서를 보내지 않아요.',
     missingError: '모델 파일 위치를 적거나 기본 검색으로 바꿔 주세요.',
     switchToFast: '기본 검색으로 바꾸기',
   },
+  changedNotice: '설정이 바뀌었어요. 바뀐 설정으로 다시 찾으면 결과에 반영돼요.',
+  applyAndSearch: '바뀐 설정으로 다시 찾기',
 } as const;
 
 export const listCopy = {
@@ -53,8 +55,7 @@ export const listCopy = {
   removeButton: '빼기',
   documentsHeading: (count: number) => `찾아볼 범위 (${count})`,
   allDocumentsLabel: (count: number) => `전체 문서 (${count}개)`,
-  allDocumentsOption: (docsCount: number, sectionsCount: number) =>
-    `전체 문서 · ${docsCount}개, 목차 ${sectionsCount}개`,
+  allDocumentsOption: (sectionsCount: number) => `목차 ${sectionsCount}개`,
   documentMeta: (pagesText: string, sectionsCount: number, tablesCount: number) =>
     tablesCount > 0
       ? `${pagesText} · 목차 ${sectionsCount}개 · 표 ${tablesCount}개`
@@ -159,10 +160,11 @@ export const resultCopy = {
       `${fileName} · 표 ${index + 1} (${pageLabel}, ${rows.toLocaleString('ko-KR')}×${cols})`,
     namedOptionLabel: (fileName: string, caption: string, pageLabel: string, rows: number, cols: number) =>
       `${fileName} · ${caption} (${pageLabel}, ${rows.toLocaleString('ko-KR')}×${cols})`,
-    sqlSummary: '조건으로 표 찾아보기 (SQL)',
-    sqlHint: '표 이름은 tbl이에요. 합계(SUM), 평균(AVG), 조건(WHERE) 같은 읽기 전용 조회를 실행할 수 있어요.',
-    sqlLabel: '조회 조건 (SQL)',
-    runSql: '조건으로 찾기',
+    sqlSummary: '조건으로 표 걸러 보기 (고급)',
+    sqlHint: '원하는 행만 골라 보거나 합계·평균을 구할 수 있어요. 표 이름은 tbl로 적고 읽기 전용 조회만 실행돼요.',
+    sqlLabel: '표 걸러 보기 조건',
+    runSql: '조건으로 걸러 보기',
+    resetTable: '표 전체 다시 보기',
     runningSql: '표를 조회하는 중이에요…',
     rowCount: (shown: number, total: number, truncated: boolean) =>
       truncated
@@ -243,7 +245,7 @@ export const searchErrorCopy = {
   sqlFailed: {
     what: '표 조회 조건을 실행하지 못했어요',
     why: '입력한 조건 문법에 맞지 않거나 없는 열 이름을 썼을 수 있어요.',
-    how: '열 이름을 확인하고 SELECT 문으로 다시 조회해 주세요.',
+    how: '입력한 조건과 열 이름을 확인하거나, [표 전체 다시 보기]를 눌러 원래 표로 돌아가 주세요.',
   },
   tableNotFound: {
     what: '선택한 표를 찾지 못했어요',
@@ -257,12 +259,12 @@ export const searchErrorCopy = {
   },
   missingRerankerModel: {
     what: '정밀 검색 모델 파일 경로가 비어 있어요',
-    why: '정밀 검색을 쓰려면 내 PC에 있는 모델 파일 경로(.onnx)를 입력해야 해요.',
+    why: '정밀 검색을 쓰려면 내 PC에 있는 정밀 검색 모델 파일 위치를 입력해야 해요.',
     how: '세부 설정에서 모델 파일 위치를 적거나, "빠른 기본 검색"으로 바꿔 다시 찾아 주세요.',
   },
   rerankerError: {
     what: '정밀 검색 모델 파일을 사용할 수 없어요',
-    why: '지정한 경로에 모델 파일(.onnx)이 없거나 불러오는 중 문제가 생겼어요.',
+    why: '지정한 위치에 정밀 검색 모델 파일이 없거나 불러오는 중 문제가 생겼어요.',
     how: '모델 파일 위치를 다시 확인하거나, "빠른 기본 검색"으로 바꿔 다시 찾아 주세요.',
   },
   noDocumentsIndexed: {

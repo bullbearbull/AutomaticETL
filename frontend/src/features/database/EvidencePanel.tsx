@@ -1,7 +1,7 @@
-import { Icon } from '../../components/index.ts';
+import { Details, Icon } from '../../components/index.ts';
 import type { AppError } from '../../lib/errors.ts';
 import type { AnalyzeResult } from './api.ts';
-import { evidenceCopy, formatDatabaseWarning, maskingCopy } from './copy.ts';
+import { evidenceCopy, formatPlainDatabaseNote, maskingCopy } from './copy.ts';
 import type { ColumnOverrideDraft } from './overrides.ts';
 import { buildTableDisplayNameMap, extractPiiColumns, unmaskedPiiColumns } from './pii.ts';
 import styles from './EvidencePanel.module.css';
@@ -55,7 +55,7 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Evi
     ) ?? analysis.loadPlan.scorecards[0];
 
   const allWarnings = [...analysis.warnings, ...currentTable.warnings].map((w) =>
-    formatDatabaseWarning(w, displayNameMap),
+    formatPlainDatabaseNote(w, displayNameMap),
   );
 
   return (
@@ -85,8 +85,6 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Evi
                           item.sourceColumn,
                           item.typeLabels,
                           item.level,
-                          item.patternMask,
-                          item.recommendation,
                         )}
                       </dd>
                     </div>
@@ -101,6 +99,24 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Evi
                       </dd>
                     </div>
                   </dl>
+                  {item.patternMask || item.recommendation ? (
+                    <Details summary={evidenceCopy.detailsSummary}>
+                      <dl className={styles.piiFacts}>
+                        {item.patternMask ? (
+                          <div>
+                            <dt>{evidenceCopy.piiPatternLabel}</dt>
+                            <dd className={styles.previewText}>{item.patternMask}</dd>
+                          </div>
+                        ) : null}
+                        {item.recommendation ? (
+                          <div>
+                            <dt>{evidenceCopy.piiRecommendationLabel}</dt>
+                            <dd>{item.recommendation}</dd>
+                          </div>
+                        ) : null}
+                      </dl>
+                    </Details>
+                  ) : null}
                 </li>
               );
             })}
@@ -120,11 +136,24 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Evi
           <>
             <p className={styles.pkColumns}>{pkInfo.columns.join(', ')}</p>
             {pkInfo.reasons.length > 0 ? (
-              <ul className={styles.rawList}>
-                {pkInfo.reasons.map((reason, idx) => (
-                  <li key={idx}>{reason}</li>
-                ))}
-              </ul>
+              <>
+                <ul className={styles.rawList}>
+                  {pkInfo.reasons.map((reason, idx) => (
+                    <li key={idx}>{formatPlainDatabaseNote(reason, displayNameMap)}</li>
+                  ))}
+                </ul>
+                {pkInfo.reasons.some(
+                  (reason) => formatPlainDatabaseNote(reason, displayNameMap) !== reason,
+                ) ? (
+                  <Details summary={evidenceCopy.detailsSummary}>
+                    <ul className={styles.rawList}>
+                      {pkInfo.reasons.map((reason, idx) => (
+                        <li key={idx}>{reason}</li>
+                      ))}
+                    </ul>
+                  </Details>
+                ) : null}
+              </>
             ) : null}
           </>
         ) : (

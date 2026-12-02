@@ -4,6 +4,7 @@ import { Button, DataTable, Details, ErrorNotice, Icon, MarkdownView } from '../
 import type { AppError } from '../../lib/errors.ts';
 import {
   formatDatabaseWarning,
+  formatPlainDatabaseNote,
   maskingCopy,
   maskingKeyCopy,
   physicalTypeLabel,
@@ -47,6 +48,7 @@ export interface FocusColumnRequest {
 export interface ResultPanelProps {
   headingRef: Ref<HTMLHeadingElement>;
   phase: 'idle' | 'analyzing' | 'revalidating' | 'ready' | 'error';
+  isStale?: boolean;
   analysis: AnalyzeResult | null;
   selectedTable: string | null;
   purpose: Purpose;
@@ -101,6 +103,7 @@ function formatLocalTime(iso: string): string {
 export function ResultPanel({
   headingRef,
   phase,
+  isStale = false,
   analysis,
   selectedTable,
   purpose,
@@ -261,7 +264,11 @@ export function ResultPanel({
     ddlTimer.current = window.setTimeout(() => setDdlMessage(null), 5000);
   };
 
-  const activeOverrideCount = countActiveOverrides(overrides, analysis);
+  const activeOverrideCount = countActiveOverrides(
+    overrides,
+    analysis,
+    currentTable.source.tableName,
+  );
   const fkCount = analysis.relations.foreignKeys.length;
   const pkEntries = Object.values(analysis.relations.primaryKeys);
 
@@ -279,7 +286,7 @@ export function ResultPanel({
               onPress={onResetOverrides}
               className={styles.resetBtn}
             >
-              {editedTableCount > 1 ? resultCopy.resetOverridesAll : resultCopy.resetOverrides}
+              {editedTableCount > 1 ? resultCopy.resetOverridesSingle : resultCopy.resetOverrides}
             </Button>
           ) : null}
         </div>
@@ -323,7 +330,7 @@ export function ResultPanel({
       ) : null}
 
       <p role="status" className={styles.revalidating}>
-        {phase === 'revalidating' ? (
+        {!isStale && phase === 'revalidating' ? (
           <>
             <Icon name="spinner" />
             <span>{resultCopy.revalidatingNotice}</span>
@@ -609,7 +616,11 @@ export function ResultPanel({
                         {resultCopy.relations.pkRow(displayName, pk.columns, surrogateLabel)}
                       </span>
                       {pk.reasons.length > 0 ? (
-                        <span className={styles.listCardMeta}>{pk.reasons.join(' · ')}</span>
+                        <span className={styles.listCardMeta}>
+                          {pk.reasons
+                            .map((reason) => formatPlainDatabaseNote(reason, displayNameMap))
+                            .join(' · ')}
+                        </span>
                       ) : null}
                     </li>
                   );
@@ -701,6 +712,7 @@ export function ResultPanel({
                       <h4 className={styles.subHeading}>{resultCopy.plan.ddlHeading}</h4>
                       <Button onPress={() => void copyDdl()}>{resultCopy.plan.copyDdl}</Button>
                     </div>
+                    <p className={styles.listCardMeta}>{resultCopy.plan.postgresNote}</p>
                     {ddlMessage ? (
                       <p role="status" className={styles.inlineStatus}>
                         {ddlMessage}

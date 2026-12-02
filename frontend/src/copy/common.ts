@@ -66,6 +66,12 @@ export const statusCopy = {
   done: '완료',
 } as const;
 
+export const appTabStatusCopy = {
+  busy: '진행 중',
+  done: '완료',
+  error: '오류',
+} as const;
+
 export const tableCopy = {
   copied: (tableName: string) => `${withParticle(tableName, '을/를')} 복사했어요. 엑셀에 붙여 넣으면 돼요.`,
   copyFailed: (tableName: string) =>

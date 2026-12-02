@@ -19,7 +19,7 @@ export function withCopula(phrase: string): string {
 export const startCopy = {
   title: 'PDF·한글·오피스 문서에서 글과 표를 뽑아요',
   lead: '파일을 넣으면 본문·표·그림을 정리해요. 파일은 내 PC 밖으로 나가지 않아요.',
-  formats: 'PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀(XLSX)',
+  formats: 'PDF · 한글(HWP·HWPX) · 워드(DOC·DOCX) · 파워포인트(PPT·PPTX) · 엑셀(XLSX)',
   limits: '파일 하나에 50MB까지 · 여러 개를 한 번에 넣어도 돼요',
 } as const;
 
@@ -243,6 +243,8 @@ export const exportCopy = {
   expired: '이 파일의 ZIP은 더 이상 남아 있지 않아요. 다시 읽으면 새로 만들어요.',
   zipMissing: 'ZIP 파일이 남아 있지 않아 저장하지 못했어요.',
   zipFailed: 'ZIP 파일을 받지 못했어요. AutoETL이 켜져 있는지 확인하고 다시 눌러 주세요.',
+  zipFailedRetry: '다시 저장하기',
+  zipFailedStatus: 'ZIP 파일을 저장하지 못했어요. 안내를 확인해 주세요',
 } as const;
 
 /** Errors only this tab raises. Each has 무슨 일 · 왜 · 어떻게. */

@@ -114,7 +114,7 @@ export type DatabaseAction =
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<DatabaseSettings> }
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
-  | { type: 'resetOverrides' }
+  | { type: 'resetOverrides'; tableName?: string }
   | { type: 'selectTable'; tableName: string }
   | { type: 'startAnalyze'; mode: 'initial' | 'revalidate'; now: number; preserveNoticeError?: boolean }
   | {
@@ -300,10 +300,13 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         savedUnmaskedCount: 0,
         exported: false,
       };
-    case 'resetOverrides':
+    case 'resetOverrides': {
+      const nextOverrides = action.tableName
+        ? pruneOverridesForTables(state.overrides, new Set([action.tableName]))
+        : {};
       return {
         ...state,
-        overrides: {},
+        overrides: nextOverrides,
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         noticeError: null,
@@ -312,6 +315,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         savedUnmaskedCount: 0,
         exported: false,
       };
+    }
     case 'selectTable':
       return { ...state, selectedTable: action.tableName };
     case 'startAnalyze':

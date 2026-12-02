@@ -14,14 +14,23 @@ import {
   tablesOwnedByFile,
 } from '../../src/features/database/overrides.ts';
 
-test('identifier validation enforces ^[a-z][a-z0-9_]*$ or empty', () => {
+test('identifier validation follows the backend unicode name rule or empty', () => {
   assert.equal(isValidTargetColumnName(''), true);
   assert.equal(isValidTargetColumnName('customer_full_name'), true);
   assert.equal(isValidTargetColumnName('col_2'), true);
+  assert.equal(isValidTargetColumnName('고객번호'), true);
+  assert.equal(isValidTargetColumnName('매출_2026'), true);
+  // Backend validation allows any unicode letter, including uppercase ASCII.
+  assert.equal(isValidTargetColumnName('UpperCase'), true);
   assert.equal(isValidTargetColumnName('2bad'), false);
-  assert.equal(isValidTargetColumnName('UpperCase'), false);
-  assert.equal(isValidTargetColumnName('한글열'), false);
+  assert.equal(isValidTargetColumnName('_leading'), false);
   assert.equal(isValidTargetColumnName('has space'), false);
+  assert.equal(isValidTargetColumnName('col²'), false);
+  // PostgreSQL NAMEDATALEN - 1 = 63 UTF-8 bytes.
+  assert.equal(isValidTargetColumnName('a'.repeat(63)), true);
+  assert.equal(isValidTargetColumnName('a'.repeat(64)), false);
+  assert.equal(isValidTargetColumnName('가'.repeat(21)), true);
+  assert.equal(isValidTargetColumnName('가'.repeat(22)), false);
 });
 
 test('buildSchemaOverrideSpec emits valid overrides and filters unknown columns', () => {
@@ -150,10 +159,12 @@ test('hasInvalidTargetColumnNames scopes validation to editable columns in curre
   assert.deepEqual(findInvalidTargetColumns(dupDrafts, analysis), []);
   assert.deepEqual(findDuplicateTargetColumns(dupDrafts, analysis, 'orders'), []);
 
-  const invalidDrafts = setOverrideDraft(dupDrafts, 'orders', 'amount', { targetColumn: '이름' });
+  const invalidDrafts = setOverrideDraft(dupDrafts, 'orders', 'amount', { targetColumn: '2이름' });
   assert.deepEqual(findInvalidTargetColumns(invalidDrafts, analysis), [
-    { table: 'orders', displayName: 'orders.csv', sourceColumn: 'amount', value: '이름' },
+    { table: 'orders', displayName: 'orders.csv', sourceColumn: 'amount', value: '2이름' },
   ]);
+  const unicodeDrafts = setOverrideDraft(dupDrafts, 'orders', 'amount', { targetColumn: '이름' });
+  assert.deepEqual(findInvalidTargetColumns(unicodeDrafts, analysis), []);
 
   const twoColAnalysis = normalizeAnalyzeResponse({
     session_id: 's2',

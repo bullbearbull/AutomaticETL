@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   analyzeTables,
+  buildDbDownloadFilename,
   downloadFileName,
   extractEmptyDataFileName,
   fetchDownloadFile,
@@ -9,7 +10,11 @@ import {
   normalizeAnalyzeResponse,
   normalizeLoadDbResponse,
 } from '../../src/features/database/api.ts';
-import { cardinalityLabel, databaseErrorCopy } from '../../src/features/database/copy.ts';
+import {
+  cardinalityLabel,
+  databaseErrorCopy,
+  formatPlainDatabaseNote,
+} from '../../src/features/database/copy.ts';
 import { AppError } from '../../src/lib/errors.ts';
 
 test('normalizeAnalyzeResponse parses valid analyze payload defensively', () => {
@@ -235,8 +240,10 @@ test('normalizeLoadDbResponse rejects missing or unknown load status and cardina
       }),
     (err: unknown) => err instanceof AppError && err.kind === 'server',
   );
-  assert.equal(cardinalityLabel('N:1'), '다대일(N:1)');
-  assert.equal(cardinalityLabel('1:N'), '일대다(1:N)');
+  assert.equal(cardinalityLabel('1:1'), '한 행씩 연결(1:1)');
+  assert.equal(cardinalityLabel('N:1'), '여러 행이 한 행에 연결(N:1)');
+  assert.equal(cardinalityLabel('1:N'), '한 행이 여러 행에 연결(1:N)');
+  assert.equal(cardinalityLabel('N:M'), '여러 행끼리 연결(N:M)');
 });
 
 test('downloadFileName and fetchDownloadFile parse Content-Disposition and handle statuses', async () => {
@@ -356,4 +363,39 @@ test('fetchMaskingKeyStatus keeps available status and still throws other errors
   assert.equal(ok.unavailable, false);
   const failFetch = (async () => keyStatusResponse(500, { error: 'boom' })) as unknown as typeof fetch;
   await assert.rejects(fetchMaskingKeyStatus({ fetchImpl: failFetch }), AppError);
+});
+
+test('buildDbDownloadFilename appends _masked or _unmasked cleanly without double suffixing', () => {
+  assert.equal(
+    buildDbDownloadFilename('autoetl_data.sqlite', { maskedCount: 2, unmaskedPiiCount: 0 }),
+    'autoetl_data_masked.sqlite',
+  );
+  assert.equal(
+    buildDbDownloadFilename('autoetl_data.duckdb', { maskedCount: 0, unmaskedPiiCount: 1 }),
+    'autoetl_data_unmasked.duckdb',
+  );
+  assert.equal(
+    buildDbDownloadFilename('autoetl_data.sqlite', { maskedCount: 1, unmaskedPiiCount: 1 }),
+    'autoetl_data_unmasked.sqlite',
+  );
+  assert.equal(
+    buildDbDownloadFilename('autoetl_data.sqlite', { maskedCount: 0, unmaskedPiiCount: 0 }),
+    'autoetl_data.sqlite',
+  );
+  assert.equal(
+    buildDbDownloadFilename('autoetl_data_masked.sqlite', { maskedCount: 2, unmaskedPiiCount: 0 }),
+    'autoetl_data_masked.sqlite',
+  );
+});
+
+test('formatPlainDatabaseNote replaces internal jargon and maps table_N to filenames', () => {
+  const map = new Map([['table_1', '고객.csv']]);
+  assert.equal(
+    formatPlainDatabaseNote('table_1: 단일 칼럼 키, 결측 없음 · FK 탐색은 생략되었다.', map),
+    '고객.csv: 한 열이 행을 구분함, 빈 칸 없음 · 표가 1개뿐이라 다른 표와의 연결은 찾지 않았어요.',
+  );
+  assert.equal(
+    formatPlainDatabaseNote('structured_string · 해시화 · PII 권한 분리 · 외래 키'),
+    '구조화된 코드 문자열 · 알아볼 수 없게 바꾸기 · 개인정보 보호 분리 · 연결 열',
+  );
 });

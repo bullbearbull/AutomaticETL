@@ -148,14 +148,13 @@ test('extractPiiColumns matches backend mask_value previews and builds factual r
   assert.equal(byCol.get('biz_no')?.maskExample, '123-**-***90');
   assert.equal(byCol.get('secret_note')?.maskExample, '일부 글자를 *로 가림');
 
+  assert.equal(byCol.get('rrn')?.recommendation, '주민등록번호 뒷자리 마스킹');
   const rrnReason = evidenceCopy.piiReasonText(
     'rrn',
     byCol.get('rrn')?.typeLabels ?? [],
     byCol.get('rrn')?.level ?? null,
-    null,
-    byCol.get('rrn')?.recommendation,
   );
   assert.match(rrnReason, /고위험 식별정보/);
-  assert.match(rrnReason, /주민등록번호 뒷자리 마스킹/);
-  assert.doesNotMatch(rrnReason, /값 모양/);
+  assert.match(rrnReason, /주민등록번호/);
+  assert.doesNotMatch(rrnReason, /값 모양|마스킹/);
 });

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from autoetl.contracts import MultiTableAnalysisBundle, Purpose, SchemaOverrideSpec
+from autoetl.contracts import MultiTableAnalysisBundle, NameStyle, Purpose, SchemaOverrideSpec
 from autoetl.core.load_planner import build_multi_table_load_plan, export_multi_table_bundle
 from autoetl.core.multi_context import MultiTableContext, NamedTableInput, profile_all_tables
 from autoetl.core.relations_multi import MIN_INCLUSION_RATE, analyze_multi_table_relations
@@ -21,6 +21,7 @@ def analyze_tables(
     min_inclusion_rate: float = MIN_INCLUSION_RATE,
     overrides: SchemaOverrideSpec | None = None,
     out_dir: str | Path | None = None,
+    name_style: NameStyle | str = NameStyle.ORIGINAL,
 ) -> MultiTableAnalysisBundle:
     """여러 CSV/TSV/XLSX 파일·디렉터리 또는 메모리 테이블을 일괄 결정론 분석한다.
 
@@ -32,13 +33,16 @@ def analyze_tables(
 
     ``out_dir``를 지정하면 ``ddl.sql``, ``load_plan.json``, ``relations.json``,
     ``analysis_bundle.json``, ``erd.mmd``, ``analysis_report.md``를 즉시 내보낸다.
+    ``name_style``이 ``english``이면 테이블·컬럼 이름을 영어 식별자로 만든다.
     """
     resolved_purpose = purpose if isinstance(purpose, Purpose) else Purpose(purpose)
+    resolved_name_style = NameStyle(name_style)
     inputs_arg: Sequence[str | Path] | None = list(sources) if sources else None
     with MultiTableContext(
         inputs=inputs_arg,
         extra_tables=extra_tables,
         recursive=recursive,
+        name_style=resolved_name_style,
     ) as mctx:
         tables = profile_all_tables(mctx)
         relations = analyze_multi_table_relations(
@@ -53,6 +57,7 @@ def analyze_tables(
             decompose_strings=decompose_strings,
             mctx=mctx,
             overrides=overrides,
+            name_style=resolved_name_style,
         )
 
     warnings: list[str] = []

@@ -10,6 +10,9 @@ test('withParticle picks the form that fits the last sound', () => {
   assert.equal(withParticle('엑셀·CSV로 DB 만들기', '은/는'), '엑셀·CSV로 DB 만들기는');
   assert.equal(withParticle('"보고서"', '이/가'), '"보고서"가');
   assert.equal(withParticle('HTML', '과/와'), 'HTML과');
+  assert.equal(withParticle('autoetl_multi_table_plan.zip', '을/를'), 'autoetl_multi_table_plan.zip을');
+  assert.equal(withParticle('안내.pdf', '을/를'), '안내.pdf를');
+  assert.equal(withParticle('표.csv', '을/를'), '표.csv를');
 });
 
 test('endsWithFinalConsonant handles empty and symbol-only text', () => {

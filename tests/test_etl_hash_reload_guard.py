@@ -99,7 +99,12 @@ def test_postgres_loader_handles_a_target_appearing_around_the_lock_scan(
     _, first = load_tables(
         extra_tables=[anchors, _ITEMS] if existing_hashes else [anchors],
         db_path=database,
-        overrides=overrides,
+        # 마스킹 오버라이드는 대상 열이 있어야 하므로 초기 적재에는 넘기지 않는다.
+        overrides=(
+            overrides
+            if existing_hashes
+            else SchemaOverrideSpec(include_management_tables=False, include_audit_columns=False)
+        ),
     )
     assert first.status == "succeeded"
     before = database.read_bytes()

@@ -3,24 +3,29 @@
 PostgreSQL 식별자는 UTF-8 기준 63바이트까지만 보존되므로(`NAMEDATALEN`), 한글 이름은
 글자 수가 아니라 바이트 수로 잘라야 한다. 이 모듈은 다음 규칙으로 이름을 만든다.
 
-- 한글·ASCII 글자·숫자만 남기고 공백과 기호는 ``_``로 바꾼다.
+- 유니코드 문자(한글·라틴 문자 포함)와 ASCII 숫자만 남기고 공백과 기호는 ``_``로
+  바꾼다.
 - 연속된 ``_``는 하나로 합치고 앞뒤 ``_``는 지운다.
 - 라틴 문자는 대소문자 경계에서 나눠 소문자 snake_case로 만든다(예: ``CustomerName``
   → ``customer_name``). 한글은 그대로 둔다.
 - 결과가 비면 ``table_N``/``c{N}_{6 hex}`` 형식의 대체 이름을 쓴다.
 - 숫자로 시작하면 ``t_``(테이블)·``c_``(칼럼)를 붙인다.
 - UTF-8 63바이트를 넘으면 글자 경계에서 자른다.
-- 이미 쓰인 이름과 대소문자 무시 기준으로 겹치면 ``_2``, ``_3``, ... 접미사를 붙인다.
+- 이미 쓰인 이름과 ASCII 대문자만 소문자로 바꾼 뒤 같으면 ``_2``, ``_3``, ...
+  접미사를 붙인다. (SQLite·DuckDB는 큰따옴표 식별자도 ASCII 문자만 대소문자를
+  구분하지 않으므로 ``Å``와 ``å``는 서로 다른 이름이다.)
 
-이 모듈은 식별자를 만들기만 하며 다른 모듈을 바꾸지 않는다. 실제 배선은 후속 작업이다.
+이 모듈은 식별자를 만들기만 한다. 실제 배선은 단일 표 파이프라인(S8~S13)과
+다중 표 적재 경로가 이 함수를 호출해 맡는다.
 """
 
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from typing import Literal
 
-__all__ = ["MAX_IDENT_BYTES", "original_ident"]
+__all__ = ["MAX_IDENT_BYTES", "ascii_lower", "original_ident", "shorten_identifier"]
 
 #: PostgreSQL 식별자 최대 바이트 수(`NAMEDATALEN - 1`).
 MAX_IDENT_BYTES = 63
@@ -29,6 +34,20 @@ MAX_IDENT_BYTES = 63
 #: 필요하면 호출자가 `used`로 충돌을 확정한다.
 _TABLE_FALLBACK_PREFIX = "table"
 _SEPARATOR = "_"
+
+#: ASCII 대문자(A-Z)만 소문자로 바꾸는 표. `str.lower()`는 유니코드 전체를
+#: 바꾸므로 쓰지 않는다.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def ascii_lower(name: str) -> str:
+    """``name``에서 ASCII 대문자(A-Z)만 소문자로 바꾼다.
+
+    SQLite·DuckDB는 큰따옴표 식별자도 ASCII 문자에 대해서만 대소문자를 구분하지
+    않으므로 이름 충돌 비교 키로 쓴다. ``Å``/``å``처럼 ASCII가 아닌 글자는
+    ``str.lower()``와 달리 그대로 둔다.
+    """
+    return name.translate(_ASCII_LOWER)
 
 
 def _is_ascii_upper(ch: str) -> bool:
@@ -43,19 +62,16 @@ def _is_ascii_digit(ch: str) -> bool:
     return "0" <= ch <= "9"
 
 
-def _is_hangul(ch: str) -> bool:
-    """음절(Hangul Syllables) 또는 자모(Hangul Jamo) 글자인지 확인한다."""
-    code = ord(ch)
-    return (
-        0xAC00 <= code <= 0xD7A3  # 한글 음절
-        or 0x1100 <= code <= 0x11FF  # 한글 자모
-        or 0x3130 <= code <= 0x318F  # 한글 호환 자모
-    )
-
-
 def _is_kept_char(ch: str) -> bool:
-    """이름에 그대로 남길 글자인지 확인한다(한글·ASCII 글자·숫자)."""
-    return _is_ascii_lower(ch) or _is_ascii_upper(ch) or _is_ascii_digit(ch) or _is_hangul(ch)
+    """이름에 그대로 남길 글자인지 확인한다(유니코드 문자·ASCII 숫자).
+
+    한글뿐 아니라 ``Å``·``é`` 같은 라틴 문자도 원본 이름으로 남긴다. 기호·
+    이모지·공백은 ``_``로 바꾼다. 대소문자 구분은 ``ascii_lower``가 ASCII
+    문자에만 적용하므로 ``Å``와 ``å``는 서로 다른 이름으로 유지된다.
+    ``\\p{L}`` 계약과 같게 유니코드 문자 범주 ``L*``만 남긴다(``Ⅷ`` 같은
+    숫자 문자 범주 ``Nl``은 제외).
+    """
+    return unicodedata.category(ch).startswith("L") or _is_ascii_digit(ch)
 
 
 def _split_case_boundaries(text: str) -> str:
@@ -101,6 +117,28 @@ def _truncate_base(base: str, limit: int) -> str:
     return _truncate_utf8(base, limit).rstrip(_SEPARATOR)
 
 
+def shorten_identifier(
+    name: str,
+    *,
+    max_bytes: int = MAX_IDENT_BYTES,
+    hash_chars: int = 12,
+    hash_source: str | None = None,
+) -> str:
+    """`name`이 `max_bytes`를 넘으면 글자 경계에서 자르고 해시 접미사를 붙인다.
+
+    서로 다른 긴 이름이 같은 앞부분을 가져도 해시 접미사가 달라지므로 잘린
+    결과가 겹치지 않는다. ``hash_source``를 주면 표시 이름 대신 그 값으로 해시를
+    계산한다. ``\x00`` 같은 구분자로 조각을 이어 붙인 값처럼 표시 이름만으로는
+    구분되지 않는 입력도 충돌 없이 유일한 접미사를 얻는다.
+    """
+    if len(name.encode("utf-8")) <= max_bytes:
+        return name
+    payload = name if hash_source is None else hash_source
+    suffix = f"_{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:hash_chars]}"
+    budget = max(max_bytes - len(suffix), 0)
+    return f"{_truncate_utf8(name, budget)}{suffix}"
+
+
 def _clean(raw: str) -> str:
     """한글·ASCII 글자·숫자만 남기고 나머지는 `_`로 바꾼 뒤 정리한다.
 
@@ -126,9 +164,10 @@ def original_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]
     ``kind``가 ``"table"``이면 테이블, ``"column"``이면 칼럼 기준 규칙(숫자 시작 시
     ``t_``/``c_`` 접두, 대체 이름 형식)을 적용한다.
 
-    ``used``에는 이미 배정된 이름이 들어 있다. 비교는 대소문자 무시(``casefold``)로
-    하며, 겹치면 ``_2``, ``_3``, ... 접미사를 붙인다. 접미사를 붙일 때는 전체가
-    UTF-8 63바이트를 넘지 않도록 기본 이름을 먼저 자른다(글자 경계 유지).
+    ``used``에는 이미 배정된 이름이 들어 있다. SQLite·DuckDB와 호환되도록 ASCII
+    대문자만 소문자로 바꾼 뒤 이름이 같으면 ``_2``, ``_3``, ... 접미사를 붙인다.
+    접미사를 붙일 때는 전체가 UTF-8 63바이트를 넘지 않도록 기본 이름을 먼저
+    자른다(글자 경계 유지).
 
     함수는 이름을 만들기만 하고 ``used``를 바꾸지 않는다. 호출한 쪽이 반환값을
     직접 추가해야 하며, 같은 ``used``에 대해 항상 같은 결과를 낸다.
@@ -142,10 +181,10 @@ def original_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]
 
     base = _truncate_base(cleaned, MAX_IDENT_BYTES)
 
-    taken = {name.casefold() for name in used}
+    taken = {ascii_lower(name) for name in used}
     candidate = base
     suffix = 2
-    while candidate.casefold() in taken:
+    while ascii_lower(candidate) in taken:
         tail = f"{_SEPARATOR}{suffix}"
         trimmed = _truncate_base(base, MAX_IDENT_BYTES - len(tail))
         if not trimmed:

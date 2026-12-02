@@ -36,11 +36,15 @@ export function SettingsPanel({
   onBackupKey,
 }: SettingsPanelProps) {
   const engineId = useId();
+  const engineDescId = useId();
   const orphanId = useId();
+  const orphanDescId = useId();
   const notesId = useId();
   const notesDisabled = disabled || !settings.includeManagementTables;
   const hasKey = maskingKeyAvailable || maskingKeyStatus?.exists === true;
   const keyStatusUnavailable = !hasKey && maskingKeyStatus?.unavailable === true;
+  const engineOption = settingsCopy.dbEngine.options.find((opt) => opt.value === settings.dbEngine);
+  const orphanOption = settingsCopy.orphanPolicy.options.find((opt) => opt.value === settings.orphanPolicy);
 
   return (
     <Details
@@ -58,6 +62,7 @@ export function SettingsPanel({
             id={engineId}
             value={settings.dbEngine}
             disabled={disabled}
+            aria-describedby={engineOption ? engineDescId : undefined}
             onChange={(e) => onChange({ dbEngine: e.target.value as DbEngine })}
             className={styles.select}
           >
@@ -67,6 +72,11 @@ export function SettingsPanel({
               </option>
             ))}
           </select>
+          {engineOption ? (
+            <span id={engineDescId} className={styles.description}>
+              {engineOption.hint}
+            </span>
+          ) : null}
         </div>
 
         <div className={styles.field}>
@@ -77,6 +87,7 @@ export function SettingsPanel({
             id={orphanId}
             value={settings.orphanPolicy}
             disabled={disabled}
+            aria-describedby={orphanOption ? orphanDescId : undefined}
             onChange={(e) => onChange({ orphanPolicy: e.target.value as OrphanPolicy })}
             className={styles.select}
           >
@@ -86,6 +97,11 @@ export function SettingsPanel({
               </option>
             ))}
           </select>
+          {orphanOption ? (
+            <span id={orphanDescId} className={styles.description}>
+              {orphanOption.hint}
+            </span>
+          ) : null}
         </div>
 
         <div className={styles.checks}>

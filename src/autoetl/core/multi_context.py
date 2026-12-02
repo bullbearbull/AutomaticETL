@@ -30,6 +30,7 @@ import duckdb
 from autoetl.contracts import (
     IngestFormat,
     IngestManifest,
+    NameStyle,
     SourceColumn,
     SourceFile,
     TableProfileBundle,
@@ -43,6 +44,8 @@ from autoetl.core.context import (
     ContextColumn,
 )
 from autoetl.core.errors import InputError
+from autoetl.core.naming import original_ident
+from autoetl.core.naming_english import english_ident
 from autoetl.core.stages import (
     s00_ingest,
     s01_sampling,
@@ -76,24 +79,27 @@ class NamedTableInput:
     source_kind: TableSourceKind = TableSourceKind.EXTRACTED_TABLE
 
 
-def sanitize_table_names(raw_names: Sequence[str]) -> list[str]:
-    """원본 파일명·시트명을 PostgreSQL 안전 식별자(`^[a-z][a-z0-9_]*$`)로 유일화한다."""
+def sanitize_table_names(
+    raw_names: Sequence[str],
+    *,
+    name_style: NameStyle | str = NameStyle.ORIGINAL,
+) -> list[str]:
+    """원본 파일명·시트명을 PostgreSQL 안전 식별자로 유일화한다.
+
+    기본값(``original``)은 한글 등 유니코드 문자를 그대로 남기는 ``original_ident``를
+    쓴다. ``english``이면 사전·로마자 표기로 영어 이름을 만드는 ``english_ident``를
+    쓴다. 두 방식 모두 ASCII 대소문자 충돌을 피하고 63바이트를 넘으면 글자 경계에서
+    잘라 유일한 이름을 만든다.
+    """
+    style = NameStyle(name_style)
     safe: list[str] = []
     taken: set[str] = set()
-    for index, raw in enumerate(raw_names):
-        cleaned = "".join(ch if ch.isascii() and ch.isalnum() else "_" for ch in raw.lower())
-        parts = [part for part in cleaned.split("_") if part]
-        base = "_".join(parts)
-        if not base or not base[0].isalpha():
-            base = f"table_{index + 1}"
-        # PostgreSQL NAMEDATALEN(63) 여유 확보
-        base = base[:54].rstrip("_") or f"table_{index + 1}"
-        candidate = base
-        suffix = 2
-        while candidate in taken:
-            candidate = f"{base}_{suffix}"
-            suffix += 1
-        taken.add(candidate)
+    for raw in raw_names:
+        if style is NameStyle.ENGLISH:
+            candidate = english_ident(raw, kind="table", used=taken)
+        else:
+            candidate = original_ident(raw, kind="table", used=taken)
+            taken.add(candidate)
         safe.append(candidate)
     return safe
 
@@ -348,7 +354,9 @@ class MultiTableContext:
         recursive: bool = True,
         memory_limit: str | None = None,
         threads: int | None = None,
+        name_style: NameStyle | str = NameStyle.ORIGINAL,
     ) -> None:
+        resolved_name_style = NameStyle(name_style)
         self._temp_dir = Path(tempfile.mkdtemp(prefix="autoetl-multi-duckdb-"))
         self._temp_files: list[Path] = []
         self.warnings: list[str] = []
@@ -470,7 +478,9 @@ class MultiTableContext:
             if not staged:
                 raise InputError("적재할 유효한 테이블(데이터 행 ≥ 1)이 하나도 없다.")
 
-            safe_names = sanitize_table_names([item.raw_name for item in staged])
+            safe_names = sanitize_table_names(
+                [item.raw_name for item in staged], name_style=resolved_name_style
+            )
             self.connection = duckdb.connect(database=":memory:", config=config)
 
             for index, (item, safe_name) in enumerate(zip(staged, safe_names, strict=True)):

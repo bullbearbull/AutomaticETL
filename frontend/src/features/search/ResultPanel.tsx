@@ -10,7 +10,7 @@ import type {
   SearchEvidencePack,
 } from './api.ts';
 import { resultCopy } from './copy.ts';
-import { baseFileName, formatPageRange, pageUnitFor } from './formats.ts';
+import { baseFileName, formatPageRange, isApproxPageFormat, pageUnitFor } from './formats.ts';
 import {
   analyzeHitMatch,
   cleanPreviewText,
@@ -56,10 +56,12 @@ export interface ResultPanelProps {
   tableSql: string;
   onTableSqlChange: (sql: string) => void;
   tableResult: DocTableQueryResult | null;
+  tableError?: AppError | null;
   loadingTable: boolean;
   onSelectTable: (tableUid: string) => void;
   onOpenTable: (tableUid: string) => void;
   onRunTableSql: (sql?: string) => void;
+  onResetTable?: () => void;
   onCopied: () => void;
   hasEvidencePrimaryAction: boolean;
 }
@@ -102,10 +104,12 @@ export function ResultPanel({
   tableSql,
   onTableSqlChange,
   tableResult,
+  tableError = null,
   loadingTable,
   onSelectTable,
   onOpenTable,
   onRunTableSql,
+  onResetTable,
   onCopied,
   hasEvidencePrimaryAction,
 }: ResultPanelProps) {
@@ -222,8 +226,9 @@ export function ResultPanel({
 
   const renderHitCard = (hit: EvidenceHitInfo) => {
     const fileName = baseFileName(hit.sourcePath);
-    const unit = pageUnitFor(docFormatById.get(hit.docId) ?? fileName);
-    const pageLabel = formatPageRange(hit.pageStart, hit.pageEnd, unit);
+    const fmt = docFormatById.get(hit.docId) ?? fileName;
+    const unit = pageUnitFor(fmt);
+    const pageLabel = formatPageRange(hit.pageStart, hit.pageEnd, unit, isApproxPageFormat(fmt));
     const sectionHeading = hit.sectionPath.length > 0 ? hit.sectionPath.join(' › ') : hit.title;
     const matchInfo = analyzeHitMatch(hit, searchResult?.query ?? '');
     const hitTerms = collectHighlightTerms(searchResult?.query ?? '', hit.matchedTerms);
@@ -462,8 +467,14 @@ export function ResultPanel({
                   <ul className={styles.relatedList}>
                     {searchResult.tableHits.map((tbl) => {
                       const fname = baseFileName(tbl.sourcePath);
-                      const unit = pageUnitFor(docFormatById.get(tbl.docId) ?? fname);
-                      const pageText = `${tbl.page}${unit}`;
+                      const fmt = docFormatById.get(tbl.docId) ?? fname;
+                      const unit = pageUnitFor(fmt);
+                      const pageText = formatPageRange(
+                        tbl.page,
+                        tbl.page,
+                        unit,
+                        isApproxPageFormat(fmt),
+                      );
                       return (
                         <li key={tbl.tableUid} className={styles.relatedRow}>
                           <div className={styles.relatedInfo}>
@@ -492,8 +503,8 @@ export function ResultPanel({
           <div className={styles.outlineSplit}>
             <div className={styles.outlineListWrap}>
               <h3 className={styles.subHeading}>{resultCopy.outline.listHeading}</h3>
-              <ul className={styles.outlineList}>
-                {visibleSections.map((sec) => {
+              {(() => {
+                const renderOutlineItem = (sec: (typeof visibleSections)[number]) => {
                   const fileName = baseFileName(sec.sourcePath);
                   const active = sec.sectionId === selectedSectionId;
                   const indentLevel = Math.min(3, sec.headingLevel);
@@ -507,14 +518,45 @@ export function ResultPanel({
                         className={`${styles.outlineBtn} ${active ? styles.outlineBtnActive : ''}`}
                       >
                         <span className={styles.outlineTitle}>{sec.title || fileName}</span>
-                        {index.documents.length > 1 ? (
-                          <span className={styles.outlineDoc}>{fileName}</span>
-                        ) : null}
                       </button>
                     </li>
                   );
-                })}
-              </ul>
+                };
+
+                if (!filteredDoc && index.documents.length > 1) {
+                  const groups: Array<{
+                    docId: string;
+                    fileName: string;
+                    sections: Array<(typeof visibleSections)[number]>;
+                  }> = [];
+                  const byDoc = new Map<string, number>();
+                  for (const sec of visibleSections) {
+                    let groupIdx = byDoc.get(sec.docId);
+                    if (groupIdx === undefined) {
+                      groupIdx = groups.length;
+                      byDoc.set(sec.docId, groupIdx);
+                      groups.push({
+                        docId: sec.docId,
+                        fileName: baseFileName(sec.sourcePath),
+                        sections: [],
+                      });
+                    }
+                    groups[groupIdx]!.sections.push(sec);
+                  }
+                  return (
+                    <div className={styles.outlineGroups}>
+                      {groups.map((group) => (
+                        <div key={group.docId} className={styles.outlineGroup}>
+                          <p className={styles.outlineGroupTitle}>{group.fileName}</p>
+                          <ul className={styles.outlineList}>{group.sections.map(renderOutlineItem)}</ul>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                }
+
+                return <ul className={styles.outlineList}>{visibleSections.map(renderOutlineItem)}</ul>;
+              })()}
             </div>
 
             <div className={styles.outlineBodyWrap}>
@@ -535,6 +577,10 @@ export function ResultPanel({
                       matchedSectionContent.section.pageStart,
                       matchedSectionContent.section.pageEnd,
                       pageUnitFor(
+                        docFormatById.get(matchedSectionContent.section.docId) ??
+                          matchedSectionContent.section.sourcePath,
+                      ),
+                      isApproxPageFormat(
                         docFormatById.get(matchedSectionContent.section.docId) ??
                           matchedSectionContent.section.sourcePath,
                       ),
@@ -598,8 +644,14 @@ export function ResultPanel({
                   >
                     {visibleTables.map((tbl, idx) => {
                       const fname = baseFileName(tbl.sourcePath);
-                      const unit = pageUnitFor(docFormatById.get(tbl.docId) ?? fname);
-                      const pageText = `${tbl.page}${unit}`;
+                      const fmt = docFormatById.get(tbl.docId) ?? fname;
+                      const unit = pageUnitFor(fmt);
+                      const pageText = formatPageRange(
+                        tbl.page,
+                        tbl.page,
+                        unit,
+                        isApproxPageFormat(fmt),
+                      );
                       const label = tbl.caption
                         ? resultCopy.tables.namedOptionLabel(fname, tbl.caption, pageText, tbl.rowCount, tbl.colCount)
                         : resultCopy.tables.numberedOptionLabel(fname, idx, pageText, tbl.rowCount, tbl.colCount);
@@ -618,9 +670,16 @@ export function ResultPanel({
                           matchedTableResult.truncated,
                         )
                       : resultCopy.tables.meta(
-                          `${selectedTable.page}${pageUnitFor(
-                            docFormatById.get(selectedTable.docId) ?? selectedTableFile,
-                          )}`,
+                          formatPageRange(
+                            selectedTable.page,
+                            selectedTable.page,
+                            pageUnitFor(
+                              docFormatById.get(selectedTable.docId) ?? selectedTableFile,
+                            ),
+                            isApproxPageFormat(
+                              docFormatById.get(selectedTable.docId) ?? selectedTableFile,
+                            ),
+                          ),
                           selectedTable.rowCount,
                           selectedTable.colCount,
                         )}
@@ -633,6 +692,15 @@ export function ResultPanel({
                   <Icon name="spinner" />
                   <span>{resultCopy.tables.runningSql}</span>
                 </p>
+              ) : tableError ? (
+                <ErrorNotice
+                  error={tableError}
+                  actions={
+                    onResetTable ? (
+                      <Button onPress={onResetTable}>{resultCopy.tables.resetTable}</Button>
+                    ) : undefined
+                  }
+                />
               ) : matchedTableResult ? (
                 <DataTable
                   name={
@@ -663,10 +731,15 @@ export function ResultPanel({
                       onChange={(e) => onTableSqlChange(e.target.value)}
                       className={styles.sqlTextarea}
                     />
-                    <div>
+                    <div className={styles.sqlActions}>
                       <Button isDisabled={loadingTable || isStale} onPress={() => onRunTableSql()}>
                         {resultCopy.tables.runSql}
                       </Button>
+                      {onResetTable && (tableError || tableSql.trim() !== 'SELECT * FROM tbl') ? (
+                        <Button variant="quiet" isDisabled={loadingTable || isStale} onPress={onResetTable}>
+                          {resultCopy.tables.resetTable}
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 </Details>
