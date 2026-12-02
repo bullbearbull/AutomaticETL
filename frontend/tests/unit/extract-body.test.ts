@@ -13,6 +13,12 @@ function texts(segments: readonly BodySegment[]): string[] {
   return segments.flatMap((segment) => (segment.kind === 'text' ? [segment.markdown] : []));
 }
 
+// Time limit for one pathological input. The current code needs well under 300 ms
+// even on a busy CI runner measuring coverage, while a scan that is quadratic in
+// the input length takes many seconds at these sizes, so the margin only absorbs
+// machine noise.
+const LINEAR_TIME_LIMIT_MS = 1000;
+
 test('the body keeps the document order: text, table, page mark, text, figure, text', () => {
   const { segments } = sampleBody();
   assert.deepEqual(
@@ -136,7 +142,7 @@ test('plain copy handles balanced parentheses in URLs and completes linearly on 
     const start = performance.now();
     const out = buildBody({ markdown: adversarial, tables: [], visuals: [], unit: 'page' });
     const elapsed = performance.now() - start;
-    assert.ok(elapsed < 200, `adversarial input took ${elapsed}ms`);
+    assert.ok(elapsed < LINEAR_TIME_LIMIT_MS, `adversarial input took ${elapsed}ms`);
     assert.equal(out.copyText, adversarial);
   }
 });
@@ -193,7 +199,7 @@ test('plain copy handles balanced brackets, angle-bracket URLs, multi-backtick s
   for (const unclosedTicks of ['text ' + '`'.repeat(50_000), 'text `` ' + 'a '.repeat(20_000) + '`x']) {
     const start = performance.now();
     const ticksOut = buildBody({ markdown: unclosedTicks, tables: [], visuals: [], unit: 'page' });
-    assert.ok(performance.now() - start < 200);
+    assert.ok(performance.now() - start < LINEAR_TIME_LIMIT_MS);
     assert.equal(ticksOut.copyText, unclosedTicks);
   }
 });
