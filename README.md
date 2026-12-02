@@ -217,14 +217,14 @@ autoetl ui
 
 ```bash
 # (a) 먼저 토큰을 정해 두고 서버와 개발 서버에 같은 값을 준다
-export AUTOETL_UI_TOKEN=여기에-16자-이상-값
+export AUTOETL_UI_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 autoetl ui
-cd frontend && AUTOETL_UI_TOKEN=여기에-16자-이상-값 npm run dev
+cd frontend && npm run dev
 ```
 
 ```bash
 # (b) `autoetl ui`가 찍은 주소에서 `?token=` 뒤 값을 그대로 복사해 쓴다
-export AUTOETL_UI_TOKEN=터미널에-찍힌-토큰-값
+export AUTOETL_UI_TOKEN=PASTE_TOKEN_FROM_TERMINAL
 cd frontend && npm run dev
 ```
 

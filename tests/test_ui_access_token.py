@@ -8,13 +8,18 @@ from __future__ import annotations
 
 import http.client
 import json
+import platform
+import stat
+import webbrowser
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
 from autoetl.parser.adapters import ParserInputError
 from autoetl.parser.ui import create_ui_server
+from autoetl.ui import server
 from autoetl.ui.server import LocalParserUiServer
 
 # 16자 이상이면서 영문·숫자·`-`·`_`만 쓰는 고정 토큰(테스트 간 재현성 확보).
@@ -212,3 +217,46 @@ def test_explicit_access_token_overrides_env(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("AUTOETL_UI_TOKEN", "env-provided-token-0123456789")
     with _server(access_token=_TOKEN) as srv:
         assert srv.access_token == _TOKEN
+
+
+def test_browser_open_passes_file_uri_without_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """브라우저에는 토큰이 없는 `file:` 주소만 넘기고, 임시 파일은 토큰이 든 주소로 이동시킨다."""
+    opened: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    login_url = f"http://127.0.0.1:8765/?token={_TOKEN}"
+
+    path = server._open_browser_without_exposing_url(login_url)
+    assert path is not None
+    try:
+        assert len(opened) == 1
+        assert opened[0].startswith("file:")
+        assert _TOKEN not in opened[0]
+        assert opened[0] == Path(path).as_uri()
+        assert login_url in Path(path).read_text(encoding="utf-8")
+    finally:
+        server._remove_quietly(path)
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="POSIX 파일 모드 검사")
+def test_browser_redirect_file_is_owner_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """임시 리디렉션 파일은 소유자만 읽을 수 있는 0600으로 만든다."""
+    monkeypatch.setattr(webbrowser, "open", lambda _url: None)
+    path = server._open_browser_without_exposing_url(f"http://127.0.0.1:8765/?token={_TOKEN}")
+    assert path is not None
+    try:
+        assert stat.S_IMODE(Path(path).stat().st_mode) == 0o600
+    finally:
+        server._remove_quietly(path)
+
+
+def test_remove_quietly_deletes_file_and_tolerates_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """정리 헬퍼는 파일을 지우고, 이미 없는 파일에도 예외를 내지 않는다."""
+    monkeypatch.setattr(webbrowser, "open", lambda _url: None)
+    path = server._open_browser_without_exposing_url(f"http://127.0.0.1:8765/?token={_TOKEN}")
+    assert path is not None
+    server._remove_quietly(path)
+    assert not Path(path).exists()
+    server._remove_quietly(path)
+    server._remove_quietly(None)

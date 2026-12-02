@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import csv
+import html
 import io
 import ipaddress
 import json
@@ -2149,6 +2150,47 @@ def create_ui_server(
     return LocalParserUiServer(host=host, port=port, access_token=access_token)
 
 
+def _remove_quietly(path: str | None) -> None:
+    """임시 리디렉션 파일을 지운다. 이미 지워졌거나 권한이 없어도 예외를 내지 않는다."""
+    if not path:
+        return
+    with contextlib.suppress(FileNotFoundError, PermissionError, OSError):
+        Path(path).unlink()
+
+
+def _open_browser_without_exposing_url(login_url: str) -> str | None:
+    """토큰이 든 주소를 프로세스 인자로 넘기지 않고 브라우저로 연다.
+
+    토큰이 든 주소를 `webbrowser.open`에 그대로 넘기면 같은 PC의 다른 계정도 프로세스
+    목록에서 토큰을 볼 수 있다. 그래서 토큰이 든 주소로 즉시 이동하는 `file:` 주소만
+    넘기고, 만든 임시 HTML 파일은 잠시 뒤(`threading.Timer`) 지운다.
+
+    Returns:
+        만든 임시 파일 경로(정리용). 파일을 만들지 못했으면 `None`.
+    """
+    redirect_html = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        f'<meta http-equiv="refresh" content="0;url={html.escape(login_url, quote=True)}">'
+        f"<script>location.replace({html.escape(json.dumps(login_url))});</script>"
+        "</head><body></body></html>"
+    )
+    try:
+        fd, path = tempfile.mkstemp(prefix="autoetl-ui-", suffix=".html")
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(redirect_html)
+    except OSError:
+        _remove_quietly(path)
+        return None
+    webbrowser.open(Path(path).as_uri())
+    timer = threading.Timer(30, _remove_quietly, args=(path,))
+    timer.daemon = True
+    timer.start()
+    return path
+
+
 def serve_ui(
     *,
     host: str = "127.0.0.1",
@@ -2160,13 +2202,13 @@ def serve_ui(
     srv = LocalParserUiServer(host=host, port=port, access_token=access_token)
     login_url = f"{srv.url}/?token={srv.access_token}"
     print(f"Auto Parser 로컬 웹 UI 실행 중: {login_url} (종료: Ctrl+C)")
-    if open_browser:
-        webbrowser.open(login_url)
+    redirect_file = _open_browser_without_exposing_url(login_url) if open_browser else None
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n로컬 웹 UI 서버를 종료합니다.")
     finally:
+        _remove_quietly(redirect_file)
         srv.close()
 
 
