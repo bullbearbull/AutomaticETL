@@ -16,6 +16,9 @@ from autoetl.parser.ui import create_ui_server
 from autoetl.security.masking_key import get_or_create_masking_key
 from autoetl.ui.server import LocalParserUiServer
 
+# 이 테스트 파일의 서버들이 공유하는 고정 접근 토큰(16자 이상).
+_TOKEN = "ui-masking-key-token-0123456789"
+
 
 def _minimal_docx_bytes(text: str) -> bytes:
     buf = io.BytesIO()
@@ -54,7 +57,7 @@ def isolated_ui_server(
 ) -> Iterator[tuple[LocalParserUiServer, Path]]:
     key_path = tmp_path / "isolated_masking_key.json"
     monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         yield srv, key_path
 
 
@@ -73,6 +76,7 @@ def _request(
         conn.putheader("Host", host or f"127.0.0.1:{port}")
         for k, v in (headers or {}).items():
             conn.putheader(k, v)
+        conn.putheader("X-AutoETL-Token", _TOKEN)
         if body is not None:
             conn.putheader("Content-Length", str(len(body)))
         conn.endheaders(body)
@@ -307,7 +311,7 @@ def test_docindex_query_returns_structured_reranker_error_codes(
 ) -> None:
     """`/api/docindex/query`는 ONNX 경로 미입력과 파일 오류에 구분된 `error_code`를 반환한다."""
     docx_b64 = base64.b64encode(_minimal_docx_bytes("제1조 보관 기간 안내")).decode("ascii")
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         st_b, _, raw_b = _request(
             srv.port,
             "POST",

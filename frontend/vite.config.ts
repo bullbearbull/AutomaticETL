@@ -66,6 +66,12 @@ export default defineConfig({
             if (proxyReq.getHeader('origin') !== undefined) {
               proxyReq.setHeader('Origin', API_TARGET);
             }
+            // The server accepts proxied requests only with the token it was
+            // started with (`AUTOETL_UI_TOKEN`), so pass the dev server's one on.
+            const accessToken = process.env.AUTOETL_UI_TOKEN;
+            if (accessToken) {
+              proxyReq.setHeader('X-AutoETL-Token', accessToken);
+            }
           });
         },
       },

@@ -153,7 +153,7 @@ def _build_merged_header_xlsx() -> bytes:
     return buf.getvalue()
 
 
-def _post_parse(url: str, filename: str, content: bytes) -> dict[str, object]:
+def _post_parse(url: str, filename: str, content: bytes, token: str) -> dict[str, object]:
     parsed = urlparse(url)
     conn = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=15)
     try:
@@ -173,6 +173,7 @@ def _post_parse(url: str, filename: str, content: bytes) -> dict[str, object]:
                 "Content-Type": "application/json",
                 "Origin": origin,
                 "Host": parsed.netloc,
+                "X-AutoETL-Token": token,
             },
         )
         resp = conn.getresponse()
@@ -186,7 +187,9 @@ def _post_parse(url: str, filename: str, content: bytes) -> dict[str, object]:
 def test_parse_returns_header_footer_summary_and_sample_lines() -> None:
     """`/api/parse`는 반복 머리글·바닥글 제거 줄 수와 예시 줄을 반환한다."""
     with create_ui_server(port=0) as server:
-        data = _post_parse(server.url, "hf_sample.pdf", _build_repeated_header_footer_pdf())
+        data = _post_parse(
+            server.url, "hf_sample.pdf", _build_repeated_header_footer_pdf(), server.access_token
+        )
     hf = data.get("header_footer")
     assert isinstance(hf, dict)
     assert hf["removed_count"] >= 4
@@ -198,7 +201,9 @@ def test_parse_returns_header_footer_summary_and_sample_lines() -> None:
 def test_parse_returns_table_header_row_count_and_merged_cells() -> None:
     """`/api/parse`는 다중·병합 헤더 표의 `header_row_count`와 `cells`를 반환한다."""
     with create_ui_server(port=0) as server:
-        data = _post_parse(server.url, "merged.xlsx", _build_merged_header_xlsx())
+        data = _post_parse(
+            server.url, "merged.xlsx", _build_merged_header_xlsx(), server.access_token
+        )
     tables = data.get("tables")
     assert isinstance(tables, list)
     assert len(tables) == 1

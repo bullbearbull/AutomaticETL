@@ -20,6 +20,8 @@ from autoetl.ui.server import LocalParserUiServer
 
 _NOT_FOUND_BODY = {"error": "알 수 없는 경로다."}
 _HOST_ERROR = "허용하지 않는 Host 헤더다."
+# 이 테스트 파일의 서버들이 공유하는 고정 접근 토큰(16자 이상).
+_TOKEN = "ui-next-static-token-0123456789"
 _EXPECTED_CSP = "; ".join(
     [
         "default-src 'self'",
@@ -85,6 +87,7 @@ def _get(port: int, path: str, *, host: str | None = None) -> tuple[int, dict[st
     try:
         conn.putrequest("GET", path, skip_host=True, skip_accept_encoding=True)
         conn.putheader("Host", host or f"127.0.0.1:{port}")
+        conn.putheader("X-AutoETL-Token", _TOKEN)
         conn.endheaders()
         resp = conn.getresponse()
         headers = {name.lower(): value for name, value in resp.getheaders()}
@@ -98,6 +101,7 @@ def _raw_get(port: int, raw_path: bytes) -> tuple[int, bytes]:
     request = (
         b"GET " + raw_path + b" HTTP/1.1\r\n"
         b"Host: 127.0.0.1:" + str(port).encode("ascii") + b"\r\n"
+        b"X-AutoETL-Token: " + _TOKEN.encode("ascii") + b"\r\n"
         b"Connection: close\r\n\r\n"
     )
     chunks: list[bytes] = []
@@ -151,7 +155,7 @@ def next_server(static_root: Path) -> Iterator[LocalParserUiServer]:
     """임시 정적 폴더로 기동한 서버. 번들은 서버를 만들 때 읽으므로 바꾼 위치는 곧바로 되돌린다."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(static_files, "_static_root", lambda: static_root)
-        srv = create_ui_server(host="127.0.0.1", port=0)
+        srv = create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN)
     with srv:
         yield srv
 
@@ -298,7 +302,7 @@ def test_next_skips_symlinks_that_leave_the_folder(
     monkeypatch.setattr(static_files, "_static_root", lambda: root)
     assert set(static_files.load_static_bundle()) == {"index.html"}
 
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         for path in (
             "/next/leak.js",
             "/next/linked/secret.js",
@@ -318,7 +322,7 @@ def test_missing_static_folder_keeps_server_running(
     monkeypatch.setattr(static_files, "_static_root", lambda: missing)
     assert static_files.load_static_bundle() == {}
 
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         _assert_not_found(*_get(srv.port, "/next/"))
         status, headers, _ = _get(srv.port, "/")
         assert status == 200
@@ -342,7 +346,7 @@ def test_unreadable_static_folder_keeps_server_running(
 
     with (
         pytest.warns(RuntimeWarning, match="새 화면 없이 기동한다"),
-        create_ui_server(host="127.0.0.1", port=0) as srv,
+        create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv,
     ):
         _assert_not_found(*_get(srv.port, "/next/"))
         status, headers, _ = _get(srv.port, "/")
@@ -379,7 +383,12 @@ def test_post_does_not_route_next(next_server: LocalParserUiServer) -> None:
     for path in ("/next", "/next/", "/next/index.html"):
         conn = http.client.HTTPConnection("127.0.0.1", next_server.port, timeout=10)
         try:
-            conn.request("POST", path, body=b"{}", headers={"Content-Type": "application/json"})
+            conn.request(
+                "POST",
+                path,
+                body=b"{}",
+                headers={"Content-Type": "application/json", "X-AutoETL-Token": _TOKEN},
+            )
             resp = conn.getresponse()
             assert resp.status == 404, path
             assert json.loads(resp.read().decode("utf-8")) == {"error": "알 수 없는 API 경로다."}
@@ -430,7 +439,7 @@ def built_bundle() -> static_files.StaticBundle:
 @pytest.fixture(scope="module")
 def built_server(built_bundle: static_files.StaticBundle) -> Iterator[LocalParserUiServer]:
     """실제 빌드 결과로 기동한 서버."""
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         yield srv
 
 
