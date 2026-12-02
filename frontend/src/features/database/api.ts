@@ -4,6 +4,7 @@
  */
 import { getJson, postJson, type RequestOptions } from '../../api/http.ts';
 import { errorCopy } from '../../copy/common.ts';
+import { resolveDownloadFileName } from '../../lib/contentDisposition.ts';
 import { AppError, isAbortError } from '../../lib/errors.ts';
 import { databaseErrorCopy } from './copy.ts';
 
@@ -382,27 +383,8 @@ export function buildDbDownloadFilename(
   return `${stem}${suffix}${ext}`;
 }
 
-function baseName(name: string): string {
-  return (name.split(/[\\/]/).pop() ?? '').trim();
-}
-
 export function downloadFileName(contentDisposition: string | null, fallbackName: string): string {
-  const header = contentDisposition ?? '';
-  const extended = /(?:^|;)\s*filename\*\s*=\s*([^';]*)'[^';]*'([^;]*)/i.exec(header);
-  if (extended && (extended[1] ?? '').trim().toLowerCase() === 'utf-8') {
-    try {
-      const name = baseName(decodeURIComponent((extended[2] ?? '').trim()));
-      if (name) return name;
-    } catch {
-      // Malformed percent encoding: fall through.
-    }
-  }
-  const plain = /(?:^|;)\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(header);
-  if (plain) {
-    const name = baseName((plain[1] ?? plain[2] ?? '').replace(/\\(.)/g, '$1'));
-    if (name) return name;
-  }
-  return fallbackName;
+  return resolveDownloadFileName(contentDisposition ?? '', fallbackName);
 }
 
 export type DownloadOutcome =

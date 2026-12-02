@@ -6,6 +6,7 @@
  */
 import { postJson, type RequestOptions } from '../../api/http.ts';
 import { errorCopy } from '../../copy/common.ts';
+import { resolveDownloadFileName } from '../../lib/contentDisposition.ts';
 import { AppError, isAbortError } from '../../lib/errors.ts';
 import { extractErrorCopy } from './copy.ts';
 
@@ -128,32 +129,12 @@ export function downloadPath(bundleId: string): string {
 /** The name a saved ZIP gets when the server sends none. */
 export const ZIP_FALLBACK_NAME = 'autoetl_bundle.zip';
 
-/** The last part of a path, so a name can never point into a folder. */
-function baseName(name: string): string {
-  return (name.split(/[\\/]/).pop() ?? '').trim();
-}
-
 /**
  * The file name in a Content-Disposition header: `filename*=UTF-8''…`
  * first, then `filename="…"`, then ZIP_FALLBACK_NAME.
  */
 export function zipFileName(contentDisposition: string | null): string {
-  const header = contentDisposition ?? '';
-  const extended = /(?:^|;)\s*filename\*\s*=\s*([^';]*)'[^';]*'([^;]*)/i.exec(header);
-  if (extended && (extended[1] ?? '').trim().toLowerCase() === 'utf-8') {
-    try {
-      const name = baseName(decodeURIComponent((extended[2] ?? '').trim()));
-      if (name) return name;
-    } catch {
-      // A broken %-escape: use the plain name below.
-    }
-  }
-  const plain = /(?:^|;)\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(header);
-  if (plain) {
-    const name = baseName((plain[1] ?? plain[2] ?? '').replace(/\\(.)/g, '$1'));
-    if (name) return name;
-  }
-  return ZIP_FALLBACK_NAME;
+  return resolveDownloadFileName(contentDisposition ?? '', ZIP_FALLBACK_NAME);
 }
 
 /** What GET /api/download/<bundle_id> gave back. */

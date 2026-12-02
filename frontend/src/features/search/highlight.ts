@@ -125,7 +125,30 @@ export function collectHighlightTerms(query: string, matchedTerms: readonly stri
   return [...seen.values()].sort((a, b) => b.length - a.length);
 }
 
-const TABLE_SEPARATOR_RE = /^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$|^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
+/** One table-border cell: `---`, `:---`, `---:` or `:---:` between spaces. */
+const TABLE_SEPARATOR_CELL = /^\s*:?-{2,}:?\s*$/;
+
+/**
+ * Whether `line` is a markdown table border (`| --- | --- |`, `--- | ---`).
+ * With a leading `|` one cell is enough; without it the old pattern needed a
+ * cell that ends in `|` and one more cell after it.
+ */
+function isTableSeparator(line: string): boolean {
+  let body = line.trim();
+  const hasLeadingPipe = body.startsWith('|');
+  if (hasLeadingPipe) body = body.slice(1);
+  if (!body.includes('|')) return false;
+  const cells = body.split('|');
+  const last = cells.at(-1) as string;
+  if (TABLE_SEPARATOR_CELL.test(last)) {
+    // No trailing `|`: every part is a cell.
+    return cells.every((cell) => TABLE_SEPARATOR_CELL.test(cell));
+  }
+  if (last !== '') return false;
+  const beforePipe = cells.slice(0, -1);
+  if (!beforePipe.every((cell) => TABLE_SEPARATOR_CELL.test(cell))) return false;
+  return hasLeadingPipe ? beforePipe.length >= 1 : beforePipe.length >= 2;
+}
 
 function isPipeTableRow(line: string): boolean {
   const trimmed = line.trim();
@@ -135,7 +158,7 @@ function isPipeTableRow(line: string): boolean {
 /** Formats plain preview text by removing markdown table borders (`| --- |`). */
 export function cleanPreviewText(text: string): string {
   const lines = text.split('\n');
-  const isSeparator = lines.map((line) => TABLE_SEPARATOR_RE.test(line));
+  const isSeparator = lines.map((line) => isTableSeparator(line));
   const inTableBlock = new Array<boolean>(lines.length).fill(false);
 
   let runStart = 0;
