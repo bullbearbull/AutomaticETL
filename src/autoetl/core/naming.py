@@ -3,7 +3,8 @@
 PostgreSQL 식별자는 UTF-8 기준 63바이트까지만 보존되므로(`NAMEDATALEN`), 한글 이름은
 글자 수가 아니라 바이트 수로 잘라야 한다. 이 모듈은 다음 규칙으로 이름을 만든다.
 
-- 한글·ASCII 글자·숫자만 남기고 공백과 기호는 ``_``로 바꾼다.
+- 유니코드 문자(한글·라틴 문자 포함)와 ASCII 숫자만 남기고 공백과 기호는 ``_``로
+  바꾼다.
 - 연속된 ``_``는 하나로 합치고 앞뒤 ``_``는 지운다.
 - 라틴 문자는 대소문자 경계에서 나눠 소문자 snake_case로 만든다(예: ``CustomerName``
   → ``customer_name``). 한글은 그대로 둔다.
@@ -14,12 +15,14 @@ PostgreSQL 식별자는 UTF-8 기준 63바이트까지만 보존되므로(`NAMED
   접미사를 붙인다. (SQLite·DuckDB는 큰따옴표 식별자도 ASCII 문자만 대소문자를
   구분하지 않으므로 ``Å``와 ``å``는 서로 다른 이름이다.)
 
-이 모듈은 식별자를 만들기만 하며 다른 모듈을 바꾸지 않는다. 실제 배선은 후속 작업이다.
+이 모듈은 식별자를 만들기만 한다. 실제 배선은 단일 표 파이프라인(S8~S13)과
+다중 표 적재 경로가 이 함수를 호출해 맡는다.
 """
 
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from typing import Literal
 
 __all__ = ["MAX_IDENT_BYTES", "ascii_lower", "original_ident", "shorten_identifier"]
@@ -59,19 +62,16 @@ def _is_ascii_digit(ch: str) -> bool:
     return "0" <= ch <= "9"
 
 
-def _is_hangul(ch: str) -> bool:
-    """음절(Hangul Syllables) 또는 자모(Hangul Jamo) 글자인지 확인한다."""
-    code = ord(ch)
-    return (
-        0xAC00 <= code <= 0xD7A3  # 한글 음절
-        or 0x1100 <= code <= 0x11FF  # 한글 자모
-        or 0x3130 <= code <= 0x318F  # 한글 호환 자모
-    )
-
-
 def _is_kept_char(ch: str) -> bool:
-    """이름에 그대로 남길 글자인지 확인한다(한글·ASCII 글자·숫자)."""
-    return _is_ascii_lower(ch) or _is_ascii_upper(ch) or _is_ascii_digit(ch) or _is_hangul(ch)
+    """이름에 그대로 남길 글자인지 확인한다(유니코드 문자·ASCII 숫자).
+
+    한글뿐 아니라 ``Å``·``é`` 같은 라틴 문자도 원본 이름으로 남긴다. 기호·
+    이모지·공백은 ``_``로 바꾼다. 대소문자 구분은 ``ascii_lower``가 ASCII
+    문자에만 적용하므로 ``Å``와 ``å``는 서로 다른 이름으로 유지된다.
+    ``\\p{L}`` 계약과 같게 유니코드 문자 범주 ``L*``만 남긴다(``Ⅷ`` 같은
+    숫자 문자 범주 ``Nl``은 제외).
+    """
+    return unicodedata.category(ch).startswith("L") or _is_ascii_digit(ch)
 
 
 def _split_case_boundaries(text: str) -> str:
