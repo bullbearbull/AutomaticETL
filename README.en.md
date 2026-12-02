@@ -388,3 +388,5 @@ CI runs tests, linting, strict `mypy`, and runtime dependency license checks acr
 ## License
 
 [Apache-2.0](LICENSE) · [Third-Party Notices (`THIRD_PARTY_NOTICES.md`)](THIRD_PARTY_NOTICES.md)
+
+<sub>Hancom and Hangul (한/글) are trademarks or registered trademarks of Hancom Inc. Microsoft, Office, Word, PowerPoint and Excel are trademarks or registered trademarks of Microsoft Corporation. This project is not affiliated with either company; the names are used only to describe supported file formats.</sub>
