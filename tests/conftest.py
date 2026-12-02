@@ -32,3 +32,9 @@ def _isolated_masking_key(
                 },
                 stream,
             )
+
+
+@pytest.fixture(autouse=True)
+def _no_error_reporting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer's AUTOETL_SENTRY_DSN must not make the test run send error reports."""
+    monkeypatch.delenv("AUTOETL_SENTRY_DSN", raising=False)

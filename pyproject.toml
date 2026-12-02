@@ -16,12 +16,17 @@ dependencies = [
 ]
 dynamic = ["version"]
 
+[project.optional-dependencies]
+# 개발용 오류 보고(기본 꺼짐). AUTOETL_SENTRY_DSN을 줄 때만 쓴다(src/autoetl/error_reporting.py).
+error-reporting = ["sentry-sdk>=2.70,<3"]
+
 [dependency-groups]
 dev = [
     "coverage>=7.6",
     "mypy>=1.13",
     "pytest>=8.3",
     "ruff>=0.8",
+    "sentry-sdk>=2.70,<3",
     "types-pyyaml>=6.0",
 ]
 
