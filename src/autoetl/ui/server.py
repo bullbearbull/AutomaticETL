@@ -73,8 +73,9 @@ _HISTORY_MIN_START_DATE = "0001-01-02"
 # 개발·테스트에서 재현 가능하게 `AUTOETL_UI_TOKEN` 환경변수나 `access_token` 인자로 덮어쓸 수 있다.
 _ACCESS_TOKEN_ENV = "AUTOETL_UI_TOKEN"
 _MIN_ACCESS_TOKEN_LENGTH = 16
-# 로그인 성공 시 토큰을 저장하는 HttpOnly 쿠키 이름.
-_UI_ACCESS_COOKIE = "autoetl_ui_port"
+# 로그인 성공 시 토큰을 저장하는 HttpOnly 쿠키 이름의 접두사(뒤에 실제 포트 번호가 붙는다).
+# 포트마다 쿠키 이름이 달라 서로 다른 포트의 서버가 쿠키를 덮어쓰지 않는다.
+_UI_ACCESS_COOKIE_PREFIX = "autoetl_ui_"
 # 비-API 경로에서 토큰 없이 접근했을 때 보여 주는 짧은 안내 문구.
 _ACCESS_DENIED_HTML = (
     '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
@@ -600,7 +601,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         """요청의 접근 자격(토큰)을 확인한다.
 
         - GET ``?token=<TOKEN>``: 성공 시 HttpOnly 쿠키로 교환하고 303 리다이렉트, 실패 시 401.
-        - 그 외 모든 요청: 쿠키 ``autoetl_ui_port`` 또는 ``X-AutoETL-Token`` 헤더 값을 토큰과 비교.
+        - 그 외 모든 요청: 쿠키 ``autoetl_ui_<포트>`` 또는 ``X-AutoETL-Token`` 헤더 값을
+          토큰과 비교.
 
         자격 추출(`_extract_access_credentials`)과 검증(`_verify_access_credentials`)을 나눠,
         엔터프라이즈 로그인 세션 검사(BUL-109)를 나중에 끼워 넣을 지점을 만든다.
@@ -614,6 +616,13 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         self._reject_access(drain_body=drain_body)
         return False
 
+    def _access_cookie_name(self) -> str:
+        """이 서버가 실제로 열린 포트를 붙인 접근 쿠키 이름(예: ``autoetl_ui_8765``).
+
+        포트마다 이름이 달라 같은 PC의 다른 `autoetl ui` 서버 쿠키와 섞이지 않는다.
+        """
+        return f"{_UI_ACCESS_COOKIE_PREFIX}{self.server.server_address[1]}"
+
     def _extract_access_credentials(self) -> list[str]:
         """요청에서 접근 자격 후보를 모은다(헤더 우선, 그다음 쿠키)."""
         credentials: list[str] = []
@@ -621,7 +630,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         if header is not None:
             credentials.append(header)
         cookie = _parse_cookie_header(self.headers.get("Cookie"))
-        value = cookie.get(_UI_ACCESS_COOKIE)
+        value = cookie.get(self._access_cookie_name())
         if value is not None:
             credentials.append(value)
         return credentials
@@ -651,7 +660,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             if remaining:
                 location += "?" + urlencode(remaining)
             cookie = (
-                f"{_UI_ACCESS_COOKIE}={self.server.access_token}; HttpOnly; SameSite=Strict; Path=/"
+                f"{self._access_cookie_name()}={self.server.access_token}; "
+                "HttpOnly; SameSite=Strict; Path=/"
             )
             self._send_bytes(
                 HTTPStatus.SEE_OTHER,

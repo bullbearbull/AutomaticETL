@@ -19,13 +19,18 @@ from autoetl.ui.server import LocalParserUiServer
 
 # 16자 이상이며 공백·제어 문자가 없는 고정 토큰(테스트 간 재현성 확보).
 _TOKEN = "ui-access-token-0123456789abcdef"
-_COOKIE_NAME = "autoetl_ui_port"
+_COOKIE_PREFIX = "autoetl_ui_"
 
 
 @contextmanager
 def _server(*, access_token: str | None = _TOKEN) -> Iterator[LocalParserUiServer]:
     with create_ui_server(host="127.0.0.1", port=0, access_token=access_token) as srv:
         yield srv
+
+
+def _cookie_name(srv: LocalParserUiServer) -> str:
+    """테스트용 서버가 실제로 쓰는 접근 쿠키 이름(포트 번호가 붙는다)."""
+    return f"{_COOKIE_PREFIX}{srv.port}"
 
 
 def _request(
@@ -67,7 +72,10 @@ def test_wrong_token_rejected() -> None:
         )
         assert status == 401
         status, _, _ = _request(
-            srv.port, "GET", "/", headers={"Cookie": f"{_COOKIE_NAME}=wrong-cookie-value-xxxx"}
+            srv.port,
+            "GET",
+            "/",
+            headers={"Cookie": f"{_cookie_name(srv)}=wrong-cookie-value-xxxx"},
         )
         assert status == 401
 
@@ -80,12 +88,21 @@ def test_correct_header_allows_access() -> None:
 
 
 def test_correct_cookie_allows_access() -> None:
-    """올바른 `autoetl_ui_port` 쿠키로는 접근할 수 있다."""
+    """올바른 `autoetl_ui_<포트>` 쿠키로는 접근할 수 있다."""
     with _server() as srv:
         status, _, _ = _request(
-            srv.port, "GET", "/", headers={"Cookie": f"{_COOKIE_NAME}={srv.access_token}"}
+            srv.port, "GET", "/", headers={"Cookie": f"{_cookie_name(srv)}={srv.access_token}"}
         )
         assert status == 200
+
+
+def test_cookie_with_wrong_port_name_rejected() -> None:
+    """토큰이 맞더라도 다른 포트 이름의 쿠키(`autoetl_ui_1`)는 401이다."""
+    with _server() as srv:
+        status, _, _ = _request(
+            srv.port, "GET", "/", headers={"Cookie": f"{_COOKIE_PREFIX}1={srv.access_token}"}
+        )
+        assert status == 401
 
 
 def test_login_with_correct_token_sets_cookie_and_redirects() -> None:
@@ -97,7 +114,7 @@ def test_login_with_correct_token_sets_cookie_and_redirects() -> None:
         assert "token" not in location
         assert location == "/"
         set_cookie = headers["set-cookie"]
-        assert set_cookie.startswith(f"{_COOKIE_NAME}=")
+        assert set_cookie.startswith(f"{_COOKIE_PREFIX}{srv.port}=")
         assert "httponly" in set_cookie.lower()
         assert "samesite=strict" in set_cookie.lower()
         # 심은 쿠키로 다시 접근하면 통과한다.
