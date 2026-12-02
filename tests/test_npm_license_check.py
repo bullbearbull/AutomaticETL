@@ -13,7 +13,8 @@ _SPEC = importlib.util.spec_from_file_location(
     "npm_license_check",
     Path(__file__).resolve().parents[1] / "tools" / "npm_license_check.py",
 )
-assert _SPEC is not None and _SPEC.loader is not None
+assert _SPEC is not None
+assert _SPEC.loader is not None
 npm_license_check = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(npm_license_check)
 

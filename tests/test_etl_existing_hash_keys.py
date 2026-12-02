@@ -34,11 +34,13 @@ class _PostgresColumnCatalog(_DbAdapter):
         return table_name == "items"
 
     def fetchall(self, sql: str, params: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
-        assert "character_maximum_length" in sql and params == ("items",)
+        assert "character_maximum_length" in sql
+        assert params == ("items",)
         return [] if self.width is None else [("item_no", self.width)]
 
     def fetchone(self, sql: str, params: Sequence[Any] = ()) -> tuple[Any, ...] | None:
-        assert 'FROM "items" WHERE "item_no" IS NOT NULL' in sql and not params
+        assert 'FROM "items" WHERE "item_no" IS NOT NULL' in sql
+        assert not params
         return None
 
 

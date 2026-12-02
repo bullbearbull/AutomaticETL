@@ -379,7 +379,8 @@ def test_timestamp_parser_preserves_local_time_and_offset(
     actual = _parse_temporal_timestamp(raw)
     assert actual == expected
     if expected is not None:
-        assert actual is not None and actual.isoformat() == expected.isoformat()
+        assert actual is not None
+        assert actual.isoformat() == expected.isoformat()
 
 
 @pytest.mark.parametrize(
