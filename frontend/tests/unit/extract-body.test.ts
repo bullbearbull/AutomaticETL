@@ -501,6 +501,34 @@ test('a comment line whose separator is inside it stays in the body', () => {
   }
 });
 
+test('a whole comment line is left out and other comment-like lines stay', () => {
+  // Same lines as the old `^\s*<!--.*-->\s*$` pattern: a body between `<!--`
+  // and the last `-->` on one line, with only whitespace around it.
+  const dropped = [
+    '<!-- note -->',
+    '  <!-- note -->\t',
+    '\u00a0<!-- note -->\u00a0',
+    '<!---->',
+    '<!--a--->',
+    '<!-- a --> -->',
+    '<!-- a --> <!-- b -->',
+  ];
+  const kept = ['<!--->', '<!-->', '<!-- note --!>', '<!-- note --> 뒤', '앞 <!-- note -->', '<!-- note'];
+  for (const line of [...dropped, ...kept]) {
+    const body = buildBody({
+      markdown: ['앞 문단', '', line, '', '뒤 문단'].join('\n'),
+      tables: [],
+      visuals: [],
+      unit: 'page',
+    });
+    if (dropped.includes(line)) {
+      assert.equal(body.copyText, '앞 문단\n\n뒤 문단', JSON.stringify({ line, copyText: body.copyText }));
+    } else {
+      assert.equal(body.copyText, `앞 문단\n\n${line}\n\n뒤 문단`, JSON.stringify({ line, copyText: body.copyText }));
+    }
+  }
+});
+
 test('a page 1 heading right after its comment is skipped as before', () => {
   const withHeading = buildBody({
     markdown: '<!-- Page 1 -->\n## Page 1 (표 중심 · 격자선 표 복원)\n\n본문',

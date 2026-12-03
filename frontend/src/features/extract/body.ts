@@ -49,7 +49,8 @@ export interface BodyInput {
 
 const PAGE_COMMENT = /^<!--\s*Page\s+(\d+)\b.*-->\s*$/;
 const PAGE_HEADING_START = /^##\s+Page\s+/;
-const HTML_COMMENT = /^\s*<!--.*-->\s*$/;
+const COMMENT_OPEN = '<!--';
+const COMMENT_CLOSE = '-->';
 /** Whether the document holds one plain (unnamed) page comment. */
 const PAGE_COMMENT_LINE = /^<!--\s*Page\s+\d+\s*-->\s*$/;
 /** A figure the vision step already described: `<!-- p002_v01: figure_image via … -->`. */
@@ -193,6 +194,26 @@ function isPlainPageComment(line: string): boolean {
 }
 
 /**
+ * Whether `text` is one whole `<!-- … -->` line: whitespace, `<!--`, a body
+ * without a `\n`, `\r`, U+2028 or U+2029, the last `-->`, then only
+ * whitespace. This is what the old `/^\s*<!--.*-->\s*$/` matched; `trimStart`
+ * and `trim` drop the same characters as its `\s`. It only picks the
+ * processing notes the body view leaves out. It is not an HTML filter:
+ * MarkdownView shows any HTML left in the body as plain text.
+ */
+function isCommentLine(text: string): boolean {
+  const open = text.length - text.trimStart().length;
+  if (!text.startsWith(COMMENT_OPEN, open)) return false;
+  const bodyStart = open + COMMENT_OPEN.length;
+  // Only text after the last `-->` can be all whitespace, so the old `.*`
+  // could only end there.
+  const close = text.lastIndexOf(COMMENT_CLOSE);
+  if (close < bodyStart) return false;
+  if (/[\n\r\u2028\u2029]/.test(text.slice(bodyStart, close))) return false;
+  return isWhitespaceToEnd(text, close + COMMENT_CLOSE.length);
+}
+
+/**
  * Whether the comment pattern matched `line` only because of a line break.
  *
  * A line break after the last `-->` sits in the trailing `\s*` of the old
@@ -202,12 +223,12 @@ function isPlainPageComment(line: string): boolean {
  * when it is whitespace on its own.
  */
 function commentLineBreakDecided(line: string, flat: string): boolean {
-  if (!HTML_COMMENT.test(flat)) return false;
+  if (!isCommentLine(flat)) return false;
   const close = line.lastIndexOf('-->');
   if (close < 0) return true;
   const end = close + '-->'.length;
   if (isWhitespaceToEnd(line, end)) return false;
-  return !HTML_COMMENT.test(line.slice(0, end));
+  return !isCommentLine(line.slice(0, end));
 }
 
 /**
@@ -841,7 +862,7 @@ export function buildBody(input: BodyInput): BodyModel {
       addVisual(visionComment);
       continue;
     }
-    if (HTML_COMMENT.test(line) || isSubLine(line)) continue;
+    if (isCommentLine(line) || isSubLine(line)) continue;
     const visualNote = visualNoteId(line);
     if (visualNote !== null) {
       while (index + 1 < lines.length && (lines[index + 1] as string).startsWith('>')) index += 1;
