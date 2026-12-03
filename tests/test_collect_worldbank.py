@@ -313,6 +313,11 @@ def test_a_documented_date_shape_is_accepted(date: str) -> None:
     "bad_date",
     [
         "2020-01",
+        "20",
+        "202",
+        "202M01",
+        "202Q1",
+        "2000:202",
         "2012M13",
         "2012M00",
         "2013Q5",
