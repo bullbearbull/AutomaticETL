@@ -196,17 +196,22 @@ def urllib_transport(
     timeout: float = DEFAULT_TIMEOUT,
     *,
     max_bytes: int = MAX_RESPONSE_BYTES,
+    headers: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes]:
     """표준 라이브러리로 HTTPS GET을 보내 (상태 코드, 본문)을 돌려준다.
 
     HTTPS가 아닌 주소는 `ValueError`로 거부하고, HTTP 오류는 상태 코드와 본문으로
     돌려준다. 리다이렉트는 따라가지 않고 3xx 상태 코드로 돌려준다. 연결 실패는
     `ApiConnectionError`이며, 메시지의 주소에서 키 파라미터 값은 가린다.
+    `headers`는 요청 헤더에 더한다.
     """
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme != "https":
         raise ValueError(f"https 주소만 보낼 수 있습니다(받은 스킴: {scheme or '없음'}).")
-    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    request_headers = {"User-Agent": _USER_AGENT}
+    if headers is not None:
+        request_headers.update(headers)
+    request = urllib.request.Request(url, headers=request_headers)
     try:
         with _OPENER.open(request, timeout=timeout) as response:
             return int(response.status), read_limited(response, max_bytes)

@@ -79,9 +79,11 @@ class _FakeOpener:
         self._response = response
         self._error = error
         self.requests: list[str] = []
+        self.request_objects: list[urllib.request.Request] = []
 
     def open(self, request: urllib.request.Request, timeout: float) -> _FakeResponse:
         self.requests.append(request.full_url)
+        self.request_objects.append(request)
         if self._error is not None:
             raise self._error
         assert self._response is not None
@@ -180,6 +182,24 @@ def test_urllib_transport_returns_body_and_status(monkeypatch: pytest.MonkeyPatc
     status, body = urllib_transport("https://example.com/api/company.json", 5.0)
     assert status == 200
     assert body == b'{"status":"000"}'
+
+
+def test_urllib_transport_sends_extra_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    opener = _FakeOpener(response=_FakeResponse(b"{}"))
+    monkeypatch.setattr(collect_client, "_OPENER", opener)
+    urllib_transport("https://example.com/api/list.json", 5.0, headers={"AUTH_KEY": TEST_KEY})
+    request = opener.request_objects[0]
+    assert request.get_header("Auth_key") == TEST_KEY
+    assert request.get_header("User-agent") == "autoetl-collect/0.1"
+
+
+def test_urllib_transport_sends_only_the_user_agent_without_extra_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opener = _FakeOpener(response=_FakeResponse(b"{}"))
+    monkeypatch.setattr(collect_client, "_OPENER", opener)
+    urllib_transport("https://example.com/api/list.json", 5.0)
+    assert opener.request_objects[0].header_items() == [("User-agent", "autoetl-collect/0.1")]
 
 
 def test_urllib_transport_does_not_follow_a_302(monkeypatch: pytest.MonkeyPatch) -> None:
