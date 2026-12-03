@@ -522,7 +522,7 @@ export function ResultPanel({
       ) : null}
 
       {index.summary.warnings.length > 0 ? (
-        <output className={styles.staleBanner}>
+        <div className={styles.staleBanner} aria-live="polite" aria-atomic="true">
           <Icon name="warning" className={styles.staleIcon} />
           <div className={styles.warningsContent}>
             <p className={styles.warningsTitle}>
@@ -534,7 +534,7 @@ export function ResultPanel({
               ))}
             </ul>
           </div>
-        </output>
+        </div>
       ) : null}
 
       <UploadNotices
