@@ -19,7 +19,23 @@ const FORMULA_START = /^[=+\-@\t\r]/;
  * A plain number such as -1,234, +5%, -3.5 or -.5 stays a number. The
  * exception is kept narrow on purpose: exponent notation (-1e5) is not in it.
  */
-const PLAIN_NUMBER = /^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)%?$/;
+const PLAIN_NUMBER_GROUPED = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+const PLAIN_NUMBER_PLAIN = /^\d+(?:\.\d+)?$/;
+const PLAIN_NUMBER_LEADING_DOT = /^\.\d+$/;
+/**
+ * Whether the text is a plain number after dropping one leading sign and one
+ * trailing percent sign. Split into small checks so each regex stays simple.
+ */
+function isPlainNumber(text: string): boolean {
+  let body = text;
+  if (body.startsWith('+') || body.startsWith('-')) body = body.slice(1);
+  if (body.endsWith('%')) body = body.slice(0, -1);
+  return (
+    PLAIN_NUMBER_GROUPED.test(body) ||
+    PLAIN_NUMBER_PLAIN.test(body) ||
+    PLAIN_NUMBER_LEADING_DOT.test(body)
+  );
+}
 
 /**
  * Puts an apostrophe in front of text that starts with =, +, -, @, a tab or a
@@ -29,7 +45,7 @@ const PLAIN_NUMBER = /^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)%?$/;
  * (`spreadsheet_safe_cell` in `src/autoetl/parser/exporters.py`).
  */
 export function spreadsheetSafe(text: string): string {
-  if (!FORMULA_START.test(text) || text === '-' || PLAIN_NUMBER.test(text)) return text;
+  if (!FORMULA_START.test(text) || text === '-' || isPlainNumber(text)) return text;
   return `'${text}`;
 }
 

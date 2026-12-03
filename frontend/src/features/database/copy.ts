@@ -426,12 +426,12 @@ export function formatPlainDatabaseNote(
 ): string {
   return formatDatabaseWarning(raw, displayNameMap)
     .replace(/FK\s*탐색[은이]\s*생략되었다\.?/g, '표가 1개뿐이라 다른 표와의 연결은 찾지 않았어요.')
-    .replaceAll('외래 키', '연결 열')
-    .replaceAll('단일 칼럼 키', '한 열이 행을 구분함')
-    .replaceAll('결측 없음', '빈 칸 없음')
-    .replace(/결측/g, '빈 칸')
-    .replace(/structured_string/g, '구조화된 코드 문자열')
-    .replace(/해시화/g, '알아볼 수 없게 바꾸기')
+    .replace(/외래\s*키/g, '연결 열')
+    .replace(/단일\s*칼럼\s*키/g, '한 열이 행을 구분함')
+    .replace(/결측\s*없음/g, '빈 칸 없음')
+    .replaceAll('결측', '빈 칸')
+    .replaceAll('structured_string', '구조화된 코드 문자열')
+    .replaceAll('해시화', '알아볼 수 없게 바꾸기')
     .replace(/PII\s*권한\s*분리/g, '개인정보 보호 분리')
     .replace(/\bPII\b/g, '개인정보');
 }

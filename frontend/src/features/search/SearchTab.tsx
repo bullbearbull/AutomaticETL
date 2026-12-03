@@ -294,7 +294,7 @@ export default function SearchTab({
       return Promise.resolve(null);
     }
     if (
-      latest.index &&
+      latest.index !== null &&
       latest.indexedFileRevision === startFileRev &&
       latest.index.indexId !== expiredIndexId &&
       latest.buildPhase === 'ready'

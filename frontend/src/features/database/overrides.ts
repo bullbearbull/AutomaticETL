@@ -287,14 +287,14 @@ export function buildSchemaOverrideSpec(
     if (!sourceColumn) continue;
     if (validColumnsByTable) {
       const known = validColumnsByTable.get(table);
-      if (!known || !known.has(sourceColumn)) continue;
+      if (!known?.has(sourceColumn)) continue;
     }
 
     const trimmedTarget = draft.targetColumn?.trim();
     const validTarget =
-      trimmedTarget === undefined || trimmedTarget === '' || !isValidTargetColumnName(trimmedTarget)
-        ? undefined
-        : trimmedTarget;
+      trimmedTarget !== undefined && trimmedTarget !== '' && isValidTargetColumnName(trimmedTarget)
+        ? trimmedTarget
+        : undefined;
 
     if (validTarget === undefined && draft.unique === undefined && draft.masking === undefined) {
       continue;
