@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
+
 from autoetl.docindex.store import DocumentIndex
 from autoetl.parser.contracts import ParsedDocument
 
@@ -124,6 +126,7 @@ def test_old_index_and_forced_general_keep_the_existing_search_data(tmp_path: Pa
         for table in (
             "provision_refs",
             "provision_relative_ends",
+            "provision_start_baselines",
             "provisions",
             "provision_version_reviews",
             "provision_versions",
@@ -452,3 +455,117 @@ def test_start_edit_recalculates_only_unpinned_relative_expiry_after_reopening(
         )
         assert absolute.effective_end_date == "2033-02-28"
         assert absolute.end_source == "auto"
+
+
+def test_date_edits_restore_article_baselines_and_relink_inherited_dates(tmp_path: Path) -> None:
+    path = tmp_path / "index.sqlite"
+    initial = _version("모형.pdf", "초안", "제1조 첫 기준\n① 첫 방법", "2030-01-01")
+    revised = _version(
+        "모형.pdf",
+        "개정",
+        "제1조 새 기준\n① 새 방법",
+        "2031-01-01",
+        "다만, 제1조는 2031-03-01부터 시행한다.\n이 규정은 시행일부터 2년간 효력을 가진다.",
+    )
+    with DocumentIndex(path) as index:
+        old_id, *_ = index.index_parsed_document(initial, doc_type="provision")
+        new_id, *_ = index.index_parsed_document(revised, doc_type="provision")
+        article = next(p for p in index.list_provisions(new_id) if p.kind == "조")
+        assert (article.effective_start_date, article.effective_end_date) == (
+            "2031-03-01",
+            "2033-02-28",
+        )
+        pinned = index.edit_provision_dates(
+            article.provision_id, {"start_date": "2031-05-01", "end_date": "2034-07-31"}
+        )
+        assert (pinned.start_source, pinned.end_source) == ("user", "user")
+        previous = next(p for p in index.list_provisions(old_id) if p.kind == "조")
+        assert previous.effective_end_date == "2031-04-30"
+
+    with DocumentIndex(path) as index:
+        restored = index.edit_provision_dates(article.provision_id, {"end_date": None})
+        assert (restored.effective_start_date, restored.start_source) == ("2031-05-01", "user")
+        assert (restored.effective_end_date, restored.end_source) == ("2033-04-30", "auto")
+
+        restored = index.edit_provision_dates(article.provision_id, {"start_date": None})
+        assert restored == article
+        prior_rows = [p for p in index.list_provisions(old_id) if p.kind in {"조", "항"}]
+        assert [p.effective_end_date for p in prior_rows] == ["2031-02-28", "2031-02-28"]
+        paragraph = next(p for p in index.list_provisions(new_id) if p.kind == "항")
+        assert (paragraph.effective_start_date, paragraph.effective_end_date) == (
+            article.effective_start_date,
+            article.effective_end_date,
+        )
+
+
+def test_date_reset_restores_insert_fallback_and_keeps_an_omitted_pin(tmp_path: Path) -> None:
+    timestamp = int(datetime(2037, 9, 4, 12).timestamp() * 1000)
+    parsed = _document("모형.pdf", "제1조 안내")
+    with DocumentIndex(tmp_path / "index.sqlite") as index:
+        doc_id, *_ = index.index_parsed_document(
+            parsed, doc_type="provision", version_insert_date_ms=timestamp
+        )
+        (original,) = index.list_provisions(doc_id)
+        pinned = index.edit_provision_dates(
+            original.provision_id, {"start_date": "2038-01-01", "end_date": "2040-01-01"}
+        )
+        restored = index.edit_provision_dates(original.provision_id, {"start_date": None})
+        assert (restored.effective_start_date, restored.start_source) == ("2037-09-04", "insert")
+        assert (restored.effective_end_date, restored.end_source) == (
+            pinned.effective_end_date,
+            "user",
+        )
+        assert index.update_provision_dates(original.provision_id, end_date=None) == restored
+        assert index.edit_provision_dates(original.provision_id, {"end_date": None}) == original
+
+
+def test_date_edit_rejects_invalid_intervals_and_rolls_back_related_rows(tmp_path: Path) -> None:
+    first = _version("기록.pdf", "초안", "제1조 첫 기준\n① 종이", "2031-01-01")
+    second = _version(
+        "기록.pdf",
+        "개정",
+        "제1조 새 기준\n① 상자",
+        "2032-01-01",
+        "이 규정은 2033-12-31까지 효력을 가진다.",
+    )
+    with DocumentIndex(tmp_path / "index.sqlite") as index:
+        old_id, *_ = index.index_parsed_document(first, doc_type="provision")
+        new_id, *_ = index.index_parsed_document(second, doc_type="provision")
+        old_rows, new_rows = index.list_provisions(old_id), index.list_provisions(new_id)
+        article = next(p for p in new_rows if p.kind == "조")
+
+        with pytest.raises(ValueError):
+            index.edit_provision_dates(article.provision_id, {"start_date": "2034-01-01"})
+        with pytest.raises(ValueError):
+            index.edit_provision_dates(article.provision_id, {"end_date": "2032-02-30"})
+        with pytest.raises(KeyError):
+            index.edit_provision_dates("unknown-provision", {"start_date": None})
+
+        assert index.list_provisions(old_id) == old_rows
+        assert index.list_provisions(new_id) == new_rows
+
+
+def test_legacy_pin_reset_uses_version_fallback_and_saves_unpinned_article_date(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "legacy.sqlite"
+    parsed = _version(
+        "모형.pdf",
+        "초안",
+        "제1조 첫 기준\n제2조 둘째 기준",
+        "2031-01-01",
+        "다만, 제1조 및 제2조는 2031-03-01부터 시행한다.",
+    )
+    with DocumentIndex(path) as index:
+        doc_id, *_ = index.index_parsed_document(parsed, doc_type="provision")
+        first, second = (p for p in index.list_provisions(doc_id) if p.kind == "조")
+        index.update_provision_dates(first.provision_id, start_date="2031-06-01")
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP TABLE IF EXISTS provision_start_baselines")
+
+    with DocumentIndex(path) as index:
+        restored = index.edit_provision_dates(first.provision_id, {"start_date": None})
+        assert (restored.effective_start_date, restored.start_source) == ("2031-01-01", "auto")
+
+        index.update_provision_dates(second.provision_id, start_date="2031-07-01")
+        assert index.edit_provision_dates(second.provision_id, {"start_date": None}) == second

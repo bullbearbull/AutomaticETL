@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import Field, NonNegativeInt, PositiveInt
 
 from autoetl.contracts.common import ContractModel
+from autoetl.docindex.doc_type import DocumentType, DocumentTypeDetection
 
 DOCINDEX_CONTRACT_VERSION = "0.1.0"
 
@@ -156,6 +157,16 @@ class EvidencePack(ContractModel):
     table_hits: list[IndexedTableInfo] = Field(default_factory=list)
 
 
+class IndexedDocumentAnalysis(ContractModel):
+    """선택한 문서 유형, 자동 판별 근거, 감지한 적용 날짜."""
+
+    doc_type: DocumentType
+    detection: DocumentTypeDetection
+    detected_start_date: str | None
+    detected_end_date: str | None
+    needs_review: bool
+
+
 class IndexBuildSummary(ContractModel):
     """문서 인덱스 구축 결과 요약."""
 
@@ -167,3 +178,6 @@ class IndexBuildSummary(ContractModel):
     tables_indexed: NonNegativeInt
     elapsed_seconds: float = Field(ge=0.0)
     warnings: list[str] = Field(default_factory=list)
+    document_analyses: dict[str, IndexedDocumentAnalysis] = Field(
+        default_factory=dict, exclude=True
+    )
