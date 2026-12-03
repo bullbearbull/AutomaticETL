@@ -90,14 +90,11 @@ export function groupByName(history: FileHistory): NameGroup[] {
       .sort((a, b) => b.version.insertedAt - a.version.insertedAt || a.index - b.index)
       .map((entry) => entry.version);
     const latest = recentFirst[0];
-    const oldest = recentFirst[recentFirst.length - 1];
+    const oldest = recentFirst.at(-1);
     if (latest === undefined || oldest === undefined) continue;
     result.push({ name, versions: recentFirst, latestId: latest.id, oldestId: oldest.id, firstIndex });
   }
-  return result.map(({ firstIndex, ...group }) => {
-    void firstIndex;
-    return group;
-  });
+  return result.map(({ firstIndex, ...group }) => group);
 }
 
 /**

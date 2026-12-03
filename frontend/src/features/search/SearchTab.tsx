@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { TabProps } from '../../app/TabContent.tsx';
-import { StatusBar, StepIndicator, Workspace, type AppTabStatus } from '../../components/index.ts';
+import { StartScreen, StatusBar, StepIndicator, Workspace, activityStatus, type AppTabStatus } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
@@ -25,7 +25,7 @@ import {
   type DocSectionContent,
   type DocTableQueryResult,
 } from './api.ts';
-import { searchErrorCopy, settingsCopy } from './copy.ts';
+import { searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
 import { DocumentList } from './DocumentList.tsx';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import {
@@ -36,16 +36,17 @@ import {
 import { partitionHitsByRelevance } from './highlight.ts';
 import { ResultPanel, type SearchSubTabId } from './ResultPanel.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
-import { StartScreen } from './StartScreen.tsx';
 import {
   canSearch,
   DEFAULT_SEARCH_SETTINGS,
   shouldRerunSearchOnScopeChange,
   initialSearchState,
   isIndexStale,
+  isReusableExpiredRebuild,
   searchReducer,
   statusFor,
   stepFor,
+  type ExpiredRebuild,
   type SearchFileItem,
   type SearchSettings,
   type SearchState,
@@ -138,11 +139,7 @@ export default function SearchTab({
   const searchController = useRef<AbortController | null>(null);
   const sectionController = useRef<AbortController | null>(null);
   const tableController = useRef<AbortController | null>(null);
-  const expiredRebuildRef = useRef<{
-    fileRevision: number;
-    expiredIndexId: string;
-    promise: Promise<DocIndexBuildResult | null>;
-  } | null>(null);
+  const expiredRebuildRef = useRef<ExpiredRebuild | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
@@ -169,7 +166,7 @@ export default function SearchTab({
     const busy = state.buildPhase === 'building' || state.searching;
     const hasErr = state.error !== null || state.lastSearchFailed || state.buildPhase === 'error';
     const done = state.index !== null;
-    const activity: AppTabStatus = busy ? 'busy' : hasErr ? 'error' : done ? 'done' : 'idle';
+    const activity: AppTabStatus = activityStatus(busy, hasErr, done);
     onActivityChange?.(activity);
   }, [onActivityChange, state.buildPhase, state.searching, state.error, state.lastSearchFailed, state.index]);
 
@@ -295,7 +292,7 @@ export default function SearchTab({
       return Promise.resolve(null);
     }
     if (
-      latest.index &&
+      latest.index !== null &&
       latest.indexedFileRevision === startFileRev &&
       latest.index.indexId !== expiredIndexId &&
       latest.buildPhase === 'ready'
@@ -303,7 +300,7 @@ export default function SearchTab({
       return Promise.resolve(latest.index);
     }
     const active = expiredRebuildRef.current;
-    if (active && active.fileRevision === startFileRev && active.expiredIndexId === expiredIndexId) {
+    if (active && isReusableExpiredRebuild(active, startFileRev, expiredIndexId)) {
       return active.promise;
     }
     const promise = buildIndexForFiles(latest.files, startFileRev, {
@@ -467,7 +464,7 @@ export default function SearchTab({
     searchController.current?.abort();
     const controller = new AbortController();
     searchController.current = controller;
-    const effectiveDocId = docIdOverride !== undefined ? docIdOverride : cur.docFilterId;
+    const effectiveDocId = docIdOverride ?? cur.docFilterId;
 
     dispatch({ type: 'startSearch', query: trimmed, now: Date.now() });
 
@@ -947,6 +944,7 @@ export default function SearchTab({
         <StartScreen
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
+          copy={startCopy}
           settings={settingsPanel}
         />
       )}

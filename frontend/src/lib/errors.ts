@@ -5,6 +5,7 @@
  * HTTP status and known message prefixes.
  */
 import { errorCopy, tabLabels } from '../copy/common.ts';
+import { displayText } from './strings.ts';
 import type { FileTabId } from './tabFormats.ts';
 
 export type AppErrorKind =
@@ -27,9 +28,9 @@ export interface AppErrorInit {
   /** 어떻게: what the user can do next. */
   how: string;
   /** Raw text from the server or browser, shown folded under 자세히. */
-  detail?: string | undefined;
+  detail?: string;
   /** HTTP status when the error came from a response. */
-  status?: number | undefined;
+  status?: number;
 }
 
 export class AppError extends Error {
@@ -186,5 +187,5 @@ export function isAbortError(value: unknown): boolean {
 function describeCause(cause: unknown): string | undefined {
   if (cause === undefined || cause === null) return undefined;
   if (cause instanceof Error) return cause.message ? `${cause.name}: ${cause.message}` : cause.name;
-  return String(cause);
+  return displayText(cause);
 }

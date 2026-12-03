@@ -14,6 +14,7 @@ from pathlib import Path
 from autoetl import __version__
 from autoetl.contracts import Purpose
 from autoetl.core.pipeline import InputError
+from autoetl.error_reporting import init_error_reporting, report_current_exception
 
 
 def _targets_same_file(out: Path, source: Path) -> bool:
@@ -63,6 +64,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
         print(f"입력을 처리할 수 없다: {exc}", file=sys.stderr)
         return 1
     except Exception:
+        report_current_exception("cli.analyze")
         print(
             "분석 파이프라인이 내부 오류로 끝났다(데이터 보호를 위해 상세 원문은 표시하지 않는다). "
             "실행 명령·autoetl 버전·파일 형식·컬럼 구조 정보만 확인해 달라.",
@@ -173,6 +175,7 @@ def _run_load(args: argparse.Namespace) -> int:
         print(f"DB 적재를 진행할 수 없다: {exc}", file=sys.stderr)
         return 1
     except Exception:
+        report_current_exception("cli.load")
         print(
             "DB 적재 파이프라인이 내부 오류로 끝났다"
             "(데이터 보호를 위해 상세 원문은 표시하지 않는다).",
@@ -273,6 +276,7 @@ def _run_key(args: argparse.Namespace) -> int:
         print(f"마스킹 키 작업 실패. {exc}", file=sys.stderr)
         return 1
     except Exception:
+        report_current_exception("cli.key")
         print("마스킹 키 작업이 내부 오류로 끝났습니다.", file=sys.stderr)
         return 1
 
@@ -310,6 +314,7 @@ def _run_catalog(args: argparse.Namespace) -> int:
         print(f"카탈로그 조회/롤백 실패: {exc}", file=sys.stderr)
         return 1
     except Exception:
+        report_current_exception("cli.catalog")
         print(
             "카탈로그 조회 중 내부 오류가 발생했다(데이터 보호를 위해 상세 원문 생략).",
             file=sys.stderr,
@@ -581,6 +586,7 @@ def _run_parse(args: argparse.Namespace) -> int:
         print(f"문서를 처리할 수 없다: {exc}", file=sys.stderr)
         return 1
     except Exception:
+        report_current_exception("cli.parse")
         print(
             "문서 파싱이 내부 오류로 끝났다(문서 본문 보호를 위해 상세 원문은 표시하지 않는다).",
             file=sys.stderr,
@@ -645,6 +651,7 @@ def _run_index(args: argparse.Namespace) -> int:
         print(f"문서 인덱싱에 실패했다: {exc}", file=sys.stderr)
         return 1
     except Exception:
+        report_current_exception("cli.index")
         print(
             "문서 인덱싱 중 내부 오류가 발생했다(문서 본문 보호를 위해 상세 원문 생략).",
             file=sys.stderr,
@@ -727,6 +734,7 @@ def _run_query(args: argparse.Namespace) -> int:
         print(f"문서 검색에 실패했다: {exc}", file=sys.stderr)
         return 1
     except Exception:
+        report_current_exception("cli.query")
         print(
             "문서 검색 중 내부 오류가 발생했다(문서 본문 보호를 위해 상세 원문 생략).",
             file=sys.stderr,
@@ -1291,6 +1299,8 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    # 개발용 오류 보고: AUTOETL_SENTRY_DSN이 있을 때만 켜진다(없으면 아무 일도 하지 않는다).
+    init_error_reporting()
     if args.command == "analyze":
         return _run_analyze(args)
     if args.command == "load":

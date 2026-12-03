@@ -8,6 +8,7 @@ import {
   isAppError,
   networkError,
 } from '../../lib/errors.ts';
+import { displayText } from '../../lib/strings.ts';
 import { searchErrorCopy } from './copy.ts';
 
 export type RerankerKind = 'none' | 'onnx';
@@ -149,8 +150,10 @@ function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+/** Strings pass through, missing values get the fallback, anything else is shown as text. */
 function str(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : value === undefined || value === null ? fallback : String(value);
+  if (value === undefined || value === null) return fallback;
+  return displayText(value, fallback);
 }
 
 function optStr(value: unknown): string | null {
@@ -167,10 +170,6 @@ function optNum(value: unknown): number | null {
   if (value === null || value === undefined) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-function bool(value: unknown): boolean {
-  return Boolean(value);
 }
 
 function strList(value: unknown): string[] {
@@ -292,7 +291,7 @@ export function normalizeQueryResponse(raw: unknown): SearchEvidencePack {
     query: str(r.query),
     mode: str(r.mode, 'fts5_bm25'),
     rerankerModel: optStr(r.reranker_model),
-    floorCalibrated: bool(r.floor_calibrated),
+    floorCalibrated: Boolean(r.floor_calibrated),
     elapsedMs: Math.max(0, num(r.elapsed_ms, 0)),
     totalCandidates: Math.max(0, num(r.total_candidates, r.hits.length)),
     hits: r.hits.map(normalizeHit),
@@ -326,7 +325,7 @@ export function normalizeTableSqlResponse(raw: unknown): DocTableQueryResult {
     columns: rawStrList(r.columns),
     rows: r.rows.map((row) => rawStrList(row)),
     totalMatched: Math.max(0, num(r.total_matched, r.rows.length)),
-    truncated: bool(r.truncated),
+    truncated: Boolean(r.truncated),
     sqlExecuted: str(r.sql_executed),
   };
 }

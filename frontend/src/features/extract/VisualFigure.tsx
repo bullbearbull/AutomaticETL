@@ -16,7 +16,7 @@ export interface VisualFigureProps {
 }
 
 /** One figure or chart: its image (or why there is none), caption and place. */
-export function VisualFigure({ visual, unit, extractCrops, showReason = false }: VisualFigureProps) {
+export function VisualFigure({ visual, unit, extractCrops, showReason = false }: Readonly<VisualFigureProps>) {
   const kind = visualKindLabel(visual.kind);
   const missing = missingImageText(visual, extractCrops);
   return (
@@ -46,7 +46,7 @@ export interface VisualsViewProps {
 }
 
 /** The 그림·차트 view: every figure and chart in the file. */
-export function VisualsView({ visuals, unit, extractCrops }: VisualsViewProps) {
+export function VisualsView({ visuals, unit, extractCrops }: Readonly<VisualsViewProps>) {
   if (visuals.length === 0) return <p className={styles.empty}>{resultCopy.noVisuals}</p>;
   return (
     <ul className={styles.list}>

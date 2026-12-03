@@ -66,11 +66,22 @@ export function endsWithFinalConsonant(word: string): boolean {
   if (last >= '0' && last <= '9') {
     return DIGIT_HAS_FINAL[Number(last)] ?? false;
   }
-  const trailingWord = /([a-zA-Z]+)$/.exec(trimmed)?.[1]?.toLowerCase();
-  if (trailingWord && Object.hasOwn(ENGLISH_WORD_HAS_FINAL, trailingWord)) {
+  const trailingWord = trailingAsciiWord(trimmed);
+  if (trailingWord !== null && Object.hasOwn(ENGLISH_WORD_HAS_FINAL, trailingWord)) {
     return ENGLISH_WORD_HAS_FINAL[trailingWord]!;
   }
   return LATIN_HAS_FINAL.has(last.toLowerCase());
+}
+
+/** The ASCII letters at the end of `text`, lowercased; null when it ends otherwise. */
+function trailingAsciiWord(text: string): string | null {
+  let start = text.length;
+  while (start > 0 && isAsciiLetter(text[start - 1] as string)) start -= 1;
+  return start === text.length ? null : text.slice(start).toLowerCase();
+}
+
+function isAsciiLetter(char: string): boolean {
+  return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z');
 }
 
 const HANGUL_RIEUL = 8;

@@ -4,6 +4,15 @@ import { Details } from '../Details/Details.tsx';
 import { useMediaQuery } from './useMediaQuery.ts';
 import styles from './Workspace.module.css';
 
+type WorkspaceLayout = 'wide' | 'medium' | 'narrow';
+
+/** Wide first, then medium; anything narrower is the narrow layout. */
+function workspaceLayout(wide: boolean, medium: boolean): WorkspaceLayout {
+  if (wide) return 'wide';
+  if (medium) return 'medium';
+  return 'narrow';
+}
+
 export interface WorkspaceProps {
   /** Left column: the file list (and a compact FileDropZone). */
   list: ReactNode;
@@ -54,10 +63,10 @@ export function Workspace({
   evidenceToggleLabel = workspaceCopy.showEvidence,
   evidenceOpen,
   onEvidenceOpenChange,
-}: WorkspaceProps) {
+}: Readonly<WorkspaceProps>) {
   const wide = useMediaQuery('(min-width: 75em)');
   const medium = useMediaQuery('(min-width: 48em)') && !wide;
-  const layout = wide ? 'wide' : medium ? 'medium' : 'narrow';
+  const layout = workspaceLayout(wide, medium);
   const hasEvidence = evidence !== undefined && evidence !== null && evidence !== false;
   const hasExportBar = Boolean(exportBar);
   const hasStatus = status !== undefined && status !== null && status !== false;
@@ -85,19 +94,24 @@ export function Workspace({
     return () => observer.disconnect();
   }, [layout, hasBottom]);
 
+  // On medium screens the evidence panel folds behind a disclosure; on wide
+  // and narrow it sits directly in its section.
+  const evidenceBody =
+    layout === 'medium' ? (
+      <Details
+        summary={evidenceToggleLabel}
+        {...(evidenceOpen !== undefined ? { isExpanded: evidenceOpen } : {})}
+        {...(onEvidenceOpenChange ? { onExpandedChange: onEvidenceOpenChange } : {})}
+      >
+        {evidence}
+      </Details>
+    ) : (
+      evidence
+    );
+
   const evidenceSection = hasEvidence ? (
     <section className={styles.evidence} aria-label={labels.evidence ?? workspaceCopy.evidence}>
-      {layout === 'medium' ? (
-        <Details
-          summary={evidenceToggleLabel}
-          {...(evidenceOpen !== undefined ? { isExpanded: evidenceOpen } : {})}
-          {...(onEvidenceOpenChange ? { onExpandedChange: onEvidenceOpenChange } : {})}
-        >
-          {evidence}
-        </Details>
-      ) : (
-        evidence
-      )}
+      {evidenceBody}
     </section>
   ) : null;
 

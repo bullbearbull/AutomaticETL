@@ -48,21 +48,230 @@ export interface BodyInput {
 }
 
 const PAGE_COMMENT = /^<!--\s*Page\s+(\d+)\b.*-->\s*$/;
-const PAGE_HEADING = /^##\s+Page\s+(\d+)\b.*$/;
-const HTML_COMMENT = /^\s*<!--.*-->\s*$/;
+const PAGE_HEADING_START = /^##\s+Page\s+/;
+const COMMENT_OPEN = '<!--';
+const COMMENT_CLOSE = '-->';
+/** Whether the document holds one plain (unnamed) page comment. */
+const PAGE_COMMENT_LINE = /^<!--\s*Page\s+\d+\s*-->\s*$/;
 /** A figure the vision step already described: `<!-- p002_v01: figure_image via … -->`. */
-const VISION_COMMENT = /^<!--\s*([^\s:]+):\s*\S+\s+via\b.*-->\s*$/;
+const VISION_COMMENT_START = /^<!--\s*([^\s:]+):\s*\S+\s+via\b/;
 /** A figure note: `> **[FIGURE_IMAGE · p002_v01]** 권장 전략: …`, followed by more `>` lines. */
-const VISUAL_NOTE = /^>\s*\*\*\[[^\]·]*·\s*([^\]\s]+)\s*\]\*\*/;
+const VISUAL_NOTE_START = /^>\s*\*\*\[/;
+const VISUAL_NOTE_FULL = /^>\s*\*\*\[[^\]·]*·\s*([^\]\s]+)\s*\]\*\*/;
+const VISUAL_NOTE_MARK = '·';
+const VISUAL_NOTE_CLOSE = ']**';
 const SOURCE_LINE = /^>\s*출처:/;
-const SUB_LINE = /^\s*<sub>.*<\/sub>\s*$/;
+const SUB_LINE_START = /^\s*<sub>/;
+const SUB_LINE_END = '</sub>';
 const EMPTY_PAGE = /^\*\(추출된 본문 블록이 없는 페이지\)\*\s*$/;
 const CONTINUED_NOTE = /^\*\(이전 페이지 표 `[^`]*`에서 이어짐\)\*\s*$/;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^( {0,3})(#{1,6})(?=[ \t]|$)/;
-const TITLE = /^#[ \t]+(.*?)[ \t]*$/;
+const TITLE_PREFIX = /^#[ \t]+/;
 
 const ATX_HEADING = /^ {0,3}#{1,6}[ \t]+/;
+
+/**
+ * The line breaks JavaScript's `.` does not match. The old patterns could not
+ * read past them, so every scan that took a `.` span stops at one too.
+ */
+function isLineSeparator(char: string | undefined): boolean {
+  return char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029';
+}
+
+/** Whether `char` is `[A-Za-z0-9_]`, the characters that stop a `\b`. */
+function isWordChar(char: string | undefined): boolean {
+  if (char === undefined) return false;
+  if (char >= '0' && char <= '9') return true;
+  if (char >= 'a' && char <= 'z') return true;
+  if (char >= 'A' && char <= 'Z') return true;
+  return char === '_';
+}
+
+/**
+ * Whether the text from `start` holds only JS whitespace up to the end of the
+ * string, the way the old trailing `\s*$` read it. `trim` drops the same
+ * characters as `\s` (NBSP, U+2028 and U+2029 included), so a line separator
+ * in the rest does not end the check early: the text after it still has to be
+ * whitespace, and a non-blank text there keeps the line.
+ */
+function isWhitespaceToEnd(line: string, start: number): boolean {
+  return line.slice(start).trim() === '';
+}
+
+/** `\d+` read at `start`: the number's text and the index after it, or null. */
+function digitsAt(text: string, start: number): { digits: string; next: number } | null {
+  let end = start;
+  while (end < text.length) {
+    const code = text.codePointAt(end) as number;
+    if (code < 48 || code > 57) break;
+    end += 1;
+  }
+  return end === start ? null : { digits: text.slice(start, end), next: end };
+}
+
+/** The text of a `# Title` line, without its trailing spaces and tabs. */
+function titleText(line: string): string | null {
+  const prefix = TITLE_PREFIX.exec(line);
+  if (!prefix) return null;
+  let end = line.length;
+  while (end > prefix[0].length) {
+    const char = line[end - 1];
+    if (char !== ' ' && char !== '\t') break;
+    end -= 1;
+  }
+  const text = line.slice(prefix[0].length, end);
+  // The old `(.*?)` could not cross a `\n`, `\r`, U+2028 or U+2029.
+  return isLineSeparator(line[end]) || /[\n\r\u2028\u2029]/.test(text) ? null : text;
+}
+
+/** The page number of `<!-- Page N … -->`, or null when the line is not one. */
+function pageCommentNumber(line: string): number | null {
+  const start = PAGE_COMMENT.exec(line);
+  return start ? Number(start[1]) : null;
+}
+
+/** The page number of `## Page N …`, or null when the line is not one. */
+function pageHeadingNumber(line: string): number | null {
+  const start = PAGE_HEADING_START.exec(line);
+  if (!start) return null;
+  const digits = digitsAt(line, start[0].length);
+  // The old `(\d+)\b` needs a non-word character (or the end) after the digits.
+  if (!digits || isWordChar(line[digits.next])) return null;
+  // The old trailing `.*$` could not cross a `\n`, `\r`, U+2028 or U+2029.
+  let rest = digits.next;
+  while (rest < line.length && !isLineSeparator(line[rest])) rest += 1;
+  return rest === line.length ? Number(digits.digits) : null;
+}
+
+/**
+ * The figure id of a vision comment (`<!-- p002_v01: … via … -->`), or null.
+ * The text between `via` and the closing `-->` must stay on one line.
+ */
+function visionCommentId(line: string): string | null {
+  const start = VISION_COMMENT_START.exec(line);
+  if (!start) return null;
+  const close = line.lastIndexOf('-->');
+  if (close < start[0].length) return null;
+  const middle = line.slice(start[0].length, close);
+  if (/[\n\r\u2028\u2029]/.test(middle)) return null;
+  return isWhitespaceToEnd(line, close + 3) ? (start[1] as string) : null;
+}
+
+/** Whether `line` is `> **[<label> · <id>]** …`; returns the id when it is. */
+function visualNoteId(line: string): string | null {
+  const start = VISUAL_NOTE_START.exec(line);
+  if (!start) return null;
+  // A U+2028/U+2029 can move where a `\s` run ends, so the plain pattern
+  // (which only reads one line) decides such a line.
+  if (line.includes('\u2028') || line.includes('\u2029')) return VISUAL_NOTE_FULL.exec(line)?.[1] ?? null;
+  const mark = line.indexOf(VISUAL_NOTE_MARK, start[0].length);
+  if (mark < 0) return null;
+  // The label before `·` cannot hold `]` (`[^\]·]*` in the old pattern).
+  if (line.slice(start[0].length, mark).includes(']')) return null;
+  let idStart = mark + VISUAL_NOTE_MARK.length;
+  while (idStart < line.length && /\s/.test(line[idStart] as string)) idStart += 1;
+  let idEnd = idStart;
+  while (idEnd < line.length) {
+    const char = line[idEnd] as string;
+    if (/\s/.test(char) || char === ']') break;
+    idEnd += 1;
+  }
+  if (idEnd === idStart) return null;
+  let close = idEnd;
+  while (close < line.length && /\s/.test(line[close] as string)) close += 1;
+  return line.startsWith(VISUAL_NOTE_CLOSE, close) ? line.slice(idStart, idEnd) : null;
+}
+
+/** A line with U+2028 and U+2029 (and any `\n`/`\r`) removed. */
+function withoutLineBreaks(line: string): string {
+  return line.replace(/[\n\r\u2028\u2029]/g, '');
+}
+
+/** Whether `line` is the plain `<!-- Page N -->` comment the server writes. */
+function isPlainPageComment(line: string): boolean {
+  return PAGE_COMMENT_LINE.test(line);
+}
+
+/**
+ * Whether `text` is one whole `<!-- … -->` line: whitespace, `<!--`, a body
+ * without a `\n`, `\r`, U+2028 or U+2029, the last `-->`, then only
+ * whitespace. This is what the old `/^\s*<!--.*-->\s*$/` matched; `trimStart`
+ * and `trim` drop the same characters as its `\s`. It only picks the
+ * processing notes the body view leaves out. It is not an HTML filter:
+ * MarkdownView shows any HTML left in the body as plain text.
+ */
+function isCommentLine(text: string): boolean {
+  const open = text.length - text.trimStart().length;
+  if (!text.startsWith(COMMENT_OPEN, open)) return false;
+  const bodyStart = open + COMMENT_OPEN.length;
+  // Only text after the last `-->` can be all whitespace, so the old `.*`
+  // could only end there.
+  const close = text.lastIndexOf(COMMENT_CLOSE);
+  if (close < bodyStart) return false;
+  if (/[\n\r\u2028\u2029]/.test(text.slice(bodyStart, close))) return false;
+  return isWhitespaceToEnd(text, close + COMMENT_CLOSE.length);
+}
+
+/**
+ * Whether the comment pattern matched `line` only because of a line break.
+ *
+ * A line break after the last `-->` sits in the trailing `\s*` of the old
+ * pattern, which read it as whitespace, so such a line was a comment there.
+ * Only a line break before that `-->` (inside the comment or before `<!--`)
+ * sits where the old `.` would not go. The tail is therefore not compared
+ * when it is whitespace on its own.
+ */
+function commentLineBreakDecided(line: string, flat: string): boolean {
+  if (!isCommentLine(flat)) return false;
+  const close = line.lastIndexOf('-->');
+  if (close < 0) return true;
+  const end = close + '-->'.length;
+  if (isWhitespaceToEnd(line, end)) return false;
+  return !isCommentLine(line.slice(0, end));
+}
+
+/**
+ * Whether a processing-note scan matched only because of a U+2028/U+2029,
+ * which the old patterns' `.` did not cross. Such a line is kept as text.
+ *
+ * The scans here already stop where the old pattern's `.` span started
+ * (comments, figure notes, `<sub>` lines, `> 출처:` and `---`), and each one
+ * rejects a match whose text crosses a line break. `\s` still matches those
+ * two characters, so a line break can separate what the old pattern read as
+ * one piece, for example `<!--` from `Page`, or a `via` from its `-->`.
+ * The comment, figure comment and `<sub>` shapes are checked again with the
+ * line breaks removed: wherever that gives a match the line did not have, the
+ * line break was what made the difference. The other shapes take the start
+ * from `\s` that ends in a `\u2028`/`\u2029` only when the pattern then still
+ * matches the rest of the line, and their extra checks leave those as text.
+ */
+function onlyLineBreakLetItMatch(line: string): boolean {
+  if (!line.includes('\u2028') && !line.includes('\u2029')) return false;
+  if (isPlainPageComment(line)) return false;
+  const flat = withoutLineBreaks(line);
+  if (commentLineBreakDecided(line, flat)) return true;
+  if (VISION_COMMENT_START.test(flat) && visionCommentId(line) === null) return true;
+  return SUB_LINE_START.test(flat) && !isSubLine(line) && isSubLine(flat);
+}
+
+/** Keeps `line` in the view as if the scans had not matched it. */
+function holdLine(text: string[], line: string, pushCopy: (line: string, literal?: boolean) => void): void {
+  text.push(line);
+  pushCopy(stripBlockMarkdown(line));
+}
+
+/** Whether `line` is `\s*<sub>…</sub>\s*`; the last closing tag ends it. */
+function isSubLine(line: string): boolean {
+  const start = SUB_LINE_START.exec(line);
+  if (!start) return false;
+  const end = line.lastIndexOf(SUB_LINE_END);
+  if (end < start[0].length) return false;
+  const inner = line.slice(start[0].length, end);
+  // The old `.*` could not cross a `\n`, `\r`, U+2028 or U+2029.
+  if (/[\n\r\u2028\u2029]/.test(inner)) return false;
+  return isWhitespaceToEnd(line, end + SUB_LINE_END.length);
+}
 
 function stripClosingHashes(body: string): string {
   const trimmed = body.trimEnd();
@@ -441,7 +650,7 @@ export function shiftHeading(line: string): string {
 function closesFence(line: string, fence: { char: string; size: number }): boolean {
   const match = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
   const marker = match?.[1];
-  return marker !== undefined && marker[0] === fence.char && marker.length >= fence.size;
+  return marker?.startsWith(fence.char) === true && marker.length >= fence.size;
 }
 
 /** Whether the next non-blank line starts a new page (or there is none). */
@@ -449,7 +658,7 @@ function endsPage(lines: readonly string[], index: number): boolean {
   for (let next = index + 1; next < lines.length; next += 1) {
     const line = lines[next] as string;
     if (line.trim() === '') continue;
-    return PAGE_COMMENT.test(line) || PAGE_HEADING.test(line);
+    return pageCommentNumber(line) !== null || pageHeadingNumber(line) !== null;
   }
   return true;
 }
@@ -625,15 +834,20 @@ export function buildBody(input: BodyInput): BodyModel {
       continue;
     }
 
-    const pageComment = PAGE_COMMENT.exec(line);
-    if (pageComment) {
-      if (PAGE_HEADING.test(lines[index + 1] ?? '')) index += 1;
-      pageBreak(Number(pageComment[1]));
+    const pageComment = pageCommentNumber(line);
+    if (pageComment !== null) {
+      const headingAfter = pageHeadingNumber(lines[index + 1] ?? '');
+      if (headingAfter !== null) index += 1;
+      pageBreak(pageComment);
       continue;
     }
-    const pageHeading = PAGE_HEADING.exec(line);
-    if (pageHeading) {
-      pageBreak(Number(pageHeading[1]));
+    const pageHeading = pageHeadingNumber(line);
+    if (pageHeading !== null) {
+      pageBreak(pageHeading);
+      continue;
+    }
+    if (onlyLineBreakLetItMatch(line)) {
+      holdLine(text, line, pushCopy);
       continue;
     }
     if (!pageSeen && SOURCE_LINE.test(line)) continue;
@@ -643,16 +857,16 @@ export function buildBody(input: BodyInput): BodyModel {
       continue;
     }
 
-    const visionComment = VISION_COMMENT.exec(line);
-    if (visionComment) {
-      addVisual(visionComment[1] as string);
+    const visionComment = visionCommentId(line);
+    if (visionComment !== null) {
+      addVisual(visionComment);
       continue;
     }
-    if (HTML_COMMENT.test(line) || SUB_LINE.test(line)) continue;
-    const visualNote = VISUAL_NOTE.exec(line);
-    if (visualNote) {
+    if (isCommentLine(line) || isSubLine(line)) continue;
+    const visualNote = visualNoteId(line);
+    if (visualNote !== null) {
       while (index + 1 < lines.length && (lines[index + 1] as string).startsWith('>')) index += 1;
-      addVisual(visualNote[1] as string);
+      addVisual(visualNote);
       continue;
     }
 
@@ -672,7 +886,7 @@ export function buildBody(input: BodyInput): BodyModel {
       continue;
     }
 
-    if (!pageSeen && input.fileName !== undefined && TITLE.exec(line)?.[1] === input.fileName) {
+    if (!pageSeen && input.fileName !== undefined && titleText(line) === input.fileName) {
       continue;
     }
     text.push(shiftHeading(line));

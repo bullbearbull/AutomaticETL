@@ -11,7 +11,7 @@ export interface IconProps {
 }
 
 /** A 1em inline SVG icon, hidden from screen readers. */
-export function Icon({ name, className }: IconProps) {
+export function Icon({ name, className }: Readonly<IconProps>) {
   const classes = [styles.icon, name === 'spinner' ? styles.spinner : '', className ?? ''].filter(Boolean).join(' ');
   return (
     <svg className={classes} viewBox="0 0 16 16" aria-hidden="true" focusable="false">

@@ -52,7 +52,7 @@ export function EvidencePanel({
   sectionContent,
   selectedTable,
   onCopied,
-}: EvidencePanelProps) {
+}: Readonly<EvidencePanelProps>) {
   const [showFull, setShowFull] = useState(false);
   const [copyMessage, setCopyMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const timerRef = useRef<number | undefined>(undefined);
@@ -174,7 +174,7 @@ export function EvidencePanel({
           >
             {evidenceCopy.copyPassage}
           </Button>
-          <p role="status" className={styles.copyFeedback}>
+          <output className={styles.copyFeedback}>
             {copyMessage ? (
               <>
                 <Icon
@@ -184,7 +184,7 @@ export function EvidencePanel({
                 <span>{copyMessage.text}</span>
               </>
             ) : null}
-          </p>
+          </output>
         </section>
 
         <Details summary={evidenceCopy.detailsSummary}>
@@ -266,7 +266,7 @@ export function EvidencePanel({
           >
             {evidenceCopy.copySection}
           </Button>
-          <p role="status" className={styles.copyFeedback}>
+          <output className={styles.copyFeedback}>
             {copyMessage ? (
               <>
                 <Icon
@@ -276,7 +276,7 @@ export function EvidencePanel({
                 <span>{copyMessage.text}</span>
               </>
             ) : null}
-          </p>
+          </output>
         </section>
       </div>
     );

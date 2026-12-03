@@ -15,7 +15,7 @@ export interface ChunksViewProps {
 }
 
 /** The AI용 문단 view: the text pieces made for AI tools, with where each one came from. */
-export function ChunksView({ chunks, unit, includeChunks }: ChunksViewProps) {
+export function ChunksView({ chunks, unit, includeChunks }: Readonly<ChunksViewProps>) {
   if (!includeChunks) return <p className={styles.empty}>{resultCopy.chunksOff}</p>;
   if (chunks.length === 0) return <p className={styles.empty}>{resultCopy.noChunks}</p>;
   const shown = chunks.slice(0, MAX_SHOWN_CHUNKS);

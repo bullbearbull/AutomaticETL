@@ -72,6 +72,34 @@ test('normalizeBuildResponse parses valid /api/docindex/build payload', () => {
   assert.equal(res.tables[0]?.tableUid, 'doc-1:p2_t1');
 });
 
+test('normalizers show a non-string field as displayText shows it', () => {
+  // str() keeps strings and the fallback for missing values, and writes any
+  // other value as text: a number as itself, an object as JSON.
+  const pack = normalizeQueryResponse({
+    query: '보관',
+    elapsed_ms: 0,
+    hits: [
+      {
+        section_id: 7,
+        source_path: { path: 'docs/a.pdf' },
+        title: 12,
+        full_text: '본문',
+        matched_terms: ['보관', 3, null],
+      },
+    ],
+  });
+  assert.equal(pack.hits[0]?.sectionId, '7');
+  assert.equal(pack.hits[0]?.sourcePath, '{"path":"docs/a.pdf"}');
+  assert.equal(pack.hits[0]?.title, '12');
+  assert.deepEqual(pack.hits[0]?.matchedTerms, ['보관', '3']);
+  assert.equal(pack.mode, 'fts5_bm25');
+  // A value that has no text of its own leaves the fallback.
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  const table = normalizeTableSqlResponse({ columns: [circular], rows: [] });
+  assert.deepEqual(table.columns, ['']);
+});
+
 test('normalizers reject malformed payloads with AppError', () => {
   assert.throws(
     () => normalizeBuildResponse({ documents: [] }),

@@ -21,7 +21,7 @@ export interface BodyViewProps {
  * MarkdownView (no raw HTML); tables and figures are real components in
  * their place; a small "2쪽" mark shows where a page starts.
  */
-export function BodyView({ result, body, unit, extractCrops, onTableCopied }: BodyViewProps) {
+export function BodyView({ result, body, unit, extractCrops, onTableCopied }: Readonly<BodyViewProps>) {
   if (body.segments.length === 0) return <p className={styles.empty}>{resultCopy.emptyBody}</p>;
   return (
     <div className={styles.body}>

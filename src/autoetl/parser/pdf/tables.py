@@ -25,8 +25,44 @@ from autoetl.parser.pdf.geometry import (
 )
 from autoetl.parser.pdf.layout import in_top_page_number_zone
 
-_NUMERIC_CELL_RE = re.compile(r"^[\s₩$€¥£+\-±~≈(]*\d[\d,./:\-\s%]*[원개명건회배조억만천%)]*$")
+_NUMERIC_CELL_PREFIX_CHARS = frozenset("₩$€¥£+-±~≈(")
+_NUMERIC_CELL_BODY_CHARS = frozenset(",./:-%")
+_NUMERIC_CELL_TAIL_CHARS = frozenset("원개명건회배조억만천%)")
 _CODE_CELL_RE = re.compile(r"^[A-Z0-9][A-Z0-9_\-./]{1,15}$")
+
+
+def _numeric_cell_match_end(text: str) -> int | None:
+    """Mirror the numeric-cell regex with a linear scan over disjoint character sets."""
+    position = 0
+    while position < len(text) and (
+        text[position].isspace() or text[position] in _NUMERIC_CELL_PREFIX_CHARS
+    ):
+        position += 1
+    if position == len(text) or not text[position].isdecimal():
+        return None
+
+    position += 1
+    in_tail = False
+    while position < len(text):
+        char = text[position]
+        if not in_tail and (char.isdecimal() or char.isspace() or char in _NUMERIC_CELL_BODY_CHARS):
+            position += 1
+            continue
+        if char in _NUMERIC_CELL_TAIL_CHARS:
+            in_tail = True
+            position += 1
+            continue
+        # `$` accepts one final newline after the matched text.
+        if in_tail and char == "\n" and position == len(text) - 1:
+            return position
+        return None
+    return position
+
+
+def _is_numeric_cell(text: str) -> bool:
+    return _numeric_cell_match_end(text) is not None
+
+
 # 첫 가로선 위 헤더 위치에서 쪽번호 후보로 제외된 칸 중 보호할 대상은 맨숫자(정수)뿐이다.
 # `Page 1`·`- 1 -`·`1/5` 같은 꾸민 쪽번호 표기는 보호하지 않는다.
 _HEADER_DIGIT_RE = re.compile(r"^\s*[0-9]+\s*$")
@@ -324,8 +360,8 @@ def _infer_header_row_count(
 
     first_non_empty = [c for c in rows[0] if c.strip()]
     second_non_empty = [c for c in rows[1] if c.strip()]
-    first_num = sum(1 for c in first_non_empty if _NUMERIC_CELL_RE.match(c.strip()))
-    second_num = sum(1 for c in second_non_empty if _NUMERIC_CELL_RE.match(c.strip()))
+    first_num = sum(1 for c in first_non_empty if _is_numeric_cell(c.strip()))
+    second_num = sum(1 for c in second_non_empty if _is_numeric_cell(c.strip()))
 
     if row_shaded and row_shaded[0]:
         if len(rows) > 2 and row_shaded[1]:
@@ -1775,9 +1811,7 @@ def _is_likely_multi_column_prose(
         return True
 
     avg_disp_len = sum(_display_width_len(t) for t in cell_texts) / len(cell_texts)
-    numeric_or_code = sum(
-        1 for t in cell_texts if _NUMERIC_CELL_RE.match(t) or _CODE_CELL_RE.match(t)
-    )
+    numeric_or_code = sum(1 for t in cell_texts if _is_numeric_cell(t) or _CODE_CELL_RE.match(t))
     num_ratio = numeric_or_code / len(cell_texts)
 
     # 문장 어미·구두점이 나타나는 산문 셀 비율

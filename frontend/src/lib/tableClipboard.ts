@@ -19,7 +19,23 @@ const FORMULA_START = /^[=+\-@\t\r]/;
  * A plain number such as -1,234, +5%, -3.5 or -.5 stays a number. The
  * exception is kept narrow on purpose: exponent notation (-1e5) is not in it.
  */
-const PLAIN_NUMBER = /^[+-]?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)%?$/;
+const PLAIN_NUMBER_GROUPED = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+const PLAIN_NUMBER_PLAIN = /^\d+(?:\.\d+)?$/;
+const PLAIN_NUMBER_LEADING_DOT = /^\.\d+$/;
+/**
+ * Whether the text is a plain number after dropping one leading sign and one
+ * trailing percent sign. Split into small checks so each regex stays simple.
+ */
+function isPlainNumber(text: string): boolean {
+  let body = text;
+  if (body.startsWith('+') || body.startsWith('-')) body = body.slice(1);
+  if (body.endsWith('%')) body = body.slice(0, -1);
+  return (
+    PLAIN_NUMBER_GROUPED.test(body) ||
+    PLAIN_NUMBER_PLAIN.test(body) ||
+    PLAIN_NUMBER_LEADING_DOT.test(body)
+  );
+}
 
 /**
  * Puts an apostrophe in front of text that starts with =, +, -, @, a tab or a
@@ -29,7 +45,7 @@ const PLAIN_NUMBER = /^[+-]?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|
  * (`spreadsheet_safe_cell` in `src/autoetl/parser/exporters.py`).
  */
 export function spreadsheetSafe(text: string): string {
-  if (!FORMULA_START.test(text) || text === '-' || PLAIN_NUMBER.test(text)) return text;
+  if (!FORMULA_START.test(text) || text === '-' || isPlainNumber(text)) return text;
   return `'${text}`;
 }
 
@@ -46,8 +62,8 @@ function copyCellText(cell: TableCell): string {
 export function rowToTsvLine(row: readonly TableCell[]): string {
   return row
     .map((cell) => {
-      const text = copyCellText(cell).replace(/\r\n?/g, '\n');
-      return /[\t\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+      const text = copyCellText(cell).replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+      return /[\t\n"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
     })
     .join('\t');
 }
@@ -61,11 +77,11 @@ export function rowsToTsv(rows: TableRows): string {
 
 export function escapeHtml(text: string): string {
   return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 /**
@@ -76,7 +92,10 @@ export function rowsToHtml(rows: TableRows, options: { headerRows?: number } = {
   const headerRows = Math.max(0, Math.min(options.headerRows ?? 0, rows.length));
   const renderRow = (row: readonly TableCell[], tag: 'th' | 'td') =>
     `<tr>${row
-      .map((cell) => `<${tag}>${escapeHtml(copyCellText(cell)).replace(/\r\n?|\n/g, '<br>')}</${tag}>`)
+      .map((cell) => {
+        const cellText = escapeHtml(copyCellText(cell)).replace(/\r\n?|\n/g, '<br>');
+        return `<${tag}>${cellText}</${tag}>`;
+      })
       .join('')}</tr>`;
   const head = rows.slice(0, headerRows).map((row) => renderRow(row, 'th')).join('');
   const body = rows.slice(headerRows).map((row) => renderRow(row, 'td')).join('');
@@ -93,9 +112,9 @@ type ClipboardItemConstructor = new (items: Record<string, Blob>) => ClipboardIt
 export interface CopyTableOptions {
   headerRows?: number;
   /** Defaults to `navigator.clipboard`. */
-  clipboard?: ClipboardLike | undefined;
+  clipboard?: ClipboardLike;
   /** Defaults to the global `ClipboardItem`. */
-  ClipboardItemImpl?: ClipboardItemConstructor | undefined;
+  ClipboardItemImpl?: ClipboardItemConstructor;
 }
 
 /**

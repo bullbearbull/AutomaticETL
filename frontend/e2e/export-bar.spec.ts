@@ -45,7 +45,7 @@ test('[ZIP으로 저장하기] stays in the first screen with long results', asy
   // The status row is below the export row, as it was before the rows were
   // wrapped in one container.
   const sticky = page.locator('[data-sticky-bottom]');
-  const status = await sticky.locator('[role="status"]').first().boundingBox();
+  const status = await sticky.getByRole('status').first().boundingBox();
   expect(status).not.toBeNull();
   if (!status) return;
   expect(status.y).toBeGreaterThanOrEqual(box.y + box.height);
@@ -78,7 +78,7 @@ test('the export bar sits above the status row instead of covering it', async ({
   const saveZip = page.getByRole('button', { name: exportCopy.saveZip });
   await expect(saveZip).toBeVisible();
   // The tab's own status row, outside the workspace's sticky block. The file
-  // list keeps a hidden <p role="status"> mounted, so take the row by its
+  // list keeps a hidden <output> live region mounted, so take the row by its
   // wrapper (data-tab-status) instead of the first status element.
   const status = tabPanel(page, tabLabels.extract).locator('[data-tab-status]');
   await expect(status).toBeVisible();
