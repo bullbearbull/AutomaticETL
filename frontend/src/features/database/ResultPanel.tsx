@@ -488,15 +488,14 @@ export function ResultPanel({
                   }
 
                   const draft = getOverrideDraft(overrides, currentTable.source.tableName, col);
-                  const inputValue = draft.targetColumn !== undefined ? draft.targetColumn : targetCol;
+                  const inputValue = draft.targetColumn ?? targetCol;
                   const validName = isValidTargetColumnName(inputValue);
                   const errorId = `${nameHintBaseId}-${idx}`;
 
                   const profile = profileMap.get(col);
                   const cls = classMap.get(col);
                   const pii = piiMap.get(col);
-                  const effectiveUnique =
-                    isPk || (draft.unique !== undefined ? draft.unique : isConfirmedUnique);
+                  const effectiveUnique = isPk || (draft.unique ?? isConfirmedUnique);
                   const effectiveMasking: MaskingPolicy =
                     draft.masking ?? currentPlan?.columnMasking[col] ?? 'none';
 

@@ -287,7 +287,7 @@ export function buildSchemaOverrideSpec(
     if (!sourceColumn) continue;
     if (validColumnsByTable) {
       const known = validColumnsByTable.get(table);
-      if (!known || !known.has(sourceColumn)) continue;
+      if (!known?.has(sourceColumn)) continue;
     }
 
     const trimmedTarget = draft.targetColumn?.trim();

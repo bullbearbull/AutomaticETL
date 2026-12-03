@@ -251,9 +251,7 @@ export function ResultPanel({
       ? sectionContent
       : null;
   const matchedTableResult =
-    selectedTable && tableResult && tableResult.tableUid === selectedTable.tableUid
-      ? tableResult
-      : null;
+    selectedTable && tableResult?.tableUid === selectedTable.tableUid ? tableResult : null;
 
   const renderHitCard = (hit: EvidenceHitInfo) => {
     const fileName = baseFileName(hit.sourcePath);

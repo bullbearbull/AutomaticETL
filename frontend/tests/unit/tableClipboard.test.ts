@@ -100,6 +100,34 @@ test('spreadsheetSafe follows the shared formula cell cases', () => {
   }
 });
 
+test('spreadsheetSafe keeps plain numbers and guards everything else', () => {
+  const cases: [input: string, expected: string][] = [
+    ['', ''],
+    ['+', "'+"],
+    ['%', '%'],
+    ['+%', "'+%"],
+    ['-.5', '-.5'],
+    ['1,234.5%', '1,234.5%'],
+    ['12,34', '12,34'],
+    ['1e5', '1e5'],
+    ['--1', "'--1"],
+    ['-', '-'],
+    ['-1e5', "'-1e5"],
+    ['+5%', '+5%'],
+    ['-3.5', '-3.5'],
+    ['-1,234', '-1,234'],
+    ['1,234,567.89', '1,234,567.89'],
+    ['1234,567', '1234,567'],
+    ['.5%', '.5%'],
+    ['%5', '%5'],
+    ['5%%', '5%%'],
+    ['+1,234', '+1,234'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(spreadsheetSafe(input), expected, JSON.stringify(input));
+  }
+});
+
 test('rowsToTsv and rowsToHtml guard formula text cells but leave numbers alone', () => {
   const guarded = [
     ['=구분', '금액'],

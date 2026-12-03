@@ -142,21 +142,21 @@ function openFrame(stack: Frame[], token: Token, tag: string): void {
 function closeFrame(stack: Frame[]): void {
   if (stack.length <= 1) return;
   const frame = stack.pop()!;
-  const parent = stack[stack.length - 1]!;
+  const parent = stack.at(-1)!;
   if (frame.element) parent.children.push(frame.element);
   else parent.children.push(...frame.children);
 }
 
 function pushText(stack: Frame[], value: string): void {
   if (value === '') return;
-  const children = stack[stack.length - 1]!.children;
-  const last = children[children.length - 1];
+  const children = stack.at(-1)!.children;
+  const last = children.at(-1);
   if (last?.type === 'text') last.value += value;
   else children.push({ type: 'text', value });
 }
 
 function pushElement(stack: Frame[], tag: MdTag, children: MdNode[] = []): void {
-  stack[stack.length - 1]!.children.push({ type: 'element', tag, attrs: {}, children });
+  stack.at(-1)!.children.push({ type: 'element', tag, attrs: {}, children });
 }
 
 function walk(tokens: readonly Token[], stack: Frame[]): void {
