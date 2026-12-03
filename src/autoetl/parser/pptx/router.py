@@ -44,7 +44,7 @@ _EQUATION_IMAGE_RE = re.compile(
 )
 
 _LOCAL_PATH_RE = re.compile(
-    r"^(?:[A-Za-z]:(?:/|\\)|/(?:Users|home|var|tmp|mnt|opt)/|file://)",
+    r"^(?:[a-z]:[\\/]|/(?:Users|home|var|tmp|mnt|opt)/|file://)",
     re.IGNORECASE,
 )
 

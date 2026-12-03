@@ -87,38 +87,57 @@ def _marker_positions(text: str, marker: str) -> list[int]:
         search_position = position + 1
 
 
+def _complete_ref_ends(
+    text: str, ref_ends: list[int], det_ends: list[int]
+) -> list[tuple[int, int]]:
+    """각 `</ref>` 뒤에 `<|det|>`가 이어지는 경우의 `(/ref 끝, 가장 가까운 /det 끝)` 목록."""
+    complete_ref_ends: list[tuple[int, int]] = []
+    det_end_index = 0
+    for ref_end in ref_ends:
+        det_start = _skip_whitespace(text, ref_end + len(_DEEPSEEK_REF_CLOSE))
+        if not text.startswith(_DEEPSEEK_DET_OPEN, det_start):
+            continue
+        target = det_start + len(_DEEPSEEK_DET_OPEN)
+        if det_end_index < len(det_ends) and det_ends[det_end_index] < target:
+            det_end_index = bisect_left(det_ends, target, det_end_index)
+        if det_end_index < len(det_ends):
+            complete_ref_ends.append((ref_end, det_ends[det_end_index]))
+    return complete_ref_ends
+
+
+def _skip_whitespace(text: str, position: int) -> int:
+    """`position`부터 연속 공백을 건너뛴 첫 위치를 반환한다."""
+    while position < len(text) and text[position].isspace():
+        position += 1
+    return position
+
+
 def _deepseek_grounding_spans(text: str) -> list[tuple[int, int]]:
     """Find grounding blocks with linear marker searches."""
     ref_starts = _marker_positions(text, _DEEPSEEK_REF_OPEN)
     ref_ends = _marker_positions(text, _DEEPSEEK_REF_CLOSE)
     det_ends = _marker_positions(text, _DEEPSEEK_DET_CLOSE)
-    complete_ref_ends: list[tuple[int, int]] = []
-    for ref_end in ref_ends:
-        det_start = ref_end + len(_DEEPSEEK_REF_CLOSE)
-        while det_start < len(text) and text[det_start].isspace():
-            det_start += 1
-        if not text.startswith(_DEEPSEEK_DET_OPEN, det_start):
-            continue
-        det_end_index = bisect_left(det_ends, det_start + len(_DEEPSEEK_DET_OPEN))
-        if det_end_index < len(det_ends):
-            complete_ref_ends.append((ref_end, det_ends[det_end_index]))
+    complete_ref_ends = _complete_ref_ends(text, ref_ends, det_ends)
 
     removed_spans: list[tuple[int, int]] = []
+    ref_index = 0
+    ref_end_index = 0
     search_position = 0
     while True:
-        ref_index = bisect_left(ref_starts, search_position)
+        while ref_index < len(ref_starts) and ref_starts[ref_index] < search_position:
+            ref_index += 1
         if ref_index == len(ref_starts):
             break
         ref_start = ref_starts[ref_index]
-        ref_end_index = bisect_left(complete_ref_ends, (ref_start + len(_DEEPSEEK_REF_OPEN), -1))
+        target = ref_start + len(_DEEPSEEK_REF_OPEN)
+        if ref_end_index < len(complete_ref_ends) and complete_ref_ends[ref_end_index][0] < target:
+            ref_end_index = bisect_left(complete_ref_ends, (target, -1), ref_end_index)
         if ref_end_index == len(complete_ref_ends):
             search_position = ref_start + 1
             continue
 
-        ref_end, det_end = complete_ref_ends[ref_end_index]
-        match_end = det_end + len(_DEEPSEEK_DET_CLOSE)
-        while match_end < len(text) and text[match_end].isspace():
-            match_end += 1
+        _, det_end = complete_ref_ends[ref_end_index]
+        match_end = _skip_whitespace(text, det_end + len(_DEEPSEEK_DET_CLOSE))
         removed_spans.append((ref_start, match_end))
         search_position = match_end
 

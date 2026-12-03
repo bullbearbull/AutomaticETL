@@ -26,7 +26,7 @@ OLD_CAPTION_FIGURE_RE = re.compile(
 )
 OLD_NUMERIC_CELL_RE = re.compile(r"^[\s₩$€¥£+\-±~≈(]*\d[\d,./:\-\s%]*[원개명건회배조억만천%)]*$")
 OLD_LOCAL_PATH_RE = re.compile(
-    r"^(?:[A-Za-z]:[\\/]|/(?:Users|home|var|tmp|mnt|opt)/|file://)",
+    r"^(?:[a-z]:[\\/]|/(?:Users|home|var|tmp|mnt|opt)/|file://)",
     re.IGNORECASE,
 )
 OLD_HEADING_WHITESPACE_RE = re.compile(r"\s*\r?\n\s*")
@@ -153,7 +153,16 @@ def test_numeric_cell_scanner_preserves_match_semantics() -> None:
 
 
 def test_local_path_regex_preserves_match_semantics() -> None:
-    cases = ["C:\\Users\\a.png", "C:/Users/a.png", "/tmp/a", "file://x", "x\\y"]
+    cases = [
+        "C:\\Users\\a.png",
+        "C:/Users/a.png",
+        "/tmp/a",
+        "file://x",
+        "x\\y",
+        "\u212a:\\Users\\a.png",
+        "\u017f:\\Users\\a.png",
+        "D:/data/a.pdf",
+    ]
     for text in [*cases, *_random_strings(5869, 500)]:
         assert _signature(_LOCAL_PATH_RE, text) == _signature(OLD_LOCAL_PATH_RE, text)
         assert _LOCAL_PATH_RE.sub("#", text) == OLD_LOCAL_PATH_RE.sub("#", text)

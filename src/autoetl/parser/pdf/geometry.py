@@ -314,10 +314,16 @@ def union_area(rects: list[tuple[float, float, float, float]]) -> float:
     return total
 
 
-def _cmap_block_matches(
-    text: str, begin_marker: str, end_marker: str
-) -> list[tuple[int, int, int, int, str]]:
-    """Find CMap block spans and captures without rescanning unmatched opener tails."""
+def _cmap_whitespace_start(text: str, position: int) -> int:
+    """`position` 바로 앞의 연속 공백 구간 시작 위치를 반환한다."""
+    whitespace_start = position - 1
+    while whitespace_start > 0 and text[whitespace_start - 1].isspace():
+        whitespace_start -= 1
+    return whitespace_start
+
+
+def _cmap_closing_candidates(text: str, end_marker: str) -> tuple[list[tuple[int, int]], list[int]]:
+    """공백에 인접한 닫는 마커 후보와 그 시작 위치 목록을 수집한다."""
     closing_candidates: list[tuple[int, int]] = []
     position = 0
     while True:
@@ -325,13 +331,50 @@ def _cmap_block_matches(
         if position < 0:
             break
         if position > 0 and text[position - 1].isspace():
-            whitespace_start = position - 1
-            while whitespace_start > 0 and text[whitespace_start - 1].isspace():
-                whitespace_start -= 1
-            closing_candidates.append((whitespace_start, position))
+            closing_candidates.append((_cmap_whitespace_start(text, position), position))
         position += 1
+    closing_positions = [closing_position for _, closing_position in closing_candidates]
+    return closing_candidates, closing_positions
+
+
+def _cmap_skip_whitespace(text: str, position: int) -> int:
+    """`position`부터 연속 공백을 건너뛴 첫 위치를 반환한다."""
+    while position < len(text) and text[position].isspace():
+        position += 1
+    return position
+
+
+def _cmap_block_end(
+    content_position: int,
+    prefix_end: int,
+    closing_candidates: list[tuple[int, int]],
+    whitespace_starts: list[int],
+    closing_positions: list[int],
+) -> tuple[int, int, int] | None:
+    """열린 마커 뒤에서 블록의 (group_start, group_end, closing_position)을 찾는다."""
+    # Preserve the former greedy prefix followed by a lazy block capture.
+    closing_index = bisect_left(whitespace_starts, prefix_end)
+    if closing_index < len(closing_candidates):
+        group_end, closing_position = closing_candidates[closing_index]
+        group_start = prefix_end
+        return group_start, group_end, closing_position
+
+    direct_close_index = bisect_left(closing_positions, prefix_end)
+    if (
+        prefix_end - content_position < 2
+        or direct_close_index == len(closing_positions)
+        or closing_positions[direct_close_index] != prefix_end
+    ):
+        return None
+    return prefix_end - 1, prefix_end - 1, prefix_end
+
+
+def _cmap_block_matches(
+    text: str, begin_marker: str, end_marker: str
+) -> list[tuple[int, int, int, int, str]]:
+    """Find CMap block spans and captures without rescanning unmatched opener tails."""
+    closing_candidates, closing_positions = _cmap_closing_candidates(text, end_marker)
     whitespace_starts = [start for start, _ in closing_candidates]
-    closing_positions = [position for _, position in closing_candidates]
 
     matches: list[tuple[int, int, int, int, str]] = []
     search_position = 0
@@ -344,26 +387,18 @@ def _cmap_block_matches(
             search_position = begin_position + 1
             continue
 
-        # Preserve the former greedy prefix followed by a lazy block capture.
-        prefix_end = content_position
-        while prefix_end < len(text) and text[prefix_end].isspace():
-            prefix_end += 1
-        closing_index = bisect_left(whitespace_starts, prefix_end)
-        if closing_index < len(closing_candidates):
-            group_end, closing_position = closing_candidates[closing_index]
-            group_start = prefix_end
-        else:
-            direct_close_index = bisect_left(closing_positions, prefix_end)
-            if (
-                prefix_end - content_position < 2
-                or direct_close_index == len(closing_positions)
-                or closing_positions[direct_close_index] != prefix_end
-            ):
-                search_position = begin_position + 1
-                continue
-            closing_position = prefix_end
-            group_start = prefix_end - 1
-            group_end = group_start
+        prefix_end = _cmap_skip_whitespace(text, content_position)
+        block = _cmap_block_end(
+            content_position,
+            prefix_end,
+            closing_candidates,
+            whitespace_starts,
+            closing_positions,
+        )
+        if block is None:
+            search_position = begin_position + 1
+            continue
+        group_start, group_end, closing_position = block
         match_end = closing_position + len(end_marker)
         matches.append(
             (begin_position, match_end, group_start, group_end, text[group_start:group_end])
