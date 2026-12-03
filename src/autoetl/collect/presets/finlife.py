@@ -12,6 +12,7 @@ from typing import Any
 from autoetl.collect.client import (
     ApiError,
     ApiKey,
+    ApiLimitExceeded,
     CollectError,
     RateLimiter,
     Transport,
@@ -25,6 +26,8 @@ BASE_URL = "https://finlife.fss.or.kr/finlifeapi"
 KEY_ENV_VAR = "AUTOETL_FINLIFE_AUTH_KEY"
 KEY_PARAM = "auth"
 OK_CODE = "000"
+#: 하루 검색 허용 횟수를 넘겼다는 응답 코드.
+LIMIT_CODE = "020"
 #: 요청 인자 이름 — 권역 코드·쪽 번호·금융회사 코드 또는 이름.
 GROUP_PARAM = "topFinGrpNo"
 PAGE_PARAM = "pageNo"
@@ -42,6 +45,7 @@ MASK = "****"
 #: 응답을 해석할 수 없거나 정해진 모양이 아닐 때의 오류 코드.
 INVALID_RESPONSE = "invalid-response"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
+_BAD_PAGE_COUNT = f"{PAGE_COUNT} 값이 올바르지 않습니다."
 
 #: 문서의 서비스 목록 7가지(서비스 이름 → 한국어 이름). 연금저축은 통합연금포탈로 옮겨 없다.
 SERVICES: Mapping[str, str] = {
@@ -240,7 +244,9 @@ def _page_from_body(body: bytes, status: int) -> _Page:
     result = None if payload is None else _result_object(payload)
     code = None if result is None else result.get(ERROR_CODE)
     if result is not None and isinstance(code, str) and code != OK_CODE:
-        raise ApiError(SERVICE, code, _text_or_blank(result.get(ERROR_MESSAGE)), status=status)
+        message = _text_or_blank(result.get(ERROR_MESSAGE))
+        error_type = ApiLimitExceeded if code == LIMIT_CODE else ApiError
+        raise error_type(SERVICE, code, message, status=status)
     if status != HTTP_OK:
         raise ApiError(SERVICE, str(status), _UNREADABLE_RESPONSE, status=status)
     if result is None or not isinstance(code, str):
@@ -276,12 +282,17 @@ def _page_count(value: object, status: int) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool):
-        raise _invalid(f"{PAGE_COUNT}이(가) 숫자가 아닙니다.", status)
+        raise _invalid(_BAD_PAGE_COUNT, status)
     if isinstance(value, int):
+        if value < 0:
+            raise _invalid(_BAD_PAGE_COUNT, status)
         return value
     if isinstance(value, str) and value.isascii() and value.isdigit():
-        return int(value)
-    raise _invalid(f"{PAGE_COUNT}이(가) 숫자가 아닙니다.", status)
+        try:
+            return int(value)
+        except ValueError:
+            raise _invalid(_BAD_PAGE_COUNT, status) from None
+    raise _invalid(_BAD_PAGE_COUNT, status)
 
 
 def _invalid(message: str, status: int) -> ApiError:

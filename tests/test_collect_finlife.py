@@ -14,6 +14,7 @@ import pytest
 from autoetl.collect.client import (
     ApiConnectionError,
     ApiError,
+    ApiLimitExceeded,
     MissingApiKeyError,
     RateLimiter,
 )
@@ -31,6 +32,7 @@ from autoetl.collect.presets.finlife import (
     INVALID_RESPONSE,
     KEY_ENV_VAR,
     KEY_PARAM,
+    LIMIT_CODE,
     OK_CODE,
     OPTION_LIST,
     PAGE_COUNT,
@@ -51,6 +53,9 @@ BANK_GROUP = "020000"
 INVEST_GROUP = "060000"
 BANK = "가나다은행"
 PRODUCT = "가나다 정기예금"
+KEY_ERROR_CODE = "010"
+KEY_ERROR_MESSAGE = "미등록 인증키"
+LIMIT_MESSAGE = "일일검색 허용횟수 초과"
 MASK = "****"
 ENCODING = "utf-8-sig"
 ANNUI = "annuitySavingProductsSearch"
@@ -337,8 +342,7 @@ def test_an_invalid_page_count_is_invalid_response(max_page: object) -> None:
 
 
 @pytest.mark.parametrize(
-    ("code", "message"),
-    [("010", "미등록 인증키"), ("100", "auth 누락")],
+    ("code", "message"), [(KEY_ERROR_CODE, KEY_ERROR_MESSAGE), ("100", "auth 누락")]
 )
 def test_a_key_error_in_the_body_is_an_api_error_with_http_200(code: str, message: str) -> None:
     body = _json({RESULT: {ERROR_CODE: code, ERROR_MESSAGE: message, "total_count": "0"}})
@@ -351,12 +355,47 @@ def test_a_key_error_in_the_body_is_an_api_error_with_http_200(code: str, messag
     assert message in error.message
 
 
-def test_the_error_shape_wins_over_a_500_status() -> None:
-    body = _json({RESULT: {ERROR_CODE: "010", ERROR_MESSAGE: "미등록 인증키"}}, 500)
+def test_the_daily_limit_code_is_an_api_limit_exceeded() -> None:
+    body = _json({RESULT: {ERROR_CODE: LIMIT_CODE, ERROR_MESSAGE: LIMIT_MESSAGE}})
+    client = _client(FakeTransport([body]))
+    with pytest.raises(ApiLimitExceeded) as caught:
+        client.search(COMPANY_SERVICE, BANK_GROUP)
+    error = caught.value
+    assert type(error) is ApiLimitExceeded
+    assert error.code == LIMIT_CODE
+    assert error.message == LIMIT_MESSAGE
+
+
+def test_a_key_error_code_stays_a_plain_api_error() -> None:
+    body = _json({RESULT: {ERROR_CODE: KEY_ERROR_CODE, ERROR_MESSAGE: KEY_ERROR_MESSAGE}})
     client = _client(FakeTransport([body]))
     with pytest.raises(ApiError) as caught:
         client.search(COMPANY_SERVICE, BANK_GROUP)
-    assert caught.value.code == "010"
+    assert type(caught.value) is ApiError
+
+
+def test_a_negative_page_count_is_invalid_response() -> None:
+    transport = FakeTransport([_page([_product()], max_page=-1)])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.search(COMPANY_SERVICE, BANK_GROUP)
+    assert caught.value.code == INVALID_RESPONSE
+
+
+def test_a_page_count_too_long_to_read_is_invalid_response() -> None:
+    transport = FakeTransport([_page([_product()], max_page="1" * 5000)])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.search(COMPANY_SERVICE, BANK_GROUP)
+    assert caught.value.code == INVALID_RESPONSE
+
+
+def test_the_error_shape_wins_over_a_500_status() -> None:
+    body = _json({RESULT: {ERROR_CODE: KEY_ERROR_CODE, ERROR_MESSAGE: KEY_ERROR_MESSAGE}}, 500)
+    client = _client(FakeTransport([body]))
+    with pytest.raises(ApiError) as caught:
+        client.search(COMPANY_SERVICE, BANK_GROUP)
+    assert caught.value.code == KEY_ERROR_CODE
     assert caught.value.status == 500
 
 
@@ -585,7 +624,9 @@ def test_connection_error_masks_every_form_of_the_key() -> None:
 
 
 def test_api_error_message_masks_the_key_the_server_echoes() -> None:
-    body = _json({RESULT: {ERROR_CODE: "010", ERROR_MESSAGE: f"미등록 인증키: {TEST_KEY}"}})
+    body = _json(
+        {RESULT: {ERROR_CODE: KEY_ERROR_CODE, ERROR_MESSAGE: f"{KEY_ERROR_MESSAGE}: {TEST_KEY}"}}
+    )
     client = _client(FakeTransport([body]))
     with pytest.raises(ApiError) as caught:
         client.search(COMPANY_SERVICE, BANK_GROUP)
