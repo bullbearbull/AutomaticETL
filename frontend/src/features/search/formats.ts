@@ -16,6 +16,36 @@ export const SUPPORTED_DOCUMENTS_LABEL =
 
 export type SearchPageUnit = '쪽' | '슬라이드' | '시트';
 
+type SearchDocFormat = 'pdf' | 'hwp' | 'word' | 'powerpoint' | 'excel';
+
+/** The format a bare extension stands for, or `'pdf'` when it is not a document format. */
+function docFormatForExtension(extension: string): SearchDocFormat {
+  switch (extension) {
+    case 'hwp':
+    case 'hwpx':
+      return 'hwp';
+    case 'doc':
+    case 'docx':
+      return 'word';
+    case 'ppt':
+    case 'pptx':
+      return 'powerpoint';
+    case 'xlsx':
+      return 'excel';
+    default:
+      return 'pdf';
+  }
+}
+
+/**
+ * The format a file name, dotted extension or bare extension stands for.
+ * When it is not a known document format the answer is `pdf`, so a bare
+ * extension is not parsed again as a file name.
+ */
+export function docFormatFor(formatOrName: string): SearchDocFormat {
+  return docFormatForExtension(normalizeFormatKey(formatOrName));
+}
+
 /** Validates a single dropped or picked document before reading/sending. */
 export function checkSearchFile(file: { name: string; size: number }): AppError | null {
   return validateTabUploadFile(file, {
@@ -52,23 +82,22 @@ export function baseFileName(sourcePath: string): string {
   return name || sourcePath;
 }
 
+/** A bare extension (`docx`), a dotted one (`.docx`) or a file name (`a.docx`), lower-cased. */
+function normalizeFormatKey(formatOrName: string): string {
+  if (formatOrName.startsWith('.')) return formatOrName.slice(1).toLowerCase();
+  if (formatOrName.includes('.')) return fileExtension(formatOrName).slice(1).toLowerCase();
+  return formatOrName.toLowerCase();
+}
+
 /** True for reflowable Word formats whose page numbers are estimated. */
 export function isApproxPageFormat(formatOrName: string): boolean {
-  const cleaned = formatOrName.startsWith('.')
-    ? formatOrName.slice(1).toLowerCase()
-    : formatOrName.includes('.')
-      ? fileExtension(formatOrName).slice(1).toLowerCase()
-      : formatOrName.toLowerCase();
+  const cleaned = normalizeFormatKey(formatOrName);
   return cleaned === 'doc' || cleaned === 'docx';
 }
 
 /** Returns the human-readable page unit matching the document format or file extension. */
 export function pageUnitFor(formatOrName: string): SearchPageUnit {
-  const cleaned = formatOrName.startsWith('.')
-    ? formatOrName.slice(1).toLowerCase()
-    : formatOrName.includes('.')
-      ? fileExtension(formatOrName).slice(1).toLowerCase()
-      : formatOrName.toLowerCase();
+  const cleaned = normalizeFormatKey(formatOrName);
   if (cleaned === 'ppt' || cleaned === 'pptx') return '슬라이드';
   if (cleaned === 'xlsx') return '시트';
   return '쪽';

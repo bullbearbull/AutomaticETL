@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { TabProps } from '../../app/TabContent.tsx';
 import {
+  activityStatus,
   StartScreen,
   StatusBar,
   StepIndicator,
@@ -92,7 +93,7 @@ export default function ExtractTab({
     const anyDone = state.entries.some((e) => e.status === 'done');
     const anyError = state.entries.some((e) => e.status === 'error');
     const hasFailure = (anyError && !anyDone) || selectedZipError !== null;
-    const activity: AppTabStatus = anyBusy ? 'busy' : hasFailure ? 'error' : anyDone ? 'done' : 'idle';
+    const activity: AppTabStatus = activityStatus(anyBusy, hasFailure, anyDone);
     onActivityChange?.(activity);
   }, [onActivityChange, state.entries, selectedZipError]);
 

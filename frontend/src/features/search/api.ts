@@ -149,8 +149,11 @@ function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+/** Strings pass through, missing values get the fallback, anything else is stringified. */
 function str(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : value === undefined || value === null ? fallback : String(value);
+  if (typeof value === 'string') return value;
+  if (value === undefined || value === null) return fallback;
+  return String(value);
 }
 
 function optStr(value: unknown): string | null {

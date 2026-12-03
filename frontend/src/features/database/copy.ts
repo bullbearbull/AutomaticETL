@@ -72,6 +72,17 @@ export const maskingKeyCopy = {
     '주의: 이 PC의 비밀 키 파일을 다른 계정도 읽을 수 있게 열려 있어요. 본인만 읽을 수 있도록 파일 권한을 제한해 주세요.',
 } as const;
 
+/**
+ * How a table keys its rows: a made-up id (자동 일련번호, named when the
+ * server gave it a name) or the columns taken from the file.
+ */
+function pkRowCopy(tableName: string, cols: string[], surrogate: string | null): string {
+  const candidates = cols.join(', ');
+  if (surrogate === null) return `${tableName}: ${candidates}`;
+  const label = surrogate === '일련번호' ? '자동 일련번호' : `자동 일련번호(${surrogate})`;
+  return `${tableName}: ${label}를 새로 만들어요 (후보: ${candidates})`;
+}
+
 export const settingsCopy = {
   heading: '세부 설정',
   dbEngine: {
@@ -181,11 +192,7 @@ export const resultCopy = {
   relations: {
     pkHeading: '각 표의 대표 키(행을 구분하는 열)',
     pkRow: (tableName: string, cols: string[], surrogate: string | null) =>
-      surrogate
-        ? surrogate === '일련번호'
-          ? `${tableName}: 자동 일련번호를 새로 만들어요 (후보: ${cols.join(', ')})`
-          : `${tableName}: 자동 일련번호(${surrogate})를 새로 만들어요 (후보: ${cols.join(', ')})`
-        : `${tableName}: ${cols.join(', ')}`,
+      pkRowCopy(tableName, cols, surrogate),
     fkHeading: '표끼리 연결된 관계',
     fkNone: '표 사이에 연결된 관계가 없어요. 각 표를 따로 저장해요.',
     fkCard: (child: string, childCols: string[], parent: string, parentCols: string[], cardinality: string) =>

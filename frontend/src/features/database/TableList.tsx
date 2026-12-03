@@ -32,6 +32,32 @@ async function filesFrom(items: readonly DropItem[]): Promise<File[]> {
   return files;
 }
 
+/** Unmasked PII wins over fully protected PII; a table with neither has no badge. */
+function piiBadge(item: {
+  unmaskedCount: number;
+  totalPii: number;
+}): { tone: 'warn' | 'safe'; text: string } | null {
+  if (item.unmaskedCount > 0) {
+    return { tone: 'warn', text: listCopy.tableUnmaskedPii(item.unmaskedCount) };
+  }
+  if (item.totalPii > 0) {
+    return { tone: 'safe', text: listCopy.tableAllProtected(item.totalPii) };
+  }
+  return null;
+}
+
+function PiiBadge({ tone, text }: Readonly<{ tone: 'warn' | 'safe'; text: string }>) {
+  return (
+    <>
+      {' '}
+      <span className={tone === 'safe' ? styles.piiSafe : styles.piiWarn}>
+        <Icon name={tone === 'safe' ? 'lock' : 'warning'} />
+        {text}
+      </span>
+    </>
+  );
+}
+
 /**
  * Left column (`목록`) for the DB tab:
  * - Uploaded files with remove buttons and drop support
@@ -138,13 +164,8 @@ export function TableList({
           >
             {(item) => {
               const meta = listCopy.tableMeta(item.rows, item.cols);
-              const piiText =
-                item.unmaskedCount > 0
-                  ? listCopy.tableUnmaskedPii(item.unmaskedCount)
-                  : item.totalPii > 0
-                    ? listCopy.tableAllProtected(item.totalPii)
-                    : '';
-              const label = piiText ? `${meta}, ${piiText}` : meta;
+              const badge = piiBadge(item);
+              const label = badge ? `${meta}, ${badge.text}` : meta;
               return (
                 <ListBoxItem
                   id={item.id}
@@ -154,23 +175,7 @@ export function TableList({
                 >
                   <span className={styles.tableName}>{item.displayName}</span>{' '}
                   <span className={`${styles.tableMeta} tabular-nums`}>{meta}</span>
-                  {item.unmaskedCount > 0 ? (
-                    <>
-                      {' '}
-                      <span className={styles.piiWarn}>
-                        <Icon name="warning" />
-                        {piiText}
-                      </span>
-                    </>
-                  ) : item.totalPii > 0 ? (
-                    <>
-                      {' '}
-                      <span className={styles.piiSafe}>
-                        <Icon name="lock" />
-                        {piiText}
-                      </span>
-                    </>
-                  ) : null}
+                  {badge ? <PiiBadge tone={badge.tone} text={badge.text} /> : null}
                 </ListBoxItem>
               );
             }}

@@ -12,6 +12,26 @@ type LoadState =
   | { status: 'ready'; report: DoctorReport }
   | { status: 'error'; error: AppError };
 
+/** What sits under the header: a waiting line, a notice and retry, or the report. */
+function SettingsBody({ state, onRetry }: Readonly<{ state: LoadState; onRetry: () => void }>) {
+  if (state.status === 'loading') {
+    return (
+      <p role="status" className={styles.loading}>
+        {settingsCopy.loading}
+      </p>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <ErrorNotice
+        error={state.error}
+        actions={<Button onPress={onRetry}>{settingsCopy.retry}</Button>}
+      />
+    );
+  }
+  return <ReportView report={state.report} onRefresh={onRetry} />;
+}
+
 /**
  * Entry of the "settings" tab: what this computer can do, read from
  * `GET /api/doctor`. Each check becomes one action ("한글(HWP) 파일 읽기:
@@ -54,18 +74,7 @@ export default function SettingsTab({
           <p className={styles.lead}>{settingsCopy.lead}</p>
           <TrustBadge />
         </header>
-        {state.status === 'loading' ? (
-          <p role="status" className={styles.loading}>
-            {settingsCopy.loading}
-          </p>
-        ) : state.status === 'error' ? (
-          <ErrorNotice
-            error={state.error}
-            actions={<Button onPress={load}>{settingsCopy.retry}</Button>}
-          />
-        ) : (
-          <ReportView report={state.report} onRefresh={load} />
-        )}
+        <SettingsBody state={state} onRetry={load} />
 
         <section className={styles.memorySection} aria-labelledby="settings-memory">
           <h3 id="settings-memory" className={styles.heading}>
