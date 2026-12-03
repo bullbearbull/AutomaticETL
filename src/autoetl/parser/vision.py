@@ -30,6 +30,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+from bisect import bisect_left
 from collections.abc import Sequence
 from enum import Enum
 from pathlib import Path
@@ -68,11 +69,92 @@ class VisionPromptPreset(str, Enum):
     DEEPSEEK_OCR = "deepseek-ocr"
 
 
-_DEEPSEEK_GROUNDING_TAG_RE = re.compile(
-    r"<\|ref\|>.*?<\|/ref\|>\s*<\|det\|>.*?<\|/det\|>\s*",
-    re.DOTALL,
-)
+_DEEPSEEK_REF_OPEN = "<|ref|>"
+_DEEPSEEK_REF_CLOSE = "<|/ref|>"
+_DEEPSEEK_DET_OPEN = "<|det|>"
+_DEEPSEEK_DET_CLOSE = "<|/det|>"
 _DEEPSEEK_STRAY_TAG_RE = re.compile(r"<\|/?(?:ref|det|grounding)\|>")
+
+
+def _marker_positions(text: str, marker: str) -> list[int]:
+    positions: list[int] = []
+    search_position = 0
+    while True:
+        position = text.find(marker, search_position)
+        if position < 0:
+            return positions
+        positions.append(position)
+        search_position = position + 1
+
+
+def _complete_ref_ends(
+    text: str, ref_ends: list[int], det_ends: list[int]
+) -> list[tuple[int, int]]:
+    """각 `</ref>` 뒤에 `<|det|>`가 이어지는 경우의 `(/ref 끝, 가장 가까운 /det 끝)` 목록."""
+    complete_ref_ends: list[tuple[int, int]] = []
+    det_end_index = 0
+    for ref_end in ref_ends:
+        det_start = _skip_whitespace(text, ref_end + len(_DEEPSEEK_REF_CLOSE))
+        if not text.startswith(_DEEPSEEK_DET_OPEN, det_start):
+            continue
+        target = det_start + len(_DEEPSEEK_DET_OPEN)
+        if det_end_index < len(det_ends) and det_ends[det_end_index] < target:
+            det_end_index = bisect_left(det_ends, target, det_end_index)
+        if det_end_index < len(det_ends):
+            complete_ref_ends.append((ref_end, det_ends[det_end_index]))
+    return complete_ref_ends
+
+
+def _skip_whitespace(text: str, position: int) -> int:
+    """`position`부터 연속 공백을 건너뛴 첫 위치를 반환한다."""
+    while position < len(text) and text[position].isspace():
+        position += 1
+    return position
+
+
+def _deepseek_grounding_spans(text: str) -> list[tuple[int, int]]:
+    """Find grounding blocks with linear marker searches."""
+    ref_starts = _marker_positions(text, _DEEPSEEK_REF_OPEN)
+    ref_ends = _marker_positions(text, _DEEPSEEK_REF_CLOSE)
+    det_ends = _marker_positions(text, _DEEPSEEK_DET_CLOSE)
+    complete_ref_ends = _complete_ref_ends(text, ref_ends, det_ends)
+
+    removed_spans: list[tuple[int, int]] = []
+    ref_index = 0
+    ref_end_index = 0
+    search_position = 0
+    while True:
+        while ref_index < len(ref_starts) and ref_starts[ref_index] < search_position:
+            ref_index += 1
+        if ref_index == len(ref_starts):
+            break
+        ref_start = ref_starts[ref_index]
+        target = ref_start + len(_DEEPSEEK_REF_OPEN)
+        if ref_end_index < len(complete_ref_ends) and complete_ref_ends[ref_end_index][0] < target:
+            ref_end_index = bisect_left(complete_ref_ends, (target, -1), ref_end_index)
+        if ref_end_index == len(complete_ref_ends):
+            search_position = ref_start + 1
+            continue
+
+        _, det_end = complete_ref_ends[ref_end_index]
+        match_end = _skip_whitespace(text, det_end + len(_DEEPSEEK_DET_CLOSE))
+        removed_spans.append((ref_start, match_end))
+        search_position = match_end
+
+    return removed_spans
+
+
+def _strip_deepseek_grounding_tags(text: str) -> str:
+    spans = _deepseek_grounding_spans(text)
+    if not spans:
+        return text
+    result: list[str] = []
+    copy_position = 0
+    for start, end in spans:
+        result.append(text[copy_position:start])
+        copy_position = end
+    result.append(text[copy_position:])
+    return "".join(result)
 
 
 def resolve_prompt_preset(
@@ -110,7 +192,7 @@ def _clean_vlm_output(content: str, preset: VisionPromptPreset) -> str:
     """OCR 특화 모델 출력의 특수 태그(예: DeepSeek grounding 태그)를 정리한다."""
     cleaned = content.strip()
     if preset is VisionPromptPreset.DEEPSEEK_OCR:
-        cleaned = _DEEPSEEK_GROUNDING_TAG_RE.sub("", cleaned)
+        cleaned = _strip_deepseek_grounding_tags(cleaned)
         cleaned = _DEEPSEEK_STRAY_TAG_RE.sub("", cleaned)
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned

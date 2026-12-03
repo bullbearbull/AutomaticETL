@@ -313,8 +313,121 @@ def union_area(rects: list[tuple[float, float, float, float]]) -> float:
     return total
 
 
-_BFCHAR_BLOCK_RE = re.compile(r"beginbfchar\s+(.*?)\s+endbfchar", re.DOTALL)
-_BFRANGE_BLOCK_RE = re.compile(r"beginbfrange\s+(.*?)\s+endbfrange", re.DOTALL)
+def _cmap_whitespace_start(text: str, position: int) -> int:
+    """`position` 바로 앞의 연속 공백 구간 시작 위치를 반환한다."""
+    whitespace_start = position - 1
+    while whitespace_start > 0 and text[whitespace_start - 1].isspace():
+        whitespace_start -= 1
+    return whitespace_start
+
+
+def _cmap_closing_candidates(text: str, end_marker: str) -> tuple[list[tuple[int, int]], list[int]]:
+    """공백에 인접한 닫는 마커 후보와 그 시작 위치 목록을 수집한다."""
+    closing_candidates: list[tuple[int, int]] = []
+    position = 0
+    while True:
+        position = text.find(end_marker, position)
+        if position < 0:
+            break
+        if position > 0 and text[position - 1].isspace():
+            closing_candidates.append((_cmap_whitespace_start(text, position), position))
+        position += 1
+    closing_positions = [closing_position for _, closing_position in closing_candidates]
+    return closing_candidates, closing_positions
+
+
+def _cmap_skip_whitespace(text: str, position: int) -> int:
+    """`position`부터 연속 공백을 건너뛴 첫 위치를 반환한다."""
+    while position < len(text) and text[position].isspace():
+        position += 1
+    return position
+
+
+def _cmap_block_end(
+    content_position: int,
+    prefix_end: int,
+    closing_candidates: list[tuple[int, int]],
+    closing_positions: list[int],
+    closing_index: int,
+    direct_close_index: int,
+) -> tuple[int, int, int] | None:
+    """열린 마커 뒤에서 블록의 (group_start, group_end, closing_position)을 찾는다.
+
+    `closing_index`/`direct_close_index`는 호출자가 블록 스캔 전진에 맞춰 단조 증가시키는
+    포인터이다. 둘 다 `prefix_end`에 대한 `bisect_left` 결과와 같아야 한다.
+    """
+    # Preserve the former greedy prefix followed by a lazy block capture.
+    if closing_index < len(closing_candidates):
+        group_end, closing_position = closing_candidates[closing_index]
+        group_start = prefix_end
+        return group_start, group_end, closing_position
+
+    if (
+        prefix_end - content_position < 2
+        or direct_close_index == len(closing_positions)
+        or closing_positions[direct_close_index] != prefix_end
+    ):
+        return None
+    return prefix_end - 1, prefix_end - 1, prefix_end
+
+
+def _advance_past(values: list[int], index: int, limit: int) -> int:
+    """`index`를 `values[index] >= limit`인 첫 위치까지 단조 증가시킨다."""
+    size = len(values)
+    while index < size and values[index] < limit:
+        index += 1
+    return index
+
+
+def _cmap_block_matches(
+    text: str, begin_marker: str, end_marker: str
+) -> list[tuple[int, int, int, int, str]]:
+    """Find CMap block spans and captures without rescanning unmatched opener tails."""
+    closing_candidates, closing_positions = _cmap_closing_candidates(text, end_marker)
+    whitespace_starts = [start for start, _ in closing_candidates]
+
+    matches: list[tuple[int, int, int, int, str]] = []
+    search_position = 0
+    closing_index = 0
+    direct_close_index = 0
+    while True:
+        begin_position = text.find(begin_marker, search_position)
+        if begin_position < 0:
+            break
+        content_position = begin_position + len(begin_marker)
+        if content_position >= len(text) or not text[content_position].isspace():
+            search_position = begin_position + 1
+            continue
+
+        prefix_end = _cmap_skip_whitespace(text, content_position)
+        # `prefix_end` only grows across scanned openers, so both pointers move forward only.
+        closing_index = _advance_past(whitespace_starts, closing_index, prefix_end)
+        direct_close_index = _advance_past(closing_positions, direct_close_index, prefix_end)
+        block = _cmap_block_end(
+            content_position,
+            prefix_end,
+            closing_candidates,
+            closing_positions,
+            closing_index,
+            direct_close_index,
+        )
+        if block is None:
+            search_position = begin_position + 1
+            continue
+        group_start, group_end, closing_position = block
+        match_end = closing_position + len(end_marker)
+        matches.append(
+            (begin_position, match_end, group_start, group_end, text[group_start:group_end])
+        )
+        search_position = match_end
+
+    return matches
+
+
+_BFCHAR_BEGIN = "beginbfchar"
+_BFCHAR_END = "endbfchar"
+_BFRANGE_BEGIN = "beginbfrange"
+_BFRANGE_END = "endbfrange"
 _BFCHAR_PAIR_RE = re.compile(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
 _BFRANGE_ENTRY_RE = re.compile(
     r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])"
@@ -400,7 +513,7 @@ def _extract_type0_unicode_widths(font_dict: Any) -> dict[str, float] | None:
         cmap_text = bytes(tu.get_data()).decode("latin-1", errors="ignore")
 
         uni_widths: dict[str, float] = {}
-        for block in _BFCHAR_BLOCK_RE.findall(cmap_text):
+        for _, _, _, _, block in _cmap_block_matches(cmap_text, _BFCHAR_BEGIN, _BFCHAR_END):
             for cid_hex, uni_hex in _BFCHAR_PAIR_RE.findall(block):
                 ch = _decode_cmap_hex(uni_hex)
                 if ch is None or len(ch) != 1:
@@ -410,7 +523,7 @@ def _extract_type0_unicode_widths(font_dict: Any) -> dict[str, float] | None:
                 if w_em > 0.0:
                     uni_widths.setdefault(ch, w_em)
 
-        for block in _BFRANGE_BLOCK_RE.findall(cmap_text):
+        for _, _, _, _, block in _cmap_block_matches(cmap_text, _BFRANGE_BEGIN, _BFRANGE_END):
             for lo_hex, hi_hex, dst_hex, arr_body in _BFRANGE_ENTRY_RE.findall(block):
                 lo = int(lo_hex, 16)
                 hi = int(hi_hex, 16)
