@@ -240,9 +240,9 @@ def test_object_codes_are_numbered_from_two() -> None:
 
 def test_a_single_object_code_string_is_not_split_into_characters() -> None:
     transport = FakeTransport([_json([])])
-    _data(_client(transport), obj_ls="A")
+    _data(_client(transport), obj_ls="A01")
     query = _query(transport.urls[0])
-    assert query["objL2"] == ["A"]
+    assert query["objL2"] == ["A01"]
     assert "objL3" not in query
 
 
