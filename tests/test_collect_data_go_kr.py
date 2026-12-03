@@ -438,3 +438,19 @@ def test_errors_keep_the_key_out() -> None:
         client.get_items(PATH, {})
     assert TEST_KEY not in str(info.value)
     assert TEST_KEY not in repr(info.value)
+
+
+BAD_JSON_BODIES = (b"[" * 100_000, b'{"a": ' + b"1" * 5_000 + b"}")
+
+
+@pytest.mark.parametrize("body", BAD_JSON_BODIES)
+def test_a_deep_or_huge_json_body_gives_the_same_error_as_a_truncated_one(body: bytes) -> None:
+    truncated = FakeTransport([(200, b'{"a":')])
+    with pytest.raises(ApiError) as expected:
+        _client(truncated).get_items(PATH, {})
+    broken = FakeTransport([(200, body)])
+    with pytest.raises(ApiError) as caught:
+        _client(broken).get_items(PATH, {})
+    assert type(caught.value) is type(expected.value)
+    assert caught.value.code == expected.value.code
+    assert caught.value.message == expected.value.message

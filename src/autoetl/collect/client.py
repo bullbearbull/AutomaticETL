@@ -1,9 +1,12 @@
-"""수집기 공통 틀 — API 키 가리기, HTTPS 전송, 호출 간격 제한, CSV 저장."""
+"""수집기 공통 틀 — API 키 가리기, HTTPS 전송, 호출 간격 제한, JSON 풀기, CSV 저장."""
 
 from __future__ import annotations
 
 import csv
+import json
 import os
+import re
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -20,8 +23,16 @@ from autoetl.parser.exporters import spreadsheet_safe_cell
 DEFAULT_TIMEOUT = 30.0
 #: 한 응답 본문으로 받아들이는 기본 상한. 넘으면 오류를 낸다.
 MAX_RESPONSE_BYTES = 200 * 1024 * 1024
+#: HTTP 오류 응답에서 오류 글을 읽는 본문 상한. 넘는 부분은 조용히 버린다.
+MAX_ERROR_BODY_BYTES = 1024 * 1024
+#: 결과 CSV의 칸(머리글) 수 상한.
+MAX_CSV_COLUMNS = 1_000
+#: 비밀값을 가릴 때 쓰는 글.
+MASK = "****"
 
 _READ_CHUNK_BYTES = 64 * 1024
+#: 짝 없는 서로게이트(U+D800~U+DFFF) — UTF-8로 쓸 수 없어 대체 문자로 바꾼다.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _USER_AGENT = "autoetl-collect/0.1"
 #: 오류 메시지에 담기는 주소에서 값을 가릴 쿼리 파라미터 이름들.
 SECRET_PARAM_NAMES = ("crtfc_key", "serviceKey", "service_key", "api_key", "apiKey")
@@ -45,6 +56,10 @@ class ApiResponseTooLargeError(CollectError):
 
 class DtdDeclarationError(CollectError):
     """받지 않는 DTD·엔티티 선언이 XML에 있을 때."""
+
+
+class CsvTooWideError(CollectError):
+    """결과 CSV의 칸 수가 정한 상한을 넘었을 때."""
 
 
 class ApiError(CollectError):
@@ -133,6 +148,53 @@ def mask_secret_params(url: str, names: Iterable[str]) -> str:
     )
 
 
+def decode_json(body: bytes) -> object | None:
+    """본문을 UTF-8 JSON으로 풀고, 풀 수 없으면 `None`을 돌려준다.
+
+    UTF-8이 아니거나 JSON이 아니거나 너무 깊거나 자릿수가 큰 정수가 든 본문은 `None`이다.
+    """
+    try:
+        parsed: object = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return parsed
+
+
+def decode_json_object(body: bytes) -> dict[str, Any] | None:
+    """본문이 JSON 객체면 문자열 키 사전으로 돌려주고, 아니면 `None`."""
+    parsed = decode_json(body)
+    if not isinstance(parsed, dict):
+        return None
+    return {str(key): value for key, value in parsed.items()}
+
+
+def mask_secret_in_error(exc: CollectError, secret: str) -> CollectError:
+    """오류의 글에서 비밀값을 가린 같은 종류의 새 오류를 만든다.
+
+    원문과 `quote`·`quote_plus` 형태를 모두 `****`로 바꾸고, `ApiError`면 `code`도 가린다.
+    종류·`service`·`status`는 그대로 두며, 비밀값이 빈 글자면 받은 오류를 그대로 돌려준다.
+    """
+    if not secret:
+        return exc
+    if isinstance(exc, ApiError):
+        return type(exc)(
+            exc.service,
+            _mask_text(exc.code, secret),
+            _mask_text(exc.message, secret),
+            status=exc.status,
+        )
+    return type(exc)(_mask_text(str(exc), secret))
+
+
+def _mask_text(text: str, secret: str) -> str:
+    """글에 든 비밀값의 원문과 인코딩 형태를 `****`로 바꾼다(긴 형태부터)."""
+    forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
+    masked = text
+    for form in sorted(forms, key=len, reverse=True):
+        masked = masked.replace(form, MASK)
+    return masked
+
+
 def read_limited(stream: Readable, max_bytes: int) -> bytes:
     """본문을 정한 크기까지만 읽고, 넘으면 `ApiResponseTooLargeError`를 낸다."""
     buffer = bytearray()
@@ -143,6 +205,21 @@ def read_limited(stream: Readable, max_bytes: int) -> bytes:
         buffer.extend(chunk)
         if len(buffer) > max_bytes:
             raise ApiResponseTooLargeError(f"응답 본문이 상한({max_bytes}바이트)을 넘었습니다.")
+
+
+def read_capped(stream: Readable, max_bytes: int) -> bytes:
+    """본문을 최대 `max_bytes`바이트까지만 읽고, 넘어도 오류 없이 잘라 돌려준다."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0:
+        raise ValueError("max_bytes는 0 이상의 정수여야 합니다.")
+    buffer = bytearray()
+    remaining = max_bytes
+    while remaining > 0:
+        chunk = stream.read(min(_READ_CHUNK_BYTES, remaining))
+        if not chunk:
+            break
+        buffer.extend(chunk)
+        remaining -= len(chunk)
+    return bytes(buffer)[:max_bytes]
 
 
 class _DtdDeclarationSeen(Exception):
@@ -203,7 +280,8 @@ def urllib_transport(
     HTTPS가 아닌 주소는 `ValueError`로 거부하고, HTTP 오류는 상태 코드와 본문으로
     돌려준다. 리다이렉트는 따라가지 않고 3xx 상태 코드로 돌려준다. 연결 실패는
     `ApiConnectionError`이며, 메시지의 주소에서 키 파라미터 값은 가린다.
-    `headers`는 요청 헤더에 더한다.
+    `headers`는 요청 헤더에 더한다. 성공 응답은 `max_bytes`를 넘으면 오류지만, HTTP 오류
+    응답의 본문은 `max_bytes`와 `MAX_ERROR_BODY_BYTES` 가운데 작은 값까지만 잘라 돌려준다.
     """
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme != "https":
@@ -217,7 +295,7 @@ def urllib_transport(
             return int(response.status), read_limited(response, max_bytes)
     except urllib.error.HTTPError as exc:
         with exc:
-            return int(exc.code), read_limited(exc, max_bytes)
+            return int(exc.code), read_capped(exc, min(max_bytes, MAX_ERROR_BODY_BYTES))
     except OSError as exc:
         masked = mask_secret_params(url, SECRET_PARAM_NAMES)
         raise ApiConnectionError(f"연결하지 못했습니다({type(exc).__name__}): {masked}") from None
@@ -253,26 +331,47 @@ class RateLimiter:
         self._last = now
 
 
-def write_rows_csv(rows: Sequence[Mapping[str, Any]], path: Path) -> Path:
+def write_rows_csv(
+    rows: Sequence[Mapping[str, Any]],
+    path: Path,
+    *,
+    max_columns: int = MAX_CSV_COLUMNS,
+) -> Path:
     """행들을 UTF-8 BOM CSV로 저장하고 경로를 돌려준다.
 
-    머리글은 행들을 훑어 처음 나온 순서대로 모든 키를 모은다. `None`은 빈칸이고,
-    칸 값은 `autoetl.parser.exporters.spreadsheet_safe_cell`을 거쳐 스프레드시트에서
-    수식으로 실행되지 않게 한다.
+    머리글은 행들을 훑어 처음 나온 순서대로 모든 키를 모으고, `max_columns`개를 넘으면
+    `CsvTooWideError`를 낸다(이때 폴더·파일은 만들지 않는다). `None`은 빈칸이고, 칸 값은
+    `autoetl.parser.exporters.spreadsheet_safe_cell`을 거쳐 스프레드시트에서 수식으로
+    실행되지 않게 하며, 짝 없는 서로게이트는 U+FFFD로 바꾼다.
+
+    같은 폴더의 임시 파일에 다 쓴 뒤 `os.replace`로 한 번에 바꾸므로, 쓰다 실패해도 이전
+    파일 내용은 그대로 남는다. 임시 파일은 `tempfile.mkstemp`가 0600(내 계정만 읽고 쓰기)
+    으로 만들고, `fsync`는 하지 않는다.
     """
-    header = _collect_keys(rows)
+    limit = _check_max_columns(max_columns)
+    header = _collect_keys(rows, limit)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.writer(stream)
-        if header:
-            writer.writerow([spreadsheet_safe_cell(name) for name in header])
-        for row in rows:
-            writer.writerow([_cell_text(row.get(name)) for name in header])
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8-sig", newline="") as stream:
+            _write_rows(stream, header, rows)
+        os.replace(temp_path, path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
     return path
 
 
-def _collect_keys(rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    """행들을 훑어 처음 나온 순서대로 키를 모은다."""
+def _check_max_columns(value: int) -> int:
+    """칸 수 상한이 `bool`이 아닌 1 이상 정수인지 확인한다."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("max_columns는 1 이상의 정수여야 합니다.")
+    return value
+
+
+def _collect_keys(rows: Sequence[Mapping[str, Any]], max_columns: int) -> list[str]:
+    """행들을 훑어 처음 나온 순서대로 키를 모으되, 상한을 넘는 순간 멈추고 오류를 낸다."""
     keys: list[str] = []
     seen: set[str] = set()
     for row in rows:
@@ -280,11 +379,27 @@ def _collect_keys(rows: Sequence[Mapping[str, Any]]) -> list[str]:
             if name not in seen:
                 seen.add(name)
                 keys.append(name)
+                if len(keys) > max_columns:
+                    raise CsvTooWideError(f"CSV 칸 수가 상한({max_columns}개)을 넘었습니다.")
     return keys
+
+
+def _write_rows(stream: IO[str], header: Sequence[str], rows: Sequence[Mapping[str, Any]]) -> None:
+    """머리글과 행을 이미 열어 둔 UTF-8 BOM 스트림에 쓴다."""
+    writer = csv.writer(stream)
+    if header:
+        writer.writerow([spreadsheet_safe_cell(_replace_lone_surrogates(name)) for name in header])
+    for row in rows:
+        writer.writerow([_cell_text(row.get(name)) for name in header])
 
 
 def _cell_text(value: Any) -> str:
     """칸 값으로 바꾼다. `None`은 빈칸, 나머지는 수식 방지 규칙을 거친다."""
     if value is None:
         return ""
-    return spreadsheet_safe_cell(str(value))
+    return spreadsheet_safe_cell(_replace_lone_surrogates(str(value)))
+
+
+def _replace_lone_surrogates(text: str) -> str:
+    """짝 없는 서로게이트 글자를 U+FFFD로 바꾼다(한 글자로 합쳐진 짝은 그대로)."""
+    return _LONE_SURROGATE.sub("\ufffd", text)

@@ -482,17 +482,6 @@ def test_repr_hides_the_key() -> None:
     assert MASK in text
 
 
-def test_mask_covers_the_raw_and_quoted_forms_of_a_secret() -> None:
-    secret = "ab+cd/ef gh"
-    forms = (
-        secret,
-        urllib.parse.quote(secret, safe=""),
-        urllib.parse.quote_plus(secret),
-    )
-    text = " / ".join(forms)
-    assert fred_module._mask(text, secret) == f"{MASK} / {MASK} / {MASK}"
-
-
 def test_a_connection_error_masks_the_key_in_its_message() -> None:
     transport = RaisingTransport(lambda url: ApiConnectionError(f"연결하지 못했습니다: {url}"))
     client = _client(transport)
@@ -788,3 +777,19 @@ def test_collect_fred_search_honours_max_rows(tmp_path: Path) -> None:
     )
     assert len(_csv_rows(path)) == 2
     assert _offsets(transport) == ["0"]
+
+
+BAD_JSON_BODIES = (b"[" * 100_000, b'{"a": ' + b"1" * 5_000 + b"}")
+
+
+@pytest.mark.parametrize("body", BAD_JSON_BODIES)
+def test_a_deep_or_huge_json_body_gives_the_same_error_as_a_truncated_one(body: bytes) -> None:
+    truncated = FakeTransport([(200, b'{"a":')])
+    with pytest.raises(ApiError) as expected:
+        _client(truncated).observations(SERIES)
+    broken = FakeTransport([(200, body)])
+    with pytest.raises(ApiError) as caught:
+        _client(broken).observations(SERIES)
+    assert type(caught.value) is type(expected.value)
+    assert caught.value.code == expected.value.code
+    assert caught.value.message == expected.value.message

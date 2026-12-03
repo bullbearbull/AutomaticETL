@@ -664,3 +664,55 @@ def test_status_error_message_keeps_the_key_out() -> None:
         client.company("00000001")
     assert TEST_KEY not in str(info.value)
     assert TEST_KEY not in repr(info.value)
+
+
+BAD_JSON_BODIES = (b"[" * 100_000, b'{"a": ' + b"1" * 5_000 + b"}")
+
+
+@pytest.mark.parametrize("body", BAD_JSON_BODIES)
+def test_a_deep_or_huge_json_body_gives_the_same_error_as_a_truncated_one(body: bytes) -> None:
+    truncated = FakeTransport({"company.json": [(200, b'{"a":')]})
+    with pytest.raises(ApiError) as expected:
+        _client(truncated).company("00000001")
+    broken = FakeTransport({"company.json": [(200, body)]})
+    with pytest.raises(ApiError) as caught:
+        _client(broken).company("00000001")
+    assert type(caught.value) is type(expected.value)
+    assert caught.value.code == expected.value.code
+    assert caught.value.message == expected.value.message
+
+
+def _collect_with_a_failing_disclosure_list(out_dir: Path) -> None:
+    """기업 개황은 성공하고 공시 목록이 실패하는 상황으로 `collect_opendart`를 돌린다."""
+    payload = {"status": "011", "message": "사용할 수 없는 키입니다."}
+    transport = FakeTransport(
+        {
+            "company.json": [_json_response(COMPANY_PAYLOAD)],
+            "list.json": [_json_response(payload)],
+        }
+    )
+    with pytest.raises(ApiError):
+        collect_opendart(
+            out_dir,
+            corp_code="00000001",
+            bgn_de="20240101",
+            end_de="20241231",
+            api_key=TEST_KEY,
+            transport=transport,
+            limiter=RateLimiter(0.0),
+        )
+
+
+def test_collect_opendart_leaves_no_company_csv_when_disclosures_fail(tmp_path: Path) -> None:
+    _collect_with_a_failing_disclosure_list(tmp_path / "out")
+    assert not (tmp_path / "out" / "company.csv").exists()
+
+
+def test_collect_opendart_keeps_an_existing_company_csv_when_disclosures_fail(
+    tmp_path: Path,
+) -> None:
+    existing = tmp_path / "out" / "company.csv"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"old content")
+    _collect_with_a_failing_disclosure_list(tmp_path / "out")
+    assert existing.read_bytes() == b"old content"

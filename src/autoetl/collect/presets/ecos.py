@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import json
 import re
 import urllib.parse
 from collections.abc import Sequence
@@ -16,6 +15,8 @@ from autoetl.collect.client import (
     CollectError,
     RateLimiter,
     Transport,
+    decode_json_object,
+    mask_secret_in_error,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -37,7 +38,6 @@ CODE_NO_DATA = "INFO-200"
 CODE_LIMIT_EXCEEDED = "ERROR-602"
 #: 통계항목코드는 1~4까지 붙일 수 있다.
 MAX_ITEM_CODES = 4
-MASK = "****"
 #: 통계표코드를 받는 인자의 이름표. 값이 비면 `ValueError`의 글에 쓴다.
 _STAT_CODE_LABEL = "통계표코드"
 
@@ -153,7 +153,7 @@ class EcosClient:
         try:
             return _rows_from_body(service, body, status)
         except ApiError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
 
     def _send(self, url: str) -> tuple[int, bytes]:
         """간격을 지켜 전송하고, 오류의 글에서 키 값을 가려 같은 종류로 다시 낸다."""
@@ -161,7 +161,7 @@ class EcosClient:
             self._limiter.wait()
             return self._transport(url, self._timeout)
         except CollectError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
 
     def _url(self, service: str, start: int, end: int, args: Sequence[str]) -> str:
         """서비스·키·건수·인자를 각각 한 번씩 인코딩해 경로로 잇는다."""
@@ -191,7 +191,7 @@ def _rows_from_body(
     service: str, body: bytes, status: int
 ) -> tuple[list[dict[str, Any]], int | None]:
     """응답 본문을 (행 목록, 전체 건수)로 푼다. `RESULT`면 오류로 바꾼다."""
-    payload = _decode_json_object(body)
+    payload = decode_json_object(body)
     if status != HTTP_OK:
         raise _error_from_body(payload, status)
     if payload is None:
@@ -237,22 +237,6 @@ def _error_from_body(payload: dict[str, Any] | None, status: int) -> ApiError:
         if code:
             return _code_error(code, _text(result.get("MESSAGE")), status)
     return ApiError(SERVICE, str(status), "응답을 해석하지 못했습니다.", status=status)
-
-
-def _masked_error(exc: CollectError, secret: str) -> CollectError:
-    """오류의 글에서 키 값을 가린 같은 종류의 새 오류를 만든다."""
-    if isinstance(exc, ApiError):
-        return type(exc)(exc.service, exc.code, _mask(exc.message, secret), status=exc.status)
-    return type(exc)(_mask(str(exc), secret))
-
-
-def _mask(text: str, secret: str) -> str:
-    """글에 든 키 값(원문과 인코딩된 형태)을 `****`로 바꾼다."""
-    masked = text.replace(secret, MASK)
-    encoded = _quote(secret)
-    if encoded != secret:
-        masked = masked.replace(encoded, MASK)
-    return masked
 
 
 def _quote(value: str) -> str:
@@ -331,14 +315,3 @@ def _rows(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
     return [{str(key): item for key, item in row.items()} for row in value if isinstance(row, dict)]
-
-
-def _decode_json_object(body: bytes) -> dict[str, Any] | None:
-    """본문이 JSON 객체면 사전으로 돌려주고, 아니면 `None`."""
-    try:
-        parsed: object = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    return {str(key): value for key, value in parsed.items()}

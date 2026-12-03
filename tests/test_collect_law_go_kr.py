@@ -629,3 +629,19 @@ def test_access_denied_message_masks_the_oc() -> None:
     assert SPACE_OC not in caught.value.message
     assert QUOTED_OC not in caught.value.message
     assert MASK in caught.value.message
+
+
+BAD_JSON_BODIES = (b"[" * 100_000, b'{"a": ' + b"1" * 5_000 + b"}")
+
+
+@pytest.mark.parametrize("body", BAD_JSON_BODIES)
+def test_a_deep_or_huge_json_body_gives_the_same_error_as_a_truncated_one(body: bytes) -> None:
+    truncated = FakeTransport([(200, b'{"a":')])
+    with pytest.raises(ApiError) as expected:
+        _client(truncated).search("law", query="민법")
+    broken = FakeTransport([(200, body)])
+    with pytest.raises(ApiError) as caught:
+        _client(broken).search("law", query="민법")
+    assert type(caught.value) is type(expected.value)
+    assert caught.value.code == expected.value.code
+    assert caught.value.message == expected.value.message

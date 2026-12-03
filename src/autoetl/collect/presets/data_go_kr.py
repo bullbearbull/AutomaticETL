@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Mapping
@@ -16,6 +15,7 @@ from autoetl.collect.client import (
     DtdDeclarationError,
     RateLimiter,
     Transport,
+    decode_json,
     reject_dtd_declarations,
     resolve_api_key,
     urllib_transport,
@@ -213,10 +213,7 @@ def _decode_envelope(body: bytes, status: int) -> _Envelope | None:
 
 def _json_envelope(body: bytes) -> _Envelope | None:
     """JSON 정상 응답과 게이트웨이 오류 응답을 해석한다."""
-    try:
-        parsed: object = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
+    parsed = decode_json(body)
     if not isinstance(parsed, dict):
         return None
     gateway = _mapping(parsed.get("OpenAPI_ServiceResponse"))

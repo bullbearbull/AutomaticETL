@@ -583,3 +583,31 @@ def test_limit_error_from_the_transport_keeps_its_type() -> None:
     with pytest.raises(ApiLimitExceeded) as info:
         client.key_statistic_list()
     assert TEST_KEY not in str(info.value)
+
+
+BAD_JSON_BODIES = (b"[" * 100_000, b'{"a": ' + b"1" * 5_000 + b"}")
+
+
+@pytest.mark.parametrize("body", BAD_JSON_BODIES)
+def test_a_deep_or_huge_json_body_gives_the_same_error_as_a_truncated_one(body: bytes) -> None:
+    truncated = FakeTransport({"StatisticSearch": [(200, b'{"a":')]})
+    with pytest.raises(ApiError) as expected:
+        _client(truncated).statistic_search("722Y001", "M", "202401", "202401")
+    broken = FakeTransport({"StatisticSearch": [(200, body)]})
+    with pytest.raises(ApiError) as caught:
+        _client(broken).statistic_search("722Y001", "M", "202401", "202401")
+    assert type(caught.value) is type(expected.value)
+    assert caught.value.code == expected.value.code
+    assert caught.value.message == expected.value.message
+
+
+def test_search_masks_the_plus_encoded_key_in_the_result_message() -> None:
+    encoded = urllib.parse.quote_plus("key/with space")
+    message = _echo_url_message("다시 보내세요:", encoded)
+    payload = {"RESULT": {"CODE": "ERROR-100", "MESSAGE": message}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    client = EcosClient("key/with space", transport=transport, limiter=RateLimiter(0.0))
+    with pytest.raises(ApiError) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    assert encoded not in str(info.value)
+    assert "****" in info.value.message

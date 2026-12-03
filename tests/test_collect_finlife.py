@@ -657,3 +657,19 @@ def test_a_finance_cd_that_is_not_text_is_rejected() -> None:
     with pytest.raises(ValueError):
         client.search(COMPANY_SERVICE, BANK_GROUP, finance_cd=123)  # type: ignore[arg-type]
     assert transport.urls == []
+
+
+BAD_JSON_BODIES = (b"[" * 100_000, b'{"a": ' + b"1" * 5_000 + b"}")
+
+
+@pytest.mark.parametrize("body", BAD_JSON_BODIES)
+def test_a_deep_or_huge_json_body_gives_the_same_error_as_a_truncated_one(body: bytes) -> None:
+    truncated = FakeTransport([(200, b'{"a":')])
+    with pytest.raises(ApiError) as expected:
+        _client(truncated).search("companySearch", "020000")
+    broken = FakeTransport([(200, body)])
+    with pytest.raises(ApiError) as caught:
+        _client(broken).search("companySearch", "020000")
+    assert type(caught.value) is type(expected.value)
+    assert caught.value.code == expected.value.code
+    assert caught.value.message == expected.value.message

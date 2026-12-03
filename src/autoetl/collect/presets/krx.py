@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import datetime
-import json
 import re
-import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Protocol
@@ -15,6 +13,8 @@ from autoetl.collect.client import (
     ApiKey,
     CollectError,
     RateLimiter,
+    decode_json_object,
+    mask_secret_in_error,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -28,7 +28,6 @@ DATE_PARAM = "basDd"
 ROW_KEY = "OutBlock_1"
 
 HTTP_OK = 200
-MASK = "****"
 #: 응답을 해석할 수 없거나 정해진 모양이 아닐 때의 오류 코드.
 INVALID_RESPONSE = "invalid-response"
 #: 인증키와 활용신청 승인을 확인하라는 응답 코드.
@@ -128,7 +127,7 @@ class KrxClient:
             status, body = self._send(_url(name, token))
             return _rows(body, status)
         except ApiError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
 
     def period(self, api_id: str, start: str, end: str) -> list[dict[str, Any]]:
         """`start`부터 `end`까지 토·일을 빼고 하루씩 모아 돌려준다."""
@@ -145,7 +144,7 @@ class KrxClient:
             self._limiter.wait()
             return self._transport(url, self._timeout, {KEY_HEADER: self._api_key.secret})
         except CollectError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
 
 
 def collect_krx(
@@ -217,7 +216,7 @@ def _url(api_id: str, bas_dd: str) -> str:
 
 def _rows(body: bytes, status: int) -> list[dict[str, Any]]:
     """응답 본문에서 행 목록을 꺼낸다. 오류 모양이거나 해석할 수 없으면 `ApiError`."""
-    payload = _decode_json_object(body)
+    payload = decode_json_object(body)
     error = None if payload is None else _error_fields(payload)
     if error is not None:
         raise ApiError(SERVICE, error[0], error[1], status=status)
@@ -253,30 +252,3 @@ def _row_list(value: object, status: int) -> list[dict[str, Any]]:
             raise ApiError(SERVICE, INVALID_RESPONSE, message, status=status)
         rows.append({str(key): item_value for key, item_value in item.items()})
     return rows
-
-
-def _masked_error(exc: CollectError, secret: str) -> CollectError:
-    """오류의 글에서 키 값을 가린 같은 종류의 새 오류를 만든다."""
-    if isinstance(exc, ApiError):
-        return type(exc)(exc.service, exc.code, _mask(exc.message, secret), status=exc.status)
-    return type(exc)(_mask(str(exc), secret))
-
-
-def _mask(text: str, secret: str) -> str:
-    """글에 든 키 값(원문과 `quote`·`quote_plus` 형태)을 `****`로 바꾼다."""
-    forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
-    masked = text
-    for form in forms:
-        masked = masked.replace(form, MASK)
-    return masked
-
-
-def _decode_json_object(body: bytes) -> dict[str, Any] | None:
-    """본문이 JSON 객체면 사전으로 돌려주고, 아니면 `None`."""
-    try:
-        parsed: object = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    return {str(key): value for key, value in parsed.items()}
