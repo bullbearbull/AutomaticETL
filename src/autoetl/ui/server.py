@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
@@ -28,12 +29,12 @@ import unicodedata
 import webbrowser
 import zipfile
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
 from autoetl.contracts import NameStyle
@@ -52,6 +53,8 @@ from autoetl.parser.pipeline import parse_and_export, parse_page_selection, supp
 from autoetl.ui.static_files import STATIC_RESPONSE_HEADERS, load_static_bundle, lookup_static_file
 
 if TYPE_CHECKING:
+    from autoetl.docindex.contracts import ProvisionTreeNode
+    from autoetl.docindex.doc_type import DocumentType
     from autoetl.ui.file_history import FileHistoryStore
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -95,8 +98,11 @@ _ACCESS_DENIED_HTML = (
     "</body></html>"
 )
 
-# 파일 이력 POST API 경로와 처리 메서드 이름.
-_HISTORY_POST_HANDLERS: dict[str, str] = {
+# JSON 객체를 받는 POST 경로와 처리 메서드 이름.
+_JSON_POST_HANDLERS = {
+    "/api/parse": "_handle_parse",
+    "/api/analyze-tables": "_handle_analyze_tables",
+    "/api/etl/load-db": "_handle_etl_load_db",
     "/api/history/add": "_handle_history_add",
     "/api/history/get": "_handle_history_get",
     "/api/history/effective": "_handle_history_effective",
@@ -104,7 +110,71 @@ _HISTORY_POST_HANDLERS: dict[str, str] = {
     "/api/history/policy": "_handle_history_policy",
     "/api/history/delete": "_handle_history_delete",
     "/api/history/delete-all": "_handle_history_delete_all",
+    "/api/docindex/build": "_handle_docindex_build",
+    "/api/docindex/query": "_handle_docindex_query",
+    "/api/docindex/section": "_handle_docindex_section",
+    "/api/docindex/table-sql": "_handle_docindex_table_sql",
+    "/api/docindex/provisions": "_handle_docindex_provisions",
+    "/api/docindex/provision-dates": "_handle_docindex_provision_dates",
 }
+_PROVISION_DATE_FIELDS = ("start_date", "end_date")
+_BASE64_DECODE_ERROR = "파일 Base64 디코딩에 실패했다."
+_DOCINDEX_DOWNLOAD_NAME = "autoetl_docindex.sqlite"
+_DOCINDEX_CONTENT_TYPE = "application/vnd.sqlite3"
+
+
+def _decode_docindex_file(item: Any, allowed: Sequence[str]) -> tuple[str, bytes]:
+    if not isinstance(item, dict):
+        raise ParserInputError("각 파일 항목은 `filename`과 `content_base64` 객체여야 한다.")
+    filename = _normalize_upload_filename(item.get("filename", ""))
+    b64_data = item.get("content_base64")
+    if not filename or not isinstance(b64_data, str) or not b64_data:
+        raise ParserInputError("각 항목에 파일명(`filename`)과 내용(`content_base64`)이 필요하다.")
+    ext = Path(filename).suffix.lower()
+    if ext not in allowed:
+        raise ParserInputError(
+            f"지원하지 않는 문서 파일 형식이다: '{ext or '(없음)'}' (지원: {', '.join(allowed)})"
+        )
+    try:
+        return filename, base64.b64decode(b64_data, validate=True)
+    except ValueError as exc:
+        raise ParserInputError(_BASE64_DECODE_ERROR) from exc
+
+
+def _snapshot_sqlite(source: Path, destination: Path) -> None:
+    """Copy a SQLite database, including committed WAL pages, into a single file."""
+    with (
+        contextlib.closing(sqlite3.connect(source)) as src,
+        contextlib.closing(sqlite3.connect(destination)) as dst,
+    ):
+        src.backup(dst)
+
+
+def _requested_provision_dates(req: Mapping[str, Any]) -> dict[str, str | None]:
+    dates: dict[str, str | None] = {}
+    for key in _PROVISION_DATE_FIELDS:
+        if key in req:
+            value = req[key]
+            if value is not None and not isinstance(value, str):
+                raise ValueError("날짜는 YYYY-MM-DD 문자열 또는 null이어야 한다.")
+            dates[key] = value
+    if not dates:
+        raise ValueError("시작일 또는 종료일을 지정해야 한다.")
+    return dates
+
+
+def _serialise_provision_tree(
+    node: ProvisionTreeNode,
+    references: Mapping[str, list[dict[str, Any]]],
+    flat: list[dict[str, Any]],
+) -> dict[str, Any]:
+    payload = node.model_dump(mode="json", exclude={"children"})
+    payload["references"] = references.get(node.provision_id, [])
+    flat.append(payload)
+    return {
+        **payload,
+        "children": [_serialise_provision_tree(child, references, flat) for child in node.children],
+    }
 
 
 def _sanitize_load_warning(warning: str) -> str:
@@ -870,51 +940,16 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         if not self._check_origin():
             return
         path_only = self.path.split("?", 1)[0]
-        if path_only == "/api/parse":
-            req = self._read_json_body()
-            if req is not None:
-                self._handle_parse(req)
-            return
-        if path_only == "/api/analyze-tables":
-            req = self._read_json_body()
-            if req is not None:
-                self._handle_analyze_tables(req)
-            return
-        if path_only == "/api/etl/load-db":
-            req = self._read_json_body()
-            if req is not None:
-                self._handle_etl_load_db(req)
-            return
         if path_only == "/api/etl/masking-key/export":
             req = self._read_json_body()
             if req is not None:
                 self._handle_masking_key_export()
             return
-        history_handler = _HISTORY_POST_HANDLERS.get(path_only)
-        if history_handler is not None:
+        handler = _JSON_POST_HANDLERS.get(path_only)
+        if handler is not None:
             req = self._read_json_body()
             if req is not None:
-                getattr(self, history_handler)(req)
-            return
-        if path_only == "/api/docindex/build":
-            req = self._read_json_body()
-            if req is not None:
-                self._handle_docindex_build(req)
-            return
-        if path_only == "/api/docindex/query":
-            req = self._read_json_body()
-            if req is not None:
-                self._handle_docindex_query(req)
-            return
-        if path_only == "/api/docindex/section":
-            req = self._read_json_body()
-            if req is not None:
-                self._handle_docindex_section(req)
-            return
-        if path_only == "/api/docindex/table-sql":
-            req = self._read_json_body()
-            if req is not None:
-                self._handle_docindex_table_sql(req)
+                getattr(self, handler)(req)
             return
         self._reject_request(HTTPStatus.NOT_FOUND, {"error": "알 수 없는 API 경로다."})
 
@@ -929,111 +964,180 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             return None
         return db_path
 
-    def _handle_docindex_build(self, req: dict[str, Any]) -> None:
-        from autoetl.docindex import DocumentToolkit, build_document_index
-
-        raw_files = req.get("files")
+    def _decode_docindex_files(self, raw_files: Any) -> list[tuple[str, bytes]] | None:
         if not isinstance(raw_files, list) or not raw_files:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"error": "인덱싱할 문서 파일 목록(`files`)이 1개 이상 필요하다."},
-            )
-            return
+            raise ParserInputError("인덱싱할 문서 파일 목록(`files`)이 1개 이상 필요하다.")
 
         allowed = supported_extensions()
         decoded_files: list[tuple[str, bytes]] = []
         total_bytes = 0
         seen_names: set[str] = set()
-
         for idx, item in enumerate(raw_files):
-            if not isinstance(item, dict):
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": "각 파일 항목은 `filename`과 `content_base64` 객체여야 한다."},
-                )
-                return
-            filename = _normalize_upload_filename(item.get("filename", ""))
-            b64_data = item.get("content_base64")
-            if not filename or not isinstance(b64_data, str) or not b64_data:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": "각 항목에 파일명(`filename`)과 내용(`content_base64`)이 필요하다."},
-                )
-                return
-            ext = Path(filename).suffix.lower()
-            if ext not in allowed:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {
-                        "error": f"지원하지 않는 문서 파일 형식이다: '{ext or '(없음)'}' "
-                        f"(지원: {', '.join(allowed)})"
-                    },
-                )
-                return
-            try:
-                fbytes = base64.b64decode(b64_data, validate=True)
-            except ValueError:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 Base64 디코딩에 실패했다."})
-                return
-            total_bytes += len(fbytes)
+            filename, content = _decode_docindex_file(item, allowed)
+            total_bytes += len(content)
             if total_bytes > _MAX_UPLOAD_BYTES:
                 self._send_json(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": "업로드 파일 합계 크기가 50MB 상한을 초과했다."},
                 )
-                return
-            safe_name = filename
-            if safe_name in seen_names:
-                safe_name = f"{idx + 1}_{filename}"
+                return None
+            safe_name = f"{idx + 1}_{filename}" if filename in seen_names else filename
             seen_names.add(safe_name)
-            decoded_files.append((safe_name, fbytes))
+            decoded_files.append((safe_name, content))
+        return decoded_files
+
+    def _build_docindex_response(
+        self,
+        files: Sequence[tuple[str, bytes]],
+        index_id: str,
+        db_path: Path,
+        doc_type: DocumentType | None,
+    ) -> dict[str, Any]:
+        from autoetl.docindex import DocumentToolkit, build_document_index
 
         t0 = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="autoetl_ui_docbuild_") as td:
+            in_dir = Path(td) / "docs"
+            in_dir.mkdir()
+            for filename, content in files:
+                (in_dir / filename).write_bytes(content)
+
+            summary = build_document_index(
+                in_dir, db_path, doc_type=doc_type, include_analysis=True
+            )
+            with DocumentToolkit(db_path) as kit:
+                outline = kit.get_outline()
+                tables = kit.list_tables()
+
+        documents: list[dict[str, Any]] = []
+        for doc in outline["documents"]:
+            analysis = summary.document_analyses.get(doc["doc_id"])
+            documents.append({**doc, **analysis.model_dump(mode="json")} if analysis else doc)
+        download_token = self.server.bundle_store.put_file(
+            db_path, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
+        )
+        self.server.docindex_store.register(index_id, db_path)
+        return {
+            "index_id": index_id,
+            "download_token": download_token,
+            "elapsed_seconds": round(time.perf_counter() - t0, 3),
+            "summary": summary.model_dump(mode="json"),
+            "documents": documents,
+            "sections": outline["sections"],
+            "tables": tables["tables"],
+        }
+
+    def _handle_docindex_build(self, req: dict[str, Any]) -> None:
+        raw_type = req.get("doc_type", "auto")
+        if raw_type not in ("auto", "general", "provision"):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "`doc_type`은 auto, general, provision 중 하나여야 한다."},
+            )
+            return
+        doc_type = None if raw_type == "auto" else cast("DocumentType", raw_type)
+        try:
+            decoded_files = self._decode_docindex_files(req.get("files"))
+        except ParserInputError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        if decoded_files is None:
+            return
+
         index_id, db_path = self.server.docindex_store.allocate()
         try:
-            with tempfile.TemporaryDirectory(prefix="autoetl_ui_docbuild_") as td:
-                in_dir = Path(td) / "docs"
-                in_dir.mkdir()
-                for fname, fbytes in decoded_files:
-                    (in_dir / fname).write_bytes(fbytes)
-
-                summary = build_document_index(in_dir, db_path)
-                self.server.docindex_store.register(index_id, db_path)
-                download_token = self.server.bundle_store.put_file(
-                    db_path,
-                    "autoetl_docindex.sqlite",
-                    content_type="application/vnd.sqlite3",
-                )
-                with DocumentToolkit(db_path) as kit:
-                    outline_res = kit.get_outline()
-                    tables_res = kit.list_tables()
-
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "index_id": index_id,
-                    "download_token": download_token,
-                    "elapsed_seconds": round(time.perf_counter() - t0, 3),
-                    "summary": summary.model_dump(mode="json"),
-                    "documents": outline_res["documents"],
-                    "sections": outline_res["sections"],
-                    "tables": tables_res["tables"],
-                },
-            )
-        except ParserInputError as exc:
+            payload = self._build_docindex_response(decoded_files, index_id, db_path, doc_type)
+        except ParserInputError:
             db_path.unlink(missing_ok=True)
-            self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
+            self._send_json(
+                HTTPStatus.UNPROCESSABLE_ENTITY, {"error": "문서 인덱스를 구축할 수 없다."}
+            )
+            return
         except Exception:
             db_path.unlink(missing_ok=True)
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "문서 인덱스 구축 중 내부 오류가 발생했다."},
+            )
+            return
+        self._send_json(HTTPStatus.OK, payload)
+
+    def _docindex_required_id(self, req: Mapping[str, Any], key: str) -> str | None:
+        value = req.get(key)
+        if isinstance(value, str) and (identifier := value.strip()):
+            return identifier
+        self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"`{key}`가 필요하다."})
+        return None
+
+    def _handle_docindex_provisions(self, req: dict[str, Any]) -> None:
+        from autoetl.docindex import DocumentIndex
+
+        db_path = self._resolve_docindex_db(req)
+        if db_path is None:
+            return
+        doc_id = self._docindex_required_id(req, "doc_id")
+        if doc_id is None:
+            return
+        try:
+            with DocumentIndex(db_path) as index:
+                if not index.has_document(doc_id):
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "문서를 찾을 수 없다."})
+                    return
+                tree = index.get_provision_tree(doc_id)
+                references: dict[str, list[dict[str, Any]]] = {}
+                for ref in index.list_provision_references(doc_id):
+                    references.setdefault(ref.from_id, []).append(ref.model_dump(mode="json"))
+            flat: list[dict[str, Any]] = []
+            roots = [_serialise_provision_tree(node, references, flat) for node in tree]
+        except Exception:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "조항 조회 중 내부 오류가 발생했다."}
+            )
+            return
+        self._send_json(HTTPStatus.OK, {"doc_id": doc_id, "provisions": flat, "tree": roots})
+
+    def _handle_docindex_provision_dates(self, req: dict[str, Any]) -> None:
+        from autoetl.docindex import DocumentIndex
+
+        db_path = self._resolve_docindex_db(req)
+        if db_path is None:
+            return
+        provision_id = self._docindex_required_id(req, "provision_id")
+        if provision_id is None:
+            return
+        try:
+            dates = _requested_provision_dates(req)
+            with DocumentIndex(db_path) as index:
+                provision = index.edit_provision_dates(provision_id, dates)
+            with tempfile.TemporaryDirectory(prefix="autoetl_ui_docsnap_") as td:
+                snapshot = Path(td) / _DOCINDEX_DOWNLOAD_NAME
+                _snapshot_sqlite(db_path, snapshot)
+                download_token = self.server.bundle_store.put_file(
+                    snapshot, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
+                )
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
                 {
                     "error": (
-                        "문서 인덱스 구축 중 내부 오류가 발생했다"
-                        "(문서 본문 보호를 위해 상세 원문 생략)."
+                        "날짜는 YYYY-MM-DD 또는 null이어야 하고 종료일은 시작일보다 빠를 수 없다."
                     )
                 },
             )
+            return
+        except KeyError:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "조항을 찾을 수 없다."})
+            return
+        except Exception:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "조항 날짜 변경 중 내부 오류가 발생했다."},
+            )
+            return
+        self._send_json(
+            HTTPStatus.OK,
+            {"provision": provision.model_dump(mode="json"), "download_token": download_token},
+        )
 
     def _handle_docindex_query(self, req: dict[str, Any]) -> None:
         from autoetl.docindex import DocumentToolkit
@@ -1275,9 +1379,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 try:
                     fbytes = base64.b64decode(b64_data, validate=True)
                 except ValueError:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST, {"error": "파일 Base64 디코딩에 실패했다."}
-                    )
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": _BASE64_DECODE_ERROR})
                     return
                 total_bytes += len(fbytes)
                 if total_bytes > _MAX_UPLOAD_BYTES:
@@ -1580,7 +1682,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         try:
             data = base64.b64decode(b64_data, validate=True)
         except ValueError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 Base64 디코딩에 실패했다."})
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": _BASE64_DECODE_ERROR})
             return
         if len(data) > _MAX_UPLOAD_BYTES:
             max_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
@@ -1952,7 +2054,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         try:
             file_bytes = base64.b64decode(b64_data, validate=True)
         except ValueError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 Base64 디코딩에 실패했다."})
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": _BASE64_DECODE_ERROR})
             return
 
         if len(file_bytes) > _MAX_UPLOAD_BYTES:

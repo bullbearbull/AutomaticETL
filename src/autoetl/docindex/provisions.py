@@ -386,6 +386,14 @@ class _ResolvedCitation:
     law: str | None
     article: _CitationAnchor | None = field(default=None, compare=False)
     scope: str = field(default="", compare=False)
+    paragraph: _CitationAnchor | None = field(default=None, compare=False)
+
+    def coordinated_parent(self, token: str) -> _CitationAnchor | None:
+        if token.endswith("항"):
+            return self.article
+        if token.endswith("호"):
+            return self.paragraph or self.article
+        return None
 
 
 class _ReferenceIndex:
@@ -447,6 +455,14 @@ class _ReferenceIndex:
         article = self.ancestor(target, "조") if target is not None else None
         return _CitationAnchor(article.label, article) if article is not None else None
 
+    def _paragraph_anchor(self, target: Provision | None) -> _CitationAnchor | None:
+        paragraph = self.ancestor(target, "항") if target is not None else None
+        return (
+            _CitationAnchor(self.full_labels[paragraph.seq], paragraph)
+            if paragraph is not None
+            else None
+        )
+
     def _relative_anchor(self, token: str, origin: Provision) -> _CitationAnchor:
         if token == "전항":
             target = self._preceding_paragraph(origin)
@@ -467,20 +483,25 @@ class _ReferenceIndex:
         label = self.full_labels[target.seq] if target and target.kind != "부칙" else ""
         return _CitationAnchor(label, target)
 
-    def _walk(self, anchor: _CitationAnchor, tokens: Sequence[str]) -> Provision | None:
-        current = anchor.target
+    def _walk(
+        self, anchor: _CitationAnchor, tokens: Sequence[str]
+    ) -> tuple[_CitationAnchor, _CitationAnchor | None]:
+        label, current = anchor.label, anchor.target
+        paragraph = anchor if label.endswith("항") else self._paragraph_anchor(current)
         for token in tokens:
+            label += token
             matches = self.children.get((current.seq, token), []) if current else []
             current = matches[0] if len(matches) == 1 else None
-        return current
+            if token.endswith("항"):
+                paragraph = _CitationAnchor(label, current)
+        return _CitationAnchor(label, current), paragraph
 
     def resolve(
         self,
         citation: str,
         origin: Provision,
         law: str | None,
-        coordinated_article: _CitationAnchor | None = None,
-        coordinated_scope: str = "",
+        previous: _ResolvedCitation | None,
     ) -> _ResolvedCitation:
         compact = _number_label(citation)
         explicit_scope = compact[:2] if compact.startswith(("본칙", "부칙")) else ""
@@ -488,7 +509,7 @@ class _ReferenceIndex:
         if law is not None:
             return _ResolvedCitation("".join(tokens), None, law)
 
-        scope = explicit_scope or coordinated_scope
+        scope = explicit_scope or (previous.scope if previous is not None else "")
         first = tokens[0]
         article: _CitationAnchor | None
         if "조" in first and first.startswith("제"):
@@ -498,14 +519,17 @@ class _ReferenceIndex:
             anchor = self._relative_anchor(first, origin)
             article = self._article_anchor(anchor.target)
             tokens = tokens[1:]
-        elif coordinated_article is not None and not explicit_scope and first.endswith("항"):
-            article = anchor = coordinated_article
+        elif (
+            previous is not None
+            and not explicit_scope
+            and (parent := previous.coordinated_parent(first)) is not None
+        ):
+            anchor, article = parent, previous.article
         else:
             anchor = self._implicit_anchor(first, origin)
             article = self._article_anchor(anchor.target)
-        return _ResolvedCitation(
-            anchor.label + "".join(tokens), self._walk(anchor, tokens), None, article, scope
-        )
+        endpoint, paragraph = self._walk(anchor, tokens)
+        return _ResolvedCitation(endpoint.label, endpoint.target, None, article, scope, paragraph)
 
     def endpoints(
         self,
@@ -513,21 +537,25 @@ class _ReferenceIndex:
         last: str | None,
         origin: Provision,
         law: str | None,
-        coordinated_article: _CitationAnchor | None,
-        coordinated_scope: str,
+        previous: _ResolvedCitation | None,
     ) -> list[_ResolvedCitation]:
-        start = self.resolve(first, origin, law, coordinated_article, coordinated_scope)
+        start = self.resolve(first, origin, law, previous)
         if last is None:
             return [start]
         if _EXPLICIT_SCOPE.match(last):
             law = None
         left = start.target
-        end = self.resolve(last, left or origin, law, start.article, start.scope)
+        end = self.resolve(last, left or origin, law, start)
         right = end.target
         if left and right and left.seq <= right.seq and self.group(left) == self.group(right):
             return [
                 _ResolvedCitation(
-                    self.full_labels[item.seq], item, None, self._article_anchor(item), end.scope
+                    self.full_labels[item.seq],
+                    item,
+                    None,
+                    self._article_anchor(item),
+                    end.scope,
+                    self._paragraph_anchor(item),
                 )
                 for item in self.groups[self.group(left)]
                 if left.seq <= item.seq <= right.seq
@@ -547,19 +575,16 @@ def _references_for_provision(
 ) -> Iterator[ProvisionReference]:
     body = _provision_body(provision)
     normalized = unicodedata.normalize("NFKC", body)
-    law: str | None = None
-    article: _CitationAnchor | None = None
-    scope = ""
+    previous: _ResolvedCitation | None = None
     previous_end = 0
     for match in _REFERENCE.finditer(normalized):
         coordinated = _REFERENCE_CONNECTOR.fullmatch(normalized, previous_end, match.start())
         if not coordinated or match["law"] is not None or _EXPLICIT_SCOPE.match(match["first"]):
-            law = None
-            article = None
-            scope = ""
+            previous = None
+        law = previous.law if previous is not None else None
         if match["law"] is not None:
             law = _source_match(body, normalized, match, "law")
-        endpoints = index.endpoints(match["first"], match["last"], provision, law, article, scope)
+        endpoints = index.endpoints(match["first"], match["last"], provision, law, previous)
         raw = _source_match(body, normalized, match, 0)
         for target in endpoints:
             yield ProvisionReference(
@@ -569,7 +594,7 @@ def _references_for_provision(
                 target.target.seq if target.target else None,
                 target.law,
             )
-        law, article, scope = endpoints[-1].law, endpoints[-1].article, endpoints[-1].scope
+        previous = endpoints[-1]
         previous_end = match.end()
 
 
