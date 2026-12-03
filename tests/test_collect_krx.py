@@ -187,9 +187,11 @@ def test_key_outer_whitespace_is_trimmed() -> None:
 @pytest.mark.parametrize("key", ["key with space", "key\nwith-newline", "비밀키1234", "key-123"])
 def test_key_with_a_non_ascii_alnum_character_is_rejected(key: str) -> None:
     transport = FakeTransport([])
+    limiter = RateLimiter(0.0)
     with pytest.raises(ValueError) as info:
-        KrxClient(key, transport=transport, limiter=RateLimiter(0.0))
+        KrxClient(key, transport=transport, limiter=limiter)
     assert key.strip() not in str(info.value)
+    assert KEY_ENV_VAR not in str(info.value)
     assert transport.urls == []
 
 

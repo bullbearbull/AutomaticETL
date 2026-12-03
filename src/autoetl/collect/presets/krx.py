@@ -169,7 +169,7 @@ def collect_krx(
 def _check_key(key: ApiKey) -> ApiKey:
     """헤더에 실을 수 있는 ASCII 영문·숫자 키인지 확인한다(값은 글에 담지 않는다)."""
     if _KEY.fullmatch(key.secret) is None:
-        raise ValueError(f"{KEY_ENV_VAR} 값은 ASCII 영문·숫자만 쓸 수 있습니다.")
+        raise ValueError("인증키 값은 ASCII 영문·숫자만 쓸 수 있습니다.")
     return key
 
 
