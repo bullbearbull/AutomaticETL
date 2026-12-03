@@ -292,3 +292,48 @@ def test_provision_routes_inherit_loopback_request_guards(server: LocalParserUiS
         headers={"Content-Length": str(_MAX_REQUEST_BYTES + 1)},
         expected=413,
     )
+
+
+def test_date_edit_download_includes_changes_held_in_the_write_ahead_log(
+    server: LocalParserUiServer, tmp_path: Path
+) -> None:
+    index_id, document = _build(server)
+    listed = _post(server, _PROVISIONS, {"index_id": index_id, "doc_id": document["doc_id"]})
+    article = next(row for row in listed["provisions"] if row["label"] == "제2조")
+    db_path = server._httpd.docindex_store.get(index_id)
+    assert db_path is not None
+    new_start = "2041-06-07"
+
+    with closing(sqlite3.connect(db_path)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM provisions").fetchone()
+        result = _post(
+            server,
+            _DATES,
+            {
+                "index_id": index_id,
+                "provision_id": article["provision_id"],
+                "start_date": new_start,
+            },
+        )
+        downloaded = _download_dates(
+            server, str(result["download_token"]), str(article["provision_id"]), tmp_path
+        )
+        reader.rollback()
+
+    assert downloaded[:2] == (new_start, "user")
+
+
+def test_build_keeps_indexed_documents_when_one_analysis_fails(
+    server: LocalParserUiServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("fictional analysis failure")
+
+    monkeypatch.setattr("autoetl.docindex.store._analyse_indexed_document", fail)
+    built = _post(server, _BUILD, {"files": [_docx_file()]})
+
+    (document,) = built["documents"]
+    assert document["doc_id"]
+    assert "doc_type" not in document
+    assert built["summary"]["warnings"]

@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
@@ -138,6 +139,15 @@ def _decode_docindex_file(item: Any, allowed: Sequence[str]) -> tuple[str, bytes
         return filename, base64.b64decode(b64_data, validate=True)
     except ValueError as exc:
         raise ParserInputError(_BASE64_DECODE_ERROR) from exc
+
+
+def _snapshot_sqlite(source: Path, destination: Path) -> None:
+    """Copy a SQLite database, including committed WAL pages, into a single file."""
+    with (
+        contextlib.closing(sqlite3.connect(source)) as src,
+        contextlib.closing(sqlite3.connect(destination)) as dst,
+    ):
+        src.backup(dst)
 
 
 def _requested_provision_dates(req: Mapping[str, Any]) -> dict[str, str | None]:
@@ -999,10 +1009,10 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 outline = kit.get_outline()
                 tables = kit.list_tables()
 
-        documents = [
-            {**doc, **summary.document_analyses[doc["doc_id"]].model_dump(mode="json")}
-            for doc in outline["documents"]
-        ]
+        documents: list[dict[str, Any]] = []
+        for doc in outline["documents"]:
+            analysis = summary.document_analyses.get(doc["doc_id"])
+            documents.append({**doc, **analysis.model_dump(mode="json")} if analysis else doc)
         download_token = self.server.bundle_store.put_file(
             db_path, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
         )
@@ -1099,9 +1109,12 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             dates = _requested_provision_dates(req)
             with DocumentIndex(db_path) as index:
                 provision = index.edit_provision_dates(provision_id, dates)
-            download_token = self.server.bundle_store.put_file(
-                db_path, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
-            )
+            with tempfile.TemporaryDirectory(prefix="autoetl_ui_docsnap_") as td:
+                snapshot = Path(td) / _DOCINDEX_DOWNLOAD_NAME
+                _snapshot_sqlite(db_path, snapshot)
+                download_token = self.server.bundle_store.put_file(
+                    snapshot, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
+                )
         except ValueError:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
