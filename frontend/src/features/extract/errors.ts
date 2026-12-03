@@ -20,8 +20,7 @@ function describeError(error: Error): string {
 
 /** The browser could not read the picked file (moved, deleted or locked). */
 export function fileReadError(cause: unknown): AppError {
-  const detail =
-    cause instanceof Error ? describeError(cause) : displayText(cause, cause == null ? '' : String(cause));
+  const detail = cause instanceof Error ? describeError(cause) : displayText(cause, '');
   return new AppError({ kind: 'unreadable', ...extractErrorCopy.fileRead, detail: detail || undefined });
 }
 
