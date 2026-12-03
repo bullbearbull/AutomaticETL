@@ -12,10 +12,14 @@ export function pageSpecError(token: string): AppError {
   return new AppError({ kind: 'request', what: copy.what, why: copy.why(token), how: copy.how });
 }
 
+/** An `Error`'s `Name: message`, its bare name when it has no message. */
+function describeError(error: Error): string {
+  return error.message ? `${error.name}: ${error.message}` : error.name;
+}
+
 /** The browser could not read the picked file (moved, deleted or locked). */
 export function fileReadError(cause: unknown): AppError {
-  const detail =
-    cause instanceof Error ? (cause.message ? `${cause.name}: ${cause.message}` : cause.name) : String(cause ?? '');
+  const detail = cause instanceof Error ? describeError(cause) : String(cause ?? '');
   return new AppError({ kind: 'unreadable', ...extractErrorCopy.fileRead, detail: detail || undefined });
 }
 

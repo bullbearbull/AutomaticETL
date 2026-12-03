@@ -2,7 +2,8 @@
  * Shared components. Tabs import from here:
  * `import { Button, Workspace } from '../../components/index.ts';`
  */
-export { AppTabs, type AppTabItem, type AppTabsProps, type AppTabStatus } from './AppTabs/AppTabs.tsx';
+export { AppTabs, type AppTabItem, type AppTabsProps } from './AppTabs/AppTabs.tsx';
+export { activityBadge, activityStatus, type AppTabStatus } from './AppTabs/appTabStatus.ts';
 export { Button, type ButtonProps } from './Button/Button.tsx';
 export { ComingSoon, type ComingSoonProps } from './ComingSoon/ComingSoon.tsx';
 export { ConfirmDialog, type ConfirmAction, type ConfirmDialogProps } from './ConfirmDialog/ConfirmDialog.tsx';

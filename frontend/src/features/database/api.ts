@@ -360,6 +360,12 @@ export function downloadPath(token: string): string {
   return `/api/download/${encodeURIComponent(token)}`;
 }
 
+function downloadSuffix(maskedCount: number, unmaskedPiiCount: number): '' | '_masked' | '_unmasked' {
+  if (unmaskedPiiCount > 0) return '_unmasked';
+  if (maskedCount > 0) return '_masked';
+  return '';
+}
+
 /**
  * Appends `_masked` or `_unmasked` before the file extension so saved DB files
  * are distinguishable on disk without overwriting either variant.
@@ -371,12 +377,7 @@ export function buildDbDownloadFilename(
   const dot = baseFilename.lastIndexOf('.');
   const stem = dot > 0 ? baseFilename.slice(0, dot) : baseFilename;
   const ext = dot > 0 ? baseFilename.slice(dot) : '';
-  const suffix =
-    options.unmaskedPiiCount > 0
-      ? '_unmasked'
-      : options.maskedCount > 0
-        ? '_masked'
-        : '';
+  const suffix = downloadSuffix(options.maskedCount, options.unmaskedPiiCount);
   if (!suffix || stem.endsWith('_masked') || stem.endsWith('_unmasked')) {
     return baseFilename;
   }

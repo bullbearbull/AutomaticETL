@@ -385,6 +385,22 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
   }
 }
 
+export interface ExpiredRebuild {
+  fileRevision: number;
+  expiredIndexId: string;
+  promise: Promise<DocIndexBuildResult | null>;
+}
+
+/** True when an in-flight rebuild already covers the same file revision and expired index. */
+export function isReusableExpiredRebuild(
+  active: ExpiredRebuild | null | undefined,
+  startFileRev: number,
+  expiredIndexId: string,
+): boolean {
+  if (!active) return false;
+  return active.fileRevision === startFileRev && active.expiredIndexId === expiredIndexId;
+}
+
 /** Step 1 until search/browsing starts, Step 2 while searching/refining, Step 3 after copying an excerpt/table. */
 export function stepFor(
   state: SearchState,

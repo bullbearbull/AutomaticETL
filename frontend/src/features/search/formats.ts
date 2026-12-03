@@ -52,23 +52,22 @@ export function baseFileName(sourcePath: string): string {
   return name || sourcePath;
 }
 
+/** A bare extension (`docx`), a dotted one (`.docx`) or a file name (`a.docx`), lower-cased. */
+function normalizeFormatKey(formatOrName: string): string {
+  if (formatOrName.startsWith('.')) return formatOrName.slice(1).toLowerCase();
+  if (formatOrName.includes('.')) return fileExtension(formatOrName).slice(1).toLowerCase();
+  return formatOrName.toLowerCase();
+}
+
 /** True for reflowable Word formats whose page numbers are estimated. */
 export function isApproxPageFormat(formatOrName: string): boolean {
-  const cleaned = formatOrName.startsWith('.')
-    ? formatOrName.slice(1).toLowerCase()
-    : formatOrName.includes('.')
-      ? fileExtension(formatOrName).slice(1).toLowerCase()
-      : formatOrName.toLowerCase();
+  const cleaned = normalizeFormatKey(formatOrName);
   return cleaned === 'doc' || cleaned === 'docx';
 }
 
 /** Returns the human-readable page unit matching the document format or file extension. */
 export function pageUnitFor(formatOrName: string): SearchPageUnit {
-  const cleaned = formatOrName.startsWith('.')
-    ? formatOrName.slice(1).toLowerCase()
-    : formatOrName.includes('.')
-      ? fileExtension(formatOrName).slice(1).toLowerCase()
-      : formatOrName.toLowerCase();
+  const cleaned = normalizeFormatKey(formatOrName);
   if (cleaned === 'ppt' || cleaned === 'pptx') return '슬라이드';
   if (cleaned === 'xlsx') return '시트';
   return '쪽';

@@ -19,6 +19,13 @@ export interface SettingsPanelProps {
   onBackupKey?: () => void;
 }
 
+/** The status line under the masking-key heading: there is a key, none could be read, or there is none. */
+function maskingKeyDescription(hasKey: boolean, keyStatusUnavailable: boolean): string {
+  if (hasKey) return maskingKeyCopy.settingsDescriptionAvailable;
+  if (keyStatusUnavailable) return maskingKeyCopy.settingsDescriptionUnavailable;
+  return maskingKeyCopy.settingsDescriptionEmpty;
+}
+
 /**
  * Folded advanced settings for the DB tab (`세부 설정`). All defaults match
  * the backend engine defaults (`sqlite`, `quarantine`, `decomposeStrings=true`).
@@ -152,11 +159,7 @@ export function SettingsPanel({
           <div className={styles.field}>
             <span className={styles.label}>{maskingKeyCopy.settingsHeading}</span>
             <span className={styles.description}>
-              {hasKey
-                ? maskingKeyCopy.settingsDescriptionAvailable
-                : keyStatusUnavailable
-                  ? maskingKeyCopy.settingsDescriptionUnavailable
-                  : maskingKeyCopy.settingsDescriptionEmpty}
+              {maskingKeyDescription(hasKey, keyStatusUnavailable)}
             </span>
             {hasKey ? (
               <div className={styles.backupActions}>
