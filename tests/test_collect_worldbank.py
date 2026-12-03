@@ -114,6 +114,18 @@ def _client(transport: FakeTransport) -> WorldBankClient:
     return WorldBankClient(transport=transport, limiter=RateLimiter(0.0))
 
 
+class CountingLimiter(RateLimiter):
+    """`wait()`가 몇 번 불렸는지 세는 간격 제한기."""
+
+    def __init__(self) -> None:
+        super().__init__(0.0)
+        self.waits = 0
+
+    def wait(self) -> None:
+        self.waits += 1
+        super().wait()
+
+
 def _query(url: str) -> dict[str, list[str]]:
     return urllib.parse.parse_qs(urllib.parse.urlsplit(url).query, keep_blank_values=True)
 
@@ -135,6 +147,7 @@ def test_constants_match_the_official_guide() -> None:
     assert SERVICE == "worldbank"
     assert BASE_URL == "https://api.worldbank.org/v2"
     assert PER_PAGE == 1000
+    assert JSON_FORMAT == "json"
     assert DATA_FILE == "worldbank_data.csv"
     assert INDICATORS_FILE == "worldbank_indicators.csv"
     assert COUNTRIES_FILE == "worldbank_countries.csv"
@@ -147,7 +160,7 @@ def test_the_first_request_is_a_https_get_with_format_per_page_and_page() -> Non
     assert urllib.parse.urlsplit(url).scheme == "https"
     assert url.startswith(f"{BASE_URL}/country/all/indicator/{GDP}?")
     query = _query(url)
-    assert query[FORMAT_PARAM] == [JSON_FORMAT]
+    assert query[FORMAT_PARAM] == ["json"]
     assert query[PER_PAGE_PARAM] == [str(PER_PAGE)]
     assert query[PAGE_PARAM] == ["1"]
 
@@ -272,7 +285,16 @@ def test_a_bad_country_among_good_ones_sends_nothing() -> None:
 
 @pytest.mark.parametrize(
     "date",
-    ["2020", "2000:2010", "2012M01:2012M08", "2013Q1:2013Q4", "YTD:2013", "2012M12:2013M01"],
+    [
+        "2020",
+        "2000:2010",
+        "2012M01:2012M08",
+        "2013Q1:2013Q4",
+        "YTD:2013",
+        "2012M12:2013M01",
+        "2020:2020",
+        "2012M03:2012M03",
+    ],
 )
 def test_a_documented_date_shape_is_accepted(date: str) -> None:
     transport = FakeTransport([_body([_data_row()])])
@@ -291,7 +313,12 @@ def test_a_documented_date_shape_is_accepted(date: str) -> None:
         "2010:2000",
         "2000:2012M01",
         "2013Q1:2014Q1:2015Q1",
+        "2012M08:2012M01",
+        "2013Q4:2013Q1",
         "YTD",
+        "YTD:13",
+        "YTD:20130",
+        "ytd:2013",
         "2013:YTD",
         "\uff12\uff10\uff12\uff10",
         "",
@@ -405,6 +432,18 @@ def test_pages_may_come_as_a_plain_digit_string() -> None:
     assert _pages_called(transport) == ["1", "2"]
 
 
+def test_every_page_request_waits_on_the_limiter() -> None:
+    limiter = CountingLimiter()
+    responses = [
+        _body([{ROW_ID: "A"}], pages=2, page=1),
+        _body([{ROW_ID: "B"}], pages=2, page=2),
+    ]
+    transport = FakeTransport(responses)
+    rows = WorldBankClient(transport=transport, limiter=limiter).indicators()
+    assert [row[ROW_ID] for row in rows] == ["A", "B"]
+    assert limiter.waits == 2
+
+
 def test_a_null_second_cell_is_an_empty_result() -> None:
     transport = FakeTransport([_body(None, pages=0)])
     rows = _client(transport).data("XX", "XX")
@@ -462,6 +501,29 @@ def test_the_flattened_values_are_the_inner_values() -> None:
     assert row["indicator_name"] == GDP_NAME
     assert row["country_name"] == KOREA_NAME
     assert row[ISO3] == KOREA
+
+
+def test_a_number_in_a_data_row_is_kept_as_its_fixed_point_text() -> None:
+    body = (
+        '[{"page": 1, "pages": 1, "per_page": 1000, "total": 1},'
+        ' [{"countryiso3code": "KOR", "date": "1990", "value": 1751045752054.6299}]]'
+    )
+    transport = FakeTransport([(OK, body.encode("utf-8"))])
+    row = _client(transport).data(GDP)[0]
+    assert row[ROW_VALUE] == "1751045752054.6299"
+
+
+def test_a_number_in_a_plain_list_becomes_fixed_point_text_inside_the_json() -> None:
+    transport = FakeTransport([_body([{"codes": [1.25]}])])
+    row = _client(transport).indicators()[0]
+    assert json.loads(row["codes"]) == ["1.25"]
+
+
+def test_a_number_in_a_nested_object_becomes_fixed_point_text_inside_the_json() -> None:
+    country = {ROW_ID: "KR", ROW_VALUE: KOREA_NAME, "extra": {"a": 1.25}}
+    transport = FakeTransport([_body([{"country": country}])])
+    row = _client(transport).data(GDP, KOREA)[0]
+    assert json.loads(row["country_extra"]) == {"a": "1.25"}
 
 
 def test_a_topic_list_is_joined_with_semicolons() -> None:
@@ -589,6 +651,16 @@ def test_a_message_item_without_a_text_value_is_not_an_error_shape() -> None:
     assert caught.value.code == "500"
 
 
+def test_a_message_item_with_a_non_text_id_is_not_an_error_shape() -> None:
+    payload = [{ROW_MESSAGE: [{ROW_ID: 120, ROW_VALUE: "x"}]}, None]
+    transport = FakeTransport([_json(payload, 500)])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.data(GDP)
+    assert caught.value.code == "500"
+    assert caught.value.message == worldbank_module._UNREADABLE_RESPONSE
+
+
 def test_a_429_html_page_is_a_limit_error() -> None:
     transport = FakeTransport([(RATE_LIMITED, b"<html>Too Many Requests</html>")])
     client = _client(transport)
@@ -626,8 +698,26 @@ def test_a_body_that_is_not_utf8_is_invalid_response() -> None:
     assert caught.value.code == INVALID_RESPONSE
 
 
+def test_a_bad_byte_inside_the_json_shape_is_invalid_response() -> None:
+    transport = FakeTransport([(OK, b'[{"pages": 1}, [{"a": "\xff"}]]')])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.data(GDP)
+    assert caught.value.code == INVALID_RESPONSE
+    assert caught.value.message == worldbank_module._UNREADABLE_RESPONSE
+
+
 def test_a_one_cell_array_is_invalid_response() -> None:
     transport = FakeTransport([_json([{ROW_PAGE: 1}])])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.data(GDP)
+    assert caught.value.code == INVALID_RESPONSE
+    assert caught.value.message == worldbank_module._BAD_ARRAY
+
+
+def test_a_three_cell_array_is_invalid_response() -> None:
+    transport = FakeTransport([_json([{ROW_PAGE: 1}, [], []])])
     client = _client(transport)
     with pytest.raises(ApiError) as caught:
         client.data(GDP)
@@ -699,6 +789,28 @@ def test_number_text_is_kept_as_it_came(tmp_path: Path) -> None:
     path = collect_worldbank(tmp_path, GDP, transport=transport, limiter=RateLimiter(0.0))
     rows = _csv_rows(path)
     assert rows[1][rows[0].index(ROW_VALUE)] == "1751045752054.6299"
+
+
+def test_a_small_negative_number_is_written_without_a_leading_quote(tmp_path: Path) -> None:
+    body = (
+        '[{"page": 1, "pages": 1, "per_page": 1000, "total": 1},'
+        ' [{"countryiso3code": "KOR", "date": "1990", "value": -0.0000001}]]'
+    )
+    transport = FakeTransport([(OK, body.encode("utf-8"))])
+    path = collect_worldbank(tmp_path, GDP, transport=transport, limiter=RateLimiter(0.0))
+    rows = _csv_rows(path)
+    assert rows[1][rows[0].index(ROW_VALUE)] == "-0.0000001"
+
+
+def test_an_exponent_number_is_written_as_fixed_point_text(tmp_path: Path) -> None:
+    body = (
+        '[{"page": 1, "pages": 1, "per_page": 1000, "total": 1},'
+        ' [{"countryiso3code": "KOR", "date": "1990", "value": 1.5e-07}]]'
+    )
+    transport = FakeTransport([(OK, body.encode("utf-8"))])
+    path = collect_worldbank(tmp_path, GDP, transport=transport, limiter=RateLimiter(0.0))
+    rows = _csv_rows(path)
+    assert rows[1][rows[0].index(ROW_VALUE)] == "0.00000015"
 
 
 def test_a_formula_cell_is_never_executed(tmp_path: Path) -> None:

@@ -67,9 +67,9 @@ _INDICATOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 #: 나라 코드 — ISO2(`KR`)·ISO3(`KOR`)·지역 묶음(`EAS`)·`all`이 모두 2~3자다.
 _COUNTRY = re.compile(r"[A-Za-z0-9]{2,3}", re.ASCII)
 #: 기간 하나 — `2020`, `2012M01`, `2013Q1`.
-_PERIOD = re.compile(r"[0-9]{4}(?:M(?:0[1-9]|1[0-2])|Q[1-4])?", re.ASCII)
+_PERIOD = re.compile(r"\d{4}(?:M(?:0[1-9]|1[0-2])|Q[1-4])?", re.ASCII)
 #: 연도 하나 — `YTD:2013`의 끝 쪽.
-_YEAR = re.compile(r"[0-9]{4}", re.ASCII)
+_YEAR = re.compile(r"\d{4}", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -464,12 +464,17 @@ def _text_value(item: object) -> str | None:
 
 
 def _decode_json(body: bytes) -> object:
-    """본문이 UTF-8 JSON이면 푼 값(실수는 `Decimal`)을, 아니면 `None`을 돌려준다."""
+    """본문이 UTF-8 JSON이면 푼 값을, 아니면 `None`을 돌려준다(실수는 고정소수점 글자)."""
     try:
-        parsed: object = json.loads(body, parse_float=decimal.Decimal)
+        parsed: object = json.loads(body, parse_float=_fixed_point)
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     return parsed
+
+
+def _fixed_point(text: str) -> str:
+    """JSON의 실수 글자를 지수 표기 없는 고정소수점 글자로 바꾼다(`1.5e-07` → `0.00000015`)."""
+    return format(decimal.Decimal(text), "f")
 
 
 def _raise_for_message(payload: object, status: int) -> None:
