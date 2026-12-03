@@ -35,8 +35,8 @@ const toneWord: Partial<Record<StatusTone, string>> = {
 };
 
 /**
- * The progress line at the bottom of a tab. The message sits in a
- * `role="status"` live region, so screen readers read each new message.
+ * The progress line at the bottom of a tab. The message sits in an `output`
+ * live region, so screen readers read each new message.
  * The elapsed seconds sit outside it, so the ticking clock is not read out
  * every second.
  */
@@ -60,11 +60,11 @@ export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = 
 
   return (
     <div className={`${styles.bar} ${styles[tone]}`}>
-      <div role="status" className={styles.message}>
+      <output className={styles.message}>
         {icon ? <Icon name={icon} className={styles.icon} /> : null}
         {word ? <VisuallyHidden>{`${word}: `}</VisuallyHidden> : null}
         <span className={styles.text}>{message}</span>
-      </div>
+      </output>
       {showElapsed ? (
         <span className={`${styles.elapsed} tabular-nums`}>
           <span aria-hidden="true">· </span>

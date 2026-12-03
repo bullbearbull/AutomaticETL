@@ -6,6 +6,7 @@ import { getJson, postJson, type RequestOptions } from '../../api/http.ts';
 import { errorCopy } from '../../copy/common.ts';
 import { resolveDownloadFileName } from '../../lib/contentDisposition.ts';
 import { AppError, isAbortError } from '../../lib/errors.ts';
+import { displayText } from '../../lib/strings.ts';
 import { databaseErrorCopy } from './copy.ts';
 
 export type Purpose = 'oltp' | 'analytics' | 'archive';
@@ -500,7 +501,7 @@ function loadStatusFrom(value: unknown): LoadDbResult['loadResult']['status'] {
   throw new AppError({
     kind: 'server',
     ...errorCopy.server,
-    detail: `알 수 없는 DB 저장 상태: ${String(value ?? '')}`,
+    detail: `알 수 없는 DB 저장 상태: ${displayText(value)}`,
   });
 }
 

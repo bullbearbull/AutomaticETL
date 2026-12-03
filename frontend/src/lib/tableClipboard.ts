@@ -92,7 +92,10 @@ export function rowsToHtml(rows: TableRows, options: { headerRows?: number } = {
   const headerRows = Math.max(0, Math.min(options.headerRows ?? 0, rows.length));
   const renderRow = (row: readonly TableCell[], tag: 'th' | 'td') =>
     `<tr>${row
-      .map((cell) => `<${tag}>${escapeHtml(copyCellText(cell)).replace(/\r\n?|\n/g, '<br>')}</${tag}>`)
+      .map((cell) => {
+        const cellText = escapeHtml(copyCellText(cell)).replace(/\r\n?|\n/g, '<br>');
+        return `<${tag}>${cellText}</${tag}>`;
+      })
       .join('')}</tr>`;
   const head = rows.slice(0, headerRows).map((row) => renderRow(row, 'th')).join('');
   const body = rows.slice(headerRows).map((row) => renderRow(row, 'td')).join('');

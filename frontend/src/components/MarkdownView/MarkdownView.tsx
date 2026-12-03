@@ -51,9 +51,9 @@ function renderNode(node: MdNode, key: number): ReactNode {
     }
     case 'table':
       return (
-        <div key={key} className={styles.tableScroll} role="region" aria-label={markdownCopy.tableRegion} tabIndex={0}>
+        <section key={key} className={styles.tableScroll} aria-label={markdownCopy.tableRegion} tabIndex={0}>
           <table>{children}</table>
-        </div>
+        </section>
       );
     case 'hr':
       return <hr key={key} />;

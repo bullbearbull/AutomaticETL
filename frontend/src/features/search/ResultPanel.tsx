@@ -522,7 +522,7 @@ export function ResultPanel({
       ) : null}
 
       {index.summary.warnings.length > 0 ? (
-        <div role="status" className={styles.staleBanner}>
+        <output className={styles.staleBanner}>
           <Icon name="warning" className={styles.staleIcon} />
           <div className={styles.warningsContent}>
             <p className={styles.warningsTitle}>
@@ -534,7 +534,7 @@ export function ResultPanel({
               ))}
             </ul>
           </div>
-        </div>
+        </output>
       ) : null}
 
       <UploadNotices
@@ -582,14 +582,14 @@ export function ResultPanel({
         ) : null}
       </form>
 
-      <p role="status" className={styles.searchingStatus}>
+      <output className={styles.searchingStatus}>
         {searching ? (
           <>
             <Icon name="spinner" />
             <span>{resultCopy.searchForm.searching}</span>
           </>
         ) : null}
-      </p>
+      </output>
 
       <Tabs
         selectedKey={activeTab}

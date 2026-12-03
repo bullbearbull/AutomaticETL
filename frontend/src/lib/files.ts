@@ -2,6 +2,7 @@
  * Generic file helpers. Per-tab extension lists live in each tab folder;
  * pass them to `checkFile`.
  */
+import { displayText } from './strings.ts';
 
 /** The server's upload limit for one file (50MB). */
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -96,7 +97,7 @@ export function readFileAsBase64(
     reader.onload = () => {
       cleanup();
       try {
-        resolve(base64FromDataUrl(String(reader.result ?? '')));
+        resolve(base64FromDataUrl(displayText(reader.result)));
       } catch (error) {
         reject(error);
       }

@@ -43,6 +43,7 @@
 }
 
 .loading {
+  display: block;
   padding: var(--space-4) 0;
 }
 

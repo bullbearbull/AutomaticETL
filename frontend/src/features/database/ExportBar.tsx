@@ -117,7 +117,7 @@ export function ExportBar({
   const [savingZip, setSavingZip] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
-  const messageLine = useRef<HTMLParagraphElement>(null);
+  const messageLine = useRef<HTMLOutputElement>(null);
   const latestRevRef = useRef({ fileRevision, editRevision });
   latestRevRef.current = { fileRevision, editRevision };
   const onZipDownloadingChangeRef = useRef(onZipDownloadingChange);
@@ -256,7 +256,7 @@ export function ExportBar({
           {savingDb ? exportCopy.savingDb : exportCopy.saveDb}
         </Button>
       </div>
-      <p ref={messageLine} role="status" className={styles.message}>
+      <output ref={messageLine} className={styles.message}>
         {message ? (
           <>
             <Icon
@@ -266,7 +266,7 @@ export function ExportBar({
             {message.text}
           </>
         ) : null}
-      </p>
+      </output>
       {analysis.bundleId ? (
         <Details summary={exportCopy.zipContentsSummary} className={styles.zipDetails}>
           <ul className={styles.zipList}>

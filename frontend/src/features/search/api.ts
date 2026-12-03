@@ -8,6 +8,7 @@ import {
   isAppError,
   networkError,
 } from '../../lib/errors.ts';
+import { displayText } from '../../lib/strings.ts';
 import { searchErrorCopy } from './copy.ts';
 
 export type RerankerKind = 'none' | 'onnx';
@@ -149,11 +150,10 @@ function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-/** Strings pass through, missing values get the fallback, anything else is stringified. */
+/** Strings pass through, missing values get the fallback, anything else is shown as text. */
 function str(value: unknown, fallback = ''): string {
-  if (typeof value === 'string') return value;
   if (value === undefined || value === null) return fallback;
-  return String(value);
+  return displayText(value, fallback);
 }
 
 function optStr(value: unknown): string | null {

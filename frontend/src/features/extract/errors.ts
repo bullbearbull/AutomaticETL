@@ -3,6 +3,7 @@
  * step each error offers.
  */
 import { AppError, type AppErrorKind } from '../../lib/errors.ts';
+import { displayText } from '../../lib/strings.ts';
 import { extractErrorCopy } from './copy.ts';
 import type { PageUnit } from './formats.ts';
 
@@ -19,7 +20,8 @@ function describeError(error: Error): string {
 
 /** The browser could not read the picked file (moved, deleted or locked). */
 export function fileReadError(cause: unknown): AppError {
-  const detail = cause instanceof Error ? describeError(cause) : String(cause ?? '');
+  const detail =
+    cause instanceof Error ? describeError(cause) : displayText(cause, cause == null ? '' : String(cause));
   return new AppError({ kind: 'unreadable', ...extractErrorCopy.fileRead, detail: detail || undefined });
 }
 

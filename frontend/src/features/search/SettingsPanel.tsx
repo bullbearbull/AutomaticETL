@@ -117,9 +117,9 @@ export function SettingsPanel({
             {settingsCopy.topK.description}
           </span>
           {topKClampedNote ? (
-            <span role="status" className={styles.fieldNote}>
+            <output className={styles.fieldNote}>
               {topKClampedNote}
-            </span>
+            </output>
           ) : null}
         </div>
 

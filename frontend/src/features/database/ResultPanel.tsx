@@ -167,34 +167,34 @@ function savedDownloadStatus(
 ): ReactNode {
   if (downloadState === 'downloading') {
     return (
-      <p role="status" className={styles.downloadStatus}>
+      <output className={styles.downloadStatus}>
         <Icon name="spinner" />
         <span>{resultCopy.saved.downloadingNotice}</span>
-      </p>
+      </output>
     );
   }
   if (downloadState === 'downloaded') {
     return (
-      <p role="status" className={styles.downloadStatus}>
+      <output className={styles.downloadStatus}>
         <Icon name="check" className={styles.doneIcon} />
         <span>{resultCopy.saved.downloadedNotice(downloadFilename)}</span>
-      </p>
+      </output>
     );
   }
   if (downloadState === 'missing') {
     return (
-      <p role="status" className={styles.downloadStatus}>
+      <output className={styles.downloadStatus}>
         <Icon name="warning" className={styles.warningIcon} />
         <span>{resultCopy.saved.downloadMissingNotice}</span>
-      </p>
+      </output>
     );
   }
   if (downloadState === 'failed') {
     return (
-      <p role="status" className={styles.downloadStatus}>
+      <output className={styles.downloadStatus}>
         <Icon name="warning" className={styles.warningIcon} />
         <span>{resultCopy.saved.downloadRetryNotice}</span>
-      </p>
+      </output>
     );
   }
   return null;
@@ -445,14 +445,14 @@ export function ResultPanel({
         dismissLabel={resultCopy.dismissNotice}
       />
 
-      <p role="status" className={styles.revalidating}>
+      <output className={styles.revalidating}>
         {!isStale && phase === 'revalidating' ? (
           <>
             <Icon name="spinner" />
             <span>{resultCopy.revalidatingNotice}</span>
           </>
         ) : null}
-      </p>
+      </output>
 
       <Tabs
         selectedKey={effectiveTab}
@@ -499,9 +499,9 @@ export function ResultPanel({
                 <p>{maskingKeyCopy.hashSelectedBody}</p>
                 <p className={styles.listCardMeta}>{maskingKeyCopy.hashSelectedSaveTip}</p>
                 {keyBackupFeedback ? (
-                  <p role="status" className={styles.listCardMeta}>
+                  <output className={styles.listCardMeta}>
                     {keyBackupFeedback.text}
-                  </p>
+                  </output>
                 ) : null}
               </div>
               {maskingKeyAvailable ? (
@@ -512,9 +512,8 @@ export function ResultPanel({
             </div>
           ) : null}
 
-          <div
+          <section
             className={styles.tableScroll}
-            role="region"
             aria-label={resultCopy.schemaScrollRegion(currentTable.source.displayName)}
             tabIndex={0}
           >
@@ -691,7 +690,7 @@ export function ResultPanel({
                 })}
               </tbody>
             </table>
-          </div>
+          </section>
         </TabPanel>
 
         <TabPanel id="relations" className={styles.panel}>
@@ -812,9 +811,9 @@ export function ResultPanel({
                     </div>
                     <p className={styles.listCardMeta}>{resultCopy.plan.postgresNote}</p>
                     {ddlMessage ? (
-                      <p role="status" className={styles.inlineStatus}>
+                      <output className={styles.inlineStatus}>
                         {ddlMessage}
-                      </p>
+                      </output>
                     ) : null}
                     <pre className={styles.codeBlock}>{combinedDdl}</pre>
                   </div>
@@ -938,9 +937,9 @@ export function ResultPanel({
                     <p className={styles.saveTitle}>{maskingKeyCopy.newKeyCreatedTitle}</p>
                     <p>{maskingKeyCopy.newKeyCreatedBody}</p>
                     {keyBackupFeedback ? (
-                      <p role="status" className={styles.listCardMeta}>
+                      <output className={styles.listCardMeta}>
                         {keyBackupFeedback.text}
-                      </p>
+                      </output>
                     ) : null}
                   </div>
                   <Button
@@ -961,9 +960,9 @@ export function ResultPanel({
                     {backingUpKey ? maskingKeyCopy.backingUpButton : maskingKeyCopy.backupButton}
                   </Button>
                   {keyBackupFeedback ? (
-                    <p role="status" className={styles.listCardMeta}>
+                    <output className={styles.listCardMeta}>
                       {keyBackupFeedback.text}
-                    </p>
+                    </output>
                   ) : null}
                 </div>
               ) : null}
