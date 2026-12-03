@@ -466,7 +466,7 @@ export default function SearchTab({
     searchController.current?.abort();
     const controller = new AbortController();
     searchController.current = controller;
-    const effectiveDocId = docIdOverride !== undefined ? docIdOverride : cur.docFilterId;
+    const effectiveDocId = docIdOverride ?? cur.docFilterId;
 
     dispatch({ type: 'startSearch', query: trimmed, now: Date.now() });
 

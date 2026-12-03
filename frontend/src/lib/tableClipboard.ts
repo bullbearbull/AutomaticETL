@@ -19,7 +19,7 @@ const FORMULA_START = /^[=+\-@\t\r]/;
  * A plain number such as -1,234, +5%, -3.5 or -.5 stays a number. The
  * exception is kept narrow on purpose: exponent notation (-1e5) is not in it.
  */
-const PLAIN_NUMBER = /^[+-]?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)%?$/;
+const PLAIN_NUMBER = /^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)%?$/;
 
 /**
  * Puts an apostrophe in front of text that starts with =, +, -, @, a tab or a
@@ -46,8 +46,8 @@ function copyCellText(cell: TableCell): string {
 export function rowToTsvLine(row: readonly TableCell[]): string {
   return row
     .map((cell) => {
-      const text = copyCellText(cell).replace(/\r\n?/g, '\n');
-      return /[\t\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+      const text = copyCellText(cell).replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+      return /[\t\n"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
     })
     .join('\t');
 }
@@ -61,11 +61,11 @@ export function rowsToTsv(rows: TableRows): string {
 
 export function escapeHtml(text: string): string {
   return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 /**

@@ -292,9 +292,9 @@ export function buildSchemaOverrideSpec(
 
     const trimmedTarget = draft.targetColumn?.trim();
     const validTarget =
-      trimmedTarget !== undefined && trimmedTarget !== '' && isValidTargetColumnName(trimmedTarget)
-        ? trimmedTarget
-        : undefined;
+      trimmedTarget === undefined || trimmedTarget === '' || !isValidTargetColumnName(trimmedTarget)
+        ? undefined
+        : trimmedTarget;
 
     if (validTarget === undefined && draft.unique === undefined && draft.masking === undefined) {
       continue;

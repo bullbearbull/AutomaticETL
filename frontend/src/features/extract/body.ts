@@ -629,7 +629,7 @@ export function shiftHeading(line: string): string {
 function closesFence(line: string, fence: { char: string; size: number }): boolean {
   const match = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
   const marker = match?.[1];
-  return marker !== undefined && marker[0] === fence.char && marker.length >= fence.size;
+  return marker !== undefined && marker.startsWith(fence.char) && marker.length >= fence.size;
 }
 
 /** Whether the next non-blank line starts a new page (or there is none). */

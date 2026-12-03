@@ -160,7 +160,7 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Rea
           <p className={styles.note}>{evidenceCopy.pkNone}</p>
         )}
 
-        {scorecard && scorecard.trialLoadExecuted ? (
+        {scorecard?.trialLoadExecuted ? (
           <p className={scorecard.trialLoadOk ? styles.checkOk : styles.checkWarn}>
             <Icon name={scorecard.trialLoadOk ? 'check' : 'warning'} />
             <span>
