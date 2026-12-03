@@ -118,6 +118,8 @@ _JSON_POST_HANDLERS = {
 }
 _PROVISION_DATE_FIELDS = ("start_date", "end_date")
 _BASE64_DECODE_ERROR = "파일 Base64 디코딩에 실패했다."
+_DOCINDEX_DOWNLOAD_NAME = "autoetl_docindex.sqlite"
+_DOCINDEX_CONTENT_TYPE = "application/vnd.sqlite3"
 
 
 def _decode_docindex_file(item: Any, allowed: Sequence[str]) -> tuple[str, bytes]:
@@ -1002,7 +1004,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             for doc in outline["documents"]
         ]
         download_token = self.server.bundle_store.put_file(
-            db_path, "autoetl_docindex.sqlite", content_type="application/vnd.sqlite3"
+            db_path, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
         )
         self.server.docindex_store.register(index_id, db_path)
         return {
@@ -1097,6 +1099,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             dates = _requested_provision_dates(req)
             with DocumentIndex(db_path) as index:
                 provision = index.edit_provision_dates(provision_id, dates)
+            download_token = self.server.bundle_store.put_file(
+                db_path, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
+            )
         except ValueError:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
@@ -1116,7 +1121,10 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 {"error": "조항 날짜 변경 중 내부 오류가 발생했다."},
             )
             return
-        self._send_json(HTTPStatus.OK, {"provision": provision.model_dump(mode="json")})
+        self._send_json(
+            HTTPStatus.OK,
+            {"provision": provision.model_dump(mode="json"), "download_token": download_token},
+        )
 
     def _handle_docindex_query(self, req: dict[str, Any]) -> None:
         from autoetl.docindex import DocumentToolkit

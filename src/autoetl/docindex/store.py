@@ -1792,6 +1792,7 @@ def _analyse_indexed_document(
     doc: ParsedDocument,
     selected_type: DocumentType | None,
     version: IndexedProvisionVersion | None,
+    provisions_need_review: bool = False,
 ) -> IndexedDocumentAnalysis:
     detection = detect_document_type(doc)
     doc_type = selected_type or detection.doc_type
@@ -1802,7 +1803,12 @@ def _analyse_indexed_document(
         detection=detection,
         detected_start_date=start.start_date,
         detected_end_date=end,
-        needs_review=start.needs_review or end_review or bool(version and version.needs_review),
+        needs_review=(
+            start.needs_review
+            or end_review
+            or bool(version and version.needs_review)
+            or provisions_need_review
+        ),
     )
 
 
@@ -1845,7 +1851,10 @@ def build_document_index(
                     skipped += 1
                 if include_analysis and did_index:
                     analyses[doc_id] = _analyse_indexed_document(
-                        parsed, doc_type, idx.get_provision_version(doc_id)
+                        parsed,
+                        doc_type,
+                        idx.get_provision_version(doc_id),
+                        any(p.needs_review for p in idx.list_provisions(doc_id)),
                     )
             except Exception as exc:
                 warnings.append(f"{fpath.name}: 인덱싱 건너뜀 ({type(exc).__name__})")

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from autoetl.docindex.store import DocumentIndex
+from autoetl.docindex.store import DocumentIndex, build_document_index
 from autoetl.parser.contracts import ParsedDocument
 
 if TYPE_CHECKING:
@@ -326,6 +326,29 @@ def test_reappearing_article_marks_overlaps_across_missing_versions(tmp_path: Pa
         index.update_provision_dates(old.provision_id, end_date="2032-12-31")
         current = next(p for p in index.list_provisions(restored_id) if p.kind == "조")
         assert not current.needs_review
+
+
+def test_build_analysis_reports_provisions_that_need_review(tmp_path: Path) -> None:
+    initial = _version("모형.pdf", "초안", "제1조 첫 기준", "2031년 1월 1일")
+    revised = _version("모형.pdf", "개정", "제1조 다음 기준", "2032년 1월 1일")
+    path = tmp_path / "index.sqlite"
+    with DocumentIndex(path) as index:
+        old_id, *_ = index.index_parsed_document(initial, doc_type="provision")
+        old = next(p for p in index.list_provisions(old_id) if p.kind == "조")
+        index.update_provision_dates(old.provision_id, end_date="2033-01-01")
+    folder = tmp_path / "revised"
+    folder.mkdir()
+    (folder / "parsed.json").write_text(revised.model_dump_json(), encoding="utf-8")
+
+    summary = build_document_index(folder, path, doc_type="provision", include_analysis=True)
+
+    ((doc_id, analysis),) = summary.document_analyses.items()
+    with DocumentIndex(path) as index:
+        version = index.get_provision_version(doc_id)
+        assert version is not None
+        assert not version.needs_review
+        assert any(p.needs_review for p in index.list_provisions(doc_id))
+    assert analysis.needs_review
 
 
 def test_removed_paragraph_ends_no_later_than_its_article(tmp_path: Path) -> None:

@@ -6,8 +6,10 @@ import base64
 import http.client
 import io
 import json
+import sqlite3
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
@@ -86,6 +88,31 @@ def _post(
         assert server.access_token not in body
         assert "autoetl_ui_docbuild_" not in body
     return result
+
+
+def _download_dates(
+    server: LocalParserUiServer, token: str, provision_id: str, tmp_path: Path
+) -> tuple[str, str, str, str]:
+    connection = http.client.HTTPConnection(server.host, server.port, timeout=5)
+    try:
+        connection.request(
+            "GET", f"/api/download/{token}", headers={"X-AutoETL-Token": server.access_token}
+        )
+        response = connection.getresponse()
+        content = response.read()
+        assert response.status == 200
+    finally:
+        connection.close()
+    downloaded = tmp_path / f"{token}.sqlite"
+    downloaded.write_bytes(content)
+    with closing(sqlite3.connect(downloaded)) as db:
+        row = db.execute(
+            "SELECT effective_start_date, start_source, effective_end_date, end_source "
+            "FROM provisions WHERE provision_id = ?",
+            (provision_id,),
+        ).fetchone()
+    assert row is not None
+    return row[0], row[1], row[2], row[3]
 
 
 def _build(
@@ -193,8 +220,11 @@ def test_provision_date_edits_pin_clear_and_preserve_omitted_fields(
     article = next(row for row in original["provisions"] if row["label"] == "제2조")
     request: dict[str, object] = {"index_id": index_id, "provision_id": article["provision_id"]}
 
+    tokens: list[str] = []
+
     def edit(**changes: object) -> IndexedProvision:
         result = _post(server, _DATES, {**request, **changes})
+        tokens.append(str(result["download_token"]))
         edited = IndexedProvision.model_validate(result["provision"])
         assert edited.provision_id == article["provision_id"]
         return edited
@@ -206,6 +236,8 @@ def test_provision_date_edits_pin_clear_and_preserve_omitted_fields(
     both = edit(end_date=new_end)
     assert (both.effective_start_date, both.start_source) == (new_start, "user")
     assert (both.effective_end_date, both.end_source) == (new_end, "user")
+    downloaded = _download_dates(server, tokens[-1], str(article["provision_id"]), tmp_path)
+    assert downloaded == (new_start, "user", new_end, "user")
 
     path_marker = str(tmp_path / "fictional-private.sqlite")
     for changes in (
@@ -229,6 +261,8 @@ def test_provision_date_edits_pin_clear_and_preserve_omitted_fields(
     restored_all = edit(end_date=None)
     assert (restored_all.effective_start_date, restored_all.start_source) == (_START, "auto")
     assert (restored_all.effective_end_date, restored_all.end_source) == (_END, "auto")
+    downloaded = _download_dates(server, tokens[-1], str(article["provision_id"]), tmp_path)
+    assert downloaded == (_START, "auto", _END, "auto")
     after_reset = _post(server, _PROVISIONS, selection)
     saved = next(row for row in after_reset["provisions"] if row["label"] == "제2조")
     assert _assert_indexed_fields(saved) == restored_all
