@@ -2,10 +2,8 @@ import { useEffect, useState, type Key, type ReactNode } from 'react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { appTabStatusCopy } from '../../copy/common.ts';
 import { VisuallyHidden } from '../VisuallyHidden/VisuallyHidden.tsx';
-import { activityBadge } from './appTabStatus.ts';
+import { activityBadge, type AppTabStatus } from './appTabStatus.ts';
 import styles from './AppTabs.module.css';
-
-export type AppTabStatus = 'idle' | 'busy' | 'done' | 'error';
 
 export interface AppTabItem<K extends string = string> {
   id: K;

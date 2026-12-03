@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityBadge, activityStatus } from '../../src/components/AppTabs/appTabStatus.ts';
 import { resultCopy } from '../../src/features/database/copy.ts';
-import { docFormatFor } from '../../src/features/search/formats.ts';
 
 test('activityStatus keeps busy and error ahead of a finished tab', () => {
   assert.equal(activityStatus(true, true, true), 'busy');
@@ -16,16 +15,6 @@ test('activityBadge names every non-idle status', () => {
   assert.equal(activityBadge('done'), '✓');
   assert.equal(activityBadge('error'), '!');
   assert.equal(activityBadge('idle'), '!');
-});
-
-test('docFormatFor reads bare, dotted and file-name forms alike', () => {
-  assert.equal(docFormatFor('pdf'), 'pdf');
-  assert.equal(docFormatFor('report.DOCX'), 'word');
-  assert.equal(docFormatFor('.hwp'), 'hwp');
-  assert.equal(docFormatFor('deck.pptx'), 'powerpoint');
-  assert.equal(docFormatFor('sheet.xlsx'), 'excel');
-  assert.equal(docFormatFor('notes.txt'), 'pdf');
-  assert.equal(docFormatFor('word'), 'pdf');
 });
 
 test('pkRow copy keeps every surrogate sentence unchanged', () => {

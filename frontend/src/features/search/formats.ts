@@ -16,36 +16,6 @@ export const SUPPORTED_DOCUMENTS_LABEL =
 
 export type SearchPageUnit = '쪽' | '슬라이드' | '시트';
 
-type SearchDocFormat = 'pdf' | 'hwp' | 'word' | 'powerpoint' | 'excel';
-
-/** The format a bare extension stands for, or `'pdf'` when it is not a document format. */
-function docFormatForExtension(extension: string): SearchDocFormat {
-  switch (extension) {
-    case 'hwp':
-    case 'hwpx':
-      return 'hwp';
-    case 'doc':
-    case 'docx':
-      return 'word';
-    case 'ppt':
-    case 'pptx':
-      return 'powerpoint';
-    case 'xlsx':
-      return 'excel';
-    default:
-      return 'pdf';
-  }
-}
-
-/**
- * The format a file name, dotted extension or bare extension stands for.
- * When it is not a known document format the answer is `pdf`, so a bare
- * extension is not parsed again as a file name.
- */
-export function docFormatFor(formatOrName: string): SearchDocFormat {
-  return docFormatForExtension(normalizeFormatKey(formatOrName));
-}
-
 /** Validates a single dropped or picked document before reading/sending. */
 export function checkSearchFile(file: { name: string; size: number }): AppError | null {
   return validateTabUploadFile(file, {
