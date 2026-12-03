@@ -1194,7 +1194,8 @@ def test_effective_defaults_are_local_insert_day_and_open_end(
         assert listed[field] == info[field]
     # The same fields come back through `get`.
     found = store.get("a.txt")
-    assert found is not None and found[0] == info
+    assert found is not None
+    assert found[0] == info
 
 
 def test_three_versions_chain_end_to_one_day_before_next_start(
@@ -1756,4 +1757,5 @@ def test_version_2_index_with_invalid_effective_fields_is_quarantined(
 
         assert FileHistoryStore(root).list()["names"] == [], field
         kept = list(root.glob("index.json.broken-*"))
-        assert len(kept) == 1 and kept[0].read_bytes() == payload, field
+        assert len(kept) == 1, field
+        assert kept[0].read_bytes() == payload, field

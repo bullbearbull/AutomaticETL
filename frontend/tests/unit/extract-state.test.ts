@@ -84,7 +84,7 @@ test('a read moves from reading to done and keeps its settings', () => {
   assert.equal(entry.settings, settings);
   assert.equal(entry.startedAt, 1000);
   assert.equal(entry.endedAt, 4000);
-  assert.equal(entryMeta(entry), '2쪽 · 표 1개');
+  assert.equal(entryMeta(entry), '2개 쪽 · 표 1개');
 });
 
 test('a failed read keeps the error until it is read again', () => {
@@ -186,7 +186,8 @@ test('finished reads are summed up', () => {
     { type: 'start', id: 'b', settings: DEFAULT_SETTINGS, now: 5000 },
     { type: 'succeed', id: 'b', result: RESULT, now: 6000 },
   ], single);
-  assert.equal(statusFor(allDone).message, '파일 2개를 다 읽었어요');
+  assert.equal(statusFor(allDone).message, '파일 2개를 다 읽었어요 · 새로 넣은 파일을 보여 줘요');
+  assert.equal(allDone.selectedId, 'b');
 });
 
 test('the step moves to 2 with a result and to 3 once it is copied or saved', () => {
@@ -259,4 +260,67 @@ test('a ZIP the server no longer has is gone until the file is read again', () =
     { type: 'succeed', id: 'a', result: RESULT, now: 6 },
   ], missing);
   assert.equal(isZipExpired(reread, reread.entries[0]!), false);
+});
+
+test('newly added batch auto-switches on completion even after manual select or multi-file queue', () => {
+  let state = run([
+    { type: 'add', files: [file('a', '처음.docx')] },
+    { type: 'start', id: 'a', settings: DEFAULT_SETTINGS, now: 1 },
+    { type: 'succeed', id: 'a', result: RESULT, now: 2 },
+  ]);
+  // Add [b, c], then user clicks `a` while `b` is reading -> `b` then `c` finish -> ends on `c`.
+  state = run([{ type: 'add', files: [file('b', '두번째.pdf'), file('c', '마지막.pdf')] }], state);
+  assert.equal(state.selectedId, 'a');
+  state = run([{ type: 'start', id: 'b', settings: DEFAULT_SETTINGS, now: 3 }, { type: 'select', id: 'a' }], state);
+  state = run([{ type: 'succeed', id: 'b', result: RESULT, now: 4 }], state);
+  assert.equal(state.selectedId, 'b');
+  state = run([{ type: 'select', id: 'a' }], state);
+  state = run([
+    { type: 'start', id: 'c', settings: DEFAULT_SETTINGS, now: 5 },
+    { type: 'succeed', id: 'c', result: RESULT, now: 6 },
+  ], state);
+  assert.equal(state.selectedId, 'c');
+  assert.match(statusFor(state).message, /새로 넣은 파일을 보여 줘요/);
+
+  // Adding only invalid files keeps showing the existing finished file.
+  const withBad = run([{ type: 'add', files: [file('x', '구형.xls')] }], state);
+  assert.equal(withBad.selectedId, 'c');
+});
+
+test('adding with replaceId replaces the failed entry in-place and clears failure tracking', () => {
+  let state = run([
+    { type: 'add', files: [file('ok', '정상.docx'), file('bad', '구형.xls')] },
+    { type: 'start', id: 'ok', settings: DEFAULT_SETTINGS, now: 1 },
+    { type: 'succeed', id: 'ok', result: RESULT, now: 2 },
+    { type: 'select', id: 'bad' },
+  ]);
+  assert.equal(statusFor(state).message, '파일 2개 중 1개를 다 읽었어요 · 1개는 읽지 못했어요');
+
+  state = run([{ type: 'add', files: [file('fixed', '고친.xlsx')], replaceId: 'bad' }], state);
+  assert.deepEqual(
+    state.entries.map((entry) => entry.id),
+    ['ok', 'fixed'],
+  );
+  assert.equal(state.selectedId, 'fixed');
+  state = run([
+    { type: 'start', id: 'fixed', settings: DEFAULT_SETTINGS, now: 3 },
+    { type: 'succeed', id: 'fixed', result: RESULT, now: 4 },
+  ], state);
+  assert.equal(statusFor(state).tone, 'done');
+  assert.ok(!statusFor(state).message.includes('읽지 못했어요'));
+});
+
+test('adding files sequentially keeps earlier queued entries in pendingBatchIds', () => {
+  let state = run([
+    { type: 'add', files: [file('a', '처음.docx')] },
+    { type: 'start', id: 'a', settings: DEFAULT_SETTINGS, now: 1 },
+    { type: 'succeed', id: 'a', result: RESULT, now: 2 },
+  ]);
+  state = run([{ type: 'add', files: [file('b', '둘째.pdf')] }], state);
+  state = run([{ type: 'add', files: [file('c', '셋째.pdf')] }], state);
+  state = run([
+    { type: 'start', id: 'b', settings: DEFAULT_SETTINGS, now: 3 },
+    { type: 'succeed', id: 'b', result: RESULT, now: 4 },
+  ], state);
+  assert.equal(state.selectedId, 'b');
 });

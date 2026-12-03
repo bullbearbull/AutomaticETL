@@ -608,7 +608,8 @@ def test_sqlite_real_load_management_tables_masking_and_catalog(tmp_path: Path) 
         assert cust_row is not None
         assert cust_row[1] == "홍*동"
         assert cust_row[2] == "010-****-5678"
-        assert str(cust_row[3]).startswith("h_") and len(str(cust_row[3])) == 26
+        assert str(cust_row[3]).startswith("h_")
+        assert len(str(cust_row[3])) == 26
         assert cust_row[4] == "1988-**-**"
         assert cust_row[5] == 1  # '예' -> boolean 1
         assert cust_row[6] == result.batch_id
@@ -665,7 +666,8 @@ def test_duckdb_real_load_and_typed_queries(tmp_path: Path) -> None:
     con = duckdb.connect(str(db_file), read_only=True)
     try:
         cnt_orders = con.execute("SELECT COUNT(*) FROM orders").fetchone()
-        assert cnt_orders is not None and cnt_orders[0] == 4
+        assert cnt_orders is not None
+        assert cnt_orders[0] == 4
         # PII 자동 마스킹 확인 (원본 이름·전화번호·이메일이 DB에 평문 저장되지 않음)
         all_cust_rows = con.execute("SELECT * FROM customers").fetchall()
         flat_text = " ".join(str(cell) for row in all_cust_rows for cell in row)
@@ -788,7 +790,8 @@ def test_duplicate_file_skip_schema_drift_and_batch_rollback(tmp_path: Path) -> 
             ("US", "뉴욕지사", None, res1.batch_id),
         ]
         ord_cnt = con.execute('SELECT COUNT(*) FROM "orders"').fetchone()
-        assert ord_cnt is not None and ord_cnt[0] == 4
+        assert ord_cnt is not None
+        assert ord_cnt[0] == 4
     finally:
         con.close()
 
@@ -905,7 +908,8 @@ def test_upsert_rollback_fk_guard_chain_duckdb_and_legacy_safety(tmp_path: Path)
 
     # d3 -> d2 -> d1 역순 롤백 시 DECIMAL/DATE/BOOLEAN 값이 정확히 원복된다
     dr3 = rollback_batch(duck_db, d3.batch_id, engine="duckdb")
-    assert dr3["total_deleted"] == 1 and dr3["total_restored"] == 1
+    assert dr3["total_deleted"] == 1
+    assert dr3["total_restored"] == 1
     dcon = duckdb.connect(str(duck_db), read_only=True)
     try:
         row_after_d3 = dcon.execute(
@@ -925,7 +929,8 @@ def test_upsert_rollback_fk_guard_chain_duckdb_and_legacy_safety(tmp_path: Path)
         dcon.close()
 
     dr2 = rollback_batch(duck_db, d2.batch_id, engine="duckdb")
-    assert dr2["total_deleted"] == 1 and dr2["total_restored"] == 1
+    assert dr2["total_deleted"] == 1
+    assert dr2["total_restored"] == 1
     dcon = duckdb.connect(str(duck_db), read_only=True)
     try:
         all_after_d2 = dcon.execute(
@@ -941,7 +946,8 @@ def test_upsert_rollback_fk_guard_chain_duckdb_and_legacy_safety(tmp_path: Path)
         dcon.close()
 
     dr1 = rollback_batch(duck_db, d1.batch_id, engine="duckdb")
-    assert dr1["total_deleted"] == 2 and dr1["total_restored"] == 0
+    assert dr1["total_deleted"] == 2
+    assert dr1["total_restored"] == 0
 
     # 3. 구버전 카탈로그 스키마(스냅샷·갱신 컬럼 자체가 없는 `_etl_datasets`) 호환성 검증:
     #    마이그레이션 전에는 UPSERT 롤백을 차단해 기존 행·배치 ID를 보존하고,
@@ -1139,7 +1145,8 @@ def test_analytics_composite_surrogate_pk_sqlite_and_duckdb(tmp_path: Path) -> N
     _, d2 = load_tables(
         [users, events_b2], db_path=duck_db, engine="duckdb", purpose=Purpose.ANALYTICS
     )
-    assert d1.status == "succeeded" and d2.status == "succeeded"
+    assert d1.status == "succeeded"
+    assert d2.status == "succeeded"
     dcon = duckdb.connect(str(duck_db), read_only=True)
     try:
         ids = [
@@ -1444,7 +1451,8 @@ def test_mask_value_formats_and_management_ddl_dialects() -> None:
     assert mask_value("1988-05-12", SensitiveType.DATE_OF_BIRTH, MaskingPolicy.MASK) == "1988-**-**"
     h1 = mask_value("secret", SensitiveType.EMAIL, MaskingPolicy.HASH, hash_key=bytes(32))
     h2 = mask_value("secret", SensitiveType.EMAIL, MaskingPolicy.HASH, hash_key=bytes(32))
-    assert h1 == h2 and h1.startswith("h_")
+    assert h1 == h2
+    assert h1.startswith("h_")
 
     for dialect in ("postgres", "sqlite", "duckdb"):
         ddl = render_management_tables_ddl(dialect)
@@ -1563,7 +1571,8 @@ def test_rollback_snapshot_preserves_json_nested_and_uuid_types(tmp_path: Path) 
     pg_arr_bound = db_loader._bind_restore_value(
         [{"a": 1}, None, {"b": True}], "jsonb[]", "postgres"
     )
-    assert isinstance(pg_arr_bound, list) and len(pg_arr_bound) == 3
+    assert isinstance(pg_arr_bound, list)
+    assert len(pg_arr_bound) == 3
     assert pg_arr_bound[1] is None
     if isinstance(pg_arr_bound[0], str):
         assert json.loads(pg_arr_bound[0]) == {"a": 1}
@@ -1664,7 +1673,9 @@ def test_rollback_snapshot_preserves_json_nested_and_uuid_types(tmp_path: Path) 
         full_snaps, omit = db_loader._fetch_existing_rows_by_pks(
             adapter, "items", ["code"], [("A1",)], columns=None
         )
-        assert omit is None and full_snaps is not None and len(full_snaps) == 1
+        assert omit is None
+        assert full_snaps is not None
+        assert len(full_snaps) == 1
         adapter.begin()
         adapter.execute(
             'UPDATE "items" SET "name" = ?, "meta_json" = ?::JSON, "tags" = ?, '

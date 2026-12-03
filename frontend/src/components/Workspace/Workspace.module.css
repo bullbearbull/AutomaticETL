@@ -116,4 +116,8 @@
     bottom: 0;
     position: static;
   }
+
+  .exportBar {
+    padding-block: var(--space-2);
+  }
 }

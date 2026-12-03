@@ -38,7 +38,8 @@ _BRN_RE = re.compile(r"^\d{3}-\d{2}-\d{5}$")
 _CARD_SHAPE_RE = re.compile(r"^(?:\d{4}[- ]?){3}\d{1,7}$")
 _PHONE_KR_RE = re.compile(r"^(?:01[016789]|02|0[3-6][1-5]|070)[- ]?\d{3,4}[- ]?\d{4}$")
 _PHONE_INTL_RE = re.compile(r"^(?:\+\d{1,3}[-.\s]?)?\(?\d{2,4}\)?[-.\s]\d{3,4}[-.\s]\d{4}$")
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# The domain alternatives separate a dot in position two from later dots, avoiding overlap.
+_EMAIL_RE = re.compile(r"^[^@\s]+@(?:[^@\s]\.[^@\s]+|[^@\s][^@\s.]+\.[^@\s]+)$")
 _IPV4_RE = re.compile(r"^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$")
 _BANK_ACCT_VALUE_RE = re.compile(r"^\d{2,4}-\d{2,6}-\d{2,7}(?:-\d{1,3})?$")
 _CAMEL_WORD_BOUNDARY_RE = re.compile(
@@ -127,10 +128,10 @@ _PERSON_NAME_NON_NAME_SUFFIXES = (
     "수",
 )
 # `성명_필수`·`고객명 (필수)`·`이름*`처럼 머리글 끝에 붙는 입력 조건 표시. 접미사 판정 전에
-# 떼어 내야 `필수`의 `수`를 수량 접미사로 읽지 않는다.
-_REQUIRED_FIELD_MARK_RE = re.compile(
-    r"[\s_\-()\[\]*]*(?:필수|required|mandatory)?[\s_\-()\[\]*]*$", re.IGNORECASE
-)
+# 떼어 내야 `필수`의 `수`를 수량 접미사로 읽지 않는다. Strip from the right in one pass:
+# the old D*(keyword)?D* pattern could rescan long decoration runs quadratically.
+_REQUIRED_FIELD_KEYWORD_RE = re.compile(r"(?:필수|required|mandatory)", re.IGNORECASE)
+_REQUIRED_FIELD_DECORATIONS = frozenset("_-()[]*")
 _PERSON_NAME_NON_NAME_TOKENS = (
     "count",
     "type",
@@ -329,6 +330,25 @@ def _contains_hint(col_name: str, hints: tuple[str, ...]) -> bool:
     return any(h in low or h in compact for h in hints)
 
 
+def _strip_required_field_mark(value: str) -> str:
+    """Remove a trailing required-field marker and its surrounding decoration characters."""
+    end = len(value)
+    while end and (value[end - 1].isspace() or value[end - 1] in _REQUIRED_FIELD_DECORATIONS):
+        end -= 1
+
+    for keyword_length in (2, 8, 9):
+        start = end - keyword_length
+        if start >= 0 and _REQUIRED_FIELD_KEYWORD_RE.fullmatch(value[start:end]) is not None:
+            end = start
+            while end and (
+                value[end - 1].isspace() or value[end - 1] in _REQUIRED_FIELD_DECORATIONS
+            ):
+                end -= 1
+            break
+
+    return value[:end]
+
+
 def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
     low = col_name.strip().lower()
     if any(ex in low for ex in _ENTITY_NAME_EXCLUSIONS):
@@ -339,7 +359,7 @@ def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
         return False
     # `신청자구분`·`담당자부서`·`보호자동의여부`처럼 사람 힌트가 들어간
     # 부가 정보 열은 성명이 아니다. `성명_필수` 같은 입력 조건 표시는 먼저 뗀다.
-    if _REQUIRED_FIELD_MARK_RE.sub("", low, count=1).endswith(_PERSON_NAME_NON_NAME_SUFFIXES):
+    if _strip_required_field_mark(low).endswith(_PERSON_NAME_NON_NAME_SUFFIXES):
         return False
     return not name_matches(tokenized_name, _PERSON_NAME_NON_NAME_TOKENS)
 

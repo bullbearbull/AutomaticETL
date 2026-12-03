@@ -145,7 +145,7 @@ test('drop zone exposes one interactive button, status hides 0초, and inactive 
     timeout: 15_000,
   });
   await tabList.getByRole('tab', { name: tabLabels.extract }).click();
-  const extractStatus = extractPanel.locator('[data-tab-status] [role="status"]');
+  const extractStatus = extractPanel.locator('[data-tab-status]').getByRole('status');
   await expect(extractStatus).toBeVisible();
-  await expect(extractStatus).not.toContainText('0초');
+  await expect(extractStatus).not.toContainText(/(?<!\d)0초/);
 });

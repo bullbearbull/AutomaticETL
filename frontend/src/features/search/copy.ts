@@ -78,7 +78,7 @@ export const resultCopy = {
   staleNotice: '넣은 문서가 바뀌어서 검색 준비를 다시 해야 해요.',
   partialWarningsTitle: (count: number) => `문서 ${count}개는 읽지 못해 검색 대상에서 빠졌어요.`,
   formatBuildWarning: (raw: string) =>
-    raw.replace(/인덱싱\s*건너뜀/g, '읽지 못해 건너뜀').replace(/인덱싱/g, '검색 준비'),
+    raw.replace(/인덱싱\s*건너뜀/g, '읽지 못해 건너뜀').replaceAll('인덱싱', '검색 준비'),
   searchForm: {
     label: '찾을 내용이나 단어',
     placeholder: '예: 보관 기간, 연차 사용 기준',

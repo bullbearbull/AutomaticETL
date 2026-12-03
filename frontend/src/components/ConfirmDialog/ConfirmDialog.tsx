@@ -38,7 +38,7 @@ export function ConfirmDialog({
   children,
   actions,
   cancelLabel = buttonCopy.cancel,
-}: ConfirmDialogProps) {
+}: Readonly<ConfirmDialogProps>) {
   return (
     <ModalOverlay isOpen={isOpen} onOpenChange={onOpenChange} isDismissable={false} className={styles.overlay}>
       <Modal className={styles.modal}>

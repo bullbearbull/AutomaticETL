@@ -1,7 +1,9 @@
 import type { Key, Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { Button, ErrorNotice, Icon } from '../../components/index.ts';
+import { errorCopy, tabLabels } from '../../copy/common.ts';
 import { formatBytes } from '../../lib/files.ts';
+import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
 import type { BodyModel } from './body.ts';
 import { BodyView } from './BodyView.tsx';
 import { ChunksView } from './ChunksView.tsx';
@@ -30,9 +32,56 @@ export interface ResultViewProps {
   /** The file name heading; focus lands here when the shown file changes under the user's hands. */
   headingRef: Ref<HTMLHeadingElement>;
   onPickOther: (files: File[]) => void;
+  onHandoff?: (targetTab: FileTabId) => void;
   onRemove: () => void;
   onRetry: () => void;
   onExported: () => void;
+}
+
+interface ResultErrorActionsProps {
+  errorKind: NonNullable<ExtractEntry['error']>['kind'];
+  suggestedTab: FileTabId | null;
+  onHandoff?: (targetTab: FileTabId) => void;
+  onPickOther: (files: File[]) => void;
+  onRetry: () => void;
+  onRemove: () => void;
+}
+
+function ResultErrorActions({
+  errorKind,
+  suggestedTab,
+  onHandoff,
+  onPickOther,
+  onRetry,
+  onRemove,
+}: Readonly<ResultErrorActionsProps>) {
+  return (
+    <>
+      {suggestedTab && onHandoff ? (
+        <Button variant="primary" onPress={() => onHandoff(suggestedTab)}>
+          {errorCopy.unsupportedFile.goToTab(tabLabels[suggestedTab])}
+        </Button>
+      ) : null}
+      {errorAction(errorKind) === 'pickOther' ? (
+        <FileTrigger
+          allowsMultiple
+          onSelect={(list) => {
+            const files = list ? Array.from(list) : [];
+            if (files.length > 0) onPickOther(files);
+          }}
+        >
+          <Button variant={suggestedTab ? 'secondary' : 'primary'}>
+            {extractErrorCopy.actions.pickOther}
+          </Button>
+        </FileTrigger>
+      ) : (
+        <Button variant="primary" onPress={onRetry}>
+          {extractErrorCopy.actions.retry}
+        </Button>
+      )}
+      <Button onPress={onRemove}>{extractErrorCopy.actions.remove}</Button>
+    </>
+  );
 }
 
 /** The 결과 column: the shown file's name, then its result, progress or error. */
@@ -43,11 +92,16 @@ export function ResultView({
   onViewChange,
   headingRef,
   onPickOther,
+  onHandoff,
   onRemove,
   onRetry,
   onExported,
-}: ResultViewProps) {
+}: Readonly<ResultViewProps>) {
   const format = entry.result?.document.format || formatFromName(entry.name);
+  const suggestedTab =
+    entry.status === 'error' && entry.error?.kind === 'unsupportedFile'
+      ? suggestTabForFile(entry, 'extract')
+      : null;
   return (
     <div className={styles.root}>
       <header className={styles.header}>
@@ -70,24 +124,14 @@ export function ResultView({
         <ErrorNotice
           error={entry.error}
           actions={
-            <>
-              {errorAction(entry.error.kind) === 'pickOther' ? (
-                <FileTrigger
-                  allowsMultiple
-                  onSelect={(list) => {
-                    const files = list ? Array.from(list) : [];
-                    if (files.length > 0) onPickOther(files);
-                  }}
-                >
-                  <Button variant="primary">{extractErrorCopy.actions.pickOther}</Button>
-                </FileTrigger>
-              ) : (
-                <Button variant="primary" onPress={onRetry}>
-                  {extractErrorCopy.actions.retry}
-                </Button>
-              )}
-              <Button onPress={onRemove}>{extractErrorCopy.actions.remove}</Button>
-            </>
+            <ResultErrorActions
+              errorKind={entry.error.kind}
+              suggestedTab={suggestedTab}
+              onHandoff={onHandoff}
+              onPickOther={onPickOther}
+              onRetry={onRetry}
+              onRemove={onRemove}
+            />
           }
         />
       ) : null}

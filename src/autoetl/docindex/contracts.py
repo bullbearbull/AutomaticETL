@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field, NonNegativeInt, PositiveInt
 
 from autoetl.contracts.common import ContractModel
@@ -20,6 +22,53 @@ class IndexedDocument(ContractModel):
     page_count: PositiveInt
     section_count: NonNegativeInt = 0
     table_count: NonNegativeInt = 0
+
+
+class IndexedProvisionVersion(ContractModel):
+    """조항 문서 버전과 문서 단위 날짜 검토 여부."""
+
+    doc_id: str
+    version_insert_date_ms: int
+    effective_start_date: str
+    needs_review: bool
+
+
+class IndexedProvision(ContractModel):
+    """문서 인덱스에 보관된 조항과 적용 기간."""
+
+    provision_id: str
+    doc_id: str
+    version_insert_date_ms: int
+    seq: PositiveInt
+    kind: str
+    label: str
+    title: str
+    parent_id: str | None
+    category_path: list[str]
+    text: str
+    text_sha256: str
+    effective_start_date: str
+    effective_end_date: str
+    start_source: Literal["auto", "user", "insert"]
+    end_source: Literal["auto", "user", "default"]
+    needs_review: bool
+    previous_provision_id: str | None = None
+
+
+class ProvisionTreeNode(IndexedProvision):
+    """하위 조항을 포함한 트리 노드."""
+
+    children: list[ProvisionTreeNode] = Field(default_factory=list)
+
+
+class IndexedProvisionReference(ContractModel):
+    """저장된 조항 참조. 외부 또는 해소되지 않은 참조의 대상 ID는 없다."""
+
+    from_id: str
+    raw_text: str
+    target_label: str
+    target_id: str | None
+    external_law: str | None
 
 
 class SectionNode(ContractModel):

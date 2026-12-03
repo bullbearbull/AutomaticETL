@@ -126,7 +126,8 @@ def test_address_hint_distinguishes_network_and_postal_addresses(
     assignment, _ = _classify_column(column, None, samples)
     assert (assignment.types if assignment else []) == expected
     if expected == [SensitiveType.IP_ADDRESS]:
-        assert assignment is not None and assignment.level is SensitivityLevel.L1
+        assert assignment is not None
+        assert assignment.level is SensitivityLevel.L1
 
 
 def test_single_table_pipeline_samples_duplicate_headers_by_position(tmp_path: Path) -> None:

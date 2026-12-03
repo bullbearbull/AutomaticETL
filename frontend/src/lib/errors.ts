@@ -4,7 +4,9 @@
  * are never changed on the server; this module maps them on the client by
  * HTTP status and known message prefixes.
  */
-import { errorCopy } from '../copy/common.ts';
+import { errorCopy, tabLabels } from '../copy/common.ts';
+import { displayText } from './strings.ts';
+import type { FileTabId } from './tabFormats.ts';
 
 export type AppErrorKind =
   | 'network'
@@ -26,9 +28,9 @@ export interface AppErrorInit {
   /** 어떻게: what the user can do next. */
   how: string;
   /** Raw text from the server or browser, shown folded under 자세히. */
-  detail?: string | undefined;
+  detail?: string;
   /** HTTP status when the error came from a response. */
-  status?: number | undefined;
+  status?: number;
 }
 
 export class AppError extends Error {
@@ -82,11 +84,30 @@ export function extensionFromServerMessage(message: string): string {
  */
 export function unsupportedFileError(
   extension: string,
-  options: { supported?: string; detail?: string; status?: number } = {},
+  options: {
+    supported?: string;
+    detail?: string;
+    status?: number;
+    suggestedTab?: FileTabId | null;
+  } = {},
 ): AppError {
   const copy = errorCopy.unsupportedFile;
   const ext = extension.toLowerCase();
   const isXls = ext === '.xls';
+  if (!isXls && options.suggestedTab) {
+    const targetLabel = tabLabels[options.suggestedTab];
+    const why = options.supported
+      ? copy.otherTabWhyWithList(ext, options.supported)
+      : copy.otherTabWhy(ext);
+    return new AppError({
+      kind: 'unsupportedFile',
+      what: copy.otherTabWhat(targetLabel),
+      why,
+      how: copy.otherTabHow(targetLabel),
+      detail: options.detail,
+      status: options.status,
+    });
+  }
   let why: string;
   if (isXls) why = copy.xlsWhy;
   else if (options.supported) why = copy.whyWithList(ext, options.supported);
@@ -166,5 +187,5 @@ export function isAbortError(value: unknown): boolean {
 function describeCause(cause: unknown): string | undefined {
   if (cause === undefined || cause === null) return undefined;
   if (cause instanceof Error) return cause.message ? `${cause.name}: ${cause.message}` : cause.name;
-  return String(cause);
+  return displayText(cause);
 }

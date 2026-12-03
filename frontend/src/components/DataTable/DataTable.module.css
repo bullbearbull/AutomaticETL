@@ -27,6 +27,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  margin: 0;
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
 }
@@ -61,6 +62,7 @@
 }
 
 .scroll {
+  display: block;
   max-width: 100%;
   overflow-x: auto;
   border: var(--border-width) solid var(--color-divider);
@@ -95,6 +97,8 @@
 }
 
 .table th + th,
-.table td + td {
+.table td + td,
+.table th.innerCol,
+.table td.innerCol {
   border-left: var(--border-width) solid var(--color-divider);
 }

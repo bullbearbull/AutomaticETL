@@ -80,11 +80,15 @@ def test_doctor_distinguishes_rhwp_load_vs_version_failure(
     assert "버전 조회 실패" in chk_ok.detail
 
 
-def test_ui_server_loopback_guard_and_safe_close() -> None:
-    """로컬 웹 UI는 비루프백 바인딩을 차단하고, 미기동 서버 close()도 안전하게 종료한다."""
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.0.10"])
+def test_ui_server_rejects_non_loopback_host(host: str) -> None:
+    """로컬 웹 UI는 `0.0.0.0`·사설 IP 같은 비루프백 바인딩을 `ParserInputError`로 차단한다."""
     with pytest.raises(ParserInputError, match="루프백"):
-        create_ui_server(host="0.0.0.0", port=0)
+        create_ui_server(host=host, port=0)
 
+
+def test_ui_server_cli_rejects_non_loopback_and_safe_close() -> None:
+    """CLI도 비루프백 요청 시 종료 코드 1을 반환하고, 미기동 서버 close()도 안전하게 종료한다."""
     # CLI도 비루프백 요청 시 종료 코드 1 반환
     assert main(["ui", "--host", "0.0.0.0", "--no-browser"]) == 1
 
@@ -99,14 +103,20 @@ def test_ui_server_end_to_end_parse_and_zip_download() -> None:
 
     with create_ui_server(host="127.0.0.1", port=0) as srv:
         # 1. GET /
-        with opener.open(f"{srv.url}/") as resp:
+        with opener.open(
+            urllib.request.Request(f"{srv.url}/", headers={"X-AutoETL-Token": srv.access_token})
+        ) as resp:
             assert resp.status == 200
             html = resp.read().decode("utf-8")
             assert "AutoETL" in html
             assert "문서 글·표 추출" in html
 
         # 2. GET /api/doctor
-        with opener.open(f"{srv.url}/api/doctor") as resp:
+        with opener.open(
+            urllib.request.Request(
+                f"{srv.url}/api/doctor", headers={"X-AutoETL-Token": srv.access_token}
+            )
+        ) as resp:
             assert resp.status == 200
             doc_json = json.loads(resp.read().decode("utf-8"))
             assert ".xlsx" in doc_json["supported_extensions"]
@@ -128,7 +138,7 @@ def test_ui_server_end_to_end_parse_and_zip_download() -> None:
         req = urllib.request.Request(
             f"{srv.url}/api/parse",
             data=req_payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req) as resp:
@@ -141,7 +151,12 @@ def test_ui_server_end_to_end_parse_and_zip_download() -> None:
             assert bundle_id
 
         # 4. GET /api/download/<bundle_id>
-        with opener.open(f"{srv.url}/api/download/{bundle_id}") as resp:
+        with opener.open(
+            urllib.request.Request(
+                f"{srv.url}/api/download/{bundle_id}",
+                headers={"X-AutoETL-Token": srv.access_token},
+            )
+        ) as resp:
             assert resp.status == 200
             zbytes = resp.read()
         with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
@@ -152,7 +167,7 @@ def test_ui_server_end_to_end_parse_and_zip_download() -> None:
         bad_req = urllib.request.Request(
             f"{srv.url}/api/parse",
             data=json.dumps({"filename": "evil.exe", "content_base64": "AAAA"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as exc_info:
@@ -181,7 +196,7 @@ def test_ui_server_korean_nfd_filename_normalized_and_rfc5987_download() -> None
         req = urllib.request.Request(
             f"{srv.url}/api/parse",
             data=req_payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req) as resp:
@@ -192,7 +207,12 @@ def test_ui_server_korean_nfd_filename_normalized_and_rfc5987_download() -> None
             assert f"# {nfc_name}" in parsed["markdown"]
             bundle_id = parsed["bundle_id"]
 
-        with opener.open(f"{srv.url}/api/download/{bundle_id}") as resp:
+        with opener.open(
+            urllib.request.Request(
+                f"{srv.url}/api/download/{bundle_id}",
+                headers={"X-AutoETL-Token": srv.access_token},
+            )
+        ) as resp:
             assert resp.status == 200
             cd = resp.headers.get("Content-Disposition", "")
             assert "filename*=UTF-8''" in cd

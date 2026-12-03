@@ -1,6 +1,7 @@
 import { useId, useRef, type ReactNode } from 'react';
-import { ListBox, ListBoxItem, useDrop, type DropItem } from 'react-aria-components';
+import { ListBox, ListBoxItem, useDrop } from 'react-aria-components';
 import { Button, FileDropZone } from '../../components/index.ts';
+import { filesFromItems } from '../../lib/dropFiles.ts';
 import { formatBytes } from '../../lib/files.ts';
 import type { DocIndexBuildResult } from './api.ts';
 import { listCopy } from './copy.ts';
@@ -21,14 +22,6 @@ export interface DocumentListProps {
 
 const ALL_DOCS_KEY = '__all__';
 
-async function filesFrom(items: readonly DropItem[]): Promise<File[]> {
-  const files: File[] = [];
-  for (const item of items) {
-    if (item.kind === 'file') files.push(await item.getFile());
-  }
-  return files;
-}
-
 /**
  * Left column (`목록`) for the search tab:
  * - Uploaded documents with remove buttons and drop target
@@ -44,7 +37,7 @@ export function DocumentList({
   onDocFilterChange,
   settings,
   disabled = false,
-}: DocumentListProps) {
+}: Readonly<DocumentListProps>) {
   const filesHeadingId = useId();
   const docsHeadingId = useId();
   const dropRef = useRef<HTMLDivElement>(null);
@@ -54,7 +47,7 @@ export function DocumentList({
     getDropOperation: () => 'copy',
     onDrop: (event) => {
       if (disabled) return;
-      void filesFrom(event.items).then((dropped) => {
+      void filesFromItems(event.items).then((dropped) => {
         if (dropped.length > 0) onFiles(dropped);
       });
     },

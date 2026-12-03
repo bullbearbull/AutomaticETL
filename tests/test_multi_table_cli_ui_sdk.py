@@ -109,7 +109,9 @@ def test_ui_server_analyze_tables_e2e_and_zip_download(tmp_path: Path) -> None:
 
     with create_ui_server(host="127.0.0.1", port=0) as srv:
         # 1. GET / 에 엑셀·CSV 구조 분석 탭 존재 확인
-        with opener.open(f"{srv.url}/") as resp:
+        with opener.open(
+            urllib.request.Request(f"{srv.url}/", headers={"X-AutoETL-Token": srv.access_token})
+        ) as resp:
             assert resp.status == 200
             html = resp.read().decode("utf-8")
             assert "엑셀·CSV 구조 분석" in html
@@ -131,7 +133,7 @@ def test_ui_server_analyze_tables_e2e_and_zip_download(tmp_path: Path) -> None:
                     "options": {"purpose": "oltp", "decompose_strings": True},
                 }
             ).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req) as resp:
@@ -148,7 +150,12 @@ def test_ui_server_analyze_tables_e2e_and_zip_download(tmp_path: Path) -> None:
             bundle_id = body["bundle_id"]
 
         # 3. GET /api/download/<bundle_id>
-        with opener.open(f"{srv.url}/api/download/{bundle_id}") as resp:
+        with opener.open(
+            urllib.request.Request(
+                f"{srv.url}/api/download/{bundle_id}",
+                headers={"X-AutoETL-Token": srv.access_token},
+            )
+        ) as resp:
             assert resp.status == 200
             zbytes = resp.read()
         with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
@@ -168,7 +175,7 @@ def test_ui_server_analyze_tables_e2e_and_zip_download(tmp_path: Path) -> None:
             data=json.dumps({"files": [{"filename": "bad.pdf", "content_base64": "AAAA"}]}).encode(
                 "utf-8"
             ),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as exc_info:
@@ -196,7 +203,7 @@ def test_ui_server_overrides_reanalyze_and_load_db_e2e(tmp_path: Path) -> None:
         req1 = urllib.request.Request(
             f"{srv.url}/api/analyze-tables",
             data=json.dumps({"files": files_payload}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req1) as resp:
@@ -229,7 +236,7 @@ def test_ui_server_overrides_reanalyze_and_load_db_e2e(tmp_path: Path) -> None:
             data=json.dumps({"session_id": session_id, "overrides": overrides_payload}).encode(
                 "utf-8"
             ),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req2) as resp:
@@ -248,7 +255,7 @@ def test_ui_server_overrides_reanalyze_and_load_db_e2e(tmp_path: Path) -> None:
                     "notes": "웹 UI 저장 테스트",
                 }
             ).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req3) as resp:
@@ -259,7 +266,12 @@ def test_ui_server_overrides_reanalyze_and_load_db_e2e(tmp_path: Path) -> None:
         dl_token = body3["download_token"]
         assert dl_token
 
-        with opener.open(f"{srv.url}/api/download/{dl_token}") as resp:
+        with opener.open(
+            urllib.request.Request(
+                f"{srv.url}/api/download/{dl_token}",
+                headers={"X-AutoETL-Token": srv.access_token},
+            )
+        ) as resp:
             sqlite_bytes = resp.read()
         dl_path = tmp_path / "downloaded.sqlite"
         dl_path.write_bytes(sqlite_bytes)
@@ -268,9 +280,11 @@ def test_ui_server_overrides_reanalyze_and_load_db_e2e(tmp_path: Path) -> None:
             row = con.execute(
                 "SELECT cust_full_name FROM customers WHERE customer_id = 101"
             ).fetchone()
-            assert row is not None and row[0] == "김*수"
+            assert row is not None
+            assert row[0] == "김*수"
             ds_cnt = con.execute("SELECT COUNT(*) FROM _etl_datasets").fetchone()
-            assert ds_cnt is not None and ds_cnt[0] == 3
+            assert ds_cnt is not None
+            assert ds_cnt[0] == 3
         finally:
             con.close()
 
@@ -284,7 +298,7 @@ def test_ui_server_overrides_reanalyze_and_load_db_e2e(tmp_path: Path) -> None:
                     "overrides": overrides_payload,
                 }
             ).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AutoETL-Token": srv.access_token},
             method="POST",
         )
         with opener.open(req4) as resp:

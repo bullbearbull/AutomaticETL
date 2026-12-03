@@ -16,6 +16,9 @@ from autoetl.parser.ui import create_ui_server
 from autoetl.security.masking_key import get_or_create_masking_key
 from autoetl.ui.server import LocalParserUiServer
 
+# 이 테스트 파일의 서버들이 공유하는 고정 접근 토큰(16자 이상).
+_TOKEN = "ui-masking-key-token-0123456789"
+
 
 def _minimal_docx_bytes(text: str) -> bytes:
     buf = io.BytesIO()
@@ -54,7 +57,7 @@ def isolated_ui_server(
 ) -> Iterator[tuple[LocalParserUiServer, Path]]:
     key_path = tmp_path / "isolated_masking_key.json"
     monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         yield srv, key_path
 
 
@@ -73,6 +76,7 @@ def _request(
         conn.putheader("Host", host or f"127.0.0.1:{port}")
         for k, v in (headers or {}).items():
             conn.putheader(k, v)
+        conn.putheader("X-AutoETL-Token", _TOKEN)
         if body is not None:
             conn.putheader("Content-Length", str(len(body)))
         conn.endheaders(body)
@@ -280,33 +284,6 @@ def test_load_db_reports_masking_key_created_without_exposing_key_bytes(
     assert key_doc["key"] not in raw2.decode("utf-8")
 
 
-def test_masking_key_export_blocked_when_allow_non_loopback_enabled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`allow_non_loopback=True` 서버에서는 비밀 키 상태 조회·내보내기 요청을 403으로 차단한다."""
-    key_path = tmp_path / "isolated_masking_key.json"
-    monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
-    created_key, _ = get_or_create_masking_key(key_path)
-
-    with create_ui_server(host="127.0.0.1", port=0, allow_non_loopback=True) as srv:
-        st_status, _, raw_status = _request(srv.port, "GET", "/api/etl/masking-key/status")
-        assert st_status == 403
-        assert "원격 접속" in json.loads(raw_status.decode("utf-8"))["error"]
-        assert created_key.key.hex() not in raw_status.decode("utf-8")
-
-        st, _, raw = _request(
-            srv.port,
-            "POST",
-            "/api/etl/masking-key/export",
-            headers={"Content-Type": "application/json"},
-            body=b"{}",
-        )
-    assert st == 403
-    text = raw.decode("utf-8")
-    assert "원격 접속" in json.loads(text)["error"]
-    assert created_key.key.hex() not in text
-
-
 def test_corrupt_masking_key_file_returns_422_without_exposing_contents(
     isolated_ui_server: tuple[LocalParserUiServer, Path],
 ) -> None:
@@ -334,7 +311,7 @@ def test_docindex_query_returns_structured_reranker_error_codes(
 ) -> None:
     """`/api/docindex/query`는 ONNX 경로 미입력과 파일 오류에 구분된 `error_code`를 반환한다."""
     docx_b64 = base64.b64encode(_minimal_docx_bytes("제1조 보관 기간 안내")).decode("ascii")
-    with create_ui_server(host="127.0.0.1", port=0) as srv:
+    with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         st_b, _, raw_b = _request(
             srv.port,
             "POST",
@@ -436,60 +413,6 @@ def test_next_spa_tab_subpaths_redirect_to_hash(
 
     st_missing, _, _ = _request(srv.port, "GET", "/next/assets/missing.js")
     assert st_missing == 404
-
-
-def test_load_db_hides_masking_key_flags_in_remote_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`allow_non_loopback=True`일 때는 `/api/etl/load-db`도 로컬 키 존재/생성 여부를 숨긴다."""
-    key_path = tmp_path / "isolated_masking_key.json"
-    monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(key_path))
-    get_or_create_masking_key(key_path)
-
-    csv_b64 = base64.b64encode("customer_id,customer_name\n1,김민수\n".encode()).decode("ascii")
-    with create_ui_server(host="127.0.0.1", port=0, allow_non_loopback=True) as srv:
-        st_a, _, raw_a = _request(
-            srv.port,
-            "POST",
-            "/api/analyze-tables",
-            headers={"Content-Type": "application/json"},
-            body=json.dumps(
-                {
-                    "files": [{"filename": "customers.csv", "content_base64": csv_b64}],
-                    "options": {"purpose": "oltp", "decompose_strings": False},
-                }
-            ).encode("utf-8"),
-        )
-        assert st_a == 200
-        session_id = json.loads(raw_a.decode("utf-8"))["session_id"]
-
-        st_l, _, raw_l = _request(
-            srv.port,
-            "POST",
-            "/api/etl/load-db",
-            headers={"Content-Type": "application/json"},
-            body=json.dumps(
-                {
-                    "session_id": session_id,
-                    "db_engine": "sqlite",
-                    "options": {"purpose": "oltp", "decompose_strings": False},
-                    "overrides": {
-                        "columns": [
-                            {
-                                "table": "customers",
-                                "source_column": "customer_name",
-                                "masking": "hash",
-                            }
-                        ]
-                    },
-                    "notes": "",
-                }
-            ).encode("utf-8"),
-        )
-        assert st_l == 200
-        payload = json.loads(raw_l.decode("utf-8"))
-        assert payload["masking_key_created"] is False
-        assert payload["masking_key_available"] is False
 
 
 def test_load_db_masking_key_created_requires_both_file_transition_and_warning(

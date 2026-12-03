@@ -117,6 +117,7 @@
 
 /* Never display: none, so screen readers keep the live region. */
 .rereadText {
+  margin: 0;
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
 }

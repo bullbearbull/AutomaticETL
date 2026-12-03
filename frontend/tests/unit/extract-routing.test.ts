@@ -10,6 +10,7 @@ import {
   spanLabel,
   whereLabel,
   zipContents,
+  zipFileItems,
 } from '../../src/features/extract/routing.ts';
 import { sampleRaw } from './extract-sample.ts';
 
@@ -94,9 +95,39 @@ test('the 근거 summary counts what was found', () => {
   assert.equal(foundSummary(slides, false), '슬라이드 2장 · 표 1개 · 그림·차트 1개');
 });
 
-test('the file list shows pages and tables', () => {
+test('the file list shows unambiguous page counts and partial-read pages', () => {
   const result = normalizeParseResponse(sampleRaw());
-  assert.equal(listMeta(result), '2쪽 · 표 1개');
+  assert.equal(listMeta(result), '2개 쪽 · 표 1개');
+
+  const partial = {
+    ...result,
+    summary: { totalPages: 5, analyzedPages: 1 },
+    pages: [page(2, 'digital_text', 'native_text')],
+  };
+  assert.equal(listMeta(partial), '2쪽만 읽음 · 표 1개');
+});
+
+test('table_heavy pages use tableAreaRatio to pick 표가 들어 있는 vs 표가 많은', () => {
+  const smallTablePage: RoutingPage = {
+    page: 1,
+    category: 'table_heavy',
+    strategy: 'ruled_table',
+    requiresVision: false,
+    tableCount: 1,
+    tableAreaRatio: 0.08,
+  };
+  const largeTablePage: RoutingPage = {
+    page: 2,
+    category: 'table_heavy',
+    strategy: 'ruled_table',
+    requiresVision: false,
+    tableCount: 2,
+    tableAreaRatio: 0.45,
+  };
+  assert.deepEqual(methodSentences([smallTablePage, largeTablePage, page(3, 'table_heavy', 'ruled_table')], 'pdf'), [
+    '1쪽은 표가 들어 있는 쪽이라 표의 선을 따라 칸을 나눠 읽었어요',
+    '2~3쪽은 표가 많은 쪽이라 표의 선을 따라 칸을 나눠 읽었어요',
+  ]);
 });
 
 test('the ZIP line lists only what the ZIP holds', () => {
@@ -111,4 +142,22 @@ test('the ZIP line lists only what the ZIP holds', () => {
   const plain = { ...result, tables: [], visuals: [] };
   assert.deepEqual(zipContents(plain, { extractCrops: true, includeChunks: false }), ['본문', '처리 기록']);
   assert.deepEqual(zipContents(result, { extractCrops: false, includeChunks: false }), ['본문', '표(CSV·엑셀)', '처리 기록']);
+});
+
+test('the folded ZIP file list shows actual filenames inside the bundle', () => {
+  const result = normalizeParseResponse(sampleRaw());
+  assert.deepEqual(zipFileItems(result, { extractCrops: true, includeChunks: true }), [
+    '본문 (document.md)',
+    '표 (tables 폴더, tables.xlsx)',
+    '그림 (crops 폴더)',
+    'AI용 문단 (chunks.jsonl)',
+    '처리 기록 (routing_report.md, routing_report.json)',
+    '전체 결과 (parsed.json)',
+  ]);
+  const plain = { ...result, tables: [], visuals: [] };
+  assert.deepEqual(zipFileItems(plain, { extractCrops: false, includeChunks: false }), [
+    '본문 (document.md)',
+    '처리 기록 (routing_report.md, routing_report.json)',
+    '전체 결과 (parsed.json)',
+  ]);
 });

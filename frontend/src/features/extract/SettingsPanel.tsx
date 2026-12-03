@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import {
   Checkbox,
   CheckboxButton,
@@ -35,13 +35,11 @@ export interface SettingsPanelProps {
  * 세부 설정: the seven reading options, folded by default. A change applies
  * to files read from now on; the tab offers [다시 읽기] for a file already read.
  */
-export function SettingsPanel({ settings, onChange, isExpanded, onExpandedChange }: SettingsPanelProps) {
-  // Show a page-list problem once the user leaves the field, not while typing.
-  const [showPagesError, setShowPagesError] = useState(false);
+export function SettingsPanel({ settings, onChange, isExpanded, onExpandedChange }: Readonly<SettingsPanelProps>) {
   const set = <K extends keyof ExtractSettings>(key: K, value: ExtractSettings[K]) =>
     onChange({ ...settings, [key]: value });
   const pages = parsePageSpec(settings.pages);
-  const pagesError = showPagesError && !pages.ok ? settingsCopy.pagesInvalid(pages.token) : null;
+  const pagesError = !pages.ok ? settingsCopy.pagesInvalid(pages.token) : null;
   const changed = changedSettingsCount(settings);
 
   const settleCount = (key: 'chunkMaxChars' | 'chunkOverlap', range: CountRange) => {
@@ -83,11 +81,7 @@ export function SettingsPanel({ settings, onChange, isExpanded, onExpandedChange
 
         <TextField
           value={settings.pages}
-          onChange={(value) => {
-            setShowPagesError(false);
-            set('pages', value);
-          }}
-          onBlur={() => setShowPagesError(true)}
+          onChange={(value) => set('pages', value)}
           isInvalid={pagesError !== null}
           validationBehavior="aria"
           className={styles.field}
@@ -127,7 +121,7 @@ export function SettingsPanel({ settings, onChange, isExpanded, onExpandedChange
   );
 }
 
-function ToggleFace({ isSelected, label }: { isSelected: boolean; label: ReactNode }) {
+function ToggleFace({ isSelected, label }: Readonly<{ isSelected: boolean; label: ReactNode }>) {
   return (
     <>
       <span className={styles.box} aria-hidden="true">
@@ -143,12 +137,12 @@ function Toggle({
   description,
   isSelected,
   onChange,
-}: {
+}: Readonly<{
   label: string;
   description?: string;
   isSelected: boolean;
   onChange: (value: boolean) => void;
-}) {
+}>) {
   const face = ({ isSelected: selected }: Pick<CheckboxRenderProps, 'isSelected'>) => (
     <ToggleFace isSelected={selected} label={label} />
   );
@@ -176,14 +170,14 @@ function NumberField({
   isDisabled,
   onChange,
   onBlur,
-}: {
+}: Readonly<{
   label: string;
   description: string;
   value: string;
   isDisabled: boolean;
   onChange: (value: string) => void;
   onBlur: () => void;
-}) {
+}>) {
   return (
     <TextField
       value={value}

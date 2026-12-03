@@ -4,7 +4,9 @@
  */
 import { getJson, postJson, type RequestOptions } from '../../api/http.ts';
 import { errorCopy } from '../../copy/common.ts';
+import { resolveDownloadFileName } from '../../lib/contentDisposition.ts';
 import { AppError, isAbortError } from '../../lib/errors.ts';
+import { displayText } from '../../lib/strings.ts';
 import { databaseErrorCopy } from './copy.ts';
 
 export type Purpose = 'oltp' | 'analytics' | 'archive';
@@ -359,6 +361,12 @@ export function downloadPath(token: string): string {
   return `/api/download/${encodeURIComponent(token)}`;
 }
 
+function downloadSuffix(maskedCount: number, unmaskedPiiCount: number): '' | '_masked' | '_unmasked' {
+  if (unmaskedPiiCount > 0) return '_unmasked';
+  if (maskedCount > 0) return '_masked';
+  return '';
+}
+
 /**
  * Appends `_masked` or `_unmasked` before the file extension so saved DB files
  * are distinguishable on disk without overwriting either variant.
@@ -370,39 +378,15 @@ export function buildDbDownloadFilename(
   const dot = baseFilename.lastIndexOf('.');
   const stem = dot > 0 ? baseFilename.slice(0, dot) : baseFilename;
   const ext = dot > 0 ? baseFilename.slice(dot) : '';
-  const suffix =
-    options.unmaskedPiiCount > 0
-      ? '_unmasked'
-      : options.maskedCount > 0
-        ? '_masked'
-        : '';
+  const suffix = downloadSuffix(options.maskedCount, options.unmaskedPiiCount);
   if (!suffix || stem.endsWith('_masked') || stem.endsWith('_unmasked')) {
     return baseFilename;
   }
   return `${stem}${suffix}${ext}`;
 }
 
-function baseName(name: string): string {
-  return (name.split(/[\\/]/).pop() ?? '').trim();
-}
-
 export function downloadFileName(contentDisposition: string | null, fallbackName: string): string {
-  const header = contentDisposition ?? '';
-  const extended = /(?:^|;)\s*filename\*\s*=\s*([^';]*)'[^';]*'([^;]*)/i.exec(header);
-  if (extended && (extended[1] ?? '').trim().toLowerCase() === 'utf-8') {
-    try {
-      const name = baseName(decodeURIComponent((extended[2] ?? '').trim()));
-      if (name) return name;
-    } catch {
-      // Malformed percent encoding: fall through.
-    }
-  }
-  const plain = /(?:^|;)\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(header);
-  if (plain) {
-    const name = baseName((plain[1] ?? plain[2] ?? '').replace(/\\(.)/g, '$1'));
-    if (name) return name;
-  }
-  return fallbackName;
+  return resolveDownloadFileName(contentDisposition ?? '', fallbackName);
 }
 
 export type DownloadOutcome =
@@ -517,7 +501,7 @@ function loadStatusFrom(value: unknown): LoadDbResult['loadResult']['status'] {
   throw new AppError({
     kind: 'server',
     ...errorCopy.server,
-    detail: `알 수 없는 DB 저장 상태: ${String(value ?? '')}`,
+    detail: `알 수 없는 DB 저장 상태: ${displayText(value)}`,
   });
 }
 

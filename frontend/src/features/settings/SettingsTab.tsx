@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Details, ErrorNotice, TrustBadge } from '../../components/index.ts';
+import type { TabProps } from '../../app/TabContent.tsx';
+import { Button, ConfirmDialog, Details, ErrorNotice, TrustBadge } from '../../components/index.ts';
 import { AppError, isAppError, isAbortError } from '../../lib/errors.ts';
+import { clearTabMemory } from '../../lib/tabMemory.ts';
 import { checkTone, fetchDoctorReport, type DoctorCheck, type DoctorReport } from './api.ts';
 import { actionCopy, settingsCopy } from './copy.ts';
 import styles from './SettingsTab.module.css';
@@ -10,13 +12,37 @@ type LoadState =
   | { status: 'ready'; report: DoctorReport }
   | { status: 'error'; error: AppError };
 
+/** What sits under the header: a waiting line, a notice and retry, or the report. */
+function SettingsBody({ state, onRetry }: Readonly<{ state: LoadState; onRetry: () => void }>) {
+  if (state.status === 'loading') {
+    return (
+      <output className={styles.loading}>
+        {settingsCopy.loading}
+      </output>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <ErrorNotice
+        error={state.error}
+        actions={<Button onPress={onRetry}>{settingsCopy.retry}</Button>}
+      />
+    );
+  }
+  return <ReportView report={state.report} onRefresh={onRetry} />;
+}
+
 /**
  * Entry of the "settings" tab: what this computer can do, read from
  * `GET /api/doctor`. Each check becomes one action ("한글(HWP) 파일 읽기:
  * 가능"); the server's own words go under 자세히.
  */
-export default function SettingsTab() {
+export default function SettingsTab({
+  onClearTabMemory,
+}: Readonly<Pick<TabProps, 'onClearTabMemory'>> = {}) {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
+  const [clearDialogOpen, setClearDialogOpen] = useState(false);
+  const [memoryCleared, setMemoryCleared] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
 
   const load = useCallback(() => {
@@ -48,18 +74,46 @@ export default function SettingsTab() {
           <p className={styles.lead}>{settingsCopy.lead}</p>
           <TrustBadge />
         </header>
-        {state.status === 'loading' ? (
-          <p role="status" className={styles.loading}>
-            {settingsCopy.loading}
-          </p>
-        ) : state.status === 'error' ? (
-          <ErrorNotice
-            error={state.error}
-            actions={<Button onPress={load}>{settingsCopy.retry}</Button>}
-          />
-        ) : (
-          <ReportView report={state.report} onRefresh={load} />
-        )}
+        <SettingsBody state={state} onRetry={load} />
+
+        <section className={styles.memorySection} aria-labelledby="settings-memory">
+          <h3 id="settings-memory" className={styles.heading}>
+            {settingsCopy.memory.heading}
+          </h3>
+          <p className={styles.summary}>{settingsCopy.memory.description}</p>
+          <div className={styles.memoryActions}>
+            <Button
+              variant="secondary"
+              onPress={() => {
+                setMemoryCleared(false);
+                setClearDialogOpen(true);
+              }}
+            >
+              {settingsCopy.memory.clearButton}
+            </Button>
+          </div>
+          {memoryCleared ? (
+            <output className={styles.clearedNotice}>{settingsCopy.memory.clearedNotice}</output>
+          ) : null}
+        </section>
+
+        <ConfirmDialog
+          isOpen={clearDialogOpen}
+          onOpenChange={setClearDialogOpen}
+          title={settingsCopy.memory.dialogTitle}
+          actions={[
+            {
+              label: settingsCopy.memory.dialogConfirm,
+              primary: true,
+              onAction: () => {
+                const cleared = onClearTabMemory ? onClearTabMemory() : clearTabMemory();
+                setMemoryCleared(cleared);
+              },
+            },
+          ]}
+        >
+          <p className={styles.summary}>{settingsCopy.memory.dialogBody}</p>
+        </ConfirmDialog>
       </div>
     </div>
   );
@@ -72,7 +126,7 @@ function toAppError(error: unknown): AppError {
 }
 
 /** The loaded report, split into actions and others. */
-export function ReportView({ report, onRefresh }: { report: DoctorReport; onRefresh: () => void }) {
+export function ReportView({ report, onRefresh }: Readonly<{ report: DoctorReport; onRefresh: () => void }>) {
   const actions = report.checks.filter((check) => actionCopy[check.name] !== undefined);
   const others = report.checks.filter((check) => actionCopy[check.name] === undefined);
 
@@ -124,7 +178,7 @@ export function ReportView({ report, onRefresh }: { report: DoctorReport; onRefr
   );
 }
 
-function CheckList({ checks }: { checks: readonly DoctorCheck[] }) {
+function CheckList({ checks }: Readonly<{ checks: readonly DoctorCheck[] }>) {
   return (
     <ul className={styles.list}>
       {checks.map((check, index) => (
@@ -134,7 +188,7 @@ function CheckList({ checks }: { checks: readonly DoctorCheck[] }) {
   );
 }
 
-function CheckItem({ check }: { check: DoctorCheck }) {
+function CheckItem({ check }: Readonly<{ check: DoctorCheck }>) {
   const action = actionCopy[check.name];
   const tone = checkTone(check);
   const stateText =

@@ -65,10 +65,15 @@ a {
   outline: none;
 }
 
-:focus-visible:not([role='tabpanel']),
-[data-focus-visible]:not([role='tabpanel']) {
+:focus-visible,
+[data-focus-visible] {
   outline: var(--border-width-strong) solid var(--color-focus);
   outline-offset: 2px;
+}
+
+[role='tabpanel']:focus-visible,
+[role='tabpanel'][data-focus-visible] {
+  outline-offset: -2px;
 }
 
 ::selection {
@@ -81,10 +86,16 @@ a {
 }
 
 @media (forced-colors: active) {
-  :focus-visible:not([role='tabpanel']),
-  [data-focus-visible]:not([role='tabpanel']) {
+  :focus-visible,
+  [data-focus-visible] {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+
+  [role='tabpanel']:focus-visible,
+  [role='tabpanel'][data-focus-visible] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 
   [role='tab'][aria-selected='true'],

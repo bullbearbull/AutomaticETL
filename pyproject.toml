@@ -16,11 +16,17 @@ dependencies = [
 ]
 dynamic = ["version"]
 
+[project.optional-dependencies]
+# 개발용 오류 보고(기본 꺼짐). AUTOETL_SENTRY_DSN을 줄 때만 쓴다(src/autoetl/error_reporting.py).
+error-reporting = ["sentry-sdk>=2.70,<3"]
+
 [dependency-groups]
 dev = [
+    "coverage>=7.6",
     "mypy>=1.13",
     "pytest>=8.3",
     "ruff>=0.8",
+    "sentry-sdk>=2.70,<3",
     "types-pyyaml>=6.0",
 ]
 
@@ -68,3 +74,11 @@ files = [
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+
+# Coverage for the SonarCloud analysis (.github/workflows/sonarcloud.yml).
+# Relative paths let SonarCloud match the report to the analysed files. The
+# folders to measure are passed with --source in the workflow: a source list
+# here would also be written into the review tool's report, and SonarCloud
+# would then look for the review tool's files under those folders.
+[tool.coverage.run]
+relative_files = true

@@ -126,7 +126,7 @@ export const errorCopy = {
   tooLarge: {
     what: '파일이 너무 커서 읽을 수 없어요',
     why: '한 번에 넣을 수 있는 크기는 50MB까지예요.',
-    how: '필요한 쪽만 따로 저장해 나눠 넣어 주세요.',
+    how: '필요한 부분(쪽·슬라이드·시트)만 따로 저장해 나눠 넣어 주세요.',
   },
   expired: {
     what: '분석 결과가 더 이상 남아 있지 않아요',
@@ -165,11 +165,18 @@ export const errorCopy = {
     xlsWhy: '구형 엑셀(.xls) 파일은 아직 지원하지 않아요.',
     xlsHow:
       '엑셀에서 파일을 연 뒤 [다른 이름으로 저장]에서 파일 형식을 "Excel 통합 문서(*.xlsx)"로 골라 저장하고, 그 파일을 넣어 주세요.',
+    otherTabWhat: (tabLabel: string) => `이 파일은 '${tabLabel}'에서 읽을 수 있어요`,
+    otherTabWhy: (ext: string) => `이 탭에서는 ${ext} 파일을 읽지 않아요.`,
+    otherTabWhyWithList: (ext: string, supported: string) =>
+      `이 탭에서는 ${ext} 파일을 읽지 않아요. 여기서는 ${supported} 파일을 넣을 수 있어요.`,
+    otherTabHow: (tabLabel: string) =>
+      `아래 [${withParticle(tabLabel, '으로/로')} 가기] 버튼을 누르면 파일을 그대로 넘겨 바로 읽기 시작해요.`,
+    goToTab: (tabLabel: string) => `${withParticle(tabLabel, '으로/로')} 가기`,
   },
   fileTooLarge: {
     what: '파일이 너무 커서 읽을 수 없어요',
     why: (sizeText: string, limitText: string) =>
       `이 파일은 ${sizeText}이고, 한 번에 넣을 수 있는 크기는 ${limitText}까지예요.`,
-    how: '필요한 쪽만 따로 저장해 나눠 넣어 주세요.',
+    how: '필요한 부분(쪽·슬라이드·시트)만 따로 저장해 나눠 넣어 주세요.',
   },
 } as const;

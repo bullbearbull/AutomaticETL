@@ -312,7 +312,8 @@ def test_hashed_date_key_upsert_and_rollback_use_the_same_canonical_key(
     )
     assert isinstance(snapshot, str)
     assert digest in snapshot
-    assert "2024/02/29" not in snapshot and "2024-02-29" not in snapshot
+    assert "2024/02/29" not in snapshot
+    assert "2024-02-29" not in snapshot
     updated_rows = _fetch_rows(db_path, engine, query)
     assert (digest, "revised", update.batch_id) in updated_rows
     assert len(updated_rows) == 5

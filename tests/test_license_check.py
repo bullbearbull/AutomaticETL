@@ -12,7 +12,8 @@ import pytest
 _SPEC = importlib.util.spec_from_file_location(
     "license_check", Path(__file__).resolve().parents[1] / "tools" / "license_check.py"
 )
-assert _SPEC is not None and _SPEC.loader is not None
+assert _SPEC is not None
+assert _SPEC.loader is not None
 license_check = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(license_check)
 
@@ -78,6 +79,15 @@ class TestEvaluateExpression:
 
     def test_case_insensitive_ids(self) -> None:
         assert license_check.evaluate_license_expression("apache-2.0 OR mit")
+
+    @pytest.mark.parametrize(
+        "identifier",
+        ["ORACLE-X", "android-x", "WITH-WARRANTY", "with-warranty"],
+    )
+    def test_keyword_prefixed_identifiers_stay_single_token(self, identifier: str) -> None:
+        # AND/OR/WITH로 시작하는 라이선스 식별자는 키워드와 분리되지 않아야 한다.
+        assert license_check._TOKEN_RE.findall(identifier) == [identifier]
+        assert not license_check.evaluate_license_expression(identifier)
 
     @pytest.mark.parametrize("bad", ["", "MIT AND", "MIT OR", "(MIT", "MIT)"])
     def test_malformed_raises(self, bad: str) -> None:

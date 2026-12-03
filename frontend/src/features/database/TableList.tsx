@@ -1,6 +1,7 @@
 import { useId, useRef, type ReactNode } from 'react';
-import { ListBox, ListBoxItem, useDrop, type DropItem } from 'react-aria-components';
+import { ListBox, ListBoxItem, useDrop } from 'react-aria-components';
 import { Button, FileDropZone, Icon } from '../../components/index.ts';
+import { filesFromItems } from '../../lib/dropFiles.ts';
 import { formatBytes } from '../../lib/files.ts';
 import type { AnalyzeResult, Purpose } from './api.ts';
 import { listCopy } from './copy.ts';
@@ -24,12 +25,30 @@ export interface TableListProps {
   disabled?: boolean;
 }
 
-async function filesFrom(items: readonly DropItem[]): Promise<File[]> {
-  const files: File[] = [];
-  for (const item of items) {
-    if (item.kind === 'file') files.push(await item.getFile());
+/** Unmasked PII wins over fully protected PII; a table with neither has no badge. */
+function piiBadge(item: {
+  unmaskedCount: number;
+  totalPii: number;
+}): { tone: 'warn' | 'safe'; text: string } | null {
+  if (item.unmaskedCount > 0) {
+    return { tone: 'warn', text: listCopy.tableUnmaskedPii(item.unmaskedCount) };
   }
-  return files;
+  if (item.totalPii > 0) {
+    return { tone: 'safe', text: listCopy.tableAllProtected(item.totalPii) };
+  }
+  return null;
+}
+
+function PiiBadge({ tone, text }: Readonly<{ tone: 'warn' | 'safe'; text: string }>) {
+  return (
+    <>
+      {' '}
+      <span className={tone === 'safe' ? styles.piiSafe : styles.piiWarn}>
+        <Icon name={tone === 'safe' ? 'lock' : 'warning'} />
+        {text}
+      </span>
+    </>
+  );
 }
 
 /**
@@ -50,7 +69,7 @@ export function TableList({
   onPurposeChange,
   settings,
   disabled = false,
-}: TableListProps) {
+}: Readonly<TableListProps>) {
   const filesHeadingId = useId();
   const tablesHeadingId = useId();
   const dropRef = useRef<HTMLDivElement>(null);
@@ -58,7 +77,7 @@ export function TableList({
     ref: dropRef,
     getDropOperation: () => 'copy',
     onDrop: (event) => {
-      void filesFrom(event.items).then((dropped) => {
+      void filesFromItems(event.items).then((dropped) => {
         if (dropped.length > 0) onFiles(dropped);
       });
     },
@@ -138,13 +157,8 @@ export function TableList({
           >
             {(item) => {
               const meta = listCopy.tableMeta(item.rows, item.cols);
-              const piiText =
-                item.unmaskedCount > 0
-                  ? listCopy.tableUnmaskedPii(item.unmaskedCount)
-                  : item.totalPii > 0
-                    ? listCopy.tableAllProtected(item.totalPii)
-                    : '';
-              const label = piiText ? `${meta}, ${piiText}` : meta;
+              const badge = piiBadge(item);
+              const label = badge ? `${meta}, ${badge.text}` : meta;
               return (
                 <ListBoxItem
                   id={item.id}
@@ -154,23 +168,7 @@ export function TableList({
                 >
                   <span className={styles.tableName}>{item.displayName}</span>{' '}
                   <span className={`${styles.tableMeta} tabular-nums`}>{meta}</span>
-                  {item.unmaskedCount > 0 ? (
-                    <>
-                      {' '}
-                      <span className={styles.piiWarn}>
-                        <Icon name="warning" />
-                        {piiText}
-                      </span>
-                    </>
-                  ) : item.totalPii > 0 ? (
-                    <>
-                      {' '}
-                      <span className={styles.piiSafe}>
-                        <Icon name="lock" />
-                        {piiText}
-                      </span>
-                    </>
-                  ) : null}
+                  {badge ? <PiiBadge tone={badge.tone} text={badge.text} /> : null}
                 </ListBoxItem>
               );
             }}

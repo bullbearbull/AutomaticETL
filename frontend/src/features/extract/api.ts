@@ -6,7 +6,9 @@
  */
 import { postJson, type RequestOptions } from '../../api/http.ts';
 import { errorCopy } from '../../copy/common.ts';
+import { resolveDownloadFileName } from '../../lib/contentDisposition.ts';
 import { AppError, isAbortError } from '../../lib/errors.ts';
+import { displayText } from '../../lib/strings.ts';
 import { extractErrorCopy } from './copy.ts';
 
 /** `options` of POST /api/parse. */
@@ -41,11 +43,23 @@ export interface RoutingPage {
   category: string;
   strategy: string;
   requiresVision: boolean;
+  tableCount?: number;
+  tableAreaRatio?: number | null;
+  headerFooterLineCount?: number;
 }
 
 export interface RoutingSummary {
   totalPages: number;
   analyzedPages: number;
+}
+
+export interface TableCellSpan {
+  row: number;
+  col: number;
+  rowSpan: number;
+  colSpan: number;
+  text: string;
+  isHeader: boolean;
 }
 
 export interface ExtractedTable {
@@ -55,10 +69,18 @@ export interface ExtractedTable {
   strategy: string;
   rowCount: number;
   colCount: number;
+  headerRowCount: number;
+  hasMergedCells: boolean;
   headers: string[];
   rows: string[][];
+  cells: TableCellSpan[];
   /** The table as GFM markdown, exactly as it appears in `markdown`. */
   markdown: string;
+}
+
+export interface HeaderFooterSummary {
+  removedCount: number;
+  samples: string[];
 }
 
 export interface TextChunk {
@@ -90,6 +112,7 @@ export interface ParseResult {
   tables: ExtractedTable[];
   chunks: TextChunk[];
   visuals: VisualRegion[];
+  headerFooter: HeaderFooterSummary;
   warnings: string[];
 }
 
@@ -107,32 +130,12 @@ export function downloadPath(bundleId: string): string {
 /** The name a saved ZIP gets when the server sends none. */
 export const ZIP_FALLBACK_NAME = 'autoetl_bundle.zip';
 
-/** The last part of a path, so a name can never point into a folder. */
-function baseName(name: string): string {
-  return (name.split(/[\\/]/).pop() ?? '').trim();
-}
-
 /**
  * The file name in a Content-Disposition header: `filename*=UTF-8''…`
  * first, then `filename="…"`, then ZIP_FALLBACK_NAME.
  */
 export function zipFileName(contentDisposition: string | null): string {
-  const header = contentDisposition ?? '';
-  const extended = /(?:^|;)\s*filename\*\s*=\s*([^';]*)'[^';]*'([^;]*)/i.exec(header);
-  if (extended && (extended[1] ?? '').trim().toLowerCase() === 'utf-8') {
-    try {
-      const name = baseName(decodeURIComponent((extended[2] ?? '').trim()));
-      if (name) return name;
-    } catch {
-      // A broken %-escape: use the plain name below.
-    }
-  }
-  const plain = /(?:^|;)\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(header);
-  if (plain) {
-    const name = baseName((plain[1] ?? plain[2] ?? '').replace(/\\(.)/g, '$1'));
-    if (name) return name;
-  }
-  return ZIP_FALLBACK_NAME;
+  return resolveDownloadFileName(contentDisposition ?? '', ZIP_FALLBACK_NAME);
 }
 
 /** What GET /api/download/<bundle_id> gave back. */
@@ -209,7 +212,7 @@ function count(value: unknown, fallback = 0): number {
 
 function cell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  return typeof value === 'string' ? value : String(value);
+  return displayText(value);
 }
 
 /**
@@ -232,6 +235,32 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
   const plan = record(body.routing_plan);
   const summary = record(plan.summary);
   const pageCount = count(document.page_count);
+  const pages: RoutingPage[] = list(plan.pages).map((item) => {
+    const page = record(item);
+    const metrics = record(page.metrics);
+    const hasMetrics = typeof page.metrics === 'object' && page.metrics !== null && !Array.isArray(page.metrics);
+    const ratio = typeof metrics.table_area_ratio === 'number' && Number.isFinite(metrics.table_area_ratio)
+      ? metrics.table_area_ratio
+      : null;
+    return {
+      page: count(page.page),
+      category: text(page.category),
+      strategy: text(page.primary_strategy),
+      requiresVision: page.requires_vision === true,
+      ...(hasMetrics
+        ? {
+            tableCount: count(metrics.table_count),
+            tableAreaRatio: ratio,
+            headerFooterLineCount: count(metrics.header_footer_line_count),
+          }
+        : {}),
+    };
+  });
+  const hfRaw = record(body.header_footer);
+  const pagesHfTotal = pages.reduce((sum, page) => sum + (page.headerFooterLineCount ?? 0), 0);
+  const hfRemovedCount =
+    typeof hfRaw.removed_count === 'number' ? count(hfRaw.removed_count) : pagesHfTotal;
+  const hfSamples = list(hfRaw.samples).filter((s): s is string => typeof s === 'string' && s.trim() !== '');
 
   return {
     bundleId,
@@ -240,15 +269,7 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
       pageCount,
       title: optionalText(document.title),
     },
-    pages: list(plan.pages).map((item) => {
-      const page = record(item);
-      return {
-        page: count(page.page),
-        category: text(page.category),
-        strategy: text(page.primary_strategy),
-        requiresVision: page.requires_vision === true,
-      };
-    }),
+    pages,
     summary: {
       totalPages: count(summary.total_pages, pageCount),
       analyzedPages: count(summary.analyzed_pages, pageCount),
@@ -259,6 +280,18 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
       const table = record(item);
       const headers = list(table.headers).map(cell);
       const rows = list(table.rows).map((row) => list(row).map(cell));
+      const rawCells = list(table.cells);
+      const cells: TableCellSpan[] = rawCells.map((rawCell) => {
+        const c = record(rawCell);
+        return {
+          row: count(c.row),
+          col: count(c.col),
+          rowSpan: Math.max(1, count(c.row_span, 1)),
+          colSpan: Math.max(1, count(c.col_span, 1)),
+          text: text(c.text),
+          isHeader: c.is_header === true,
+        };
+      });
       return {
         id: text(table.table_id, `table-${index + 1}`),
         page: count(table.page),
@@ -266,8 +299,11 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
         strategy: text(table.strategy),
         rowCount: count(table.row_count, rows.length + (headers.length > 0 ? 1 : 0)),
         colCount: count(table.col_count, headers.length),
+        headerRowCount: count(table.header_row_count, headers.length > 0 ? 1 : 0),
+        hasMergedCells: table.has_merged_cells === true,
         headers,
         rows,
+        cells,
         markdown: text(table.markdown),
       };
     }),
@@ -294,6 +330,10 @@ export function normalizeParseResponse(raw: unknown): ParseResult {
         imageDataUrl: safeImageDataUrl(visual.image_data_url),
       };
     }),
+    headerFooter: {
+      removedCount: hfRemovedCount,
+      samples: hfSamples,
+    },
     warnings: list(body.warnings).filter((warning): warning is string => typeof warning === 'string'),
   };
 }

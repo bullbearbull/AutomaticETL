@@ -273,7 +273,8 @@ def test_postgres_key_column_with_a_short_varchar_is_rejected() -> None:
             return table_name == "items"
 
         def fetchall(self, sql: str, params: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
-            assert "character_maximum_length" in sql and params == ("items",)
+            assert "character_maximum_length" in sql
+            assert params == ("items",)
             return [("item_no", 25)]
 
         def fetchone(self, sql: str, params: Sequence[Any] = ()) -> tuple[Any, ...] | None:

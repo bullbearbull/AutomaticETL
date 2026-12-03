@@ -67,7 +67,8 @@ def test_reloading_same_korean_file_skips_duplicate(tmp_path: Path, engine: str)
         count = adapter.fetchone('SELECT COUNT(*) FROM "고객목록"')
     finally:
         adapter.close()
-    assert count is not None and count[0] == 2
+    assert count is not None
+    assert count[0] == 2
 
 
 def test_korean_table_and_column_names_appear_in_erd_and_ddl(tmp_path: Path) -> None:
@@ -80,7 +81,8 @@ def test_korean_table_and_column_names_appear_in_erd_and_ddl(tmp_path: Path) -> 
     assert '"고객목록"' in plan.ddl_sql
     assert '"고객번호"' in plan.ddl_sql
     erd_file = (tmp_path / "out" / "erd.mmd").read_text(encoding="utf-8")
-    assert "고객목록" in erd_file and "고객번호" in erd_file
+    assert "고객목록" in erd_file
+    assert "고객번호" in erd_file
 
 
 def test_override_target_keeps_user_unicode_column_name(tmp_path: Path) -> None:

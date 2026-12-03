@@ -16,7 +16,7 @@ export interface ExtractTableProps {
 }
 
 /** One table with its caption and [엑셀용으로 복사하기]. Used in 본문 and 표. */
-export function ExtractTable({ table, index, caption, continued, onCopied }: ExtractTableProps) {
+export function ExtractTable({ table, index, caption, continued, onCopied }: Readonly<ExtractTableProps>) {
   return (
     <div className={styles.table}>
       {caption ? <p className={styles.caption}>{caption}</p> : null}
@@ -25,6 +25,7 @@ export function ExtractTable({ table, index, caption, continued, onCopied }: Ext
         name={resultCopy.tableName(index + 1)}
         {...(table.headers.length > 0 ? { columns: table.headers } : {})}
         rows={table.rows}
+        {...(table.cells.length > 0 ? { cells: table.cells, headerRowCount: table.headerRowCount } : {})}
         onCopied={onCopied}
       />
     </div>
@@ -38,7 +39,7 @@ export interface TablesViewProps {
 }
 
 /** The 표 view: every table in the file, each with where it was and its size. */
-export function TablesView({ tables, unit, onCopied }: TablesViewProps) {
+export function TablesView({ tables, unit, onCopied }: Readonly<TablesViewProps>) {
   if (tables.length === 0) return <p className={styles.empty}>{resultCopy.noTables}</p>;
   return (
     <ul className={styles.list}>

@@ -21,7 +21,7 @@ function trimReactAriaLocales(): Plugin {
     name: 'trim-react-aria-locales',
     enforce: 'pre',
     load(id) {
-      const normalized = id.split('?')[0]?.replace(/\\/g, '/') ?? '';
+      const normalized = id.split('?')[0]?.replaceAll('\\', '/') ?? '';
       if (NON_KOREAN_ARIA_LOCALE_RE.test(normalized)) {
         const ext = normalized.endsWith('.mjs') ? 'mjs' : 'js';
         return `export { default } from './en-US.${ext}';`;
@@ -42,7 +42,7 @@ function scopedClassName(local: string, filename: string): string {
   const file = filename.split('?')[0] ?? filename;
   const relative = path
     .relative(srcRoot, file)
-    .replace(/\\/g, '/')
+    .replaceAll('\\', '/')
     .replace(/\.module\.css$/, '');
   const prefix = relative.replace(/[^A-Za-z0-9_-]+/g, '-');
   return `${prefix}_${local}`;
@@ -65,6 +65,12 @@ export default defineConfig({
           proxy.on('proxyReq', (proxyReq) => {
             if (proxyReq.getHeader('origin') !== undefined) {
               proxyReq.setHeader('Origin', API_TARGET);
+            }
+            // The server accepts proxied requests only with the token it was
+            // started with (`AUTOETL_UI_TOKEN`), so pass the dev server's one on.
+            const accessToken = process.env.AUTOETL_UI_TOKEN;
+            if (accessToken) {
+              proxyReq.setHeader('X-AutoETL-Token', accessToken);
             }
           });
         },

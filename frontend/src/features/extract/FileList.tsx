@@ -1,6 +1,7 @@
 import { useId, useRef, type ReactNode } from 'react';
-import { ListBox, ListBoxItem, useDrop, type DropItem } from 'react-aria-components';
+import { ListBox, ListBoxItem, useDrop } from 'react-aria-components';
 import { Button, FileDropZone, Icon } from '../../components/index.ts';
+import { filesFromItems } from '../../lib/dropFiles.ts';
 import { listCopy, rereadCopy } from './copy.ts';
 import { entryMeta, type ExtractEntry } from './state.ts';
 import styles from './FileList.module.css';
@@ -13,16 +14,7 @@ export interface FileListProps {
   /** The 세부 설정 panel, shared with the start screen. */
   settings: ReactNode;
   /** Set when the shown file was read with other settings than the current ones. */
-  reread: { name: string; onReread: () => void } | null;
-}
-
-/** As in FileDropZone: getFile() does not read the file, and folders are skipped. */
-async function filesFrom(items: readonly DropItem[]): Promise<File[]> {
-  const files: File[] = [];
-  for (const item of items) {
-    if (item.kind === 'file') files.push(await item.getFile());
-  }
-  return files;
+  reread: { name: string; onReread: () => void; disabled?: boolean } | null;
 }
 
 /**
@@ -30,14 +22,14 @@ async function filesFrom(items: readonly DropItem[]): Promise<File[]> {
  * Files dropped anywhere on the list are added too. Arrow keys move through
  * the list and show the file under focus.
  */
-export function FileList({ entries, selectedId, onSelect, onFiles, settings, reread }: FileListProps) {
+export function FileList({ entries, selectedId, onSelect, onFiles, settings, reread }: Readonly<FileListProps>) {
   const headingId = useId();
   const dropRef = useRef<HTMLDivElement>(null);
   const { dropProps, isDropTarget } = useDrop({
     ref: dropRef,
     getDropOperation: () => 'copy',
     onDrop: (event) => {
-      void filesFrom(event.items).then((files) => {
+      void filesFromItems(event.items).then((files) => {
         if (files.length > 0) onFiles(files);
       });
     },
@@ -90,16 +82,20 @@ export function FileList({ entries, selectedId, onSelect, onFiles, settings, rer
 
       <div className={styles.reread}>
         {/* Always mounted, so a new message is read out. */}
-        <p role="status" className={styles.rereadText}>
+        <output className={styles.rereadText}>
           {reread ? rereadCopy.changed(reread.name) : null}
-        </p>
-        {reread ? <Button onPress={reread.onReread}>{rereadCopy.button}</Button> : null}
+        </output>
+        {reread ? (
+          <Button onPress={reread.onReread} isDisabled={reread.disabled ?? false}>
+            {rereadCopy.button}
+          </Button>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function EntryIcon({ status }: { status: ExtractEntry['status'] }) {
+function EntryIcon({ status }: Readonly<{ status: ExtractEntry['status'] }>) {
   switch (status) {
     case 'done':
       return <Icon name="check" />;

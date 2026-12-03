@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { copyTable, escapeHtml, rowsToHtml, rowsToTsv, spreadsheetSafe } from '../../src/lib/tableClipboard.ts';
+import { copyTable, escapeHtml, rowsToHtml, rowsToTsv, rowToTsvLine, spreadsheetSafe } from '../../src/lib/tableClipboard.ts';
 
 const rows = [
   ['구분', '담당 부서', '비고'],
@@ -100,6 +100,34 @@ test('spreadsheetSafe follows the shared formula cell cases', () => {
   }
 });
 
+test('spreadsheetSafe keeps plain numbers and guards everything else', () => {
+  const cases: [input: string, expected: string][] = [
+    ['', ''],
+    ['+', "'+"],
+    ['%', '%'],
+    ['+%', "'+%"],
+    ['-.5', '-.5'],
+    ['1,234.5%', '1,234.5%'],
+    ['12,34', '12,34'],
+    ['1e5', '1e5'],
+    ['--1', "'--1"],
+    ['-', '-'],
+    ['-1e5', "'-1e5"],
+    ['+5%', '+5%'],
+    ['-3.5', '-3.5'],
+    ['-1,234', '-1,234'],
+    ['1,234,567.89', '1,234,567.89'],
+    ['1234,567', '1234,567'],
+    ['.5%', '.5%'],
+    ['%5', '%5'],
+    ['5%%', '5%%'],
+    ['+1,234', '+1,234'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(spreadsheetSafe(input), expected, JSON.stringify(input));
+  }
+});
+
 test('rowsToTsv and rowsToHtml guard formula text cells but leave numbers alone', () => {
   const guarded = [
     ['=구분', '금액'],
@@ -113,4 +141,5 @@ test('rowsToTsv and rowsToHtml guard formula text cells but leave numbers alone'
       '<tbody><tr><td>&#39;=1+1</td><td>-1,234</td></tr><tr><td>&#39;\t=1+1</td><td>-3</td></tr></tbody></table>',
   );
   assert.equal(rowsToTsv([[-1e-7, '\r=1']]), "-1e-7\t\"'\n=1\"");
+  assert.equal(rowToTsvLine(['safe\t=1+1', '=2\t=3', '"인용"']), '"safe\t=1+1"\t"\'=2\t=3"\t"""인용"""');
 });
