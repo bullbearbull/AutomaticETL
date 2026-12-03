@@ -48,6 +48,9 @@ COUNTRIES_FILE = "worldbank_countries.csv"
 
 HTTP_OK = 200
 LIMIT_STATUS = 429
+#: 고정소수점으로 풀어 쓸 지수의 상한 — 짧은 지수 글자가 수백만 자로 불어나지 않게 막고,
+#: 넘으면 받은 글자를 그대로 둔다.
+_MAX_FIXED_POINT_EXPONENT = 30
 #: 응답을 해석할 수 없거나 정해진 모양이 아닐 때의 오류 코드.
 INVALID_RESPONSE = "invalid-response"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
@@ -467,14 +470,20 @@ def _decode_json(body: bytes) -> object:
     """본문이 UTF-8 JSON이면 푼 값을, 아니면 `None`을 돌려준다(실수는 고정소수점 글자)."""
     try:
         parsed: object = json.loads(body, parse_float=_fixed_point)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, decimal.InvalidOperation):
         return None
     return parsed
 
 
 def _fixed_point(text: str) -> str:
-    """JSON의 실수 글자를 지수 표기 없는 고정소수점 글자로 바꾼다(`1.5e-07` → `0.00000015`)."""
-    return format(decimal.Decimal(text), "f")
+    """JSON의 실수 글자를 고정소수점 글자로 바꾼다(`1.5e-07` → `0.00000015`).
+
+    지수가 너무 크면 받은 글자 그대로 돌려준다.
+    """
+    number = decimal.Decimal(text)
+    if abs(number.adjusted()) > _MAX_FIXED_POINT_EXPONENT:
+        return text
+    return format(number, "f")
 
 
 def _raise_for_message(payload: object, status: int) -> None:

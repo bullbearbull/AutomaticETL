@@ -68,6 +68,13 @@ def _body(rows: object, pages: object = 1, page: int = 1) -> tuple[int, bytes]:
     return _json([meta, rows])
 
 
+def _literal_body(number: str) -> tuple[int, bytes]:
+    """실수 글자를 본문에 그대로 넣는다(`json.dumps`로는 이 지수를 만들 수 없다)."""
+    meta = '{"page": 1, "pages": 1, "per_page": 1000, "total": 1}'
+    row = f'{{"countryiso3code": "KOR", "date": "1990", "value": {number}}}'
+    return OK, f"[{meta}, [{row}]]".encode()
+
+
 def _data_row(year: str = "2021", value: Any = "1942313560965.9") -> dict[str, Any]:
     return {
         "indicator": {ROW_ID: GDP, ROW_VALUE: GDP_NAME},
@@ -511,6 +518,44 @@ def test_a_number_in_a_data_row_is_kept_as_its_fixed_point_text() -> None:
     transport = FakeTransport([(OK, body.encode("utf-8"))])
     row = _client(transport).data(GDP)[0]
     assert row[ROW_VALUE] == "1751045752054.6299"
+
+
+@pytest.mark.parametrize("text", ["1e-999999", "1e999999"])
+def test_a_huge_exponent_number_is_kept_as_the_text_it_came_as(text: str) -> None:
+    transport = FakeTransport([_literal_body(text)])
+    row = _client(transport).data(GDP)[0]
+    assert row[ROW_VALUE] == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1e-30", "0.000000000000000000000000000001"),
+        ("1e-31", "1e-31"),
+        ("1e30", "1000000000000000000000000000000"),
+        ("1e31", "1e31"),
+    ],
+)
+def test_the_fixed_point_bound_is_thirty_digits_of_exponent(text: str, expected: str) -> None:
+    transport = FakeTransport([_literal_body(text)])
+    row = _client(transport).data(GDP)[0]
+    assert row[ROW_VALUE] == expected
+
+
+def test_a_long_mantissa_is_expanded_when_its_leading_digit_is_in_range() -> None:
+    transport = FakeTransport([_literal_body("1.2345e-28")])
+    row = _client(transport).data(GDP)[0]
+    assert row[ROW_VALUE] == "0.00000000000000000000000000012345"
+
+
+def test_an_exponent_decimal_cannot_hold_is_invalid_response() -> None:
+    body = b'[{"pages": 1}, [{"value": 1e-99999999999999999999}]]'
+    transport = FakeTransport([(OK, body)])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.data(GDP)
+    assert caught.value.code == INVALID_RESPONSE
+    assert caught.value.message == worldbank_module._UNREADABLE_RESPONSE
 
 
 def test_a_number_in_a_plain_list_becomes_fixed_point_text_inside_the_json() -> None:
