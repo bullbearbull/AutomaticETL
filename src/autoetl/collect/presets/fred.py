@@ -213,8 +213,15 @@ def collect_fred(
             frequency=query.frequency,
             aggregation_method=query.aggregation_method,
         )
-        rows.extend({SERIES_ID_COLUMN: name, **row} for row in observations)
+        rows.extend(_row_with_series_id(name, row) for row in observations)
     return write_rows_csv(rows, Path(out_dir) / OBSERVATIONS_FILE)
+
+
+def _row_with_series_id(name: str, row: dict[str, Any]) -> dict[str, Any]:
+    """행에 이미 `series_id` 칸이 있어도 요청한 ID가 그 칸의 값이 되게 한다(자리는 그대로)."""
+    merged = {SERIES_ID_COLUMN: name, **row}
+    merged[SERIES_ID_COLUMN] = name
+    return merged
 
 
 def collect_fred_search(
@@ -397,12 +404,13 @@ def _pages(fetch: Callable[[int], _Page], max_rows: int | None) -> list[dict[str
 
 
 def _page_from_body(body: bytes, status: int, row_key: str) -> _Page:
-    """응답 본문을 한 쪽으로 푼다. 오류 모양이거나 해석할 수 없으면 `ApiError`."""
+    """응답 본문을 한 쪽으로 푼다. 비-200은 `ApiError`, 429는 `ApiLimitExceeded`."""
     payload = _decode_json_object(body)
     if payload is not None:
         _raise_for_error(payload, status)
     if status != HTTP_OK:
-        raise ApiError(SERVICE, str(status), _UNREADABLE_RESPONSE, status=status)
+        error_type = ApiLimitExceeded if status == LIMIT_STATUS else ApiError
+        raise error_type(SERVICE, str(status), _UNREADABLE_RESPONSE, status=status)
     if payload is None:
         raise _invalid(_UNREADABLE_RESPONSE, status)
     return _Page(

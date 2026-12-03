@@ -36,6 +36,7 @@ from autoetl.collect.presets.fred import (
     KEY_FORMAT_MESSAGE,
     KEY_PARAM,
     LIMIT_PARAM,
+    LIMIT_STATUS,
     OBSERVATIONS_FILE,
     OBSERVATIONS_KEY,
     OBSERVATIONS_LIMIT,
@@ -175,6 +176,8 @@ def test_constants_match_the_official_guide() -> None:
     assert KEY_PARAM == "api_key"
     assert OBSERVATIONS_PATH == "/series/observations"
     assert SEARCH_PATH == "/series/search"
+    assert OBSERVATIONS_LIMIT == 100000
+    assert SEARCH_LIMIT == 1000
     assert len(UNITS) == 9
     assert len(FREQUENCIES) == 16
     assert len(AGGREGATION_METHODS) == 3
@@ -557,7 +560,37 @@ def test_an_error_shape_without_a_text_message_is_not_used() -> None:
     client = _client(FakeTransport([body]))
     with pytest.raises(ApiError) as caught:
         client.observations(SERIES)
+    assert type(caught.value) is ApiError
     assert caught.value.code == "500"
+    assert caught.value.message == fred_module._UNREADABLE_RESPONSE
+
+
+def test_a_boolean_error_code_is_not_used_as_the_code() -> None:
+    body = _json({ERROR_CODE: True, ERROR_MESSAGE: "x"}, 400)
+    client = _client(FakeTransport([body]))
+    with pytest.raises(ApiError) as caught:
+        client.observations(SERIES)
+    assert type(caught.value) is ApiError
+    assert caught.value.code == "400"
+
+
+def test_a_429_html_page_is_a_rate_limit_whatever_the_body_says() -> None:
+    body = b"<html>Too Many Requests</html>"
+    client = _client(FakeTransport([(LIMIT_STATUS, body)]))
+    with pytest.raises(ApiLimitExceeded) as caught:
+        client.observations(SERIES)
+    assert type(caught.value) is ApiLimitExceeded
+    assert caught.value.code == str(LIMIT_STATUS)
+    assert caught.value.status == LIMIT_STATUS
+
+
+def test_a_429_error_body_without_a_text_message_is_still_a_rate_limit() -> None:
+    body = _json({ERROR_CODE: LIMIT_STATUS, ERROR_MESSAGE: 5}, LIMIT_STATUS)
+    client = _client(FakeTransport([body]))
+    with pytest.raises(ApiLimitExceeded) as caught:
+        client.observations(SERIES)
+    assert type(caught.value) is ApiLimitExceeded
+    assert caught.value.status == LIMIT_STATUS
 
 
 def test_a_500_html_page_becomes_an_api_error_with_the_status() -> None:
@@ -572,6 +605,13 @@ def test_a_500_html_page_becomes_an_api_error_with_the_status() -> None:
 
 def test_a_200_html_page_is_invalid_response() -> None:
     client = _client(FakeTransport([(200, b"<html>blocked by the firewall</html>")]))
+    with pytest.raises(ApiError) as caught:
+        client.observations(SERIES)
+    assert caught.value.code == INVALID_RESPONSE
+
+
+def test_a_body_that_is_not_utf8_is_invalid_response() -> None:
+    client = _client(FakeTransport([(200, b"\xff\xfe")]))
     with pytest.raises(ApiError) as caught:
         client.observations(SERIES)
     assert caught.value.code == INVALID_RESPONSE
@@ -651,6 +691,18 @@ def test_several_series_are_joined_and_duplicates_removed(tmp_path: Path) -> Non
     assert [row[0] for row in rows[1:]] == [SERIES, OTHER_SERIES]
     assert [row[-1] for row in rows[1:]] == ["1", "2"]
     assert _series_called(transport) == [SERIES, OTHER_SERIES]
+
+
+def test_a_response_series_id_column_does_not_override_the_requested_id(
+    tmp_path: Path,
+) -> None:
+    row = {SERIES_ID_COLUMN: "OTHER", **_row()}
+    transport = FakeTransport([_observations([row], count=1)])
+    path = _collect(tmp_path, transport)
+    rows = _csv_rows(path)
+    assert rows[0].count(SERIES_ID_COLUMN) == 1
+    assert rows[0][0] == SERIES_ID_COLUMN
+    assert rows[1][0] == SERIES
 
 
 def test_a_single_series_id_string_is_accepted(tmp_path: Path) -> None:
