@@ -1291,7 +1291,7 @@ class DocumentIndex:
                 raise ValueError("조항 종료일은 시행일보다 빠를 수 없습니다.")
             return edited
 
-    def _set_provision_start_in_tx(self, previous: sqlite3.Row, start_date: str | None) -> None:
+    def _set_provision_start_in_tx(self, previous: _NamedRow, start_date: str | None) -> None:
         provision_id = previous["provision_id"]
         if start_date is not None:
             self._conn.execute(

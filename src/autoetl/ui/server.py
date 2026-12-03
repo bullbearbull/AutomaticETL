@@ -117,6 +117,7 @@ _JSON_POST_HANDLERS = {
     "/api/docindex/provision-dates": "_handle_docindex_provision_dates",
 }
 _PROVISION_DATE_FIELDS = ("start_date", "end_date")
+_BASE64_DECODE_ERROR = "파일 Base64 디코딩에 실패했다."
 
 
 def _decode_docindex_file(item: Any, allowed: Sequence[str]) -> tuple[str, bytes]:
@@ -134,7 +135,7 @@ def _decode_docindex_file(item: Any, allowed: Sequence[str]) -> tuple[str, bytes
     try:
         return filename, base64.b64decode(b64_data, validate=True)
     except ValueError as exc:
-        raise ParserInputError("파일 Base64 디코딩에 실패했다.") from exc
+        raise ParserInputError(_BASE64_DECODE_ERROR) from exc
 
 
 def _requested_provision_dates(req: Mapping[str, Any]) -> dict[str, str | None]:
@@ -1357,9 +1358,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 try:
                     fbytes = base64.b64decode(b64_data, validate=True)
                 except ValueError:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST, {"error": "파일 Base64 디코딩에 실패했다."}
-                    )
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": _BASE64_DECODE_ERROR})
                     return
                 total_bytes += len(fbytes)
                 if total_bytes > _MAX_UPLOAD_BYTES:
@@ -1662,7 +1661,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         try:
             data = base64.b64decode(b64_data, validate=True)
         except ValueError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 Base64 디코딩에 실패했다."})
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": _BASE64_DECODE_ERROR})
             return
         if len(data) > _MAX_UPLOAD_BYTES:
             max_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
@@ -2034,7 +2033,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         try:
             file_bytes = base64.b64decode(b64_data, validate=True)
         except ValueError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 Base64 디코딩에 실패했다."})
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": _BASE64_DECODE_ERROR})
             return
 
         if len(file_bytes) > _MAX_UPLOAD_BYTES:
