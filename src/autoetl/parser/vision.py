@@ -30,7 +30,6 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
-from bisect import bisect_left
 from collections.abc import Sequence
 from enum import Enum
 from pathlib import Path
@@ -87,22 +86,39 @@ def _marker_positions(text: str, marker: str) -> list[int]:
         search_position = position + 1
 
 
+def _advance_past(values: list[int], index: int, limit: int) -> int:
+    """`index`를 `values[index] >= limit`인 첫 위치까지 단조 증가시킨다."""
+    size = len(values)
+    while index < size and values[index] < limit:
+        index += 1
+    return index
+
+
+def _advance_past_start(spans: list[tuple[int, int]], index: int, limit: int) -> int:
+    """`index`를 `spans[index][0] >= limit`인 첫 위치까지 단조 증가시킨다."""
+    size = len(spans)
+    while index < size and spans[index][0] < limit:
+        index += 1
+    return index
+
+
 def _complete_ref_ends(
     text: str, ref_ends: list[int], det_ends: list[int]
 ) -> list[tuple[int, int]]:
     """각 `</ref>` 뒤에 `<|det|>`가 이어지는 경우의 `(/ref 끝, 가장 가까운 /det 끝)` 목록."""
-    complete_ref_ends: list[tuple[int, int]] = []
+    complete: list[tuple[int, int]] = []
     det_end_index = 0
+    ref_close_size = len(_DEEPSEEK_REF_CLOSE)
+    det_open_size = len(_DEEPSEEK_DET_OPEN)
     for ref_end in ref_ends:
-        det_start = _skip_whitespace(text, ref_end + len(_DEEPSEEK_REF_CLOSE))
+        det_start = _skip_whitespace(text, ref_end + ref_close_size)
         if not text.startswith(_DEEPSEEK_DET_OPEN, det_start):
             continue
-        target = det_start + len(_DEEPSEEK_DET_OPEN)
-        if det_end_index < len(det_ends) and det_ends[det_end_index] < target:
-            det_end_index = bisect_left(det_ends, target, det_end_index)
+        # `ref_end`가 단조 증가하므로 `det_end_index`도 앞으로만 이동한다.
+        det_end_index = _advance_past(det_ends, det_end_index, det_start + det_open_size)
         if det_end_index < len(det_ends):
-            complete_ref_ends.append((ref_end, det_ends[det_end_index]))
-    return complete_ref_ends
+            complete.append((ref_end, det_ends[det_end_index]))
+    return complete
 
 
 def _skip_whitespace(text: str, position: int) -> int:
@@ -113,7 +129,7 @@ def _skip_whitespace(text: str, position: int) -> int:
 
 
 def _deepseek_grounding_spans(text: str) -> list[tuple[int, int]]:
-    """Find grounding blocks with linear marker searches."""
+    """Find grounding blocks with forward-only marker pointers."""
     ref_starts = _marker_positions(text, _DEEPSEEK_REF_OPEN)
     ref_ends = _marker_positions(text, _DEEPSEEK_REF_CLOSE)
     det_ends = _marker_positions(text, _DEEPSEEK_DET_CLOSE)
@@ -123,21 +139,23 @@ def _deepseek_grounding_spans(text: str) -> list[tuple[int, int]]:
     ref_index = 0
     ref_end_index = 0
     search_position = 0
+    det_close_size = len(_DEEPSEEK_DET_CLOSE)
     while True:
         while ref_index < len(ref_starts) and ref_starts[ref_index] < search_position:
             ref_index += 1
         if ref_index == len(ref_starts):
             break
         ref_start = ref_starts[ref_index]
-        target = ref_start + len(_DEEPSEEK_REF_OPEN)
-        if ref_end_index < len(complete_ref_ends) and complete_ref_ends[ref_end_index][0] < target:
-            ref_end_index = bisect_left(complete_ref_ends, (target, -1), ref_end_index)
+        # `ref_start`가 단조 증가하므로 `ref_end_index`도 앞으로만 이동한다.
+        ref_end_index = _advance_past_start(
+            complete_ref_ends, ref_end_index, ref_start + len(_DEEPSEEK_REF_OPEN)
+        )
         if ref_end_index == len(complete_ref_ends):
             search_position = ref_start + 1
             continue
 
         _, det_end = complete_ref_ends[ref_end_index]
-        match_end = _skip_whitespace(text, det_end + len(_DEEPSEEK_DET_CLOSE))
+        match_end = _skip_whitespace(text, det_end + det_close_size)
         removed_spans.append((ref_start, match_end))
         search_position = match_end
 

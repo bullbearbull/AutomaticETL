@@ -189,6 +189,29 @@ def test_deepseek_grounding_removal_preserves_spans_and_sub_results() -> None:
         assert _strip_deepseek_grounding_tags(text) == OLD_DEEPSEEK_GROUNDING_RE.sub("", text)
 
 
+def test_deepseek_grounding_removal_handles_tag_heavy_input() -> None:
+    pieces = (
+        "<|ref|>label<|/ref|><|det|>box<|/det|>",
+        "<|ref|>",
+        "<|/ref|>",
+        "<|det|>",
+        "<|/det|>",
+        "<|ref|>x<|/ref|> \t",
+        "<|det|>y<|/det|> \n",
+        "<|grounding|>",
+        "text",
+        " ",
+    )
+    rng = random.Random(9137)
+    cases = ["".join(rng.choice(pieces) for _ in range(400)) for _ in range(50)]
+    cases.append("<|ref|><|/ref|><|det|><|/det|>" * 500)
+    cases.append("<|ref|>a<|/ref|><|det|>b<|/det|> " * 500)
+    for text in cases:
+        old_spans = [match.span() for match in OLD_DEEPSEEK_GROUNDING_RE.finditer(text)]
+        assert _deepseek_grounding_spans(text) == old_spans
+        assert _strip_deepseek_grounding_tags(text) == OLD_DEEPSEEK_GROUNDING_RE.sub("", text)
+
+
 def _assert_completes_under_one_second(operation: Callable[[], object]) -> None:
     start = perf_counter()
     operation()
