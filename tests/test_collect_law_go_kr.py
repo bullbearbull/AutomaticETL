@@ -21,6 +21,7 @@ from autoetl.collect.presets.law_go_kr import (
     DEFAULT_DISPLAY,
     KEY_ENV_VAR,
     MAX_DISPLAY,
+    ROW_KEYS,
     SERVICE,
     TARGETS,
     LawClient,
@@ -85,10 +86,11 @@ def _payload(
     total: object = 10,
     page: object = 1,
     root: str | None = None,
+    row_key: str | None = None,
 ) -> dict[str, Any]:
     section: dict[str, Any] = {"target": target, TOTAL: total, PAGE: page}
     if rows is not _MISSING:
-        section[target] = rows
+        section[row_key if row_key is not None else ROW_KEYS[target]] = rows
     return {root if root is not None else _ROOT_KEYS[target]: section}
 
 
@@ -161,8 +163,10 @@ def test_oc_comes_from_the_environment_variable(monkeypatch: pytest.MonkeyPatch)
 
 def test_missing_oc_raises_without_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(KEY_ENV_VAR, raising=False)
+    transport = FakeTransport([])
+    limiter = RateLimiter(0.0)
     with pytest.raises(MissingApiKeyError):
-        LawClient(transport=FakeTransport([]), limiter=RateLimiter(0.0))
+        LawClient(transport=transport, limiter=limiter)
 
 
 def test_oc_outer_whitespace_is_trimmed() -> None:
@@ -264,24 +268,44 @@ def test_missing_row_key_gives_an_empty_list() -> None:
     assert _client(transport).search("law") == []
 
 
+def test_missing_row_key_with_a_positive_total_is_invalid_response() -> None:
+    transport = FakeTransport([_json(_payload("law", total=5))])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.search("law")
+    assert caught.value.code == "invalid-response"
+    assert "law" in caught.value.message
+
+
 def test_full_width_total_count_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", _law_rows(1), total=FULL_WIDTH_250))])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(transport).search("law")
+        client.search("law")
+    assert caught.value.code == "invalid-response"
+
+
+def test_float_total_count_is_rejected() -> None:
+    transport = FakeTransport([_json(_payload("law", _law_rows(1), total=250.0))])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.search("law")
     assert caught.value.code == "invalid-response"
 
 
 def test_full_width_page_number_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", _law_rows(1), total=1, page=FULL_WIDTH_TWO))])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(transport).search("law")
+        client.search("law")
     assert caught.value.code == "invalid-response"
 
 
 def test_boolean_total_count_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", _law_rows(1), total=True))])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(transport).search("law")
+        client.search("law")
     assert caught.value.code == "invalid-response"
 
 
@@ -296,16 +320,24 @@ def test_missing_total_count_stops_after_the_first_page() -> None:
 
 def test_row_key_that_is_not_a_list_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", "문자열 행 목록", total=1))])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(transport).search("law")
+        client.search("law")
     assert caught.value.code == "invalid-response"
 
 
 def test_query_must_be_a_string() -> None:
     query: Any = 123
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", query=query)
+        client.search("law", query=query)
+
+
+def test_blank_query_is_not_sent() -> None:
+    transport = FakeTransport([_json(_payload("law", [], total=0))])
+    _client(transport).search("law", query="   ")
+    assert "query" not in _query(transport.urls[0])
 
 
 def test_access_denied_envelope_becomes_access_denied_error() -> None:
@@ -315,8 +347,9 @@ def test_access_denied_envelope_becomes_access_denied_error() -> None:
             "msg": "OPEN API 호출 시 서버장비의 IP주소 및 도메인주소를 등록해 주세요.",
         }
     )
+    client = _client(FakeTransport([body]))
     with pytest.raises(ApiError) as caught:
-        _client(FakeTransport([body])).search("law")
+        client.search("law")
     assert caught.value.code == "access-denied"
     assert caught.value.service == SERVICE
     assert "사용자 정보 검증에 실패하였습니다." in caught.value.message
@@ -324,35 +357,43 @@ def test_access_denied_envelope_becomes_access_denied_error() -> None:
 
 
 def test_http_error_uses_the_status_code() -> None:
+    transport = FakeTransport([(500, b"<html>server error</html>")])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(FakeTransport([(500, b"<html>server error</html>")])).search("law")
+        client.search("law")
     assert caught.value.code == "500"
     assert caught.value.status == 500
 
 
 def test_non_json_body_is_invalid_response() -> None:
+    transport = FakeTransport([(200, b"not-json")])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(FakeTransport([(200, b"not-json")])).search("law")
+        client.search("law")
     assert caught.value.code == "invalid-response"
 
 
 def test_json_array_body_is_invalid_response() -> None:
+    transport = FakeTransport([(200, b'[{"a": 1}]')])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(FakeTransport([(200, b'[{"a": 1}]')])).search("law")
+        client.search("law")
     assert caught.value.code == "invalid-response"
 
 
 def test_row_that_is_not_an_object_is_invalid_response() -> None:
     transport = FakeTransport([_json(_payload("law", ["문자열 행"], total=1))])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(transport).search("law")
+        client.search("law")
     assert caught.value.code == "invalid-response"
 
 
 def test_payload_without_a_search_section_is_invalid_response() -> None:
-    body = _json({"다른키": {"값": 1}})
+    transport = FakeTransport([_json({"다른키": {"값": 1}})])
+    client = _client(transport)
     with pytest.raises(ApiError) as caught:
-        _client(FakeTransport([body])).search("law")
+        client.search("law")
     assert caught.value.code == "invalid-response"
 
 
@@ -370,6 +411,23 @@ def test_each_target_sends_its_name_and_reads_its_row_key(target: str) -> None:
     rows = _client(transport).search(target)
     assert _query(transport.urls[0])["target"] == [target]
     assert rows == [row]
+
+
+def test_ordinance_rows_are_read_from_the_law_key() -> None:
+    assert ROW_KEYS["ordin"] == "law"
+    row = {_ROW_FIELDS["ordin"]: "가나다 조례"}
+    transport = FakeTransport([_json(_payload("ordin", [row], total=1))])
+    assert _client(transport).search("ordin") == [row]
+
+
+def test_ordinance_rows_under_the_ordin_key_are_invalid_response() -> None:
+    row = {_ROW_FIELDS["ordin"]: "가나다 조례"}
+    payload = _payload("ordin", [row], total=5, row_key="ordin")
+    transport = FakeTransport([_json(payload)])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.search("ordin")
+    assert caught.value.code == "invalid-response"
 
 
 def test_row_fields_and_values_are_kept_as_the_response_gives_them() -> None:
@@ -407,75 +465,95 @@ MANAGED_PARAMS = ("OC", "target", "type", "page", "display", "query", "search", 
 @pytest.mark.parametrize("name", MANAGED_PARAMS)
 def test_filters_cannot_overwrite_the_managed_parameters(name: str) -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", filters={name: "값"})
+        client.search("law", filters={name: "값"})
 
 
 def test_filters_reject_a_non_ascii_key() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", filters={"법령": "가나다"})
+        client.search("law", filters={"법령": "가나다"})
 
 
 def test_filters_reject_a_symbol_in_the_key() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", filters={"ef-Yd": "20200101"})
+        client.search("law", filters={"ef-Yd": "20200101"})
 
 
 def test_filters_reject_a_non_string_value() -> None:
     filters: dict[str, Any] = {"org": 6110000}
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", filters=filters)
+        client.search("law", filters=filters)
 
 
 def test_unknown_target_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("statute")
+        client.search("statute")
 
 
 def test_display_below_one_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", display=0)
+        client.search("law", display=0)
 
 
 def test_display_above_the_documented_maximum_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", display=101)
+        client.search("law", display=101)
 
 
 def test_display_boolean_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", display=True)
+        client.search("law", display=True)
 
 
 def test_max_rows_below_one_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", max_rows=0)
+        client.search("law", max_rows=0)
 
 
 def test_max_rows_boolean_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", max_rows=True)
+        client.search("law", max_rows=True)
 
 
 def test_search_scope_outside_one_and_two_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", search_scope=3)
+        client.search("law", search_scope=3)
 
 
 def test_search_scope_boolean_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
     with pytest.raises(ValueError):
-        _client(transport).search("law", search_scope=True)
+        client.search("law", search_scope=True)
+
+
+def test_search_scope_float_is_rejected() -> None:
+    transport = FakeTransport([_json(_payload("law", [], total=0))])
+    client = _client(transport)
+    scope: Any = 1.0
+    with pytest.raises(ValueError):
+        client.search("law", search_scope=scope)
 
 
 def test_collect_law_writes_a_bom_csv_with_formula_guard(tmp_path: Path) -> None:

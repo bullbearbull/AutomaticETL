@@ -46,6 +46,8 @@ _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 
 #: 목록 검색 대상 다섯 가지(문서의 `target` 값).
 TARGETS = ("law", "prec", "admrul", "ordin", "expc")
+#: 응답에서 행 목록을 싣는 키 — 자치법규(`ordin`) 응답도 행을 `law` 아래에 둔다.
+ROW_KEYS = {"law": "law", "prec": "prec", "admrul": "admrul", "ordin": "law", "expc": "expc"}
 #: 검색범위 — 1은 이름, 2는 본문.
 SEARCH_SCOPES = (1, 2)
 MIN_DISPLAY = 1
@@ -249,8 +251,12 @@ def _check_display(display: int) -> int:
 
 
 def _check_scope(search_scope: int) -> int:
-    """검색범위가 1(이름)·2(본문) 중 하나인지 확인한다."""
-    if isinstance(search_scope, bool) or search_scope not in SEARCH_SCOPES:
+    """검색범위가 1(이름)·2(본문) 중 하나인 정수인지 확인한다(`1.0`도 거부)."""
+    if (
+        isinstance(search_scope, bool)
+        or not isinstance(search_scope, int)
+        or search_scope not in SEARCH_SCOPES
+    ):
         first, second = SEARCH_SCOPES
         raise ValueError(f"search_scope는 {first}(이름)·{second}(본문)이어야 합니다.")
     return search_scope
@@ -293,18 +299,22 @@ def _envelope_text(payload: Mapping[str, Any]) -> str | None:
 
 def _page(payload: Mapping[str, Any], target: str, status: int) -> _Page:
     """최상위 검색 결과에서 행 목록과 전체 건수를 꺼낸다."""
-    section = _find_section(payload, target)
+    row_key = ROW_KEYS[target]
+    section = _find_section(payload, row_key)
     if section is None:
         raise ApiError(SERVICE, INVALID_RESPONSE, "응답에 검색 결과가 없습니다.", status=status)
     total = _int_field(section, TOTAL_COUNT, status)
     _int_field(section, PAGE_PARAM, status)
-    return _Page(rows=_rows(section.get(target), status), total_count=total)
+    if row_key not in section and total is not None and total > 0:
+        message = f"응답에서 행 목록({row_key})을 찾지 못했습니다."
+        raise ApiError(SERVICE, INVALID_RESPONSE, message, status=status)
+    return _Page(rows=_rows(section.get(row_key), status), total_count=total)
 
 
-def _find_section(payload: Mapping[str, Any], target: str) -> dict[str, Any] | None:
-    """최상위 값 가운데 target 행 키나 totalCnt를 가진 dict를 찾는다."""
+def _find_section(payload: Mapping[str, Any], row_key: str) -> dict[str, Any] | None:
+    """최상위 값 가운데 행 키나 totalCnt를 가진 dict를 찾는다."""
     for value in payload.values():
-        if isinstance(value, dict) and (target in value or TOTAL_COUNT in value):
+        if isinstance(value, dict) and (row_key in value or TOTAL_COUNT in value):
             return {str(key): item for key, item in value.items()}
     return None
 
