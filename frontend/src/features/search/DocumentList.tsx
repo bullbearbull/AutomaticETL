@@ -44,7 +44,7 @@ export function DocumentList({
   onDocFilterChange,
   settings,
   disabled = false,
-}: DocumentListProps) {
+}: Readonly<DocumentListProps>) {
   const filesHeadingId = useId();
   const docsHeadingId = useId();
   const dropRef = useRef<HTMLDivElement>(null);

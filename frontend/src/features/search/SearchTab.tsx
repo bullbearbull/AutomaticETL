@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { TabProps } from '../../app/TabContent.tsx';
-import { StatusBar, StepIndicator, Workspace, type AppTabStatus } from '../../components/index.ts';
+import { StartScreen, StatusBar, StepIndicator, Workspace, type AppTabStatus } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
@@ -25,7 +25,7 @@ import {
   type DocSectionContent,
   type DocTableQueryResult,
 } from './api.ts';
-import { searchErrorCopy, settingsCopy } from './copy.ts';
+import { searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
 import { DocumentList } from './DocumentList.tsx';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import {
@@ -36,7 +36,6 @@ import {
 import { partitionHitsByRelevance } from './highlight.ts';
 import { ResultPanel, type SearchSubTabId } from './ResultPanel.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
-import { StartScreen } from './StartScreen.tsx';
 import {
   canSearch,
   DEFAULT_SEARCH_SETTINGS,
@@ -947,6 +946,7 @@ export default function SearchTab({
         <StartScreen
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
+          copy={startCopy}
           settings={settingsPanel}
         />
       )}

@@ -27,9 +27,9 @@ export interface AppErrorInit {
   /** 어떻게: what the user can do next. */
   how: string;
   /** Raw text from the server or browser, shown folded under 자세히. */
-  detail?: string | undefined;
+  detail?: string;
   /** HTTP status when the error came from a response. */
-  status?: number | undefined;
+  status?: number;
 }
 
 export class AppError extends Error {

@@ -93,9 +93,9 @@ type ClipboardItemConstructor = new (items: Record<string, Blob>) => ClipboardIt
 export interface CopyTableOptions {
   headerRows?: number;
   /** Defaults to `navigator.clipboard`. */
-  clipboard?: ClipboardLike | undefined;
+  clipboard?: ClipboardLike;
   /** Defaults to the global `ClipboardItem`. */
-  ClipboardItemImpl?: ClipboardItemConstructor | undefined;
+  ClipboardItemImpl?: ClipboardItemConstructor;
 }
 
 /**

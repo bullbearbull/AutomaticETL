@@ -44,7 +44,7 @@ export function AppTabs<K extends string>({
   selectedId,
   defaultSelectedId,
   onSelectionChange,
-}: AppTabsProps<K>) {
+}: Readonly<AppTabsProps<K>>) {
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => {
     const first = selectedId ?? defaultSelectedId ?? items[0]?.id;
     return new Set(first === undefined ? [] : [first]);

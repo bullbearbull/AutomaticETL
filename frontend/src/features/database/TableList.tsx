@@ -50,7 +50,7 @@ export function TableList({
   onPurposeChange,
   settings,
   disabled = false,
-}: TableListProps) {
+}: Readonly<TableListProps>) {
   const filesHeadingId = useId();
   const tablesHeadingId = useId();
   const dropRef = useRef<HTMLDivElement>(null);

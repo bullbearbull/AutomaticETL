@@ -14,7 +14,7 @@ export interface ErrorNoticeContent {
   /** 어떻게: what to do next. */
   how: string;
   /** The raw server or browser text, folded under 자세히. */
-  detail?: string | undefined;
+  detail?: string;
 }
 
 export interface ErrorNoticeProps {
@@ -28,7 +28,7 @@ export interface ErrorNoticeProps {
  * An error in the 무슨 일 · 왜 · 어떻게 template, announced through
  * `role="alert"`. Colour, an icon and text always appear together.
  */
-export function ErrorNotice({ error, actions, className }: ErrorNoticeProps) {
+export function ErrorNotice({ error, actions, className }: Readonly<ErrorNoticeProps>) {
   return (
     <div role="alert" className={[styles.notice, className ?? ''].join(' ').trim()}>
       <p className={styles.title}>

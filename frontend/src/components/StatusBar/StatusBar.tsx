@@ -40,7 +40,7 @@ const toneWord: Partial<Record<StatusTone, string>> = {
  * The elapsed seconds sit outside it, so the ticking clock is not read out
  * every second.
  */
-export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = null }: StatusBarProps) {
+export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = null }: Readonly<StatusBarProps>) {
   const running = startedAt !== null && endedAt === null;
   const [now, setNow] = useState(() => Date.now());
 

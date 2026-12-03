@@ -26,7 +26,7 @@ function keyedItems(items: readonly string[]): { key: string; text: string }[] {
  * what was found, notes, and the raw processing record under 자세히. Next
  * to a file the tab cannot read, it lists the files it can.
  */
-export function EvidencePanel({ entry }: { entry: ExtractEntry }) {
+export function EvidencePanel({ entry }: Readonly<{ entry: ExtractEntry }>) {
   if (entry.status === 'error') {
     return (
       <div className={styles.root}>

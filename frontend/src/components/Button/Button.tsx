@@ -14,6 +14,6 @@ export interface ButtonProps extends Omit<AriaButtonProps, 'className'> {
  * A React Aria button. Label it "무엇을 + 하기" (for example
  * "ZIP으로 저장하기"). Use `onPress`, not `onClick`.
  */
-export function Button({ variant = 'secondary', className, ...props }: ButtonProps) {
+export function Button({ variant = 'secondary', className, ...props }: Readonly<ButtonProps>) {
   return <AriaButton {...props} className={[styles.button, styles[variant], className ?? ''].join(' ').trim()} />;
 }

@@ -59,7 +59,7 @@ export function FileDropZone({
   hint,
   buttonLabel,
   isDisabled = false,
-}: FileDropZoneProps) {
+}: Readonly<FileDropZoneProps>) {
   const [dragOver, setDragOver] = useState(false);
   const dragDepthRef = useRef(0);
 

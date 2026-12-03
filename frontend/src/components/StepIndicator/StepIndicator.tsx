@@ -16,7 +16,7 @@ export interface StepIndicatorProps {
  * Where the user is in 넣기 → 확인·다듬기 → 내보내기. It is a list, not
  * buttons; the current step has `aria-current="step"`.
  */
-export function StepIndicator({ current, labels = stepLabels }: StepIndicatorProps) {
+export function StepIndicator({ current, labels = stepLabels }: Readonly<StepIndicatorProps>) {
   return (
     <ol className={styles.list} aria-label={stepCopy.listLabel}>
       {labels.map((label, index) => {

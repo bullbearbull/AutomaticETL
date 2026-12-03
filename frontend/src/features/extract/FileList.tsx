@@ -30,7 +30,7 @@ async function filesFrom(items: readonly DropItem[]): Promise<File[]> {
  * Files dropped anywhere on the list are added too. Arrow keys move through
  * the list and show the file under focus.
  */
-export function FileList({ entries, selectedId, onSelect, onFiles, settings, reread }: FileListProps) {
+export function FileList({ entries, selectedId, onSelect, onFiles, settings, reread }: Readonly<FileListProps>) {
   const headingId = useId();
   const dropRef = useRef<HTMLDivElement>(null);
   const { dropProps, isDropTarget } = useDrop({
@@ -103,7 +103,7 @@ export function FileList({ entries, selectedId, onSelect, onFiles, settings, rer
   );
 }
 
-function EntryIcon({ status }: { status: ExtractEntry['status'] }) {
+function EntryIcon({ status }: Readonly<{ status: ExtractEntry['status'] }>) {
   switch (status) {
     case 'done':
       return <Icon name="check" />;

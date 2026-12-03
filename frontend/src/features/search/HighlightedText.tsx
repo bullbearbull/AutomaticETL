@@ -10,7 +10,7 @@ export interface HighlightedTextProps {
  * Renders plain text with matched search terms wrapped in `<mark>` styled strictly
  * with bold weight + underline (no background color), matching monochrome design rules.
  */
-export function HighlightedText({ text, terms }: HighlightedTextProps) {
+export function HighlightedText({ text, terms }: Readonly<HighlightedTextProps>) {
   const segments = splitTextWithHighlights(text, terms);
   return (
     <>

@@ -70,7 +70,7 @@ export function ExportBar({
   onClearZipNotice,
   rereadDisabled = false,
   onReread,
-}: ExportBarProps) {
+}: Readonly<ExportBarProps>) {
   const [copyMessage, setCopyMessage] = useState<ZipNotice | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const messageLine = useRef<HTMLParagraphElement>(null);
