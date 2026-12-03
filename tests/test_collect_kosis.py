@@ -25,6 +25,7 @@ from autoetl.collect.presets.kosis import (
     KEY_ENV_VAR,
     SERVICE,
     KosisClient,
+    KosisQuery,
     collect_kosis,
 )
 
@@ -126,7 +127,7 @@ def test_constants_match_the_official_guide() -> None:
     assert kosis.STATISTICS_DATA_PATH == "/Param/statisticsParameterData.do"
     assert kosis.STATISTICS_LIST_PATH == "/statisticsList.do"
     assert kosis.STATISTICS_SEARCH_PATH == "/statisticsSearch.do"
-    assert CODE_SEPARATOR == "+"
+    assert CODE_SEPARATOR == " "
 
 
 def test_error_codes_cover_the_faq_table() -> None:
@@ -189,9 +190,13 @@ def test_client_keeps_the_key_out_of_repr_and_str() -> None:
 def test_item_codes_are_joined_with_the_plus_separator() -> None:
     transport = FakeTransport([_json([])])
     _data(_client(transport), itm_id=["T10", "T20"], obj_l1=["11", "21"])
-    query = _query(transport.urls[0])
-    assert query[ITM_ID_FIELD] == ["T10+T20"]
-    assert query[OBJ_L1_FIELD] == ["11+21"]
+    url = transport.urls[0]
+    query = _query(url)
+    assert "itmId=T10+T20" in url
+    assert "objL1=11+21" in url
+    assert "%2B" not in url
+    assert query[ITM_ID_FIELD] == ["T10 T20"]
+    assert query[OBJ_L1_FIELD] == ["11 21"]
 
 
 def test_single_codes_pass_through_unchanged() -> None:
@@ -231,6 +236,14 @@ def test_object_codes_are_numbered_from_two() -> None:
     assert query["objL2"] == ["A"]
     assert query["objL3"] == ["B"]
     assert "objL4" not in query
+
+
+def test_a_single_object_code_string_is_not_split_into_characters() -> None:
+    transport = FakeTransport([_json([])])
+    _data(_client(transport), obj_ls="A")
+    query = _query(transport.urls[0])
+    assert query["objL2"] == ["A"]
+    assert "objL3" not in query
 
 
 def test_trailing_blank_object_codes_are_not_sent() -> None:
@@ -382,6 +395,12 @@ def test_bad_period_values_raise(period: str, value: str) -> None:
         _data(client, prd_se=period, start=value, end=value)
 
 
+def test_full_width_digits_in_a_period_are_rejected() -> None:
+    client = _client(FakeTransport([]))
+    with pytest.raises(ValueError):
+        _data(client, start="\uff12\uff10\uff12\uff10", end="\uff12\uff10\uff12\uff10")
+
+
 def test_normal_array_is_returned_unchanged() -> None:
     rows = [_row(), {"ORG_ID": "101", "DT": None}]
     transport = FakeTransport([_json(rows)])
@@ -425,6 +444,15 @@ def test_too_many_rows_code_raises_with_guidance() -> None:
     with pytest.raises(ApiError) as info:
         _data(client)
     assert "좁혀" in info.value.message
+
+
+def test_too_many_rows_keeps_the_guidance_with_a_body_message() -> None:
+    transport = FakeTransport([_json(_error("31", "조회 결과가 너무 많습니다."))])
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        _data(client)
+    assert info.value.message.startswith("조회 결과가 너무 많습니다.")
+    assert kosis.TOO_MANY_ROWS_GUIDANCE in info.value.message
 
 
 def test_error_message_from_the_body_is_used() -> None:
@@ -558,8 +586,7 @@ def test_search_rejects_a_zero_count(name: str, value: int) -> None:
 
 
 def _write(tmp_path: Path, transport: FakeTransport) -> Path:
-    return collect_kosis(
-        tmp_path / "out",
+    query = KosisQuery(
         org_id="101",
         tbl_id=TBL_ID,
         itm_id="T10",
@@ -567,6 +594,10 @@ def _write(tmp_path: Path, transport: FakeTransport) -> Path:
         prd_se="Y",
         start="2020",
         end="2023",
+    )
+    return collect_kosis(
+        tmp_path / "out",
+        query,
         api_key=TEST_KEY,
         transport=transport,
         limiter=RateLimiter(0.0),

@@ -7,6 +7,7 @@ import json
 import re
 import urllib.parse
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,8 @@ HTTP_OK = 200
 ERROR_CODE_FIELD = "err"
 ERROR_MESSAGE_FIELD = "errMsg"
 CODE_NO_DATA = "30"
+CODE_TOO_MANY_ROWS = "31"
+TOO_MANY_ROWS_GUIDANCE = "기간이나 분류를 좁혀 주세요."
 LIMIT_EXCEEDED_CODES = frozenset({"40", "41"})
 INVALID_RESPONSE = "invalid-response"
 #: 개발가이드의 오류코드 표(FAQ 표에는 12가 더 있다).
@@ -50,7 +53,7 @@ ERROR_CODES: dict[str, str] = {
     "20": "필수 요청 변수가 누락되었습니다. 기관코드·통계표ID를 확인하세요.",
     "21": "요청 변수 값이 잘못되었습니다. 요청 변수를 확인하세요.",
     "30": "조회 결과가 없습니다. 조회 조건을 확인하세요.",
-    "31": "조회 결과가 4만 건을 넘었습니다. 기간이나 분류를 좁혀 주세요.",
+    "31": f"조회 결과가 4만 건을 넘었습니다. {TOO_MANY_ROWS_GUIDANCE}",
     "40": "호출 가능 건수(분당 200건)를 넘었습니다. 잠시 뒤 다시 시도하세요.",
     "41": "호출 가능한 데이터 수를 넘었습니다. 데이터 건수를 줄여 주세요.",
     "42": "이용이 제한된 IP 또는 인증키입니다. 관리자에게 문의하세요.",
@@ -59,28 +62,30 @@ ERROR_CODES: dict[str, str] = {
 
 #: 수록주기 코드. 개발가이드는 반기를 입력 `H`(출력 `S`)와 `S` 두 표기로 적는다.
 PERIODS = ("D", "M", "Q", "H", "S", "Y", "F", "IR")
-#: 코드 여러 개를 잇는 구분자(개발가이드: objL1 = 11+21).
-CODE_SEPARATOR = "+"
+#: 코드 여러 개를 잇는 구분자. `urlencode`가 공백을 `+`로 바꿔 주므로 주소에는
+#: 개발가이드의 표기(`objL1=11+21`) 그대로 실린다.
+CODE_SEPARATOR = " "
 #: 분류1 다음에 붙일 수 있는 분류 코드 수(objL2~objL8).
 MAX_OBJECT_LEVELS = 7
 MASK = "****"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 _MIXED_PERIOD_MESSAGE = "기간(start·end)과 최근 시점 개수(latest)는 함께 쓸 수 없습니다."
 
+#: 숫자는 `\d`로 적되 `re.ASCII`로만 맞춰, 전각 숫자(`\uff12` 같은)는 거부한다.
 #: 연·월 두 값으로 된 시점(월·분기·반기 공통).
-_YEAR_MONTH = r"([0-9]{4})([0-9]{2})"
+_YEAR_MONTH = r"(\d{4})(\d{2})"
 #: 주기별 시점 형식. 반기 `H`·`S`는 모두 YYYYHH(HH: 01, 02)이다.
 _PERIOD_PATTERNS = {
-    "D": r"([0-9]{4})([0-9]{2})([0-9]{2})",
+    "D": r"(\d{4})(\d{2})(\d{2})",
     "M": _YEAR_MONTH,
     "Q": _YEAR_MONTH,
     "H": _YEAR_MONTH,
     "S": _YEAR_MONTH,
-    "Y": r"([0-9]{4})",
-    "F": r"([0-9]{4})",
+    "Y": r"(\d{4})",
+    "F": r"(\d{4})",
 }
 #: 부정기(IR)의 시점은 YYYY·YYYYMM·YYYYMMDD 셋 중 하나다.
-_IRREGULAR_PATTERN = r"([0-9]{4})([0-9]{2})?([0-9]{2})?"
+_IRREGULAR_PATTERN = r"(\d{4})(\d{2})?(\d{2})?"
 
 
 def normalize_api_key(value: str) -> str:
@@ -89,6 +94,22 @@ def normalize_api_key(value: str) -> str:
     if "%" in token:
         return urllib.parse.unquote(token)
     return token
+
+
+@dataclass(frozen=True)
+class KosisQuery:
+    """통계자료 조회 조건 — 기관·통계표·항목·분류와 기간을 한데 묶는다."""
+
+    org_id: str
+    tbl_id: str
+    itm_id: str | Sequence[str]
+    obj_l1: str | Sequence[str]
+    prd_se: str
+    obj_ls: str | Sequence[str] = ()
+    start: str | None = None
+    end: str | None = None
+    latest: int | None = None
+    interval: int | None = None
 
 
 class KosisClient:
@@ -125,7 +146,7 @@ class KosisClient:
         *,
         itm_id: str | Sequence[str],
         obj_l1: str | Sequence[str],
-        obj_ls: Sequence[str] = (),
+        obj_ls: str | Sequence[str] = (),
         prd_se: str,
         start: str | None = None,
         end: str | None = None,
@@ -134,9 +155,10 @@ class KosisClient:
     ) -> list[dict[str, Any]]:
         """한 통계표의 수치자료를 읽는다.
 
-        `itm_id`·`obj_l1`은 코드 하나 또는 코드 목록이며 목록은 `+`로 잇는다.
-        `obj_ls`는 분류2~분류8(최대 7개)이고, 기간은 `start`·`end` 둘 다 또는
-        `latest`(최근 수록시점 개수) 하나만 준다. 출력 필드 이름과 값은 응답 그대로다.
+        `itm_id`·`obj_l1`은 코드 하나 또는 코드 목록이며 목록은 공백으로 이어 보내
+        주소에서 `+`(개발가이드: `objL1=11+21`)로 실린다. `obj_ls`는 분류2~분류8
+        (최대 7개)이고, 기간은 `start`·`end` 둘 다 또는 `latest`(최근 수록시점 개수)
+        하나만 준다. 출력 필드 이름과 값은 응답 그대로다.
         """
         period = _check_prd_se(prd_se)
         params = {
@@ -200,17 +222,8 @@ class KosisClient:
 
 def collect_kosis(
     out_dir: Path,
+    query: KosisQuery,
     *,
-    org_id: str,
-    tbl_id: str,
-    itm_id: str | Sequence[str],
-    obj_l1: str | Sequence[str],
-    obj_ls: Sequence[str] = (),
-    prd_se: str,
-    start: str | None = None,
-    end: str | None = None,
-    latest: int | None = None,
-    interval: int | None = None,
     api_key: str | None = None,
     transport: Transport | None = None,
     limiter: RateLimiter | None = None,
@@ -218,16 +231,16 @@ def collect_kosis(
     """통계자료 조회 결과를 `kosis_statistics.csv`로 저장하고 그 경로를 돌려준다."""
     client = KosisClient(api_key, transport=transport, limiter=limiter)
     rows = client.statistics_data(
-        org_id,
-        tbl_id,
-        itm_id=itm_id,
-        obj_l1=obj_l1,
-        obj_ls=obj_ls,
-        prd_se=prd_se,
-        start=start,
-        end=end,
-        latest=latest,
-        interval=interval,
+        query.org_id,
+        query.tbl_id,
+        itm_id=query.itm_id,
+        obj_l1=query.obj_l1,
+        obj_ls=query.obj_ls,
+        prd_se=query.prd_se,
+        start=query.start,
+        end=query.end,
+        latest=query.latest,
+        interval=query.interval,
     )
     return write_rows_csv(rows, Path(out_dir) / "kosis_statistics.csv")
 
@@ -276,8 +289,13 @@ def _error_from_body(payload: object, status: int) -> ApiError:
 
 
 def _code_error(code: str, message: str, status: int) -> ApiError:
-    """오류 코드로 오류를 만든다. 40·41(호출 한도)은 `ApiLimitExceeded`."""
+    """오류 코드로 오류를 만든다. 40·41(호출 한도)은 `ApiLimitExceeded`.
+
+    코드 31(4만 건 초과)은 서버가 메시지를 보내도 좁히라는 안내를 덧붙인다.
+    """
     text = message or ERROR_CODES.get(code, "")
+    if code == CODE_TOO_MANY_ROWS and message:
+        text = f"{message} {TOO_MANY_ROWS_GUIDANCE}"
     if code in LIMIT_EXCEEDED_CODES:
         return ApiLimitExceeded(SERVICE, code, text, status=status)
     return ApiError(SERVICE, code, text, status=status)
@@ -308,7 +326,7 @@ def _require_code(value: str, label: str) -> str:
 
 
 def _join_codes(value: str | Sequence[str], label: str) -> str:
-    """코드 하나나 목록을 `+`로 이어 붙인다. 뒤쪽 빈 값은 떼고 중간 빈 값은 거부한다."""
+    """코드 하나나 목록을 구분자로 이어 붙인다. 뒤쪽 빈 값은 떼고 중간 빈 값은 거부한다."""
     tokens = [value] if isinstance(value, str) else list(value)
     cleaned = [token.strip() for token in tokens]
     while cleaned and not cleaned[-1]:
@@ -320,9 +338,12 @@ def _join_codes(value: str | Sequence[str], label: str) -> str:
     return CODE_SEPARATOR.join(cleaned)
 
 
-def _object_codes(codes: Sequence[str]) -> list[str]:
-    """분류2~분류8 코드를 다듬어 뒤쪽 빈 값을 떼고 7개 이하인지 확인한다."""
-    tokens = [code.strip() for code in codes]
+def _object_codes(codes: str | Sequence[str]) -> list[str]:
+    """분류2~분류8 코드를 다듬어 뒤쪽 빈 값을 떼고 7개 이하인지 확인한다.
+
+    코드 하나를 글자로 주면 글자마다 쪼개지 않고 코드 하나로 본다.
+    """
+    tokens = [codes.strip()] if isinstance(codes, str) else [code.strip() for code in codes]
     while tokens and not tokens[-1]:
         tokens.pop()
     if len(tokens) > MAX_OBJECT_LEVELS:
@@ -377,7 +398,7 @@ def _check_period(period: str, value: str, label: str) -> str:
     token = value.strip()
     if period == "IR":
         return _check_irregular(token, label)
-    match = re.fullmatch(_PERIOD_PATTERNS[period], token)
+    match = re.fullmatch(_PERIOD_PATTERNS[period], token, flags=re.ASCII)
     if match is None:
         raise ValueError(f"{label}는 {period} 주기의 시점 형식이 아닙니다: {token!r}")
     _check_period_range(period, match, label)
@@ -386,7 +407,7 @@ def _check_period(period: str, value: str, label: str) -> str:
 
 def _check_irregular(token: str, label: str) -> str:
     """부정기(IR) 시점이 YYYY·YYYYMM·YYYYMMDD 중 하나인지 확인한다."""
-    match = re.fullmatch(_IRREGULAR_PATTERN, token)
+    match = re.fullmatch(_IRREGULAR_PATTERN, token, flags=re.ASCII)
     if match is None:
         raise ValueError(f"{label}는 IR 주기의 YYYY·YYYYMM·YYYYMMDD 형식이 아닙니다: {token!r}")
     if match.group(2) is None:
