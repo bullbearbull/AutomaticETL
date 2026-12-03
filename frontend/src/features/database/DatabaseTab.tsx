@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } fro
 import type { TabProps } from '../../app/TabContent.tsx';
 import {
   ConfirmDialog,
+  StartScreen,
   StatusBar,
   StepIndicator,
   tabStatusHeight,
@@ -39,7 +40,7 @@ import {
   type MaskingKeyStatus,
   type MaskingPolicy,
 } from './api.ts';
-import { exportCopy, maskingKeyCopy, piiDialogCopy, validationCopy } from './copy.ts';
+import { exportCopy, maskingKeyCopy, piiDialogCopy, startCopy, validationCopy } from './copy.ts';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
 import { buildRejectedFilesError, checkDatabaseFile } from './formats.ts';
@@ -58,6 +59,7 @@ import {
   groupPiiByTable,
   unmaskedPiiColumns,
 } from './pii.ts';
+import { PurposeSelector } from './PurposeSelector.tsx';
 import {
   ResultPanel,
   type DbDownloadState,
@@ -65,7 +67,6 @@ import {
   type ResultTabId,
 } from './ResultPanel.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
-import { StartScreen } from './StartScreen.tsx';
 import {
   activityFor,
   canSaveDatabase,
@@ -1469,10 +1470,11 @@ export default function DatabaseTab({
         <StartScreen
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
-          purpose={state.settings.purpose}
-          onPurposeChange={(purpose) => handleSettingsChange({ purpose })}
+          copy={startCopy}
           settings={settingsPanel}
-        />
+        >
+          <PurposeSelector value={state.settings.purpose} onChange={(purpose) => handleSettingsChange({ purpose })} />
+        </StartScreen>
       )}
 
       <ConfirmDialog

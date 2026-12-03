@@ -1,13 +1,20 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { TabProps } from '../../app/TabContent.tsx';
-import { StatusBar, StepIndicator, tabStatusHeight, Workspace, type AppTabStatus } from '../../components/index.ts';
+import {
+  StartScreen,
+  StatusBar,
+  StepIndicator,
+  tabStatusHeight,
+  Workspace,
+  type AppTabStatus,
+} from '../../components/index.ts';
 import { AppError, errorFromResponse, networkError } from '../../lib/errors.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
 import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import { fetchZip } from './api.ts';
 import { buildBody } from './body.ts';
-import { exportCopy } from './copy.ts';
+import { exportCopy, startCopy } from './copy.ts';
 import { EvidencePanel, hasEvidence } from './EvidencePanel.tsx';
 import { ExportBar, saveBlob, type ZipNotice } from './ExportBar.tsx';
 import { FileList } from './FileList.tsx';
@@ -16,7 +23,6 @@ import { readEntry } from './reader.ts';
 import { ResultView, type ResultViewId } from './ResultView.tsx';
 import { DEFAULT_SETTINGS, parsePageSpec, sameReadSettings, type ExtractSettings } from './settings.ts';
 import { SettingsPanel } from './SettingsPanel.tsx';
-import { StartScreen } from './StartScreen.tsx';
 import {
   extractReducer,
   initialState,
@@ -349,7 +355,12 @@ export default function ExtractTab({
           status={null}
         />
       ) : (
-        <StartScreen headingRef={startHeading} onFiles={(files) => addFiles(files, 'result')} settings={settingsPanel} />
+        <StartScreen
+          headingRef={startHeading}
+          onFiles={(files) => addFiles(files, 'result')}
+          copy={startCopy}
+          settings={settingsPanel}
+        />
       )}
 
       {/* One status line for both screens, so its live region stays in place and every change is read out. */}

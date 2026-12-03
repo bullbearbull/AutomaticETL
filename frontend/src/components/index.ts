@@ -14,6 +14,7 @@ export { UploadNotices, type UploadNoticesProps } from './ErrorNotice/UploadNoti
 export { FileDropZone, type FileDropZoneProps } from './FileDropZone/FileDropZone.tsx';
 export { Icon, type IconName, type IconProps } from './Icon/Icon.tsx';
 export { MarkdownView, type MarkdownViewProps } from './MarkdownView/MarkdownView.tsx';
+export { StartScreen, type StartScreenProps } from './StartScreen/StartScreen.tsx';
 export { StatusBar, type StatusBarProps, type StatusTone } from './StatusBar/StatusBar.tsx';
 export { StepIndicator, type StepIndicatorProps, type StepNumber } from './StepIndicator/StepIndicator.tsx';
 export { TrustBadge } from './TrustBadge/TrustBadge.tsx';
