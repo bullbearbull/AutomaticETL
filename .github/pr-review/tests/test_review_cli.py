@@ -130,7 +130,8 @@ def setup(monkeypatch, tmp_path, result=None, **client_kw):
 def test_empty_filtered_diff_skips_model_call(monkeypatch, tmp_path):
     calls = setup(monkeypatch, tmp_path, diff=LOCK_ONLY)
     assert review.main([]) == 0
-    assert calls == [] and FakeClient.instances[0].summaries == []
+    assert calls == []
+    assert FakeClient.instances[0].summaries == []
 
 
 def test_dry_run_prints_and_does_not_post(monkeypatch, tmp_path, capsys):
@@ -146,9 +147,12 @@ def test_dry_run_prints_and_does_not_post(monkeypatch, tmp_path, capsys):
     )
     assert review.main(["--dry-run"]) == 0
     c = FakeClient.instances[0]
-    assert len(calls) == 1 and c.summaries == [] and c.reviews == []
+    assert len(calls) == 1
+    assert c.summaries == []
+    assert c.reviews == []
     out = capsys.readouterr().out
-    assert "요약 본문" in out and "a.py" in out
+    assert "요약 본문" in out
+    assert "a.py" in out
 
 
 def test_diff_file_mode_makes_no_github_calls(monkeypatch, tmp_path, capsys):
@@ -165,7 +169,8 @@ def test_already_reviewed_sha_skips(monkeypatch, tmp_path):
     calls = setup(monkeypatch, tmp_path, reviewed=True)
     assert review.main([]) == 0
     c = FakeClient.instances[0]
-    assert calls == [] and c.summaries == []
+    assert calls == []
+    assert c.summaries == []
     assert c.find_summary_calls == 1
 
 
@@ -192,11 +197,9 @@ def test_posts_inline_and_summary(monkeypatch, tmp_path):
     assert review.main([]) == 0
     c = FakeClient.instances[0]
     assert [x["line"] for x in c.reviews[0]] == [2]
-    assert (
-        SUMMARY_MARKER in c.summaries[0]
-        and "a.py:99" in c.summaries[0]
-        and "reviewed-sha: sha1" in c.summaries[0]
-    )
+    assert SUMMARY_MARKER in c.summaries[0]
+    assert "a.py:99" in c.summaries[0]
+    assert "reviewed-sha: sha1" in c.summaries[0]
 
 
 def test_inline_post_failure_moves_findings_to_summary(monkeypatch, tmp_path):
@@ -239,7 +242,8 @@ def test_model_failure_posts_failure_comment_and_returns_zero(monkeypatch, tmp_p
     )
     assert review.main([]) == 0
     body = FakeClient.instances[0].summaries[0]
-    assert "error_max_budget_usd" in body and "reviewed-sha" not in body
+    assert "error_max_budget_usd" in body
+    assert "reviewed-sha" not in body
 
 
 def test_unexpected_exception_returns_zero(monkeypatch, tmp_path, capsys):
@@ -313,7 +317,8 @@ def test_stale_head_skips_posting_review_and_summary(monkeypatch, tmp_path):
     )
     assert review.main([]) == 0
     c = FakeClient.instances[0]
-    assert c.reviews == [] and c.summaries == []
+    assert c.reviews == []
+    assert c.summaries == []
 
 
 def test_github_token_not_visible_while_model_runs(monkeypatch, tmp_path):
@@ -511,7 +516,8 @@ def test_model_timeout_posts_failure_comment(monkeypatch, tmp_path):
     monkeypatch.setattr(review, "run_review", slow)
     assert review.main([]) == 0
     body = FakeClient.instances[0].summaries[0]
-    assert "timeout" in body and "reviewed-sha" not in body
+    assert "timeout" in body
+    assert "reviewed-sha" not in body
 
 
 def test_diff_fetch_failure_posts_failure_comment(monkeypatch, tmp_path):

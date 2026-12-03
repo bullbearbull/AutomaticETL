@@ -35,18 +35,17 @@ def test_upsert_updates_existing_comment_instead_of_creating():
     c, s = client([Resp(data=[comment(1, "x"), comment(2, f"{SUMMARY_MARKER}\nold")]), Resp()])
     c.upsert_summary(f"{SUMMARY_MARKER}\nnew")
     method, url, kw = s.calls[-1]
-    assert (
-        method == "PATCH"
-        and url.endswith("/issues/comments/2")
-        and kw["json"]["body"].endswith("new")
-    )
+    assert method == "PATCH"
+    assert url.endswith("/issues/comments/2")
+    assert kw["json"]["body"].endswith("new")
 
 
 def test_upsert_creates_when_absent():
     c, s = client([Resp(data=[]), Resp(status=201)])
     c.upsert_summary(f"{SUMMARY_MARKER}\nnew")
     method, url, _ = s.calls[-1]
-    assert method == "POST" and url.endswith("/issues/7/comments")
+    assert method == "POST"
+    assert url.endswith("/issues/7/comments")
 
 
 def test_find_summary_comment_paginates():
@@ -84,7 +83,9 @@ def test_post_review_success_returns_no_failures():
     inline = [{"path": "a.py", "line": 2, "side": "RIGHT", "body": "b"}]
     assert c.post_review("sha1", inline) == []
     body = s.calls[0][2]["json"]
-    assert body["event"] == "COMMENT" and body["commit_id"] == "sha1" and body["comments"] == inline
+    assert body["event"] == "COMMENT"
+    assert body["commit_id"] == "sha1"
+    assert body["comments"] == inline
 
 
 def test_post_review_422_falls_back_to_single_comments():
@@ -102,7 +103,8 @@ def test_post_review_422_falls_back_to_single_comments():
 
 def test_post_review_empty_inline_makes_no_call():
     c, s = client([])
-    assert c.post_review("sha1", []) == [] and s.calls == []
+    assert c.post_review("sha1", []) == []
+    assert s.calls == []
 
 
 def test_list_review_comments_paginates_and_keeps_own_bot_only():
@@ -117,7 +119,8 @@ def test_list_review_comments_paginates_and_keeps_own_bot_only():
     ]
     c, s = client([Resp(data=page1), Resp(data=page2)])
     got = c.list_review_comments()
-    assert len(s.calls) == 2 and len(got) == 101
+    assert len(s.calls) == 2
+    assert len(got) == 101
     assert [call[2]["params"]["page"] for call in s.calls] == [1, 2]
     assert all(x["user"]["login"] == "github-actions[bot]" for x in got)
 
@@ -135,7 +138,8 @@ def test_find_summary_comment_ignores_non_owner_bots_users_and_null_user():
     ]
     c, _ = client([Resp(data=spoofed)])
     found = c.find_summary_comment()
-    assert found is not None and found["id"] == 4
+    assert found is not None
+    assert found["id"] == 4
 
 
 def test_post_review_fallback_collects_non_422_errors_instead_of_raising():
