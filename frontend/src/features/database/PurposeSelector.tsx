@@ -51,14 +51,14 @@ export function PurposeSelector({
         </div>
       </RadioGroup>
 
-      <div role="status" className={styles.archiveStatus}>
+      <output className={styles.archiveStatus}>
         {isArchive ? (
-          <p id={archiveNoticeId} className={styles.archiveNotice}>
+          <span id={archiveNoticeId} className={styles.archiveNotice}>
             <Icon name="info" className={styles.archiveIcon} />
             <span>{purposeCopy.archiveNotice}</span>
-          </p>
+          </span>
         ) : null}
-      </div>
+      </output>
     </div>
   );
 }

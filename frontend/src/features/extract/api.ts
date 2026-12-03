@@ -8,6 +8,7 @@ import { postJson, type RequestOptions } from '../../api/http.ts';
 import { errorCopy } from '../../copy/common.ts';
 import { resolveDownloadFileName } from '../../lib/contentDisposition.ts';
 import { AppError, isAbortError } from '../../lib/errors.ts';
+import { displayText } from '../../lib/strings.ts';
 import { extractErrorCopy } from './copy.ts';
 
 /** `options` of POST /api/parse. */
@@ -211,7 +212,7 @@ function count(value: unknown, fallback = 0): number {
 
 function cell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  return typeof value === 'string' ? value : String(value);
+  return displayText(value);
 }
 
 /**

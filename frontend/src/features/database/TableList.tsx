@@ -1,6 +1,7 @@
 import { useId, useRef, type ReactNode } from 'react';
-import { ListBox, ListBoxItem, useDrop, type DropItem } from 'react-aria-components';
+import { ListBox, ListBoxItem, useDrop } from 'react-aria-components';
 import { Button, FileDropZone, Icon } from '../../components/index.ts';
+import { filesFromItems } from '../../lib/dropFiles.ts';
 import { formatBytes } from '../../lib/files.ts';
 import type { AnalyzeResult, Purpose } from './api.ts';
 import { listCopy } from './copy.ts';
@@ -22,14 +23,6 @@ export interface TableListProps {
   onPurposeChange: (purpose: Purpose) => void;
   settings: ReactNode;
   disabled?: boolean;
-}
-
-async function filesFrom(items: readonly DropItem[]): Promise<File[]> {
-  const files: File[] = [];
-  for (const item of items) {
-    if (item.kind === 'file') files.push(await item.getFile());
-  }
-  return files;
 }
 
 /** Unmasked PII wins over fully protected PII; a table with neither has no badge. */
@@ -84,7 +77,7 @@ export function TableList({
     ref: dropRef,
     getDropOperation: () => 'copy',
     onDrop: (event) => {
-      void filesFrom(event.items).then((dropped) => {
+      void filesFromItems(event.items).then((dropped) => {
         if (dropped.length > 0) onFiles(dropped);
       });
     },

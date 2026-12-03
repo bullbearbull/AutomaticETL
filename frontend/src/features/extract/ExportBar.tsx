@@ -73,7 +73,7 @@ export function ExportBar({
 }: Readonly<ExportBarProps>) {
   const [copyMessage, setCopyMessage] = useState<ZipNotice | null>(null);
   const timer = useRef<number | undefined>(undefined);
-  const messageLine = useRef<HTMLParagraphElement>(null);
+  const messageLine = useRef<HTMLOutputElement>(null);
   const message = copyMessage ?? zipNotice;
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -150,14 +150,14 @@ export function ExportBar({
         />
       ) : null}
       {/* Always mounted, so each new message is read out. */}
-      <p ref={messageLine} role="status" className={styles.message}>
+      <output ref={messageLine} className={styles.message}>
         {message ? (
           <>
             <Icon name={message.ok ? 'check' : 'warning'} className={message.ok ? styles.ok : styles.warn} />
             {message.text}
           </>
         ) : null}
-      </p>
+      </output>
     </div>
   );
 }

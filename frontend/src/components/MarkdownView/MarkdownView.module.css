@@ -66,6 +66,7 @@
 }
 
 .tableScroll {
+  display: block;
   max-width: 100%;
   overflow-x: auto;
   border: var(--border-width) solid var(--color-divider);

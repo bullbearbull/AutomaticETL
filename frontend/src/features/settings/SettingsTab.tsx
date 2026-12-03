@@ -16,9 +16,9 @@ type LoadState =
 function SettingsBody({ state, onRetry }: Readonly<{ state: LoadState; onRetry: () => void }>) {
   if (state.status === 'loading') {
     return (
-      <p role="status" className={styles.loading}>
+      <output className={styles.loading}>
         {settingsCopy.loading}
-      </p>
+      </output>
     );
   }
   if (state.status === 'error') {
