@@ -26,7 +26,7 @@ OLD_CAPTION_FIGURE_RE = re.compile(
 )
 OLD_NUMERIC_CELL_RE = re.compile(r"^[\s₩$€¥£+\-±~≈(]*\d[\d,./:\-\s%]*[원개명건회배조억만천%)]*$")
 OLD_LOCAL_PATH_RE = re.compile(
-    r"^(?:[a-z]:[\\/]|/(?:Users|home|var|tmp|mnt|opt)/|file://)",
+    r"^(?:[A-Za-z]:[\\/]|/(?:Users|home|var|tmp|mnt|opt)/|file://)",
     re.IGNORECASE,
 )
 OLD_HEADING_WHITESPACE_RE = re.compile(r"\s*\r?\n\s*")

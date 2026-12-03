@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from bisect import bisect_left
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -350,16 +349,20 @@ def _cmap_block_end(
     closing_candidates: list[tuple[int, int]],
     whitespace_starts: list[int],
     closing_positions: list[int],
+    closing_index: int,
+    direct_close_index: int,
 ) -> tuple[int, int, int] | None:
-    """열린 마커 뒤에서 블록의 (group_start, group_end, closing_position)을 찾는다."""
+    """열린 마커 뒤에서 블록의 (group_start, group_end, closing_position)을 찾는다.
+
+    `closing_index`/`direct_close_index`는 호출자가 블록 스캔 전진에 맞춰 단조 증가시키는
+    포인터이다. 둘 다 `prefix_end`에 대한 `bisect_left` 결과와 같아야 한다.
+    """
     # Preserve the former greedy prefix followed by a lazy block capture.
-    closing_index = bisect_left(whitespace_starts, prefix_end)
     if closing_index < len(closing_candidates):
         group_end, closing_position = closing_candidates[closing_index]
         group_start = prefix_end
         return group_start, group_end, closing_position
 
-    direct_close_index = bisect_left(closing_positions, prefix_end)
     if (
         prefix_end - content_position < 2
         or direct_close_index == len(closing_positions)
@@ -367,6 +370,14 @@ def _cmap_block_end(
     ):
         return None
     return prefix_end - 1, prefix_end - 1, prefix_end
+
+
+def _advance_past(values: list[int], index: int, limit: int) -> int:
+    """`index`를 `values[index] >= limit`인 첫 위치까지 단조 증가시킨다."""
+    size = len(values)
+    while index < size and values[index] < limit:
+        index += 1
+    return index
 
 
 def _cmap_block_matches(
@@ -378,6 +389,8 @@ def _cmap_block_matches(
 
     matches: list[tuple[int, int, int, int, str]] = []
     search_position = 0
+    closing_index = 0
+    direct_close_index = 0
     while True:
         begin_position = text.find(begin_marker, search_position)
         if begin_position < 0:
@@ -388,12 +401,17 @@ def _cmap_block_matches(
             continue
 
         prefix_end = _cmap_skip_whitespace(text, content_position)
+        # `prefix_end` only grows across scanned openers, so both pointers move forward only.
+        closing_index = _advance_past(whitespace_starts, closing_index, prefix_end)
+        direct_close_index = _advance_past(closing_positions, direct_close_index, prefix_end)
         block = _cmap_block_end(
             content_position,
             prefix_end,
             closing_candidates,
             whitespace_starts,
             closing_positions,
+            closing_index,
+            direct_close_index,
         )
         if block is None:
             search_position = begin_position + 1
