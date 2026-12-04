@@ -185,6 +185,38 @@ def test_parse_that_replaces_a_result_in_a_full_store_keeps_the_other_results(
     assert app.handle("GET", f"/api/download/{later}").status == 200
 
 
+def test_parse_does_not_replace_the_result_of_another_file(app: InProcessUiApp) -> None:
+    """앞 결과는 같은 파일(같은 내려받기 이름)의 것만 대신한다. 다른 파일의 결과는 남는다."""
+    docx = _json_body({"filename": "a.docx", "content_base64": _b64(_mini_docx_bytes())})
+    other = json.loads(app.handle("POST", "/api/parse", docx).body)["bundle_id"]
+
+    res = _parse_scan(app, {"replaces_bundle_id": other})
+    assert res.status == 200, res.body
+    assert app.handle("GET", f"/api/download/{other}").status == 200
+    assert app.handle("GET", f"/api/download/{json.loads(res.body)['bundle_id']}").status == 200
+
+
+def test_parse_replaces_a_result_whose_file_cannot_be_removed(
+    app: InProcessUiApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """앞 묶음 파일을 못 지워도(Windows에서 내려받는 중 등) 새 결과가 나오고 앞 결과는 빠진다."""
+    earlier = json.loads(_parse_scan(app, {}).body)["bundle_id"]
+    locked = app._server.bundle_store._items[earlier][0]
+    real_unlink = Path.unlink
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        if path == locked:
+            raise PermissionError("in use")
+        real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    res = _parse_scan(app, {"replaces_bundle_id": earlier})
+    assert res.status == 200, res.body
+    assert locked.is_file()
+    assert app.handle("GET", f"/api/download/{earlier}").status == 404
+    assert app.handle("GET", f"/api/download/{json.loads(res.body)['bundle_id']}").status == 200
+
+
 def test_parse_ignores_a_replaced_bundle_it_does_not_hold(app: InProcessUiApp) -> None:
     """이미 없는 묶음 ID는 지울 것이 없을 뿐, 결과는 그대로 나온다."""
     res = _parse_scan(app, {"replaces_bundle_id": "0" * 24})

@@ -429,19 +429,31 @@ class _BundleStore:
             _old_tok, (old_path, _old_name, _old_ct) = self._items.popitem(last=False)
             old_path.unlink(missing_ok=True)
 
+    def _retire_locked(self, token: str, download_name: str) -> None:
+        """새 묶음이 대신하는 `token`을 뺀다. 내려받기 이름이 같은 묶음(같은 파일의 결과)만 뺀다.
+
+        다른 파일의 결과나 DB 파일은 그대로 둔다. 파일을 지우지 못해도(다른 요청이 내려받는 중 등)
+        새 묶음은 넣어야 하므로 넘어가고, 남은 파일은 `close()`에서 폴더째 지운다.
+        """
+        entry = self._items.get(token)
+        if entry is None or entry[1] != download_name:
+            return
+        del self._items[token]
+        with contextlib.suppress(OSError):
+            entry[0].unlink(missing_ok=True)
+
     def put_zip(self, bundle_dir: Path, download_name: str, *, replaces: str | None = None) -> str:
         """`bundle_dir`를 ZIP으로 묶어 보관하고 내려받기 토큰을 돌려준다.
 
         `replaces`: 이 묶음이 대신하는 앞 묶음의 토큰. 새 묶음을 넣는 잠금 안에서 먼저 빼므로,
-        보관함이 차 있어도 상관없는 오래된 묶음이 아니라 그 칸이 비워진다. 없는 토큰이면 넘어간다.
+        보관함이 차 있어도 상관없는 오래된 묶음이 아니라 그 칸이 비워진다(`_retire_locked`).
         """
         token = secrets.token_hex(12)
         zip_path = self._dir / f"{token}.zip"
         _zip_directory(bundle_dir, zip_path)
         with self._lock:
-            replaced = self._items.pop(replaces, None) if replaces is not None else None
-            if replaced is not None:
-                replaced[0].unlink(missing_ok=True)
+            if replaces is not None:
+                self._retire_locked(replaces, download_name)
             self._items[token] = (zip_path, download_name, "application/zip")
             self._evict_locked()
         return token
