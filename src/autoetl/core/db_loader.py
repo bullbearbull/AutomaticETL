@@ -441,6 +441,62 @@ def render_management_tables_ddl(dialect: str = "postgres") -> str:
     return ";\n\n".join(stmts) + ";\n"
 
 
+def _verify_sqlite_readable(conn: sqlite3.Connection, db_path: Path) -> None:
+    """연결이 실제 DB 파일을 읽는지 확인한다(손상·비DB 파일은 입력 오류).
+
+    `PRAGMA foreign_keys`는 파일을 읽지 않으므로 첫 페이지를 읽는 `schema_version`으로
+    검사한다. 잠금·디스크 오류(`sqlite3.OperationalError`)는 그대로 전파한다.
+    """
+    try:
+        conn.execute("PRAGMA schema_version").fetchone()
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as exc:
+        conn.close()
+        raise InputError(f"SQLite DB 파일이 아니거나 손상됐다: {db_path.name}") from exc
+
+
+def _open_duckdb(db_path: Path, *, read_only: bool) -> Any:
+    """DuckDB 연결을 열고, DB가 아닌 파일·손상 파일은 입력 오류로 정리한다."""
+    try:
+        return duckdb.connect(str(db_path), read_only=read_only)
+    except duckdb.Error as exc:
+        raise InputError(f"DuckDB DB 파일이 아니거나 손상됐다: {db_path.name}") from exc
+
+
+def _connect_sqlite(target: str | Path, *, read_only: bool) -> sqlite3.Connection:
+    """SQLite 연결을 열고 실제로 파일을 읽을 수 있는지 확인한다."""
+    db_p = Path(target)
+    if read_only:
+        conn = sqlite3.connect(
+            f"{db_p.absolute().as_uri()}?mode=ro", uri=True, isolation_level=None
+        )
+    else:
+        if str(target) != ":memory:":
+            db_p.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_p), isolation_level=None)
+    _verify_sqlite_readable(conn, db_p)
+    return conn
+
+
+def _connect_duckdb(target: str | Path, *, read_only: bool) -> Any:
+    """DuckDB 연결을 연다.
+
+    DB가 아닌 파일·손상 파일은 입력 오류로 정리한다. 같은 프로세스가 이미 파일을 다른
+    설정(읽기 전용 여부)으로 열어 둔 경우처럼 연결 설정 충돌은 파일 내용 문제가 아니므로
+    기존 예외를 그대로 전파한다.
+    """
+    db_p = Path(target)
+    if not read_only and str(target) != ":memory:":
+        db_p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        return duckdb.connect(str(db_p), read_only=read_only)
+    except duckdb.ConnectionException:
+        raise
+    except duckdb.Error as exc:
+        raise InputError(f"DuckDB DB 파일이 아니거나 손상됐다: {db_p.name}") from exc
+
+
 class _DbAdapter:
     """SQLite · DuckDB · 선택적 PostgreSQL(psycopg) 공통 경량 DB 어댑터."""
 
@@ -452,22 +508,10 @@ class _DbAdapter:
         self._in_tx = False
 
         if self.engine == "sqlite":
-            db_p = Path(target)
-            if read_only:
-                conn = sqlite3.connect(
-                    f"{db_p.absolute().as_uri()}?mode=ro", uri=True, isolation_level=None
-                )
-            else:
-                if self.target_str != ":memory:":
-                    db_p.parent.mkdir(parents=True, exist_ok=True)
-                conn = sqlite3.connect(str(db_p), isolation_level=None)
-            conn.execute("PRAGMA foreign_keys = ON")
-            self._conn = conn
+            self._conn = _connect_sqlite(target, read_only=read_only)
+            self._conn.execute("PRAGMA foreign_keys = ON")
         elif self.engine == "duckdb":
-            db_p = Path(target)
-            if not read_only and self.target_str != ":memory:":
-                db_p.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = duckdb.connect(str(db_p), read_only=read_only)
+            self._conn = _connect_duckdb(target, read_only=read_only)
         else:
             try:
                 import psycopg  # type: ignore[import-not-found]
@@ -3566,6 +3610,12 @@ def load_tables(
         elapsed_seconds=elapsed,
         warnings=load_warnings,
     )
+
+
+def verify_db_file_readable(db_path: str | Path, *, engine: str = "sqlite") -> None:
+    """기존 DB 파일을 읽기 전용으로 열어 손상·비DB 파일이면 입력 오류로 끝낸다."""
+    adapter = _DbAdapter(db_path, _normalize_engine(engine), read_only=True)
+    adapter.close()
 
 
 def inspect_db_catalog(

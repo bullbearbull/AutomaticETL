@@ -1151,5 +1151,5 @@ class PdfDocumentAdapter:
             pages=parsed_pages,
             tables=all_tables,
             visual_regions=all_visuals,
-            warnings=doc_warnings,
+            warnings=[*extracted.warnings, *doc_warnings],
         )
