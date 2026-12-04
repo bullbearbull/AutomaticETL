@@ -10,35 +10,34 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from autoetl import __version__
 from autoetl.contracts import Purpose
 from autoetl.core.pipeline import InputError
 from autoetl.error_reporting import init_error_reporting, report_current_exception
-from autoetl.parser.pdf.extractor import skipped_page_warnings
+
+if TYPE_CHECKING:
+    from autoetl.parser import ChunkOptions, ParsedDocument
 
 
 def _print_skipped_page_warnings(warnings: list[str]) -> None:
     """내용을 읽지 못해 건너뛴 페이지가 있으면 경고를 stderr로 한 줄씩 알린다."""
+    from autoetl.parser.pdf.extractor import skipped_page_warnings
+
     for warning in skipped_page_warnings(warnings):
         print(f"경고: {warning}", file=sys.stderr)
 
 
-def _print_parsed_document(doc: object, fmt: str, chunk_opts: object) -> None:
+def _print_parsed_document(doc: ParsedDocument, fmt: str, chunk_opts: ChunkOptions) -> None:
     """stdout 형식(report/markdown/json/chunks)에 맞춰 파싱 결과를 출력한다."""
     from autoetl.parser import (
-        ChunkOptions,
-        ParsedDocument,
         chunk_document,
         render_chunks_jsonl,
         render_document_markdown,
         render_routing_report_markdown,
     )
 
-    if not isinstance(doc, ParsedDocument):
-        raise TypeError(f"예상하지 못한 파싱 결과 형식: {type(doc).__name__}")
-    if not isinstance(chunk_opts, ChunkOptions):
-        raise TypeError(f"예상하지 못한 청크 옵션 형식: {type(chunk_opts).__name__}")
     if fmt == "json":
         print(doc.model_dump_json(indent=2))
     elif fmt == "markdown":
