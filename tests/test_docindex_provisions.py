@@ -757,6 +757,10 @@ def test_coordinated_number_keeps_the_parent_of_an_unresolved_number() -> None:
             [("제1호가목", 4), ("제1호나목", 5), ("제1호가목", 4)],
         ),
         ("본칙 제1조제1항제9호 및 가목", [("제9호", None), ("제9호가목", None)]),
+        (
+            "본칙 제1조제1항제9호 및 가목 및 제2호",
+            [("제9호", None), ("제9호가목", None), ("제2호", None)],
+        ),
     ],
 )
 def test_coordinated_subitems_keep_the_cited_number_across_scopes(

@@ -519,6 +519,7 @@ class _ReferenceIndex:
         scope = explicit_scope or (previous.scope if previous is not None else "")
         first = tokens[0]
         article: _CitationAnchor | None
+        inherited_paragraph: _CitationAnchor | None = None
         if "조" in first and first.startswith("제"):
             article = anchor = _CitationAnchor(first, self.article(first, origin, scope))
             tokens = tokens[1:]
@@ -532,12 +533,19 @@ class _ReferenceIndex:
             and (parent := previous.coordinated_parent(first)) is not None
         ):
             anchor, article = parent, previous.article
+            inherited_paragraph = previous.paragraph
         else:
             anchor = self._implicit_anchor(first, origin)
             article = self._article_anchor(anchor.target)
         endpoint, paragraph, number = self._walk(anchor, tokens)
         return _ResolvedCitation(
-            endpoint.label, endpoint.target, None, article, scope, paragraph, number
+            endpoint.label,
+            endpoint.target,
+            None,
+            article,
+            scope,
+            paragraph or inherited_paragraph,
+            number,
         )
 
     def endpoints(
