@@ -1,0 +1,90 @@
+name: 체험판
+
+# The in-browser demo (frontend/demo.html): builds it and runs its browser
+# tests whenever the code it is built from changes. It goes on GitHub Pages
+# only when someone starts this workflow by hand on main (Actions → 체험판 →
+# Run workflow) and Pages is set to deploy from GitHub Actions.
+
+on:
+  pull_request:
+    paths:
+      - "frontend/**"
+      - "src/autoetl/**"
+      - "tools/build_demo_wheels.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/demo-pages.yml"
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - "src/autoetl/**"
+      - "tools/build_demo_wheels.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/demo-pages.yml"
+  workflow_dispatch:
+
+# A hand-started run (the only one that deploys) has its own group and is never
+# cancelled, so a later push to main cannot stop a deployment halfway.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 체험판 빌드와 브라우저 테스트
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: npm 의존성 설치
+        run: npm ci --ignore-scripts
+      - name: 엔진 휠 모으기
+        run: npm run demo:wheels
+      - name: 체험판 빌드
+        run: npm run build:demo
+      - name: Playwright 브라우저 설치
+        run: ./node_modules/.bin/playwright install --with-deps chromium
+      - name: 체험판 브라우저 테스트
+        run: npm run test:e2e:demo
+      - name: Playwright 보고서 올리기
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-demo
+          path: frontend/playwright-report
+      - name: Pages에 올릴 묶음 만들기
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: frontend/dist-demo
+
+  deploy:
+    name: GitHub Pages에 올리기
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 배포
+        id: deployment
+        uses: actions/deploy-pages@v5

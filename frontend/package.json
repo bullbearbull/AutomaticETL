@@ -11,7 +11,11 @@
     "build": "vite build",
     "typecheck": "tsc -b",
     "test:unit": "node --test \"tests/unit/*.test.ts\"",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "demo:wheels": "uv run --frozen --project .. python ../tools/build_demo_wheels.py",
+    "build:demo": "vite build --config vite.demo.config.ts",
+    "preview:demo": "vite preview --config vite.demo.config.ts",
+    "test:e2e:demo": "playwright test --config playwright.demo.config.ts"
   },
   "dependencies": {
     "markdown-it": "15.0.3",

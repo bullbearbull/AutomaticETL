@@ -22,6 +22,9 @@ build/
 node_modules/
 frontend/test-results/
 frontend/playwright-report/
+# In-browser demo: build output and the wheels tools/build_demo_wheels.py collects
+frontend/dist-demo/
+frontend/demo-public/py/
 
 # CI wheel check
 dist-check/
