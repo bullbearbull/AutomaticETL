@@ -6,8 +6,11 @@
 import { demoCopy } from './copy.ts';
 import type { EngineRequest, EngineResponse } from './protocol.ts';
 
-/** Answers one engine request. Rejects when the engine cannot answer. */
-export type Engine = (request: EngineRequest) => Promise<EngineResponse>;
+/**
+ * Answers one engine request. Rejects when the engine cannot answer. `signal`
+ * is the page's request signal, for work that can stop early.
+ */
+export type Engine = (request: EngineRequest, signal?: AbortSignal) => Promise<EngineResponse>;
 
 /** A placeholder origin for building `Request` objects from `/api/...` paths. */
 const ENGINE_ORIGIN = 'https://engine.invalid';
@@ -46,7 +49,10 @@ export function createDemoFetch(engine: Engine, realFetch: typeof fetch, pageOri
     let answer: EngineResponse;
     try {
       answer = await untilAborted(
-        engine({ method: request.method, path, body, contentType: request.headers.get('content-type') ?? '' }),
+        engine(
+          { method: request.method, path, body, contentType: request.headers.get('content-type') ?? '' },
+          signal ?? undefined,
+        ),
         signal,
       );
     } catch (error) {
