@@ -17,8 +17,12 @@ import duckdb
 import pytest
 
 from autoetl.cli import main as cli_main
+from autoetl.core import db_loader
 from autoetl.core.db_loader import (
+    _MEMORY_DB_TARGET,
     _DbAdapter,
+    _duckdb_connect_guard,
+    _translate_sqlite_corruption,
     inspect_db_catalog,
     render_management_tables_ddl,
     rollback_batch,
@@ -26,9 +30,6 @@ from autoetl.core.db_loader import (
 from autoetl.core.errors import InputError
 
 _CORRUPT_SQLITE_BYTES = b"SQLite format 3\x00" + bytes(200)
-_SQLITE = "sqlite"
-_DUCKDB = "duckdb"
-_CATALOG = "catalog"
 
 
 def _write_corrupt_sqlite(path: Path) -> bytes:
@@ -53,7 +54,7 @@ def test_adapter_rejects_corrupt_sqlite_file(corrupt_db: Path, read_only: bool) 
     original = _write_corrupt_sqlite(corrupt_db)
 
     with pytest.raises(InputError):
-        _DbAdapter(corrupt_db, _SQLITE, read_only=read_only)
+        _DbAdapter(corrupt_db, "sqlite", read_only=read_only)
 
     assert corrupt_db.read_bytes() == original
 
@@ -67,7 +68,7 @@ def test_adapter_keeps_locking_errors_unchanged(tmp_path: Path) -> None:
     try:
         locker.execute("BEGIN EXCLUSIVE")
         with pytest.raises(sqlite3.OperationalError):
-            _DbAdapter(db_path, _SQLITE)
+            _DbAdapter(db_path, "sqlite")
     finally:
         locker.execute("ROLLBACK")
         locker.close()
@@ -76,7 +77,7 @@ def test_adapter_keeps_locking_errors_unchanged(tmp_path: Path) -> None:
 def test_catalog_cli_rejects_corrupt_sqlite(corrupt_db: Path) -> None:
     original = _write_corrupt_sqlite(corrupt_db)
 
-    assert cli_main([_CATALOG, str(corrupt_db)]) == 1
+    assert cli_main(["catalog", str(corrupt_db)]) == 1
 
     assert corrupt_db.read_bytes() == original
 
@@ -84,7 +85,7 @@ def test_catalog_cli_rejects_corrupt_sqlite(corrupt_db: Path) -> None:
 def test_catalog_rollback_cli_rejects_corrupt_sqlite(corrupt_db: Path) -> None:
     original = _write_corrupt_sqlite(corrupt_db)
 
-    assert cli_main([_CATALOG, str(corrupt_db), "--rollback", "x"]) == 1
+    assert cli_main(["catalog", str(corrupt_db), "--rollback", "x"]) == 1
 
     assert corrupt_db.read_bytes() == original
 
@@ -102,7 +103,7 @@ def test_duckdb_engine_rejects_non_db_file(tmp_path: Path) -> None:
     original = b"just some plain text, not a database\n"
     db_path.write_bytes(original)
 
-    assert cli_main([_CATALOG, str(db_path), "--engine", _DUCKDB]) == 1
+    assert cli_main(["catalog", str(db_path), "--engine", "duckdb"]) == 1
 
     assert db_path.read_bytes() == original
 
@@ -114,7 +115,7 @@ def test_duckdb_engine_rejects_foreign_format_file(tmp_path: Path) -> None:
     db_path.write_bytes(original)
 
     with pytest.raises(InputError):
-        inspect_db_catalog(db_path, engine=_DUCKDB)
+        inspect_db_catalog(db_path, engine="duckdb")
 
     assert db_path.read_bytes() == original
 
@@ -124,7 +125,7 @@ def _hold_duckdb_file(path: Path) -> subprocess.Popen[str]:
     script = (
         "import sys, time\n"
         "import duckdb\n"
-        "duckdb.connect(sys.argv[1])\n"
+        "holder = duckdb.connect(sys.argv[1])\n"
         "print('ready', flush=True)\n"
         "time.sleep(60)\n"
     )
@@ -152,7 +153,7 @@ def test_duckdb_lock_error_is_not_reported_as_corruption(tmp_path: Path) -> None
     holder = _hold_duckdb_file(db_path)
     try:
         try:
-            inspect_db_catalog(db_path, engine=_DUCKDB)
+            inspect_db_catalog(db_path, engine="duckdb")
         except duckdb.IOException:
             pass
         except Exception as exc:
@@ -181,7 +182,7 @@ def test_duckdb_lock_io_error_keeps_original_exception(
     monkeypatch.setattr(duckdb, "connect", _raise_lock)
 
     with pytest.raises(duckdb.IOException, match="Could not set lock"):
-        _DbAdapter(db_path, _DUCKDB)
+        _DbAdapter(db_path, "duckdb")
 
 
 def _overwrite_table_root_page(path: Path, table: str) -> None:
@@ -207,14 +208,14 @@ def test_catalog_cli_rejects_corrupted_table_page(tmp_path: Path) -> None:
         connection.executemany("INSERT INTO items (label) VALUES (?)", [("row",)] * 50)
     _overwrite_table_root_page(db_path, "items")
 
-    assert cli_main([_CATALOG, str(db_path)]) == 1
+    assert cli_main(["catalog", str(db_path)]) == 1
 
 
 def test_rollback_converts_corrupted_table_page_to_input_error(tmp_path: Path) -> None:
     """롤백 중 표 페이지 손상도 같은 입력 오류로 정리된다."""
     db_path = tmp_path / "page_broken_rollback.sqlite"
     with closing(sqlite3.connect(db_path)) as connection, connection:
-        for statement in render_management_tables_ddl(_SQLITE).split(";"):
+        for statement in render_management_tables_ddl("sqlite").split(";"):
             if statement.strip():
                 connection.execute(statement)
         connection.execute(
@@ -246,14 +247,76 @@ def test_rollback_converts_corrupted_table_page_to_input_error(tmp_path: Path) -
         rollback_batch(db_path, "b0")
 
 
+def _fk_violation_dataset_row(dataset_id: str, batch_id: str, snapshot_json: str) -> str:
+    return (
+        'INSERT INTO "_etl_datasets" ('
+        '"dataset_id", "batch_id", "load_order_index", "target_table", "dataset_kind", '
+        '"source_name", "source_format", "source_encoding", "source_sha256", '
+        '"schema_fingerprint", "increment_mode", "primary_key_columns", "rows_read", '
+        '"rows_loaded", "rows_quarantined", "schema_drift_detected", "loaded_at", '
+        '"rollback_snapshots_json") '
+        f"VALUES ('{dataset_id}', '{batch_id}', 0, 'parent', 'standalone', 'p.csv', 'csv', "
+        f"'utf-8', NULL, 'fp', 'append', '[\"id\"]', 1, 1, 0, 0, '2024-01-01T00:00:00Z', "
+        f"'{snapshot_json}')"
+    )
+
+
+def test_rollback_keeps_foreign_key_violation_message(tmp_path: Path) -> None:
+    """롤백 중 외래 키 위반(IntegrityError)은 손상 오류로 바꾸지 않고 원래 메시지를 남긴다."""
+    db_path = tmp_path / "fk_violation.sqlite"
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        for statement in render_management_tables_ddl("sqlite").split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute(
+            'INSERT INTO "_etl_load_batches" ('
+            '"batch_id", "loaded_at", "purpose", "selected_candidate_id", "db_engine", '
+            '"status", "table_count", "total_rows_read", "total_rows_loaded", '
+            '"total_rows_quarantined", "overrides_json", "notes") '
+            "VALUES ('b0', '2024-01-01T00:00:00Z', 'standalone', 'c', 'sqlite', "
+            "'succeeded', 1, 1, 1, 0, '{}', '')"
+        )
+        connection.execute(
+            'CREATE TABLE "parent" (id INTEGER PRIMARY KEY, code TEXT UNIQUE, _etl_batch_id TEXT)'
+        )
+        connection.execute(
+            'CREATE TABLE "child" ('
+            "id INTEGER PRIMARY KEY, "
+            'parent_id INTEGER REFERENCES "parent" (id), _etl_batch_id TEXT)'
+        )
+        # 자식 행은 다른(이미 롤백된) 배치 소유라 이번 롤백에서 지우지 않는다.
+        connection.execute(
+            "INSERT INTO \"parent\" (id, code, _etl_batch_id) VALUES (1, 'old', 'b0')"
+        )
+        connection.execute(
+            "INSERT INTO \"child\" (id, parent_id, _etl_batch_id) VALUES (1, 1, 'b_old')"
+        )
+        # b0은 code를 'old' → 'new'로 갱신했다. id=2가 'old'를 이미 쓰는 상태에서 복원하면
+        # UNIQUE 제약과 충돌한다.
+        connection.execute(_fk_violation_dataset_row("ds", "b0", '[{"id": 1, "code": "old"}]'))
+        connection.execute("UPDATE \"parent\" SET code = 'new' WHERE id = 1")
+        connection.execute("INSERT INTO \"parent\" (id, code) VALUES (2, 'old')")
+
+    # 갱신 행 복원 중 무결성 위반은 손상 오류("손상됐다")로 바뀌지 않아야 한다. 롤백은 이를
+    # 롤백 불가 입력 오류로 감싸므로, 원래 UNIQUE 위반 메시지가 원인으로 남는지 본다.
+    with pytest.raises(InputError, match="무결성 제약 충돌") as excinfo:
+        rollback_batch(db_path, "b0")
+    cause = excinfo.value.__cause__
+    assert isinstance(cause, sqlite3.IntegrityError)
+    assert "UNIQUE constraint failed" in str(cause)
+
+
 _HOT_JOURNAL_SCRIPT = (
-    "import os, signal, sqlite3, sys\n"
+    "import os, sqlite3, sys\n"
     "connection = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+    "connection.execute('PRAGMA cache_size=1')\n"
     "connection.execute('BEGIN')\n"
-    "connection.execute('INSERT INTO items (label) VALUES (1)')\n"
-    "connection.execute('INSERT INTO items (label) VALUES (2)')\n"
+    # 한 페이지(4096바이트)를 넘는 쓰기를 여러 번 해 더티 페이지가 DB 파일로 내려가게 한다.
+    "for row in range(1, 41):\n"
+    "    connection.execute('INSERT INTO items (label) VALUES (?)', ('x' * 4096 + str(row),))\n"
     "print('dirty', flush=True)\n"
-    "os.kill(os.getpid(), signal.SIGKILL)\n"
+    "os._exit(1)\n"
 )
 
 
@@ -261,7 +324,13 @@ def test_rollback_recovers_a_hot_journal_left_by_a_crashed_process(tmp_path: Pat
     """이전 프로세스가 남긴 핫 저널은 쓰기 연결이 복구하므로 읽기 전용 검사로 막지 않는다."""
     db_path = tmp_path / "hot_journal.sqlite"
     with closing(sqlite3.connect(db_path)) as connection, connection:
-        connection.execute("CREATE TABLE items (label INTEGER)")
+        connection.execute("CREATE TABLE items (label TEXT)")
+        # 수 MB의 여유 행을 채워 새 INSERT가 이미 쓰인 페이지에만 닿게 한다.
+        connection.execute("PRAGMA cache_size=1")
+        connection.executemany(
+            "INSERT INTO items (label) VALUES (?)",
+            (("filler " + "y" * 100 + str(i),) for i in range(5000)),
+        )
 
     crashed = subprocess.run(
         [sys.executable, "-c", _HOT_JOURNAL_SCRIPT, str(db_path)],
@@ -271,6 +340,53 @@ def test_rollback_recovers_a_hot_journal_left_by_a_crashed_process(tmp_path: Pat
     assert crashed.returncode != 0
     assert Path(f"{db_path}-journal").is_file()
 
+    # 읽기 전용 연결은 핫 저널을 복구하지 못하므로 조회가 실패해야 한다. 이 대조 검사가
+    # 없으면 읽기 전용 사전 검사가 다시 생겨도 이 테스트가 통과해 버린다.
+    read_only = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            read_only.execute("SELECT COUNT(*) FROM items").fetchone()
+    finally:
+        read_only.close()
+
     # 관리 테이블이 없어 롤백은 입력 오류(종료 코드 1)로 끝나지만, 읽기 전용 연결이
     # 핫 저널을 복구하지 못해 내부 오류(종료 코드 3)가 되면 안 된다.
-    assert cli_main([_CATALOG, str(db_path), "--rollback", "synthetic-batch"]) == 1
+    assert cli_main(["catalog", str(db_path), "--rollback", "synthetic-batch"]) == 1
+
+
+@pytest.mark.parametrize("target", [_MEMORY_DB_TARGET, f"{_MEMORY_DB_TARGET}named"])
+def test_duckdb_guard_keeps_errors_for_memory_targets(target: str) -> None:
+    """메모리 DB 대상은 파일 내용 문제가 아니므로 원래 예외를 그대로 전파한다."""
+    with pytest.raises(duckdb.Error, match="memory-only failure"), _duckdb_connect_guard(target):
+        raise duckdb.Error("memory-only failure")
+
+
+def test_duckdb_guard_keeps_exception_when_header_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """머리글을 읽을 수 없으면(OSError) 마커 없음으로 단정하지 않고 원래 예외를 전파한다."""
+    db_path = tmp_path / "unreadable.duckdb"
+    db_path.write_bytes(b"not a duckdb file")
+
+    def _raise_os_error(*_args: object, **_kwargs: object) -> object:
+        raise OSError("cannot read header")
+
+    monkeypatch.setattr(db_loader, "_has_duckdb_magic", _raise_os_error)
+
+    with pytest.raises(duckdb.Error, match="original failure"), _duckdb_connect_guard(db_path):
+        raise duckdb.Error("original failure")
+
+
+@pytest.mark.parametrize("exc_type", [sqlite3.IntegrityError, sqlite3.ProgrammingError])
+def test_sqlite_translation_reraises_subclasses_unchanged(exc_type: type[Exception]) -> None:
+    """``DatabaseError`` 하위 클래스(무결성·프로그래밍 오류)는 손상 오류로 바꾸지 않는다."""
+    with pytest.raises(exc_type, match="original detail"):
+        _raise_via_translation("ignored.db", exc_type("original detail"))
+
+
+def _raise_via_translation(db_path: str, exc: Exception) -> None:
+    @_translate_sqlite_corruption
+    def _raise(_path: str | Path) -> None:
+        raise exc
+
+    _raise(db_path)
