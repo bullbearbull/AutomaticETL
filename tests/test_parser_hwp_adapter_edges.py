@@ -653,15 +653,95 @@ def test_validate_hwpx_container_open_oserror(
         _validate_hwpx_container(p)
 
 
-def test_extract_hwpx_opf_metadata_missing_and_invalid(tmp_path: Path) -> None:
+# ---------------------------------------------------------------------------
+# HWPX 메타데이터(`Contents/content.hpf`) 손상 경고
+# ---------------------------------------------------------------------------
+
+_HWPX_METADATA_DAMAGED_WARNING = (
+    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 제목·작성자 없이 처리했다."
+)
+
+
+def _patch_central_directory_crc(path: Path, member_name: str) -> Path:
+    """중앙 디렉터리 항목의 CRC 값만 덮어써 멤버 CRC 불일치 손상을 만든다."""
+    raw = bytearray(path.read_bytes())
+    eocd = raw.rfind(b"PK\x05\x06")
+    offset = struct.unpack("<I", raw[eocd + 16 : eocd + 20])[0]
+    while raw[offset : offset + 4] == b"PK\x01\x02":
+        name_len, extra_len, comment_len = struct.unpack("<HHH", raw[offset + 28 : offset + 34])
+        name = bytes(raw[offset + 46 : offset + 46 + name_len])
+        if name == member_name.encode("utf-8"):
+            raw[offset + 16 : offset + 20] = b"\xde\xad\xbe\xef"
+            path.write_bytes(bytes(raw))
+            return path
+        offset += 46 + name_len + extra_len + comment_len
+    raise AssertionError(f"ZIP 중앙 디렉터리에 멤버가 없다: {member_name}")
+
+
+def test_extract_hwpx_opf_metadata_warnings(tmp_path: Path) -> None:
+    """OPF 부재는 경고 없이, 손상(CRC·XML)은 경고와 함께 `(None, None)`으로 낮춘다."""
     p = _minimal_hwpx(tmp_path / "no_opf.hwpx")
     with zipfile.ZipFile(p) as zf:
         lower = {i.filename.lower(): i for i in zf.infolist()}
-        assert _extract_hwpx_opf_metadata(zf, lower) == (None, None)
+        assert _extract_hwpx_opf_metadata(zf, lower) == (None, None, ())
+
     p2 = _write_hwpx(tmp_path / "bad_opf.hwpx", {"Contents/content.hpf": "<package>"})
     with zipfile.ZipFile(p2) as zf:
         lower = {i.filename.lower(): i for i in zf.infolist()}
-        assert _extract_hwpx_opf_metadata(zf, lower) == (None, None)
+        assert _extract_hwpx_opf_metadata(zf, lower) == (
+            None,
+            None,
+            (_HWPX_METADATA_DAMAGED_WARNING,),
+        )
+
+    p3 = _write_hwpx(
+        tmp_path / "crc_opf.hwpx",
+        {"Contents/content.hpf": "<package><metadata><title>제목</title></metadata></package>"},
+    )
+    _patch_central_directory_crc(p3, "Contents/content.hpf")
+    with zipfile.ZipFile(p3) as zf:
+        lower = {i.filename.lower(): i for i in zf.infolist()}
+        assert _extract_hwpx_opf_metadata(zf, lower) == (
+            None,
+            None,
+            (_HWPX_METADATA_DAMAGED_WARNING,),
+        )
+
+
+def test_parse_hwpx_damaged_metadata_merges_document_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """메타데이터 손상 시 문서 경고 목록에 손상 경고를 병합하고 본문은 그대로 처리한다."""
+    body = [
+        _nodes().ParagraphBlock(text="본문 첫째", prov=_prov(0, 0)),
+        _nodes().ParagraphBlock(text="본문 둘째", prov=_prov(0, 1)),
+    ]
+    ir = _nodes().HwpDocument(
+        metadata=_nodes().DocumentMetadata(title="IR 제목", author="IR 작성자"),
+        sections=[_nodes().Section(section_idx=0)],
+        body=body,
+    )
+    _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(ir, page_count=1)))
+    opf = "<package><metadata><title>제목</title></metadata></package>"
+    p = _write_hwpx(
+        tmp_path / "crc_opf_parse.hwpx",
+        {"Contents/content.hpf": opf, "Contents/section0.xml": "<sec><p/></sec>"},
+    )
+    _patch_central_directory_crc(p, "Contents/content.hpf")
+    adapter = HwpxDocumentAdapter()
+
+    parsed = adapter.parse(p, options=ParseOptions(extract_crops=False))
+
+    assert parsed.document.title == "IR 제목"
+    assert _HWPX_METADATA_DAMAGED_WARNING in parsed.warnings
+    assert [b.text for b in parsed.pages[0].blocks] == ["본문 첫째", "본문 둘째"]
+
+    valid = _write_hwpx(
+        tmp_path / "valid_opf.hwpx",
+        {"Contents/content.hpf": opf, "Contents/section0.xml": "<sec><p/></sec>"},
+    )
+    clean = adapter.parse(valid, options=ParseOptions(extract_crops=False))
+    assert _HWPX_METADATA_DAMAGED_WARNING not in clean.warnings
 
 
 def test_extract_hwpx_opf_metadata_creator_and_lastsaveby(tmp_path: Path) -> None:
@@ -674,8 +754,9 @@ def test_extract_hwpx_opf_metadata_creator_and_lastsaveby(tmp_path: Path) -> Non
     p = _write_hwpx(tmp_path / "opf.hwpx", {"Contents/content.hpf": hpf})
     with zipfile.ZipFile(p) as zf:
         lower = {i.filename.lower(): i for i in zf.infolist()}
-        title, author = _extract_hwpx_opf_metadata(zf, lower)
+        title, author, opf_warnings = _extract_hwpx_opf_metadata(zf, lower)
     assert title == "제목"
+    assert opf_warnings == ()
     # creator content가 "text"면 요소 텍스트를 폴백으로 사용한다
     assert author == "대체작성자"
 
@@ -686,7 +767,7 @@ def test_extract_hwpx_opf_metadata_creator_and_lastsaveby(tmp_path: Path) -> Non
     p2 = _write_hwpx(tmp_path / "opf2.hwpx", {"Contents/content.hpf": hpf2})
     with zipfile.ZipFile(p2) as zf:
         lower = {i.filename.lower(): i for i in zf.infolist()}
-        assert _extract_hwpx_opf_metadata(zf, lower) == (None, "최종저자")
+        assert _extract_hwpx_opf_metadata(zf, lower) == (None, "최종저자", ())
 
 
 def test_scan_hwpx_sections_unparsable_xml_and_non_p_children(tmp_path: Path) -> None:

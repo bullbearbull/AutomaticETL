@@ -175,3 +175,52 @@ def test_corrupt_core_member_is_contained(
     except ParserInputError:
         return
     assert data is None
+
+
+def _corrupt_member_crc(source: Path, target: Path, member_name: str) -> Path:
+    """중앙 디렉터리의 CRC 값만 덮어써 멤버 무결성 검사(CRC)만 깨뜨린다."""
+    raw = bytearray(source.read_bytes())
+    eocd = raw.rfind(_EOCD_SIGNATURE)
+    offset = struct.unpack("<I", raw[eocd + 16 : eocd + 20])[0]
+    while raw[offset : offset + 4] == _CD_SIGNATURE:
+        name_len, extra_len, comment_len = struct.unpack("<HHH", raw[offset + 28 : offset + 34])
+        name = bytes(raw[offset + _CD_HEADER_SIZE : offset + _CD_HEADER_SIZE + name_len])
+        if name == member_name.encode("utf-8"):
+            raw[offset + 16 : offset + 20] = b"\xde\xad\xbe\xef"
+            target.write_bytes(bytes(raw))
+            return target
+        offset += _CD_HEADER_SIZE + name_len + extra_len + comment_len
+    raise AssertionError(f"ZIP 중앙 디렉터리에 멤버가 없다: {member_name}")
+
+
+def test_pptx_selected_slide_with_corrupt_xml_becomes_empty_with_warning(tmp_path: Path) -> None:
+    """선택한 슬라이드 XML의 CRC가 깨지면 전체 파싱 성공·빈 페이지·경고로 처리한다."""
+    source = _build_rich_demo_pptx(tmp_path / "source.pptx")
+    corrupted = _corrupt_member_crc(
+        source, tmp_path / "corrupt_slide3.pptx", "ppt/slides/slide3.xml"
+    )
+    with zipfile.ZipFile(corrupted) as zf, pytest.raises(zipfile.BadZipFile, match="CRC"):
+        zf.read(zf.getinfo("ppt/slides/slide3.xml"))
+
+    doc = parse_document(corrupted, options=ParseOptions(pages=(3,), extract_crops=False))
+
+    assert len(doc.pages) == 1
+    assert doc.pages[0].page == 3
+    assert doc.pages[0].blocks == []
+    assert doc.pages[0].tables == []
+    assert any("슬라이드 XML(ppt/slides/slide3.xml)을 파싱할 수 없다." in w for w in doc.warnings)
+
+
+def test_pptx_unselected_slides_are_unaffected_by_corrupt_slide_crc(tmp_path: Path) -> None:
+    """선택하지 않은 슬라이드만 손상되면 선택된 슬라이드 결과와 경고가 그대로다."""
+    source = _build_rich_demo_pptx(tmp_path / "source.pptx")
+    corrupted = _corrupt_member_crc(
+        source, tmp_path / "corrupt_slide3_unselected.pptx", "ppt/slides/slide3.xml"
+    )
+
+    doc = parse_document(corrupted, options=ParseOptions(pages=(2,), extract_crops=False))
+
+    assert len(doc.pages) == 1
+    assert doc.pages[0].page == 2
+    assert any(b.text.strip() for b in doc.pages[0].blocks)
+    assert not any("ppt/slides/slide3.xml" in w for w in doc.warnings)
