@@ -429,11 +429,19 @@ class _BundleStore:
             _old_tok, (old_path, _old_name, _old_ct) = self._items.popitem(last=False)
             old_path.unlink(missing_ok=True)
 
-    def put_zip(self, bundle_dir: Path, download_name: str) -> str:
+    def put_zip(self, bundle_dir: Path, download_name: str, *, replaces: str | None = None) -> str:
+        """`bundle_dir`를 ZIP으로 묶어 보관하고 내려받기 토큰을 돌려준다.
+
+        `replaces`: 이 묶음이 대신하는 앞 묶음의 토큰. 새 묶음을 넣는 잠금 안에서 먼저 빼므로,
+        보관함이 차 있어도 상관없는 오래된 묶음이 아니라 그 칸이 비워진다. 없는 토큰이면 넘어간다.
+        """
         token = secrets.token_hex(12)
         zip_path = self._dir / f"{token}.zip"
         _zip_directory(bundle_dir, zip_path)
         with self._lock:
+            replaced = self._items.pop(replaces, None) if replaces is not None else None
+            if replaced is not None:
+                replaced[0].unlink(missing_ok=True)
             self._items[token] = (zip_path, download_name, "application/zip")
             self._evict_locked()
         return token
@@ -467,13 +475,6 @@ class _BundleStore:
                 return None
             self._items.move_to_end(token)
             return file_path, dl_name, content_type
-
-    def discard(self, token: str) -> None:
-        """`token`의 파일을 보관함에서 지운다. 없는 토큰이면 아무것도 하지 않는다."""
-        with self._lock:
-            entry = self._items.pop(token, None)
-        if entry is not None:
-            entry[0].unlink(missing_ok=True)
 
     def close(self) -> None:
         shutil.rmtree(self._dir, ignore_errors=True)
@@ -2174,6 +2175,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 bundle_id = self.server.bundle_store.put_zip(
                     bundle_dir,
                     f"{src_path.stem}_autoetl_bundle.zip",
+                    replaces=replaced_bundle_id,
                 )
 
                 chunks = chunk_document(doc, options=chunk_opts) if include_chunks else []
@@ -2259,8 +2261,6 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     "warnings": list(doc.warnings),
                 }
 
-            if replaced_bundle_id is not None:
-                self.server.bundle_store.discard(replaced_bundle_id)
             self._send_json(HTTPStatus.OK, response_payload)
         except ParserInputError as exc:
             self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})

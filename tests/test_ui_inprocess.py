@@ -149,7 +149,7 @@ def test_parse_rejects_malformed_read_text(app: InProcessUiApp, options: dict[st
 
 
 def test_parse_that_replaces_an_earlier_result_frees_its_bundle(app: InProcessUiApp) -> None:
-    """`replaces_bundle_id`를 주면 새 묶음을 만든 뒤 앞 결과의 묶음을 지운다(보관함 칸 아끼기)."""
+    """`replaces_bundle_id`를 주면 새 묶음을 넣으면서 앞 결과의 묶음을 지운다(보관함 칸 아끼기)."""
     first = _parse_scan(app, {})
     assert first.status == 200, first.body
     earlier = json.loads(first.body)["bundle_id"]
@@ -160,6 +160,27 @@ def test_parse_that_replaces_an_earlier_result_frees_its_bundle(app: InProcessUi
     assert second.status == 200, second.body
     later = json.loads(second.body)["bundle_id"]
     assert later != earlier
+    assert app.handle("GET", f"/api/download/{earlier}").status == 404
+    assert app.handle("GET", f"/api/download/{later}").status == 200
+
+
+def test_parse_that_replaces_a_result_in_a_full_store_keeps_the_other_results(
+    app: InProcessUiApp,
+) -> None:
+    """보관함이 차 있을 때 앞 결과를 대신하면, 다른 결과가 아니라 대신한 결과의 칸이 빈다."""
+    app._server.bundle_store._max_items = 3
+    docx = _json_body({"filename": "a.docx", "content_base64": _b64(_mini_docx_bytes())})
+    others = [
+        json.loads(app.handle("POST", "/api/parse", docx).body)["bundle_id"] for _ in range(2)
+    ]
+    earlier = json.loads(_parse_scan(app, {}).body)["bundle_id"]
+
+    second = _parse_scan(
+        app, {"vision_texts": {"p001_v01": "읽은 글자"}, "replaces_bundle_id": earlier}
+    )
+    assert second.status == 200, second.body
+    later = json.loads(second.body)["bundle_id"]
+    assert [app.handle("GET", f"/api/download/{b}").status for b in others] == [200, 200]
     assert app.handle("GET", f"/api/download/{earlier}").status == 404
     assert app.handle("GET", f"/api/download/{later}").status == 200
 
