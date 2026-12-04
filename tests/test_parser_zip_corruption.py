@@ -199,8 +199,10 @@ def test_pptx_selected_slide_with_corrupt_xml_becomes_empty_with_warning(tmp_pat
     corrupted = _corrupt_member_crc(
         source, tmp_path / "corrupt_slide3.pptx", "ppt/slides/slide3.xml"
     )
-    with zipfile.ZipFile(corrupted) as zf, pytest.raises(zipfile.BadZipFile, match="CRC"):
-        zf.read(zf.getinfo("ppt/slides/slide3.xml"))
+    with zipfile.ZipFile(corrupted) as zf:
+        info = zf.getinfo("ppt/slides/slide3.xml")
+        with pytest.raises(zipfile.BadZipFile, match="CRC"):
+            zf.read(info)
 
     doc = parse_document(corrupted, options=ParseOptions(pages=(3,), extract_crops=False))
 

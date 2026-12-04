@@ -658,7 +658,7 @@ def test_validate_hwpx_container_open_oserror(
 # ---------------------------------------------------------------------------
 
 _HWPX_METADATA_DAMAGED_WARNING = (
-    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 제목·작성자 없이 처리했다."
+    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 그 안의 제목·작성자 정보는 쓰지 않았다."
 )
 
 

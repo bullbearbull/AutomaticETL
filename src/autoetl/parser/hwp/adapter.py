@@ -91,7 +91,7 @@ _EXISTING_LIST_PREFIX_RE = re.compile(
 )
 _SECTION_NUM_RE = re.compile(r"(\d+)")
 _HWPX_METADATA_DAMAGED_WARNING = (
-    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 제목·작성자 없이 처리했다."
+    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 그 안의 제목·작성자 정보는 쓰지 않았다."
 )
 
 
@@ -467,8 +467,8 @@ def _extract_hwpx_opf_metadata(
     """HWPX OPF(`Contents/content.hpf`)에서 제목·작성자(lastsaveby 폴백 포함)를 읽는다.
 
     메타데이터 파트가 없으면 경고 없이 `(None, None, ())`을 돌려준다. 파트가 있으나
-    손상(CRC 불일치·BadZipFile)하거나 XML 파싱에 실패하면 본문 처리는 계속하되 경고를
-    함께 돌려준다.
+    손상(CRC 불일치·BadZipFile)하거나 XML 파싱에 실패하면 본문 처리는 계속하되, 이 파트에
+    있던 제목·작성자 정보는 사용하지 않는다는 경고를 함께 돌려준다.
     """
     hpf_info = lower_names.get("contents/content.hpf")
     if hpf_info is None:
