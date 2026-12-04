@@ -976,15 +976,13 @@ def _cap_table_markup(attr: str, value: str) -> str:
         ("gridSpan", "99999999999999999999"),
         ("gridSpan", "30000000"),
         ("gridSpan", "1025"),
-        ("gridSpan", "-1"),
         ("gridBefore", "99999999999999999999"),
         ("gridBefore", "30000000"),
         ("gridBefore", "1025"),
-        ("gridBefore", "-1"),
     ],
 )
 def test_table_grid_span_and_grid_before_are_capped(tmp_path: Path, attr: str, value: str) -> None:
-    """거대·음수 gridSpan/gridBefore 값도 예외 없이 열 수 상한 안에서 처리된다."""
+    """거대한 gridSpan/gridBefore 값도 예외 없이 열 수 상한 안에서 처리된다."""
     start = time.monotonic()
     pages = extract_docx_pages(_make_pkg(tmp_path, _cap_table_markup(attr, value)))
     tables = _tables([it for page in pages for it in page.items])
@@ -992,8 +990,44 @@ def test_table_grid_span_and_grid_before_are_capped(tmp_path: Path, attr: str, v
 
     assert tables
     assert _max_table_cols(tables) <= _MAX_TABLE_COLS
-    assert any("상한" in w for page in pages for w in page.warnings)
+    warnings = [w for page in pages for w in page.warnings]
+    assert any(f"상한({_MAX_TABLE_COLS}열)" in w for w in warnings)
+    # 실제로 상한을 넘지 않았으므로 "잘못된 값" 경고는 붙지 않아야 한다.
+    assert not any("잘못된" in w for w in warnings)
     assert elapsed < 20.0
+
+
+def _invalid_span_markup(attr: str, value: str) -> str:
+    if attr == "gridSpan":
+        cell = (
+            f'<w:tc><w:tcPr><w:gridSpan w:val="{value}"/></w:tcPr>'
+            "<w:p><w:r><w:t>가</w:t></w:r></w:p></w:tc>"
+        )
+        return f"<w:tbl><w:tblGrid><w:gridCol w:w='2400'/></w:tblGrid><w:tr>{cell}</w:tr></w:tbl>"
+    return (
+        "<w:tbl><w:tblGrid><w:gridCol w:w='2400'/></w:tblGrid>"
+        f'<w:tr><w:trPr><w:gridBefore w:val="{value}"/></w:trPr>'
+        "<w:tc><w:p><w:r><w:t>가</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("attr", "value"),
+    [("gridSpan", "-1"), ("gridSpan", "0"), ("gridBefore", "-1"), ("gridBefore", "-5")],
+)
+def test_table_grid_span_negative_or_zero_is_not_reported_as_exceeding_cap(
+    tmp_path: Path, attr: str, value: str
+) -> None:
+    """음수/0 span 값은 상한 초과가 아니므로 기본값(1, 0)으로 바꾸고 그에 맞는 경고를 남긴다."""
+    pages = extract_docx_pages(_make_pkg(tmp_path, _invalid_span_markup(attr, value)))
+    tables = _tables([it for page in pages for it in page.items])
+    warnings = [w for page in pages for w in page.warnings]
+
+    assert tables
+    assert _max_table_cols(tables) == 1
+    # 상한을 넘지 않았는데 "넘어 ... 제한했다"는 문구를 쓰면 안 된다.
+    assert not any("넘어" in w or f"상한({_MAX_TABLE_COLS}열)" in w for w in warnings)
+    assert any("잘못된 값" in w and "기본값으로 바꿨다" in w for w in warnings)
 
 
 def test_table_grid_span_non_numeric_does_not_warn(tmp_path: Path) -> None:
@@ -1059,6 +1093,112 @@ def test_table_exactly_max_cells_is_not_truncated(tmp_path: Path) -> None:
     assert table.row_count == rows
     assert len(table.cells) == rows
     assert not any("상한" in w or "절단" in w for w in warnings)
+
+
+def test_table_zero_column_rows_do_not_raise(tmp_path: Path) -> None:
+    """`<w:tr/>`만 있고 셀·tblGrid가 없는 표(0열)는 ZeroDivisionError 없이 빈 결과가 된다."""
+    tbl = ET.fromstring(f"<w:tbl {_NS}><w:tr/><w:tr/></w:tbl>")
+    item, warnings = _extract_table_from_element(tmp_path, tbl)
+    assert item is None
+    assert warnings == []
+
+    # 본문에 직접 있어도 문서 전체 파싱이 죽지 않아야 한다.
+    pages = extract_docx_pages(
+        _make_pkg(
+            tmp_path,
+            "<w:p><w:r><w:t>앞</w:t></w:r></w:p><w:tbl><w:tr/></w:tbl>"
+            "<w:p><w:r><w:t>뒤</w:t></w:r></w:p>",
+        )
+    )
+    assert [p.text for page in pages for p in _paras(page.items)] == ["앞", "뒤"]
+
+
+def test_table_nested_zero_column_table_does_not_halt_document(tmp_path: Path) -> None:
+    """0열 중첩 표를 품은 바깥 표도 전체 문서 파싱을 멈추지 않아야 한다."""
+    outer = ET.fromstring(
+        f"<w:tbl {_NS}><w:tblGrid><w:gridCol w:w='4000'/></w:tblGrid>"
+        "<w:tr><w:tc><w:p><w:r><w:t>바깥</w:t></w:r></w:p>"
+        "<w:tbl><w:tr/></w:tbl></w:tc></w:tr></w:tbl>"
+    )
+    item, _warnings = _extract_table_from_element(tmp_path, outer)
+    assert item is not None
+    assert item.table.col_count == 1
+    assert item.table.headers == ["col_1"]
+    assert item.table.rows == [["바깥"]]
+
+    pkg = _make_pkg(
+        tmp_path,
+        "<w:tbl><w:tblGrid><w:gridCol w:w='4000'/></w:tblGrid>"
+        "<w:tr><w:tc><w:tbl><w:tr/></w:tbl><w:p><w:r><w:t>안쪽</w:t></w:r></w:p></w:tc></w:tr>"
+        "</w:tbl><w:p><w:r><w:t>끝</w:t></w:r></w:p>",
+    )
+    items = _items(pkg)
+    assert len(_tables(items)) == 1
+    assert [p.text for p in _paras(items)] == ["끝"]
+
+
+def test_table_expansion_path_respects_cell_cap(tmp_path: Path) -> None:
+    """문단 분할(행 확장) 경로도 1,000,000셀 상한을 넘지 않고 초과분은 경고와 함께 유지된다."""
+    cap_cols = _MAX_TABLE_COLS  # 1024
+    # 첫 행은 1문단짜리 1024셀. 둘째 행은 두 셀이 977문단씩이라 분할되면 978행이 되지만
+    # 978 x 1024 = 1,001,472셀로 1,000,000셀 상한을 넘으므로 분할을 건너뛰어야 한다.
+    cells_1p = "<w:tc><w:p><w:r><w:t>h</w:t></w:r></w:p></w:tc>"
+    many_p = "".join(f"<w:p><w:r><w:t>l{i}</w:t></w:r></w:p>" for i in range(977))
+    long_cell = f"<w:tc>{many_p}</w:tc>"
+    blank_cell = "<w:tc><w:p/></w:tc>"
+    second_row = "<w:tr>" + long_cell * 2 + blank_cell * (cap_cols - 2) + "</w:tr>"
+    tbl = ET.fromstring(f"<w:tbl {_NS}><w:tr>{cells_1p * cap_cols}</w:tr>{second_row}</w:tbl>")
+    item, warnings = _extract_table_from_element(tmp_path, tbl)
+
+    assert item is not None
+    table = item.table
+    assert table.col_count == cap_cols
+    # 1001x1024 = 1,025,024셀이므로 상한을 넘어 분할을 건너뛰고 원래 2행을 유지한다.
+    assert table.row_count == 2
+    assert table.row_count * table.col_count <= _MAX_TABLE_CELLS
+    assert len(table.cells) == 2 * cap_cols
+    assert any("문단 분할" in w and f"({_MAX_TABLE_CELLS}셀)" in w for w in warnings)
+    # 상한 초과 경고만 있어야 하며 열 수 상한 경고는 붙지 않는다.
+    assert not any(f"상한({_MAX_TABLE_COLS}열)" in w for w in warnings)
+
+
+def test_table_expansion_within_budget_still_expands(tmp_path: Path) -> None:
+    """상한 안쪽의 행 분할은 출력이 이전과 동일하게 유지된다."""
+    pkg = _make_pkg(
+        tmp_path,
+        '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>'
+        "<w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr>"
+        "<w:tr><w:tc><w:p><w:r><w:t>a1</w:t></w:r></w:p><w:p><w:r><w:t>a2</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>a3</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>b1</w:t></w:r></w:p><w:p><w:r><w:t>b2</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>b3</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+    )
+    pages = extract_docx_pages(pkg)
+    tbl = _tables(_items(pkg))[0].table
+    assert tbl.row_count == 4
+    assert tbl.rows == [["a1", "b1"], ["a2", "b2"], ["a3", "b3"]]
+    assert not any("문단 분할" in w for page in pages for w in page.warnings)
+
+
+def test_table_warning_follows_unit_across_virtual_page_split(tmp_path: Path) -> None:
+    """가상 분할로 표가 다음 페이지로 밀리면 표 절단 경고도 그 페이지에 붙어야 한다."""
+    # 열 수 상한에 걸리는 표(경고 발생)를 첫 페이지 여백 대부분을 채운 뒤에 배치해
+    # 가상 분할로 표만 다음 페이지로 밀리게 한다.
+    filler = "".join(f"<w:p><w:r><w:t>{'가' * 400}</w:t></w:r></w:p>" for _ in range(8))
+    oversized_table = _cap_table_markup("gridSpan", "2000")
+    pages = extract_docx_pages(_make_pkg(tmp_path, filler + oversized_table))
+
+    assert len(pages) == 2
+    assert _paras(pages[0].items) and not _tables(pages[0].items)
+    assert not any("상한" in w for w in pages[0].warnings)
+    table_pages = [p for p in pages if any(isinstance(it, RawDocxTableItem) for it in p.items)]
+    assert len(table_pages) == 1
+    table_page = table_pages[0]
+    # 표가 놓인 페이지에 경고가 있어야 하고, 앞 페이지에는 없어야 한다.
+    assert any(f"상한({_MAX_TABLE_COLS}열)" in w for w in table_page.warnings)
+    for earlier in pages[: pages.index(table_page)]:
+        assert not any("상한" in w for w in earlier.warnings)
 
 
 def test_table_trailing_empty_rows_trimmed_to_two(tmp_path: Path) -> None:

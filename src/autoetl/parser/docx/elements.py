@@ -1497,20 +1497,25 @@ _MAX_TABLE_COLS = 1024
 _MAX_TABLE_CELLS = 1_000_000
 
 
-def _bounded_grid_count(raw: str | None, minimum: int, maximum: int) -> tuple[int, bool]:
+def _bounded_grid_count(raw: str | None, minimum: int, maximum: int) -> tuple[int, bool, bool]:
     """`w:gridSpan`/`w:gridBefore` 같은 정수 속성 값을 안전 범위로 제한한다.
 
-    `(범위로 제한한 값, 제한이 실제로 적용되었는지)`를 돌려준다.
-    속성이 없거나 숫자가 아니면 `minimum`을 쓰고 제한이 적용되지 않은 것으로 본다.
+    `(범위로 제한한 값, 상한을 넘어 잘렸는지, 잘못된 값을 기본값으로 바꿨는지)`를 돌려준다.
+    속성이 없거나 숫자가 아니면 조용히 `minimum`을 쓰고, `minimum` 미만(예: 음수/0)이면
+    `minimum`으로 바꾸면서 세 번째 값으로 알린다. 상한 초과와는 따로 구분한다.
     """
     if raw is None:
-        return minimum, False
+        return minimum, False, False
     try:
         value = int(raw.strip())
     except ValueError:
-        return minimum, False
-    clamped = max(minimum, min(maximum, value))
-    return clamped, clamped != value
+        return minimum, False, False
+    if value < minimum:
+        # 음수/0 처럼 의미 없는 값은 기본값으로 대체하고 그 사실을 알린다.
+        return minimum, False, True
+    if value > maximum:
+        return maximum, True, False
+    return value, False, False
 
 
 def _extract_docx_table(
@@ -1545,6 +1550,7 @@ def _extract_docx_table(
     max_cols = min(len(col_widths), _MAX_TABLE_COLS)
     table_warnings: list[str] = []
     span_clamped = False
+    invalid_count = False
 
     for tr in tr_list:
         tr_pr = tr.find(qn(NS_W, "trPr"))
@@ -1556,9 +1562,11 @@ def _extract_docx_table(
             gb_el = tr_pr.find(qn(NS_W, "gridBefore"))
             if gb_el is not None:
                 raw_gb = gb_el.attrib.get(qn(NS_W, "val")) or gb_el.attrib.get("val")
-                grid_before, gb_clamped = _bounded_grid_count(raw_gb, 0, _MAX_TABLE_COLS)
-                if gb_clamped:
-                    span_clamped = True
+                grid_before, gb_clamped, gb_invalid = _bounded_grid_count(
+                    raw_gb, 0, _MAX_TABLE_COLS
+                )
+                span_clamped = span_clamped or gb_clamped
+                invalid_count = invalid_count or gb_invalid
 
         tcs = _iter_unwrapped_children(tr, {"tc"})
         row_tcs: list[tuple[ET.Element, int, str | None, str | None]] = []
@@ -1572,9 +1580,9 @@ def _extract_docx_table(
                 gs_el = tc_pr.find(qn(NS_W, "gridSpan"))
                 if gs_el is not None:
                     raw_gs = gs_el.attrib.get(qn(NS_W, "val")) or gs_el.attrib.get("val")
-                    span, gs_clamped = _bounded_grid_count(raw_gs, 1, _MAX_TABLE_COLS)
-                    if gs_clamped:
-                        span_clamped = True
+                    span, gs_clamped, gs_invalid = _bounded_grid_count(raw_gs, 1, _MAX_TABLE_COLS)
+                    span_clamped = span_clamped or gs_clamped
+                    invalid_count = invalid_count or gs_invalid
                 vm_el = tc_pr.find(qn(NS_W, "vMerge"))
                 if vm_el is not None:
                     vm_val = (
@@ -1604,11 +1612,15 @@ def _extract_docx_table(
             f"표의 gridSpan/gridBefore 값이 안전 상한({_MAX_TABLE_COLS}열)을 넘어 열을 "
             f"{max_cols}열에서 {_MAX_TABLE_COLS}열로 제한했다."
         )
+    if invalid_count:
+        table_warnings.append(
+            "표의 gridSpan/gridBefore 값이 잘못된 값(음수 또는 0)이라 기본값으로 바꿨다."
+        )
 
     # 행x열 격자 구조(grid_text/grid_line_lists) 할당 상한: 초과분은 아래쪽 행부터 잘라낸다.
     total_rows = len(parsed_rows)
-    max_rows = _MAX_TABLE_CELLS // n_cols
-    if total_rows > max_rows:
+    max_rows = _MAX_TABLE_CELLS // n_cols if n_cols > 0 else 0
+    if max_rows > 0 and total_rows > max_rows:
         dropped_rows = total_rows - max_rows
         parsed_rows = parsed_rows[:max_rows]
         table_warnings.append(
@@ -1618,6 +1630,7 @@ def _extract_docx_table(
 
     n_rows = len(parsed_rows)
     if n_rows == 0 or n_cols == 0:
+        # 셀이나 tblGrid가 없는 표는 격자를 만들 수 없으므로 그대로 비운다.
         return None, [], table_warnings
 
     if len(col_widths) < n_cols:
@@ -1782,6 +1795,7 @@ def _extract_docx_table(
     if not has_merged and not any(row_has_merges):
         expanded_grid: list[list[str]] = []
         did_expand = False
+        skipped_expand_rows = 0
         for r_idx in range(n_rows):
             row_lists = grid_line_lists[r_idx]
             non_empty_lengths = {len(lst) for lst in row_lists if any(s.strip() for s in lst)}
@@ -1789,16 +1803,25 @@ def _extract_docx_table(
             if r_idx >= 1 and non_empty_cnt >= 2 and len(non_empty_lengths) == 1:
                 k_lines = next(iter(non_empty_lengths))
                 if k_lines >= 3:
-                    did_expand = True
-                    for line_i in range(k_lines):
-                        expanded_grid.append(
-                            [
-                                row_lists[c][line_i] if line_i < len(row_lists[c]) else ""
-                                for c in range(n_cols)
-                            ]
-                        )
-                    continue
+                    # 행 분할로 늘어나는 셀이 1,000,000셀 상한을 넘으면 이 행은 분할하지 않는다.
+                    remaining_cells = _MAX_TABLE_CELLS - len(expanded_grid) * n_cols
+                    if (k_lines - 1) * n_cols <= remaining_cells:
+                        did_expand = True
+                        for line_i in range(k_lines):
+                            expanded_grid.append(
+                                [
+                                    row_lists[c][line_i] if line_i < len(row_lists[c]) else ""
+                                    for c in range(n_cols)
+                                ]
+                            )
+                        continue
+                    skipped_expand_rows += 1
             expanded_grid.append(grid_text[r_idx])
+        if skipped_expand_rows:
+            table_warnings.append(
+                f"표의 문단 분할로 셀 수가 안전 상한({_MAX_TABLE_CELLS}셀)을 넘어 "
+                f"{skipped_expand_rows}행은 분할하지 않고 원래 행으로 유지했다."
+            )
         if did_expand:
             grid_text = expanded_grid
             n_rows = len(grid_text)
@@ -2128,8 +2151,9 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
             cur_page = _new_page(spec)
             cur_y_pt = 0.0
 
-        if unit_warnings:
-            cur_page.warnings.extend(w for w in unit_warnings if w not in cur_page.warnings)
+        # 경고는 unit의 첫 항목이 실제로 놓인 페이지에 귀속한다(가상 분할로 페이지가
+        # 바뀐 뒤에는 이전 페이지가 아니라 새 페이지에 남겨야 한다).
+        warn_page: RawDocxPage | None = cur_page if not unit_items else None
 
         for it in unit_items:
             est_h = _estimate_item_height_pt(it, usable_w)
@@ -2149,8 +2173,13 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
                 cur_page = _new_page(spec)
                 cur_y_pt = 0.0
 
+            if warn_page is None:
+                warn_page = cur_page
             cur_page.items.append(it)
             cur_y_pt += est_h
+
+        if unit_warnings and warn_page is not None:
+            warn_page.warnings.extend(w for w in unit_warnings if w not in warn_page.warnings)
 
         if sect_after is not None:
             next_spec = unit_sections[idx + 1] if (idx + 1) < len(unit_sections) else final_sect
