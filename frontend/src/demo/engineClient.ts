@@ -21,12 +21,13 @@ export interface WorkerLike {
   postMessage(message: ToWorkerMessage, transfer: Transferable[]): void;
   addEventListener(type: 'message', listener: (event: MessageEvent<FromWorkerMessage>) => void): void;
   addEventListener(type: 'error', listener: (event: ErrorEvent) => void): void;
+  terminate(): void;
 }
 
 export interface EngineClient {
   /** Sends the worker what to load. Only the first call counts. */
   start(init: InitMessage): void;
-  /** Marks the engine failed, for a problem found before the worker could start. */
+  /** Marks the engine failed, for a problem found before the worker could start. Stops the worker. */
   fail(message: string): void;
   /** Answers one request; rejects once the engine has failed. */
   request(request: EngineRequest): Promise<EngineResponse>;
@@ -57,6 +58,9 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
     setStatus({ state: 'failed', message });
     for (const entry of pending.values()) entry.reject(new Error(message));
     pending.clear();
+    // A failed engine is never used again. Stopping the worker drops the requests,
+    // and the file bytes in them, that it may still hold.
+    worker.terminate();
   };
 
   worker.addEventListener('message', (event) => {

@@ -7,6 +7,7 @@ import { loadSampleFiles, samplesByTab, sampleTabs } from '../../src/demo/sample
 
 class FakeWorker implements WorkerLike {
   readonly sent: Array<{ message: ToWorkerMessage; transfer: Transferable[] }> = [];
+  terminated = 0;
   private readonly messageListeners: Array<(event: MessageEvent<FromWorkerMessage>) => void> = [];
   private readonly errorListeners: Array<(event: ErrorEvent) => void> = [];
 
@@ -30,6 +31,10 @@ class FakeWorker implements WorkerLike {
 
   crash(message: string): void {
     for (const listener of this.errorListeners) listener({ message } as ErrorEvent);
+  }
+
+  terminate(): void {
+    this.terminated += 1;
   }
 }
 
@@ -92,6 +97,7 @@ test('a failed engine rejects waiting and new requests and ignores a later start
   await assert.rejects(waiting, { message: 'no network' });
   await assert.rejects(client.request(request()), { message: 'no network' });
   assert.deepEqual(client.status(), { state: 'failed', message: 'no network' });
+  assert.equal(worker.terminated, 1);
 
   client.start(INIT);
   worker.reply({ type: 'ready' });
@@ -99,17 +105,23 @@ test('a failed engine rejects waiting and new requests and ignores a later start
   assert.equal(worker.sent.filter((entry) => entry.message.type === 'init').length, 0);
 });
 
-test('a worker error and an early fail() both mark the engine failed, once', () => {
+test('a worker error and an early fail() both mark the engine failed and stop the worker, once', async () => {
   const crashed = new FakeWorker();
   const client = createEngineClient(crashed);
   crashed.crash('');
   assert.deepEqual(client.status(), { state: 'failed', message: 'worker error' });
   crashed.crash('second');
   assert.deepEqual(client.status(), { state: 'failed', message: 'worker error' });
+  assert.equal(crashed.terminated, 1);
 
-  const other = createEngineClient(new FakeWorker());
+  // A request sent before the manifest failed: the worker holds it until it is stopped.
+  const unstarted = new FakeWorker();
+  const other = createEngineClient(unstarted);
+  const waiting = other.request(request('/api/upload'));
   other.fail('manifest missing');
+  await assert.rejects(waiting, { message: 'manifest missing' });
   assert.deepEqual(other.status(), { state: 'failed', message: 'manifest missing' });
+  assert.equal(unstarted.terminated, 1);
 });
 
 test('readManifest resolves the wheels and Pyodide next to the manifest', () => {
