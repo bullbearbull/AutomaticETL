@@ -505,7 +505,9 @@ def test_paragraph_run_font_bold_italic_monospace(tmp_path: Path) -> None:
     para = _paras(_items(pkg))[0]
     assert para.text == "code text"
     assert para.font_size_pt == 12.0
-    assert para.is_bold and para.is_italic and para.is_code_or_formula
+    assert para.is_bold
+    assert para.is_italic
+    assert para.is_code_or_formula
 
 
 def test_paragraph_level_rpr_size_bold_italic_and_vanish(tmp_path: Path) -> None:
@@ -519,7 +521,33 @@ def test_paragraph_level_rpr_size_bold_italic_and_vanish(tmp_path: Path) -> None
     paras = _paras(_items(pkg))
     assert [p.text for p in paras] == ["styled"]
     assert paras[0].font_size_pt == 14.0
-    assert paras[0].is_bold and paras[0].is_italic and paras[0].is_code_or_formula
+    assert paras[0].is_bold
+    assert paras[0].is_italic
+    assert paras[0].is_code_or_formula
+
+
+def test_math_only_paragraph_preserves_false_emphasis_override(tmp_path: Path) -> None:
+    formula = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"
+    style_ref = '<w:pStyle w:val="Formula"/>'
+    pkg = _make_pkg(
+        tmp_path,
+        f"<w:p><w:pPr>{style_ref}</w:pPr>{formula}</w:p>"
+        f'<w:p><w:pPr>{style_ref}<w:rPr><w:b w:val="0"/><w:i w:val="0"/>'
+        f"</w:rPr></w:pPr>{formula}</w:p>",
+        doc_rels=(
+            '<Relationship Id="rIdStyles" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
+            'Target="styles.xml"/>'
+        ),
+        extra={
+            "word/styles.xml": (
+                f'<w:styles {_NS}><w:style w:type="paragraph" w:styleId="Formula">'
+                "<w:rPr><w:b/><w:i/></w:rPr></w:style></w:styles>"
+            )
+        },
+    )
+
+    assert [(p.is_bold, p.is_italic) for p in _paras(_items(pkg))] == [(True, True), (False, False)]
 
 
 def test_paragraph_szcs_fallback_and_invalid_outline(tmp_path: Path) -> None:
@@ -582,10 +610,13 @@ def test_paragraph_special_chars_math_bullet_and_comment(tmp_path: Path) -> None
     pages = extract_docx_pages(pkg)
     paras = _paras(_items(pkg))
     assert paras[0].text == "a-b\nc"
-    assert paras[1].text == "값 x" and paras[1].has_math
-    assert paras[2].is_list_item and not paras[2].is_ordered_list
+    assert paras[1].text == "값 x"
+    assert paras[1].has_math
+    assert paras[2].is_list_item
+    assert not paras[2].is_ordered_list
     assert paras[3].comment_ids == ("0",)
-    assert pages[-1].comments and pages[-1].comments[0].text == "메모"
+    assert pages[-1].comments
+    assert pages[-1].comments[0].text == "메모"
 
 
 def test_paragraph_ordered_list_counter_reset_and_style_list(tmp_path: Path) -> None:
@@ -626,8 +657,10 @@ def test_paragraph_ordered_list_counter_reset_and_style_list(tmp_path: Path) -> 
     )
     paras = _paras(_items(pkg))
     assert [p.list_marker for p in paras[:4]] == ["1.", "a.", "2.", "a."]
-    assert paras[4].is_list_item and not paras[4].is_ordered_list
-    assert paras[5].is_ordered_list and paras[5].list_marker == "3."
+    assert paras[4].is_list_item
+    assert not paras[4].is_ordered_list
+    assert paras[5].is_ordered_list
+    assert paras[5].list_marker == "3."
 
 
 # ---------------------------------------------------------------------------
@@ -703,7 +736,8 @@ def test_drawing_image_hidden_and_missing_graphic_data(tmp_path: Path) -> None:
     assert len(images) == 1
     assert images[0].name == "Pic"
     assert images[0].alt_text == "설명"
-    assert images[0].pixel_width == 40 and images[0].pixel_height == 30
+    assert images[0].pixel_width == 40
+    assert images[0].pixel_height == 30
 
 
 def test_drawing_chart_chartex_smartart_and_external_skip(tmp_path: Path) -> None:
@@ -849,10 +883,12 @@ def test_object_ole_non_xlsx_and_embedded_xlsx(tmp_path: Path) -> None:
     items = _items(pkg)
     ole = [it for it in items if isinstance(it, RawPptxOleObject)]
     tables = [it for it in items if isinstance(it, RawDocxTableItem)]
-    assert len(ole) == 1 and ole[0].prog_id == "Word.Document.8"
+    assert len(ole) == 1
+    assert ole[0].prog_id == "Word.Document.8"
     assert len(tables) == 1
     joined = " ".join(c.text for c in tables[0].table.cells)
-    assert "매출" in joined and "100" in joined
+    assert "매출" in joined
+    assert "100" in joined
 
 
 # ---------------------------------------------------------------------------
@@ -921,7 +957,8 @@ def test_table_nested_and_single_row_header_fallback(tmp_path: Path) -> None:
     tables = _tables(_items(pkg))
     assert len(tables) == 2
     outer_text = " ".join(c.text for c in tables[0].table.cells)
-    assert "바깥" in outer_text and "안 | 쪽" in outer_text
+    assert "바깥" in outer_text
+    assert "안 | 쪽" in outer_text
     single = tables[1].table
     assert single.header_row_count == 0
     assert single.headers == ["col_1", "col_2"]

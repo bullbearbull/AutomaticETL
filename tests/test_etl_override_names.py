@@ -178,8 +178,7 @@ def test_ambiguous_masking_override_for_xlsx_sheet_aborts() -> None:
     override = ColumnOverride(
         table="Mail Sheet", source_column="Mail Address", masking=MaskingPolicy.HASH
     )
+    tables = [_sheet_table("1"), _sheet_table("2")]
+    overrides = SchemaOverrideSpec(columns=[override])
     with pytest.raises(InputError, match="하나로 정해지지"):
-        analyze_tables(
-            extra_tables=[_sheet_table("1"), _sheet_table("2")],
-            overrides=SchemaOverrideSpec(columns=[override]),
-        )
+        analyze_tables(extra_tables=tables, overrides=overrides)

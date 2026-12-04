@@ -196,7 +196,6 @@ def _paeth_predictor(a: int, b: int, c: int) -> int:
 def _unfilter_scanlines(
     raw: bytes,
     *,
-    width: int,
     height: int,
     row_bytes: int,
     bpp: int,
@@ -293,9 +292,7 @@ def decode_png(data: bytes) -> DecodedImage | None:
         ch_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
         ch = ch_map[color_type]
         row_bytes = width * ch
-        unfiltered = _unfilter_scanlines(
-            raw, width=width, height=height, row_bytes=row_bytes, bpp=ch
-        )
+        unfiltered = _unfilter_scanlines(raw, height=height, row_bytes=row_bytes, bpp=ch)
         if unfiltered is None:
             return None
         if color_type == 3:
@@ -313,9 +310,7 @@ def decode_png(data: bytes) -> DecodedImage | None:
 
     if bit_depth == 1 and color_type == 0:
         row_bytes = (width + 7) // 8
-        unfiltered = _unfilter_scanlines(
-            raw, width=width, height=height, row_bytes=row_bytes, bpp=1
-        )
+        unfiltered = _unfilter_scanlines(raw, height=height, row_bytes=row_bytes, bpp=1)
         if unfiltered is None:
             return None
         gray = bytearray(width * height)

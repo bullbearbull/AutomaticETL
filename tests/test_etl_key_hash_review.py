@@ -64,9 +64,10 @@ def test_changed_key_normalization_refuses_a_second_load(
     assert initial.status == "succeeded"
     before = database.read_bytes()
 
+    changed_tables = [_items(changed)]
     with pytest.raises(InputError, match=r"items\.item_no.*정규화 타입"):
         load_tables(
-            extra_tables=[_items(changed)], db_path=database, engine=engine, overrides=overrides
+            extra_tables=changed_tables, db_path=database, engine=engine, overrides=overrides
         )
 
     assert database.read_bytes() == before
@@ -103,9 +104,10 @@ def test_previously_hashed_key_cannot_be_reloaded_as_a_non_key(tmp_path: Path) -
     assert initial.status == "succeeded"
     before = database.read_bytes()
 
+    changed_tables = [_items(("12001", "12001", "12002"))]
     with pytest.raises(InputError, match=r"items\.item_no.*정규화 타입"):
         load_tables(
-            extra_tables=[_items(("12001", "12001", "12002"))],
+            extra_tables=changed_tables,
             db_path=database,
             overrides=overrides,
         )
@@ -280,9 +282,10 @@ def test_postgres_key_column_with_a_short_varchar_is_rejected() -> None:
         def fetchone(self, sql: str, params: Sequence[Any] = ()) -> tuple[Any, ...] | None:
             return None
 
+    catalog = ColumnCatalog()
     with pytest.raises(InputError, match=r"items\.item_no.*26자"):
         db_loader._verify_existing_key_hash_columns(
-            ColumnCatalog(),
+            catalog,
             {"items": {"item_no": ("integer", 0)}},
             "k_0123456789ab",
             hash_columns={"items": ["item_no"]},

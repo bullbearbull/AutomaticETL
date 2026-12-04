@@ -368,12 +368,13 @@ def test_hashing_existing_raw_keys_fails_before_writing(
     raw_rows = _fetch_rows(db_path, engine, query)
     assert len(raw_rows) == 4
 
+    overrides = _policy("entries", "member_no")
     with pytest.raises(InputError) as exc:
         load_tables(
             extra_tables=sources,
             db_path=db_path,
             engine=engine,
-            overrides=_policy("entries", "member_no"),
+            overrides=overrides,
             force_reload=True,
         )
 

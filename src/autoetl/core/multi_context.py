@@ -216,7 +216,6 @@ class TableSlotContext(AnalysisContext):
 
     def close(self) -> None:
         """연결 수명은 부모 `MultiTableContext`가 관리하므로 닫지 않는다."""
-        return
 
 
 @dataclass

@@ -766,9 +766,9 @@ class OpenAICompatibleVlmAdapter:
             return True, "ok"
         except urllib.error.HTTPError as exc:
             return False, f"http_{exc.code}"
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except OSError:
             return False, "connection_error"
-        except (ValueError, json.JSONDecodeError):
+        except ValueError:
             return False, "invalid_response"
 
     def parse_region(self, request: VisionRequest) -> VisionResult:
@@ -839,7 +839,7 @@ class OpenAICompatibleVlmAdapter:
                     "prompt_preset": self._prompt_preset.value,
                 },
             )
-        except (urllib.error.URLError, OSError):
+        except OSError:
             return VisionResult(
                 adapter_name=self.name,
                 succeeded=False,
@@ -850,7 +850,7 @@ class OpenAICompatibleVlmAdapter:
                     "prompt_preset": self._prompt_preset.value,
                 },
             )
-        except (ValueError, json.JSONDecodeError):
+        except ValueError:
             return VisionResult(
                 adapter_name=self.name,
                 succeeded=False,
@@ -997,7 +997,7 @@ class OllamaVisionAdapter:
                     "prompt_preset": self._prompt_preset.value,
                 },
             )
-        except (urllib.error.URLError, OSError):
+        except OSError:
             return VisionResult(
                 adapter_name=self.name,
                 succeeded=False,
@@ -1008,7 +1008,7 @@ class OllamaVisionAdapter:
                     "prompt_preset": self._prompt_preset.value,
                 },
             )
-        except (ValueError, json.JSONDecodeError):
+        except ValueError:
             return VisionResult(
                 adapter_name=self.name,
                 succeeded=False,

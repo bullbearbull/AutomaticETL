@@ -421,6 +421,16 @@ def test_infer_heading_level_clamps() -> None:
     assert _infer_heading_level("제목", default_level=9) == 6
 
 
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [("1.2.제목", 2), ("  \uff11.\u0662.3\t제목  ", 3), ("1: 제목", 5), ("1", 5)],
+)
+def test_infer_heading_level_keeps_dot_and_whitespace_boundaries(
+    heading: str, expected: int
+) -> None:
+    assert _infer_heading_level(heading, default_level=5) == expected
+
+
 def test_make_slot_bbox_zero_slots_and_overflow() -> None:
     bbox0 = _make_slot_bbox(0, 0)
     assert bbox0.norm_top >= 0.02

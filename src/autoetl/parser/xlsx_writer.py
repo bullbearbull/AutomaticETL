@@ -194,20 +194,18 @@ class _StyleBook:
             for code, fmt_id in self._custom_num_fmts.items():
                 parts.append(f'<numFmt numFmtId="{fmt_id}" formatCode={quoteattr(code)}/>')
             parts.append("</numFmts>")
-        parts.append('<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>')
-        parts.append(
-            '<fills count="2"><fill><patternFill patternType="none"/></fill>'
-            '<fill><patternFill patternType="gray125"/></fill></fills>'
+        parts.extend(
+            (
+                '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>',
+                '<fills count="2"><fill><patternFill patternType="none"/></fill>'
+                '<fill><patternFill patternType="gray125"/></fill></fills>',
+                '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border>'
+                "</borders>",
+                '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
+                "</cellStyleXfs>",
+                f'<cellXfs count="{len(self._xfs)}">',
+            )
         )
-        parts.append(
-            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border>'
-            "</borders>"
-        )
-        parts.append(
-            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
-            "</cellStyleXfs>"
-        )
-        parts.append(f'<cellXfs count="{len(self._xfs)}">')
         for num_fmt_id, quote_prefix, wrap in self._xfs:
             attrs = f'numFmtId="{num_fmt_id}" fontId="0" fillId="0" borderId="0" xfId="0"'
             if num_fmt_id != 0:
@@ -218,11 +216,14 @@ class _StyleBook:
                 parts.append(f'<xf {attrs} applyAlignment="1"><alignment wrapText="1"/></xf>')
             else:
                 parts.append(f"<xf {attrs}/>")
-        parts.append("</cellXfs>")
-        parts.append(
-            '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+        parts.extend(
+            (
+                "</cellXfs>",
+                '<cellStyles count="1">'
+                '<cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>',
+                "</styleSheet>",
+            )
         )
-        parts.append("</styleSheet>")
         return "".join(parts)
 
 

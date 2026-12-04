@@ -769,11 +769,14 @@ def analyze_slide(
             if is_eq:
                 elem_kind = ElementKind.FORMULA_OR_CODE
                 strategy = ParseStrategy.VLM_REGION
+                kind_label = "수식 이미지"
             elif is_svg:
                 elem_kind = ElementKind.VECTOR_DIAGRAM
                 strategy = ParseStrategy.VLM_REGION
+                kind_label = "SVG 벡터 그래픽"
             else:
                 elem_kind = ElementKind.FIGURE_IMAGE
+                kind_label = "삽입 이미지"
                 strategy = (
                     ParseStrategy.EMBEDDED_IMAGE_OCR
                     if (cov >= 0.45 and img.extension in _SUPPORTED_RASTER_EXTS)
@@ -785,9 +788,6 @@ def analyze_slide(
                 f"{img.pixel_width}x{img.pixel_height}px, "
                 if (img.pixel_width and img.pixel_height)
                 else ""
-            )
-            kind_label = (
-                "수식 이미지" if is_eq else ("SVG 벡터 그래픽" if is_svg else "삽입 이미지")
             )
             visuals.append(
                 VisualRegion(

@@ -280,7 +280,8 @@ def test_boxes_to_visual_regions_metadata_clamping_and_priority() -> None:
     assert region.region_id == "p002_v05"
     assert region.confidence == 1.0
     assert region.priority == "high"
-    assert "my-detector" in region.reason and "table" in region.reason
+    assert "my-detector" in region.reason
+    assert "table" in region.reason
     region2, _ = results[1]
     assert region2.region_id == "p002_v06"
     assert region2.confidence == 0.0
@@ -785,16 +786,17 @@ def test_http_detector_transport_errors_map_to_parser_input_error(
     http_exc = urllib.error.HTTPError("http://127.0.0.1:8001", 503, "down", Message(), None)
     _patch_open(monkeypatch, exc=http_exc)
     det = HttpLayoutDetector()
+    layout_input = _inp(png, 2, 2)
     with pytest.raises(ParserInputError, match="HTTP 503"):
-        det.detect(_inp(png, 2, 2))
+        det.detect(layout_input)
 
     _patch_open(monkeypatch, exc=urllib.error.URLError("connection refused"))
     with pytest.raises(ParserInputError, match="연결"):
-        det.detect(_inp(png, 2, 2))
+        det.detect(layout_input)
 
     _patch_open(monkeypatch, exc=ValueError("bad json"))
     with pytest.raises(ParserInputError, match="JSON"):
-        det.detect(_inp(png, 2, 2))
+        det.detect(layout_input)
 
 
 def test_http_detector_response_item_filtering_and_norm_1000(

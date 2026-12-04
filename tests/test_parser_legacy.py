@@ -628,7 +628,8 @@ def test_hwp_native_rich_document_end_to_end(tmp_path: Path) -> None:
     assert plan.document.format == SourceFormat.HWP
     assert plan.document.title == "HWP 5.0 통합 테스트 문서"
     assert plan.document.author == "홍길동"
-    assert plan.document.creator is not None and plan.document.creator.startswith("rhwp/")
+    assert plan.document.creator is not None
+    assert plan.document.creator.startswith("rhwp/")
     assert plan.summary.total_pages == 2
     assert any(o.title == "1. 구형 바이너리 호환성 개요" for o in plan.outline)
     assert plan.pages[1].category.value == "scanned_image"
@@ -651,9 +652,11 @@ def test_hwp_native_rich_document_end_to_end(tmp_path: Path) -> None:
     assert "두 번째 번호 항목" in joined_p1
     assert "공식 문서를 참고한다" in joined_p1
     # 각주(1p) · 미주(마지막 2p)
-    assert "[각주 1]" in joined_p1 and "HWP 5.0 바이너리 공개 명세" in joined_p1
+    assert "[각주 1]" in joined_p1
+    assert "HWP 5.0 바이너리 공개 명세" in joined_p1
     joined_p2 = "\n".join(b.text for b in doc.pages[1].blocks)
-    assert "[미주 1]" in joined_p2 and "CFB 섹터 배치" in joined_p2
+    assert "[미주 1]" in joined_p2
+    assert "CFB 섹터 배치" in joined_p2
     # 수식 & 코드 블록
     assert any("a + b" in b.text for b in p1.blocks)
     assert any("uv run autoetl parse notice.hwp" in b.text for b in p1.blocks)

@@ -1646,6 +1646,18 @@ def _run_trial_load(
     )
 
 
+def _trial_load_detail(validation: ValidationSummary) -> str:
+    """Format the trial-load status used in the integrity score."""
+    if not validation.trial_load_executed:
+        return f"시험적재 미실행(FK고아 {validation.fk_violation_count})"
+    result = "통과" if validation.trial_load_ok else "실패"
+    return (
+        f"시험적재 {result}"
+        f"(캐스트실패 {validation.cast_failure_count}, PK위반 {validation.pk_violation_count}, "
+        f"FK고아 {validation.fk_violation_count})"
+    )
+
+
 def _score_candidate(
     built: _BuiltCandidate,
     purpose: Purpose,
@@ -1828,13 +1840,7 @@ def _score_candidate(
         2,
     )
 
-    trial_detail = (
-        f"시험적재 {'통과' if validation.trial_load_ok else '실패'}"
-        f"(캐스트실패 {validation.cast_failure_count}, PK위반 {validation.pk_violation_count}, "
-        f"FK고아 {validation.fk_violation_count})"
-        if validation.trial_load_executed
-        else f"시험적재 미실행(FK고아 {validation.fk_violation_count})"
-    )
+    trial_detail = _trial_load_detail(validation)
 
     scorecard = Scorecard(
         candidate_id=cand.id,

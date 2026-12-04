@@ -1038,7 +1038,7 @@ def _load_companion_label_list(model_path: Path) -> tuple[str, ...] | None:
                 if isinstance(id2label, dict) and id2label:
                     ordered = sorted(id2label.items(), key=lambda kv: int(kv[0]))
                     return tuple(str(v) for _, v in ordered)
-        except (OSError, ValueError, json.JSONDecodeError):
+        except (OSError, ValueError):
             pass
 
     inf_yml = parent / "inference.yml"
@@ -1501,11 +1501,11 @@ class HttpLayoutDetector:
             raise ParserInputError(
                 f"레이아웃 탐지 HTTP 서비스 호출이 실패했다(HTTP {exc.code})."
             ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except OSError as exc:
             raise ParserInputError(
                 "레이아웃 탐지 HTTP 서비스에 연결할 수 없다(호스트·포트·실행 여부를 확인하라)."
             ) from exc
-        except (ValueError, json.JSONDecodeError) as exc:
+        except ValueError as exc:
             raise ParserInputError(
                 "레이아웃 탐지 HTTP 서비스 응답 JSON 형식이 올바르지 않다."
             ) from exc

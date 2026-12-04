@@ -763,6 +763,15 @@ def _split_into_reading_groups(
     return reading_groups, max_cols, detected_gutters, mc_ratio
 
 
+def _outline_heading_level(font_size_ratio: float) -> int:
+    """Choose the heading level of a line matched to the PDF outline."""
+    if font_size_ratio >= 1.45:
+        return 1
+    if font_size_ratio >= 1.15:
+        return 2
+    return 3
+
+
 def _classify_line_kind(
     line: TextLine,
     *,
@@ -785,7 +794,7 @@ def _classify_line_kind(
     # 북마크(Outline) 제목과 일치하면 높은 신뢰도의 제목
     norm_text = re.sub(r"\s+", " ", text).lower()
     if norm_text in outline_titles and len(text) <= 120:
-        level = 1 if ratio >= 1.45 else 2 if ratio >= 1.15 else 3
+        level = _outline_heading_level(ratio)
         return ElementKind.HEADING, level, 0.96
 
     # 글꼴 크기 기반 제목 판정

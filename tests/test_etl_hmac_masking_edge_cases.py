@@ -152,9 +152,10 @@ def test_wrong_key_still_stops_load_when_read_only_check_is_unavailable(
     other = get_or_create_masking_key()[0] if local_key == "different" else None
 
     with duckdb.connect(str(database)) as held:
+        changed_tables = [_members(900004)]
         with pytest.raises(InputError, match="autoetl key import") as stopped:
             load_tables(
-                extra_tables=[_members(900004)],
+                extra_tables=changed_tables,
                 db_path=database,
                 engine="duckdb",
                 overrides=_HASH_OVERRIDE,

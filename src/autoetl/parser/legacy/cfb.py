@@ -470,6 +470,15 @@ def _wrap_dib_as_bmp(dib_bytes: bytes) -> bytes:
     return struct.pack("<2sIHHI", b"BM", file_size, 0, 0, pixel_offset) + dib_bytes
 
 
+def _officeart_blip_extension(record_type: int) -> str:
+    """Map an OfficeArt bitmap record type to its file extension."""
+    if record_type == 0xF01E:
+        return ".png"
+    if record_type == 0xF01F:
+        return ".bmp"
+    return ".jpg"
+
+
 def extract_officeart_blips(
     blob: bytes,
     *,
@@ -499,7 +508,7 @@ def extract_officeart_blips(
             hdr_skip = 33 if two_uid else 17
             if payload_start + hdr_skip < payload_end:
                 img_bytes = blob[payload_start + hdr_skip : payload_end]
-                ext = ".png" if rec_type == 0xF01E else (".bmp" if rec_type == 0xF01F else ".jpg")
+                ext = _officeart_blip_extension(rec_type)
                 if rec_type == 0xF01F and not img_bytes.startswith(b"BM"):
                     img_bytes = _wrap_dib_as_bmp(img_bytes)
                 px_w, px_h = probe_image_dimensions(img_bytes, ext)

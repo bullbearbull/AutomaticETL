@@ -61,6 +61,7 @@ _RANKED_SUFFIX_RE = re.compile(r"^(\d+)\s*(단계|등급|차|분기|학년|급|�
 
 # 한국어 표기 날짜 (예: 2026년 11월 23일, 2026년 4월 1일)
 _KOREAN_DATE_RE = re.compile(r"^\d{4}년\s*\d{1,2}월\s*\d{1,2}일$")
+_PHONE_RE = re.compile(r"^(?:\+?\d{1,3}[\s.-]?)?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]\d{4}$")
 
 _CODE_SEMANTIC_TYPES = frozenset(
     {
@@ -320,14 +321,7 @@ def classify_table_columns(
                 else:
                     # 전화번호·휴대전화 형식은 업무상 분해 의미가 없으므로 규칙 문자열 분해에서 제외
                     is_phone_col = bool(sample_strs) and (
-                        sum(
-                            re.fullmatch(
-                                r"^(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]\d{4}$",
-                                v.strip(),
-                            )
-                            is not None
-                            for v in sample_strs
-                        )
+                        sum(_PHONE_RE.fullmatch(v.strip()) is not None for v in sample_strs)
                         / len(sample_strs)
                         >= 0.85
                     )

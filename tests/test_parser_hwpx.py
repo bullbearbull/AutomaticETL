@@ -1047,7 +1047,8 @@ def test_hwpx_real_world_owpml_edge_cases(tmp_path: Path) -> None:
     # 1. content.hpf lastsaveby 폴백 + rhwp creator 메타데이터
     assert doc.document.title == "공공문서 실전 엣지케이스 검증"
     assert doc.document.author == "MOLIT"
-    assert doc.document.creator is not None and doc.document.creator.startswith("rhwp/")
+    assert doc.document.creator is not None
+    assert doc.document.creator.startswith("rhwp/")
     assert len(plan.pages) == 2
     assert plan.pages[1].metrics.width_pt == pytest.approx(1031.8, abs=1.0)
     assert plan.pages[1].metrics.height_pt == pytest.approx(728.52, abs=1.0)
@@ -1272,7 +1273,8 @@ def test_hwpx_review_regression_guards(
 
     # Page 2: 대형 이미지 분할 후 소형 그림 ID와 중복되지 않아야 함
     p2_ids = [v.region_id for v in doc.pages[1].visual_regions]
-    assert len(p2_ids) == len(set(p2_ids)) and len(p2_ids) >= 3
+    assert len(p2_ids) == len(set(p2_ids))
+    assert len(p2_ids) >= 3
 
     # Page 3: 텍스트 없는 이미지 전용 페이지도 vision_required_pages 포함 + SVG는 PNG 래스터화
     assert 3 in doc.routing_plan.summary.vision_required_pages

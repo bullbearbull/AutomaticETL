@@ -542,7 +542,7 @@ def _segment_sheet_to_items(
     if not cells:
         return items
 
-    rows_with_data = sorted({r for r, _c in cells})
+    rows_with_data = sorted({r for (r, _c), _cell in cells.items()})
     if not rows_with_data:
         return items
 
@@ -584,7 +584,7 @@ def _segment_sheet_to_items(
             if b_idx + 1 < len(bands):
                 next_band = bands[b_idx + 1]
                 next_max_c = max(
-                    (sum(1 for cr, _ in cells if cr == nr) for nr in next_band),
+                    (sum(1 for (cr, _cc), _cell in cells.items() if cr == nr) for nr in next_band),
                     default=0,
                 )
                 has_next_table = next_max_c >= 2

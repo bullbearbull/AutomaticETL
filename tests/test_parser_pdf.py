@@ -517,7 +517,8 @@ def test_pdf_deep_structure_classification_and_routing(tmp_path: Path) -> None:
     assert t1.col_count == 3
     assert t1.has_merged_cells is True
     assert any(c.col_span == 2 and "2025-2026 Sales" in c.text for c in t1.cells)
-    assert t1.caption is not None and "Table 1" in t1.caption
+    assert t1.caption is not None
+    assert "Table 1" in t1.caption
     assert any("Korea" in row and "15,800" in row for row in t1.rows)
 
     # Page 3: 가로선(booktabs) 표 + 무선(borderless) 표 모두 추출
@@ -566,7 +567,8 @@ def test_pdf_deep_structure_classification_and_routing(tmp_path: Path) -> None:
     assert ElementKind.FIGURE_IMAGE in kinds_p6
     assert ElementKind.VECTOR_DIAGRAM in kinds_p6
     fig_region = next(v for v in p6.visual_regions if v.element_kind == ElementKind.FIGURE_IMAGE)
-    assert fig_region.caption is not None and "Figure 1" in fig_region.caption
+    assert fig_region.caption is not None
+    assert "Figure 1" in fig_region.caption
     assert fig_region.crop_status == CropStatus.SAVED
     vec_region = next(v for v in p6.visual_regions if v.element_kind == ElementKind.VECTOR_DIAGRAM)
     assert vec_region.recommended_strategy == ParseStrategy.VLM_REGION

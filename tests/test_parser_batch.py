@@ -116,9 +116,8 @@ def test_batch_discovery_error_isolation_resume_and_merged_chunks(tmp_path: Path
     assert by_rel["report.xlsx"].status == "skipped_resume"
     assert by_rel["sub/metrics.xlsx"].status == "skipped_resume"
     assert by_rel["sub/locked.xlsx"].status == "failed"
-    assert (
-        by_rel["sub/locked.xlsx"].error is not None and "암호화" in by_rel["sub/locked.xlsx"].error
-    )
+    assert by_rel["sub/locked.xlsx"].error is not None
+    assert "암호화" in by_rel["sub/locked.xlsx"].error
 
 
 def test_cli_parse_folder_batch_and_plan_only(

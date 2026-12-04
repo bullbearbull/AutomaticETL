@@ -928,9 +928,7 @@ def test_contiguous_header_labels_are_followed_to_the_tail() -> None:
     merged_line = (span.x0, span.top, label_b.x1, label_b.bottom)
     line_center = (merged_line[0] + merged_line[2]) / 2.0
     assert line_center > 300.0, "합쳐진 줄 중심이 첫 레이블 끝을 넘어야 함"
-    boxes = _header_digit_guard_boxes(
-        [span], [(250.0, 269.0)], 70.0, [span, label_a, label_b], page_width=595.0
-    )
+    boxes = _header_digit_guard_boxes([span], [(250.0, 269.0)], 70.0, [span, label_a, label_b])
     assert any(rect_contains_center(box, merged_line, margin=2.0) for box in boxes), (
         "이어지는 레이블의 꼬리까지 넓힌 헤더 줄이 보호돼야 한다"
     )

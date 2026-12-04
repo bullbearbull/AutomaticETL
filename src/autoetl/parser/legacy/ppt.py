@@ -413,6 +413,15 @@ def _relabel_to_ppt(text: str) -> str:
     return text.replace("PPTX ", "PPT ").replace("OOXML", "MS-PPT")
 
 
+def _slide_text_placeholder(*, is_title: bool, is_subtitle: bool) -> tuple[float, str | None]:
+    """Choose the default font size and placeholder role for legacy slide text."""
+    if is_title:
+        return 24.0, "title"
+    if is_subtitle:
+        return 16.0, "subTitle"
+    return 12.0, None
+
+
 def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo]:
     """MS-PPT 바이너리 CFB에서 슬라이드 단위 IR(`RawSlideData`)과 요약 메타데이터를 추출한다."""
     if cfb.has_stream("EncryptedSummary"):
@@ -552,7 +561,7 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
         for box_i, (t_type, txt) in enumerate(combined, start=1):
             is_title = t_type in (0, 6)
             is_subtitle = t_type == 5
-            font_sz = 24.0 if is_title else (16.0 if is_subtitle else 12.0)
+            font_sz, ph_type = _slide_text_placeholder(is_title=is_title, is_subtitle=is_subtitle)
             paras = tuple(
                 RawPptxParagraph(
                     text=ln.strip(),
@@ -569,7 +578,6 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
             box_h = max(32.0, len(paras) * (font_sz * 1.45) + 12.0)
             y0 = min(y_cursor, max(16.0, slide_h - 48.0))
             y1 = min(slide_h - 16.0, y0 + box_h)
-            ph_type = "title" if is_title else ("subTitle" if is_subtitle else None)
             shapes.append(
                 RawPptxShape(
                     shape_id=f"s{s_idx}_tb{box_i}",

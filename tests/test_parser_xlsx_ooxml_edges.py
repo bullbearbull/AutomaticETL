@@ -103,7 +103,8 @@ def test_parse_xml_bytes_invalid_returns_none() -> None:
     assert _parse_xml_bytes(b"<root>") is None
     assert _parse_xml_bytes(b"") is None
     elem = _parse_xml_bytes(b"<root/>")
-    assert elem is not None and elem.tag == "root"
+    assert elem is not None
+    assert elem.tag == "root"
 
 
 def test_col_letters_to_index_boundaries() -> None:

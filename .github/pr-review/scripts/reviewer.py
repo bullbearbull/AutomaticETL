@@ -128,6 +128,15 @@ def _glob_may_match_sensitive(pattern: str) -> bool:
     return False
 
 
+def _search_pattern_key(tool_name: str) -> str | None:
+    """Return the argument containing a search tool's glob pattern."""
+    if tool_name == "Grep":
+        return "glob"
+    if tool_name == "Glob":
+        return "pattern"
+    return None
+
+
 def make_workspace_guard(cwd: Path) -> HookCallback:
     """``Read``·``Grep``·``Glob`` 호출이 저장소 내부 비민감 경로에만 머물도록 강제한다."""
     repo_root = cwd.resolve()
@@ -155,7 +164,7 @@ def make_workspace_guard(cwd: Path) -> HookCallback:
             if rel and rel != "." and is_sensitive_path(rel):
                 return _deny_tool("민감 경로 파일은 읽거나 검색할 수 없습니다.")
 
-        pat_key = "glob" if tool_name == "Grep" else ("pattern" if tool_name == "Glob" else None)
+        pat_key = _search_pattern_key(tool_name)
         if pat_key is not None:
             raw_pat = tool_input.get(pat_key)
             if isinstance(raw_pat, str) and raw_pat.strip():

@@ -220,7 +220,7 @@ def _looks_like_heading(text: str, *, all_bold: bool, is_list: bool, level: int)
 
 
 def _infer_heading_level(text: str, default_level: int = 1) -> int:
-    m = re.match(r"^(\d+(?:\.\d+)*)(?:\.|\s)", text.strip())
+    m = re.match(r"^(\d+(?:\.\d+)*)[.\s]", text.strip())
     if m:
         return min(6, len(m.group(1).split(".")))
     return max(1, min(6, default_level))

@@ -352,7 +352,8 @@ def test_parse_and_export_crop_dir_defaults_and_bundle(
     assert manifest.document_markdown.is_file()
     assert manifest.routing_report_json.is_file()
     assert manifest.routing_report_markdown.is_file()
-    assert manifest.chunks_jsonl is not None and manifest.chunks_jsonl.is_file()
+    assert manifest.chunks_jsonl is not None
+    assert manifest.chunks_jsonl.is_file()
     assert manifest.chunk_count >= 1
 
     # 2) 사용자 지정 crop_dir 유지

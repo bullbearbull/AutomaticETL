@@ -785,12 +785,14 @@ def test_docx_rich_document_inspection_and_parsing(tmp_path: Path) -> None:
     assert booktabs_tbl.rows == [["정확도", "99.4%"]]
 
     chart_tbl = p2.tables[2]
-    assert chart_tbl.caption is not None and "연도별 처리량 추이" in chart_tbl.caption
+    assert chart_tbl.caption is not None
+    assert "연도별 처리량 추이" in chart_tbl.caption
     assert chart_tbl.headers == ["항목", "문서수(만건)"]
     assert chart_tbl.rows[0] == ["2024", "120"]
 
     chartex_tbl = p2.tables[3]
-    assert chartex_tbl.caption is not None and "매출 증감 폭포 차트" in chartex_tbl.caption
+    assert chartex_tbl.caption is not None
+    assert "매출 증감 폭포 차트" in chartex_tbl.caption
     assert chartex_tbl.rows[0] == ["기초매출", "500"]
 
     # --- Page 3 검증: 2단 섹션, 그림+캡션, mc:AlternateContent 중복 제거, SmartArt ---

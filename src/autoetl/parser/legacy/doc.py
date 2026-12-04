@@ -68,7 +68,7 @@ from autoetl.parser.pptx.ooxml import make_bbox
 _WORD_IDENT = 0xA5EC
 _DEFAULT_PAGE_W = 595.28
 _DEFAULT_PAGE_H = 841.88
-_HYPERLINK_FIELD_RE = re.compile(r'HYPERLINK\s+(?:\\[a-zA-Z]\s+)*"([^"]+)"', re.IGNORECASE)
+_HYPERLINK_FIELD_RE = re.compile(r'HYPERLINK\s+(?:\\[a-z]\s+)*"([^"]+)"', re.IGNORECASE)
 _HEADING_PREFIX_RE = re.compile(
     r"^(?:제\s*\d+\s*[장절조편]|\d+(?:\.\d+){0,2}\.?\s+\S|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]\.\s+\S)"
 )
@@ -397,6 +397,15 @@ def _relabel_to_doc(text: str) -> str:
     )
 
 
+def _estimate_doc_item_height(item: RawDocxBodyItem) -> float:
+    """Estimate an item height for MS-DOC pagination."""
+    if isinstance(item, RawDocxTableItem):
+        return item.raw_height_pt + 14.0
+    if isinstance(item, RawDocxParagraph):
+        return max(18.0, (len(item.text) / 65.0 + 1) * 15.0)
+    return 140.0
+
+
 def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
     """MS-DOC 바이너리 CFB에서 페이지 단위 IR(`RawDocxPage`)과 요약 메타데이터를 추출한다."""
     word_doc = cfb.read_stream("WordDocument")
@@ -553,13 +562,7 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
             cur_page = _new_page()
             cur_y = 0.0
         for it in seg_items:
-            est_h = (
-                it.raw_height_pt + 14.0
-                if isinstance(it, RawDocxTableItem)
-                else max(18.0, (len(it.text) / 65.0 + 1) * 15.0)
-                if isinstance(it, RawDocxParagraph)
-                else 140.0
-            )
+            est_h = _estimate_doc_item_height(it)
             if not has_explicit_breaks and cur_page.items and cur_y + est_h > usable_h * 1.15:
                 cur_page = _new_page()
                 cur_y = 0.0

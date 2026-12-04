@@ -1378,8 +1378,6 @@ def _header_digit_guard_boxes(
     col_intervals: list[tuple[float, float]],
     gtop: float,
     row_spans: list[RawTextSpan] | None = None,
-    *,
-    page_width: float = 0.0,
 ) -> list[tuple[float, float, float, float]]:
     """첫 가로선 위 보호할 맨숫자 헤더 칸들의 보호 상자를 행 띠 단위로 만든다.
 
@@ -1398,7 +1396,7 @@ def _header_digit_guard_boxes(
         col = _aligned_column_interval(sp, col_intervals)
         x0 = min(sp.x0, col[0]) if col is not None else sp.x0
         x1 = max(sp.x1, col[1]) if col is not None else sp.x1
-        x0, x1 = _merged_line_extent(sp, x0, x1, neighbors, page_width)
+        x0, x1 = _merged_line_extent(sp, x0, x1, neighbors)
         widened.append((x0, sp.top, x1, gtop))
     boxes: list[tuple[float, float, float, float]] = []
     for box in sorted(widened, key=lambda b: ((b[1] + b[3]) / 2.0, b[0])):
@@ -1423,7 +1421,6 @@ def _merged_line_extent(
     x0: float,
     x1: float,
     neighbors: list[RawTextSpan],
-    page_width: float,
 ) -> tuple[float, float]:
     """보호 칸과 한 줄로 합쳐질 수 있는 같은 행 이웃 칸까지 가로 범위를 넓힌다.
 
@@ -1435,7 +1432,7 @@ def _merged_line_extent(
     넘는 위치의 꾸민 쪽번호 등)은 차례로 넓혀도 간격이 30pt를 넘어 줄 범위·줄 중심 계산에
     들어오지 않아, 보호 상자가 그 스팬까지 늘어나지 않는다. 넓힌 범위에 정수 전용
     이웃(쪽번호성)이 들어오면 넓히지 않아, 가운데 정렬 쪽번호가 표 머리글 보호에 섞여
-    표로 새어 들어오는 일을 막는다. `page_width`는 호출부와 맞춘 인자다.
+    표로 새어 들어오는 일을 막는다.
     """
     line_cy = sp.y_center
     same_row = [n for n in neighbors if abs(n.y_center - line_cy) <= 3.0 and n is not sp]
@@ -1738,7 +1735,6 @@ def _detect_horizontal_ruled_tables(
                     col_intervals,
                     gtop,
                     row_spans=[sp for _, sp in band_spans],
-                    page_width=page.width,
                 )
             )
             table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
