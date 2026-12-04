@@ -524,23 +524,31 @@ def _duckdb_connect_guard(target: str | Path) -> Iterator[None]:
 
     다른 형식(SQLite 등) 파일은 ``duckdb.connect``를 통과한 뒤 첫 카탈로그 조회에서
     ``duckdb.Error``("file is not a database")로 드러나므로 연결 직후 조회까지 감싼다.
-    메모리 DB와 DuckDB 매직 마커가 있는 파일의 오류(잠금·권한·손상)는 원래 예외를
-    그대로 전파한다. 머리글을 읽을 수 없으면(``OSError``) "마커 없음"으로 단정하지 않고
-    원래 예외를 전파한다. 연결 설정 충돌(``ConnectionException``)도 파일 내용 문제가
-    아니므로 항상 그대로 전파한다.
+    메모리 DB와 DuckDB 매직 마커가 있는 파일의 오류(잠금·권한)는 원래 예외를 그대로
+    전파하되, 마커가 있는 파일의 체크섬 손상(``Corrupt database file``)만 입력 오류로
+    바꾼다. 머리글을 읽을 수 없으면(``OSError``) "마커 없음"으로 단정하지 않고 원래 예외를
+    전파한다. 연결 설정 충돌(``ConnectionException``)도 파일 내용 문제가 아니므로 항상
+    그대로 전파한다.
     """
     try:
         yield
     except duckdb.ConnectionException:
         raise
-    except duckdb.Error as exc:
-        if _is_memory_target(target):
+    # DuckDB 2.0은 잠금·손상 오류를 ``duckdb.Error`` 계열로 올려 잡을 수는 있지만, 손상 예외를
+    # ``IOException``이 아닌 ``Error``로 던지므로 예외 종류 대신 메시지로 판별한다.
+    except Exception as exc:
+        is_duckdb_error = isinstance(exc, duckdb.Error) or type(exc).__module__ == "_duckdb"
+        if not is_duckdb_error or _is_memory_target(target):
             raise
         try:
             has_magic = _has_duckdb_magic(Path(target))
         except OSError:
             raise exc from None
         if has_magic:
+            # duckdb 1.x는 ``IOException``, 2.x는 ``Error``로 체크섬 손상을 올리므로
+            # 예외 종류 대신 메시지로 판별한다.
+            if "Corrupt database file" in str(exc):
+                raise _duckdb_corrupt_error(target) from exc
             raise
         raise _duckdb_corrupt_error(target) from exc
 
