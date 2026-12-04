@@ -689,6 +689,10 @@ def test_pages_for_no_rows_is_no_page() -> None:
     assert pages_for(0, 10) == 0
 
 
+def test_pages_for_negative_rows_is_no_page() -> None:
+    assert pages_for(-15, 10) == 0
+
+
 def test_pages_for_a_full_page_is_one_page() -> None:
     assert pages_for(10, 10) == 1
 

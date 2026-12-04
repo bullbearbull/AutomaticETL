@@ -11,6 +11,7 @@ import pytest
 
 from autoetl.collect import client as collect_client
 from autoetl.collect.client import (
+    INVALID_RESPONSE,
     ApiError,
     ApiLimitExceeded,
     MissingApiKeyError,
@@ -560,6 +561,19 @@ def test_get_items_reads_the_page_number_from_xml() -> None:
     transport = FakeTransport(pages)
     rows = _client(transport).get_items(PATH, {}, num_of_rows=1)
     assert [row["name"] for row in rows] == ["가", "나"]
+    assert len(transport.urls) == 2
+
+
+def test_get_items_rejects_an_xml_page_number_that_does_not_match() -> None:
+    pages = [
+        (200, _xml_page(["<name>가</name>"], total=2, page_no=1)),
+        (200, _xml_page(["<name>나</name>"], total=2, page_no=1)),
+    ]
+    transport = FakeTransport(pages)
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.get_items(PATH, {}, num_of_rows=1)
+    assert info.value.code == INVALID_RESPONSE
     assert len(transport.urls) == 2
 
 
