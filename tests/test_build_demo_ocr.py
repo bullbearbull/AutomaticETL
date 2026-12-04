@@ -108,9 +108,10 @@ class _Site:
 
 def test_require_integrity_checks_the_npm_sha512_value() -> None:
     data = b"tarball bytes"
-    assert build_demo_ocr.require_integrity("pkg", data, _integrity(data)) == data
+    expected = _integrity(data)
+    assert build_demo_ocr.require_integrity("pkg", data, expected) == data
     with pytest.raises(build_demo_ocr.DemoOcrError, match="npm 무결성 값과 다르다"):
-        build_demo_ocr.require_integrity("pkg", b"changed", _integrity(data))
+        build_demo_ocr.require_integrity("pkg", b"changed", expected)
     with pytest.raises(build_demo_ocr.DemoOcrError, match="sha512"):
         build_demo_ocr.require_integrity("pkg", data, "sha1-abc")
 

@@ -34,26 +34,73 @@ export interface Region {
 
 /** The 8-connected regions of `mask` (non-zero = on), at most `maxRegions`. */
 export function findRegions(mask: Uint8Array, width: number, height: number, maxRegions = 1000): Region[] {
-  const seen = new Uint8Array(width * height);
-  const stack = new Int32Array(width * height);
+  const flood: Flood = {
+    mask,
+    width,
+    height,
+    seen: new Uint8Array(width * height),
+    stack: new Int32Array(width * height),
+  };
   const regions: Region[] = [];
   for (let start = 0; start < mask.length && regions.length < maxRegions; start++) {
-    if (!mask[start] || seen[start]) continue;
-    regions.push(floodRegion(mask, width, height, start, seen, stack));
+    if (!mask[start] || flood.seen[start]) continue;
+    regions.push(floodRegion(flood, start));
   }
   return regions;
 }
 
-function floodRegion(
-  mask: Uint8Array,
-  width: number,
-  height: number,
-  start: number,
-  seen: Uint8Array,
-  stack: Int32Array,
-): Region {
-  const rowMin = new Map<number, number>();
-  const rowMax = new Map<number, number>();
+/** What one flood fill works on: the mask, which pixels it has reached, and its work stack. */
+interface Flood {
+  mask: Uint8Array;
+  width: number;
+  height: number;
+  seen: Uint8Array;
+  stack: Int32Array;
+}
+
+/** The leftmost and rightmost pixel of each row a region touches. */
+class RowEnds {
+  readonly #left = new Map<number, number>();
+  readonly #right = new Map<number, number>();
+
+  add(x: number, y: number) {
+    const left = this.#left.get(y);
+    if (left === undefined || x < left) this.#left.set(y, x);
+    const right = this.#right.get(y);
+    if (right === undefined || x > right) this.#right.set(y, x);
+  }
+
+  /** Both ends of each row, or one point where they are the same pixel. */
+  points(): Point[] {
+    const points: Point[] = [];
+    for (const [y, left] of this.#left) {
+      points.push([left, y]);
+      const right = this.#right.get(y) as number;
+      if (right !== left) points.push([right, y]);
+    }
+    return points;
+  }
+}
+
+/** Marks and stacks the unreached on-pixels around (x, y); returns the new stack height. */
+function pushNeighbours({ mask, width, height, seen, stack }: Flood, x: number, y: number, top: number): number {
+  let size = top;
+  for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
+    for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+      const next = ny * width + nx;
+      if (mask[next] && !seen[next]) {
+        seen[next] = 1;
+        stack[size++] = next;
+      }
+    }
+  }
+  return size;
+}
+
+/** The region of on-pixels that `start` belongs to. */
+function floodRegion(flood: Flood, start: number): Region {
+  const { width, seen, stack } = flood;
+  const ends = new RowEnds();
   let top = 0;
   let count = 0;
   stack[top++] = start;
@@ -63,27 +110,10 @@ function floodRegion(
     const x = index % width;
     const y = (index - x) / width;
     count++;
-    const low = rowMin.get(y);
-    if (low === undefined || x < low) rowMin.set(y, x);
-    const high = rowMax.get(y);
-    if (high === undefined || x > high) rowMax.set(y, x);
-    for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
-      for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
-        const next = ny * width + nx;
-        if (mask[next] && !seen[next]) {
-          seen[next] = 1;
-          stack[top++] = next;
-        }
-      }
-    }
+    ends.add(x, y);
+    top = pushNeighbours(flood, x, y, top);
   }
-  const points: Point[] = [];
-  for (const [y, left] of rowMin) {
-    points.push([left, y]);
-    const right = rowMax.get(y) as number;
-    if (right !== left) points.push([right, y]);
-  }
-  return { points, count };
+  return { points: ends.points(), count };
 }
 
 const cross = (o: Point, a: Point, b: Point) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
@@ -97,7 +127,7 @@ export function convexHull(points: readonly Point[]): Point[] {
   const half = (ordered: readonly Point[]) => {
     const chain: Point[] = [];
     for (const p of ordered) {
-      while (chain.length >= 2 && cross(chain[chain.length - 2] as Point, chain[chain.length - 1] as Point, p) <= 0) {
+      while (chain.length >= 2 && cross(chain.at(-2) as Point, chain.at(-1) as Point, p) <= 0) {
         chain.pop();
       }
       chain.push(p);

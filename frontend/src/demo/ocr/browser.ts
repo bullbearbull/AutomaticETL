@@ -139,7 +139,7 @@ async function dataUrlImage(url: string): Promise<ImageBitmap | null> {
   const comma = url.indexOf(',');
   const type = url.slice('data:'.length, url.indexOf(';'));
   try {
-    const bytes = Uint8Array.from(atob(url.slice(comma + 1)), (c) => c.charCodeAt(0));
+    const bytes = Uint8Array.from(atob(url.slice(comma + 1)), (c) => c.codePointAt(0) ?? 0);
     return await createImageBitmap(new Blob([bytes], { type }));
   } catch {
     return null;

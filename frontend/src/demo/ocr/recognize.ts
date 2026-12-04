@@ -119,30 +119,44 @@ export function ctcDecode(
     throw new Error(`recognizer has ${classes} classes but the dictionary has ${dict.length} characters`);
   }
   const results: Reading[] = [];
-  for (let s = 0; s < n; s++) {
-    let previous = -1;
-    let text = '';
-    let confidence = 0;
-    let kept = 0;
-    for (let t = 0; t < steps; t++) {
-      const offset = (s * steps + t) * classes;
-      let best = 0;
-      let bestProb = probs[offset] as number;
-      for (let k = 1; k < classes; k++) {
-        const prob = probs[offset + k] as number;
-        if (prob > bestProb) {
-          best = k;
-          bestProb = prob;
-        }
-      }
-      if (best !== 0 && best !== previous) {
-        text += best <= dict.length ? dict[best - 1] : ' ';
-        confidence += bestProb;
-        kept++;
-      }
-      previous = best;
-    }
-    results.push({ text, score: kept === 0 ? 0 : confidence / kept });
-  }
+  for (let s = 0; s < n; s++) results.push(decodeLine(probs, s * steps * classes, steps, classes, dict));
   return results;
+}
+
+/** The best class at `offset` and its probability. */
+function bestClass(probs: ArrayLike<number>, offset: number, classes: number): { best: number; prob: number } {
+  let best = 0;
+  let bestProb = probs[offset] as number;
+  for (let k = 1; k < classes; k++) {
+    const prob = probs[offset + k] as number;
+    if (prob > bestProb) {
+      best = k;
+      bestProb = prob;
+    }
+  }
+  return { best, prob: bestProb };
+}
+
+/** One line's text, from its `steps` x `classes` probabilities starting at `start`. */
+function decodeLine(
+  probs: ArrayLike<number>,
+  start: number,
+  steps: number,
+  classes: number,
+  dict: readonly string[],
+): Reading {
+  let previous = -1;
+  let text = '';
+  let confidence = 0;
+  let kept = 0;
+  for (let t = 0; t < steps; t++) {
+    const { best, prob } = bestClass(probs, start + t * classes, classes);
+    if (best !== 0 && best !== previous) {
+      text += best <= dict.length ? dict[best - 1] : ' ';
+      confidence += prob;
+      kept++;
+    }
+    previous = best;
+  }
+  return { text, score: kept === 0 ? 0 : confidence / kept };
 }

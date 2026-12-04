@@ -20,12 +20,12 @@ export function groupRows<T extends ReadBox>(items: readonly T[]): T[][] {
   const rows: { top: number; bottom: number; items: T[] }[] = [];
   for (const entry of withSpan) {
     const centre = (entry.top + entry.bottom) / 2;
-    const row = rows[rows.length - 1];
+    const row = rows.at(-1);
     if (row && centre >= row.top && centre <= row.bottom) row.items.push(entry.item);
     else rows.push({ top: entry.top, bottom: entry.bottom, items: [entry.item] });
   }
   const left = (item: T) => Math.min(...item.corners.map((p) => p[0]));
-  return rows.map((row) => row.items.sort((a, b) => left(a) - left(b)));
+  return rows.map((row) => row.items.toSorted((a, b) => left(a) - left(b)));
 }
 
 /**

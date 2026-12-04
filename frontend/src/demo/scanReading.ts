@@ -38,7 +38,7 @@ export function withWarning(answer: EngineResponse, result: Record<string, unkno
 
 /** The bytes of a base64 string. */
 function fromBase64(text: string): Uint8Array {
-  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  return Uint8Array.from(atob(text), (c) => c.codePointAt(0) ?? 0);
 }
 
 /** Wraps `engine` so parse answers carry the text of their scanned areas, read by `readScans`. */

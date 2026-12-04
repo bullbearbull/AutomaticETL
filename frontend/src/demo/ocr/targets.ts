@@ -67,6 +67,21 @@ function routingBoxes(plan: unknown): Map<string, NormBox> {
   return boxes;
 }
 
+/** The area of `visual` to read, or null when it needs no OCR or cannot be found. */
+function scanTarget(visual: unknown, boxes: ReadonlyMap<string, NormBox>, isPdf: boolean): ScanTarget | null {
+  if (!isObject(visual)) return null;
+  const { region_id: regionId, page, element_kind: kind, recommended_strategy: strategy } = visual;
+  if (kind !== 'scanned_page' && strategy !== 'embedded_image_ocr') return null;
+  if (typeof regionId !== 'string' || !REGION_ID.test(regionId)) return null;
+  if (typeof page !== 'number' || !Number.isInteger(page) || page < 1) return null;
+  const box = boxes.get(regionId) ?? (kind === 'scanned_page' ? FULL_PAGE : null);
+  const url = visual.image_data_url;
+  const imageDataUrl = typeof url === 'string' && IMAGE_DATA_URL.test(url) ? url : null;
+  // A PDF page can be drawn again; any other file needs the image the engine cut out.
+  if ((isPdf && box) || imageDataUrl) return { regionId, page, box, imageDataUrl };
+  return null;
+}
+
 /** Reads `POST /api/parse`'s answer and picks the areas to read. */
 export function scanTargets(result: unknown): ScanPlan {
   const isPdf = isObject(result) && isObject(result.document) && result.document.format === 'pdf';
@@ -74,16 +89,8 @@ export function scanTargets(result: unknown): ScanPlan {
   const boxes = routingBoxes(result.routing_plan);
   const readable: ScanTarget[] = [];
   for (const visual of list(result.visuals)) {
-    if (!isObject(visual)) continue;
-    const { region_id: regionId, page, element_kind: kind, recommended_strategy: strategy } = visual;
-    if (kind !== 'scanned_page' && strategy !== 'embedded_image_ocr') continue;
-    if (typeof regionId !== 'string' || !REGION_ID.test(regionId)) continue;
-    if (typeof page !== 'number' || !Number.isInteger(page) || page < 1) continue;
-    const box = boxes.get(regionId) ?? (kind === 'scanned_page' ? FULL_PAGE : null);
-    const url = visual.image_data_url;
-    const imageDataUrl = typeof url === 'string' && IMAGE_DATA_URL.test(url) ? url : null;
-    // A PDF page can be drawn again; any other file needs the image the engine cut out.
-    if ((isPdf && box) || imageDataUrl) readable.push({ regionId, page, box, imageDataUrl });
+    const target = scanTarget(visual, boxes, isPdf);
+    if (target) readable.push(target);
   }
   return {
     targets: readable.slice(0, MAX_SCAN_REGIONS),
