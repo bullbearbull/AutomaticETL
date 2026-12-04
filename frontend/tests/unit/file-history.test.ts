@@ -338,7 +338,7 @@ test('resolveVersion by asOf treats the end date as inclusive', () => {
 
 test('resolveVersion by asOf prefers the later start date on overlapping ranges', () => {
   const history = historyOf(
-    dated('base', 'plan.txt', 0, '2024-01-01', '2024-12-31'),
+    dated('base', 'plan.txt', 20, '2024-01-01', '2024-12-31'),
     dated('override', 'plan.txt', 10, '2024-06-01', '2024-06-30'),
   );
 
