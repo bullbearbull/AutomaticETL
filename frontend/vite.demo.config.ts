@@ -19,10 +19,13 @@ const WHEEL_MANIFEST = path.join(here, 'demo-public', 'py', 'manifest.json');
 /**
  * Like the server's header for `/next/` (src/autoetl/ui/static_files.py),
  * plus what the engine worker needs. Only the built page gets it: the dev
- * server needs an inline script. The worker starts from a blob (see
- * src/demo/main.tsx), so it runs under this policy too and `connect-src`
- * keeps it on this site. `'wasm-unsafe-eval'` lets Pyodide compile its
- * WebAssembly; JavaScript `eval` stays off. `blob:` is for that worker only.
+ * server needs an inline script. The engine worker's code is built into the
+ * page and started from a blob (see src/demo/main.tsx), so it runs under this
+ * policy too and `connect-src` keeps it on this site. `'wasm-unsafe-eval'`
+ * lets Pyodide compile its WebAssembly; JavaScript `eval` stays off.
+ * `worker-src` allows blob workers only: a worker started from a file of this
+ * site would take that file's (empty) policy instead, so neither the page nor
+ * the engine may start one.
  */
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -30,7 +33,7 @@ const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "connect-src 'self'",
-  "worker-src 'self' blob:",
+  "worker-src blob:",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
@@ -78,10 +81,8 @@ export default mergeConfig(
     base: './',
     publicDir: 'demo-public',
     plugins: [requireWheels(), demoPage()],
-    worker: {
-      format: 'es',
-      rolldownOptions: { output: { entryFileNames: 'assets/[name].js' } },
-    },
+    // A module worker; main.tsx builds it into the page (`?worker&inline`).
+    worker: { format: 'es' },
     build: {
       outDir: OUT_DIR,
       emptyOutDir: true,

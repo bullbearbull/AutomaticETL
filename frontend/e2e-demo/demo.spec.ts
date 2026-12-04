@@ -149,3 +149,25 @@ test('keeps the engine worker under the page policy, so it cannot reach another 
   });
   expect(outcome).toBe('connect-src');
 });
+
+/** Tries to start a worker from `url` and reports the policy directive that stopped it, if one did. */
+async function tryFileWorker(url: string): Promise<string> {
+  const blocked = new Promise<string>((resolve) => {
+    self.addEventListener('securitypolicyviolation', (event) => resolve(event.effectiveDirective), { once: true });
+  });
+  let started = 'started';
+  try {
+    new Worker(url, { type: 'module' }).terminate();
+  } catch (error) {
+    started = `refused without a policy violation: ${String(error)}`;
+  }
+  const late = new Promise<string>((resolve) => setTimeout(() => resolve(started), 1_000));
+  return Promise.race([blocked, late]);
+}
+
+test('lets neither the page nor the engine start a worker from a file, which would not take the policy', async () => {
+  const fileWorker = `${DEMO_ORIGIN}/py/pyodide/pyodide.mjs`;
+  const [engineWorker] = page.workers();
+  expect(await engineWorker.evaluate(tryFileWorker, fileWorker)).toBe('worker-src');
+  expect(await page.evaluate(tryFileWorker, fileWorker)).toBe('worker-src');
+});
