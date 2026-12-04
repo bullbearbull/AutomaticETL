@@ -25,6 +25,8 @@ frontend/playwright-report/
 # In-browser demo: build output and the wheels tools/build_demo_wheels.py collects
 frontend/dist-demo/
 frontend/demo-public/py/
+# Browser OCR test page: runtime and model files frontend/ocr-bench/fetch_assets.mjs downloads
+frontend/ocr-bench/assets/
 
 # CI wheel check
 dist-check/
