@@ -991,3 +991,58 @@ test('editing DB settings during deferred memory reset resets untouched fields t
   // When no reset is pending, resolveUserSettingsPatchWithPendingReset keeps plain partial patch.
   assert.deepEqual(resolveUserSettingsPatchWithPendingReset(userPatch, false), userPatch);
 });
+
+test('removing one version keeps column overrides while another version of the name stays', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [
+      { id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' },
+      { id: 'f2', file: fakeFile('customers.csv'), name: 'customers.csv', size: 120, insertedAt: 2000, source: 'memory' },
+    ],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  state = databaseReducer(state, {
+    type: 'setOverrides',
+    overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }),
+  });
+
+  // The newer version goes; the older one still owns the same tables.
+  const kept = databaseReducer(state, { type: 'removeFile', id: 'f2' });
+  assert.deepEqual(kept.files.map((file) => file.id), ['f1']);
+  assert.deepEqual(kept.overrides['customers\0customer_name'], { masking: 'mask' });
+
+  // The last version of the name goes: its drafts are cleaned up.
+  const cleaned = databaseReducer(kept, { type: 'removeFile', id: 'f1' });
+  assert.deepEqual(cleaned.overrides, {});
+});
+
+test('sticky history notice survives override, settings, and save changes', () => {
+  const notice = new AppError({ kind: 'forbidden', what: '기록 없음', why: 'why', how: 'how', status: 403 });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'updateNoticeError', error: notice });
+
+  for (const action of [
+    { type: 'setOverrides', overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }) },
+    { type: 'resetOverrides' },
+    { type: 'setSettings', patch: { dbEngine: 'duckdb' } },
+    { type: 'startSaveDb', now: 10 },
+  ] satisfies Array<Parameters<typeof databaseReducer>[1]>) {
+    const next = databaseReducer(state, action);
+    assert.notEqual(next, state, `${action.type} is applied`);
+    assert.equal(next.noticeError, notice, `${action.type} keeps the notice`);
+    assert.equal(next.noticeSticky, true, `${action.type} keeps the notice sticky`);
+  }
+
+  // A file-list change may still clear it, as before.
+  const removed = databaseReducer(state, { type: 'removeFile', id: 'f1' });
+  assert.equal(removed.noticeError, null);
+});

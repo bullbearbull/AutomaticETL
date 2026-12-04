@@ -79,12 +79,14 @@ import {
   historyUnavailableNotice,
   initialHistoryState,
   mergeRestoredFiles,
+  pickHistoryVersion,
   pinsFromListing,
   planHistoryRestore,
   restoredFiles,
   saveHistoryFiles,
   unreadableVersionError,
   type HistoryState,
+  type UnreadableVersion,
 } from './history.ts';
 import {
   ResultPanel,
@@ -136,6 +138,7 @@ const REVALIDATE_DEBOUNCE_MS = 400;
 type RequestFiles = {
   files: readonly DatabaseFileItemWithHistory[];
   unreadable: readonly string[];
+  failed: readonly UnreadableVersion[];
   unavailableStatus: number | null;
 };
 
@@ -465,24 +468,41 @@ export default function DatabaseTab({
     const collected = await collectRequestFiles(items, historyRef.current, (version) =>
       fetchHistoryFile(version, { signal }),
     );
-    if (collected.type === 'empty') return { files: [], unreadable: collected.unreadable, unavailableStatus: null };
+    if (collected.type === 'empty') {
+      return {
+        files: [],
+        unreadable: collected.unreadable,
+        failed: collected.failed,
+        unavailableStatus: null,
+      };
+    }
     if (collected.unavailableStatus !== null) {
       setHistoryUnavailableNotice(collected.unavailableStatus);
-      return { files: collected.files, unreadable: [], unavailableStatus: collected.unavailableStatus };
+      return {
+        files: collected.files,
+        unreadable: [],
+        failed: [],
+        unavailableStatus: collected.unavailableStatus,
+      };
     }
     if (collected.unreadable.length > 0) {
       // A version the server could not read is named in the same skipped
-      // notice a rejected upload uses, and leaves the list.
+      // notice a rejected upload uses, and only that version leaves the list.
       dispatchSynced({
         type: 'dropFailedFiles',
-        fileNames: collected.unreadable,
+        ids: collected.failed.map((version) => version.id),
         notice: buildRejectedFilesError(
           collected.unreadable.map((name) => ({ name, error: unreadableVersionError([name]) })),
           collected.files.length,
         ),
       });
     }
-    return { files: collected.files, unreadable: collected.unreadable, unavailableStatus: null };
+    return {
+      files: collected.files,
+      unreadable: collected.unreadable,
+      failed: collected.failed,
+      unavailableStatus: null,
+    };
   };
 
   const runUploadAnalyze = async (
@@ -622,7 +642,7 @@ export default function DatabaseTab({
           );
           dispatchSynced({
             type: 'dropFailedFiles',
-            fileNames: [offending.name],
+            ids: [offending.id],
             notice: rebuiltNotice,
           });
         }
@@ -784,7 +804,11 @@ export default function DatabaseTab({
         ? incomingHandoff.files
         : [];
 
-    const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
+    // The size check measures what a request would actually send: one baseline
+    // version per name (`pickHistoryVersion`), so adding the same name again
+    // measures only that version and placeholders use the server's size.
+    const baselineFiles = pickHistoryVersion(stateRef.current.files, historyRef.current);
+    const batch = prepareTabUploadBatch(incoming, baselineFiles, {
       currentTab: 'database',
       hasActiveResult: Boolean(stateRef.current.analysis),
       fromHandoff: Boolean(options?.fromHandoff),
@@ -853,7 +877,7 @@ export default function DatabaseTab({
     setHandoffState(nextState);
     switch (action.type) {
       case 'updateSkipped':
-        dispatchSynced({ type: 'dropFailedFiles', fileNames: [], notice: action.notice });
+        dispatchSynced({ type: 'dropFailedFiles', ids: [], notice: action.notice });
         break;
       case 'updateError':
         dispatchSynced({ type: 'setValidationError', error: action.notice });
@@ -898,9 +922,12 @@ export default function DatabaseTab({
       return;
     }
 
-    // Prune drafts tied to tables owned by the removed file so they never leak to remaining tables.
+    // Prune drafts tied to tables owned by the removed file so they never leak to
+    // remaining tables. A same-name version that stays keeps its drafts, as the
+    // reducer does.
     let nextOverrides = stateRef.current.overrides;
-    if (removed && stateRef.current.analysis) {
+    const sameNameRemains = remaining.some((f) => f.name === removed?.name);
+    if (removed && !sameNameRemains && stateRef.current.analysis) {
       const removedTables = tablesOwnedByFile(stateRef.current.analysis, removed.name);
       if (removedTables.size > 0) {
         nextOverrides = pruneOverridesForTables(nextOverrides, removedTables);

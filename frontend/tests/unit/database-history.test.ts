@@ -14,12 +14,15 @@ import {
   pinsFromListing,
   planHistoryRestore,
   saveHistoryFiles,
+  unreadableVersionError,
   type HistoryState,
 } from '../../src/features/database/history.ts';
 import { databaseReducer, initialDatabaseState, type DatabaseFileItemWithHistory } from '../../src/features/database/state.ts';
 import { normalizeAnalyzeResponse } from '../../src/features/database/api.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { resolveVersion, setPinned } from '../../src/lib/fileHistory.ts';
+import { MAX_TOTAL_UPLOAD_BYTES } from '../../src/features/database/formats.ts';
+import { checkTotalUploadBytes } from '../../src/lib/tabFormats.ts';
 
 function csv(name: string, rows: string): File {
   return new File([`id,name\n${rows}`], name, { type: 'text/csv' });
@@ -299,6 +302,41 @@ describe('DB tab history', () => {
       );
     });
   }
+
+  test('a cancelled read is rethrown and names no version', async () => {
+    // A newer analysis cancels this one while its placeholder is read back.
+    const files = [item('a1', 'customers.csv', 1_000, '', 'server')];
+    const aborted = new AppError({ kind: 'aborted', what: 'cancelled', why: 'why', how: 'how' });
+
+    await assert.rejects(
+      collectRequestFiles(files, initialHistoryState, () => Promise.reject(aborted)),
+      (error: unknown) => error === aborted,
+    );
+  });
+
+  test('a failed read drops only that version, not an earlier version of the name', async () => {
+    // The screen holds an older version; the newest placeholder cannot be read.
+    const files = [item('a1', 'customers.csv', 1_000, '1,old', 'server'), item('a2', 'customers.csv', 2_000, '', 'server')];
+    const error = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 500 });
+
+    const collected = await collectRequestFiles(files, initialHistoryState, () => Promise.reject(error));
+
+    assert.equal(collected.type, 'empty');
+    if (collected.type !== 'empty') return;
+    assert.deepEqual(collected.unreadable, ['customers.csv']);
+    assert.deepEqual(collected.failed, [{ name: 'customers.csv', id: 'a2' }]);
+
+    let state = databaseReducer(initialDatabaseState, { type: 'mergeFiles', items: files });
+    state = databaseReducer(state, {
+      type: 'dropFailedFiles',
+      ids: collected.failed.map((version) => version.id),
+      notice: unreadableVersionError(collected.unreadable),
+    });
+    assert.deepEqual(
+      state.files.map((file) => file.id),
+      ['a1'],
+    );
+  });
 
   test('a dropped connection while reading a version is named too', async () => {
     const files = [item('a1', 'customers.csv', 1_000, '', 'server')];
@@ -648,5 +686,44 @@ describe('DB tab history wiring', () => {
     // server nothing usable and sent duplicate versions of one name.
     assert.doesNotMatch(branch, /latest\.files\.map\(/);
     assert.match(branch, /collectForRequest\(latest\.files/);
+  });
+});
+
+/*
+ * The upload size check runs inside `addFiles` in the tab component, so the
+ * rule is checked as source text, as the wiring rules above are: the check is
+ * fed `pickHistoryVersion(files)`, one baseline version per name, instead of
+ * every version on screen.
+ */
+describe('DB tab upload size check', () => {
+  const source = readFileSync(
+    new URL('../../src/features/database/DatabaseTab.tsx', import.meta.url),
+    'utf8',
+  );
+
+  test('the size check measures one baseline version per name', () => {
+    assert.match(
+      source,
+      /const baselineFiles = pickHistoryVersion\(stateRef\.current\.files, historyRef\.current\);/,
+    );
+    assert.match(source, /prepareTabUploadBatch\(incoming, baselineFiles,/);
+  });
+
+  test('one baseline per name fits while every version of the name would not', () => {
+    const limit = MAX_TOTAL_UPLOAD_BYTES;
+    const older = item('a1', 'customers.csv', 1_000);
+    older.size = Math.floor(limit * 0.6);
+    const newer = item('a2', 'customers.csv', 2_000);
+    newer.size = Math.floor(limit * 0.6);
+
+    // Only the version a request sends is measured: adding the name again is
+    // not blocked by the older version that stays on screen.
+    const baseline = pickHistoryVersion([older, newer], initialHistoryState);
+    assert.deepEqual(
+      baseline.map((file) => file.id),
+      ['a2'],
+    );
+    assert.equal(checkTotalUploadBytes(baseline, limit), null);
+    assert.ok(checkTotalUploadBytes([older, newer], limit) !== null);
   });
 });

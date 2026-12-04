@@ -127,11 +127,19 @@ export function restoredFiles(listing: HistoryListing): DatabaseFileViewItem[] {
   return files.sort((a, b) => a.insertedAt - b.insertedAt);
 }
 
+/** A version the server could not return: its name for the notice, its id for the list. */
+export interface UnreadableVersion {
+  name: string;
+  id: string;
+}
+
 export type CollectedFiles =
   | {
       type: 'ready';
       files: DatabaseFileViewItem[];
       unreadable: string[];
+      /** The same versions as `unreadable`, with the on-screen id each one has. */
+      failed: UnreadableVersion[];
       /**
        * Set when the server cannot keep or serve history here (403/409). The
        * caller shows the notice and keeps working with the `files` above.
@@ -145,6 +153,8 @@ export type CollectedFiles =
        */
       type: 'empty';
       unreadable: string[];
+      /** The same versions as `unreadable`, with the on-screen id each one has. */
+      failed: UnreadableVersion[];
     };
 
 /**
@@ -182,6 +192,10 @@ export function fallbackFiles(
  * version the server no longer has, 500, a dropped connection) skips that one
  * version and names it in `unreadable`, so the caller reports it rather than
  * silently sending fewer files.
+ *
+ * A cancelled read (a newer analysis replaced this one) is not a failure of
+ * the stored version: it is rethrown as it is, so the caller keeps the file
+ * list untouched.
  */
 export async function collectRequestFiles(
   files: readonly DatabaseFileViewItem[],
@@ -190,6 +204,7 @@ export async function collectRequestFiles(
 ): Promise<CollectedFiles> {
   const picked = pickHistoryVersion(files, state);
   const ready: DatabaseFileViewItem[] = [];
+  const failed: UnreadableVersion[] = [];
   const unreadable: string[] = [];
   for (const file of picked) {
     if (hasContent(file)) {
@@ -204,16 +219,26 @@ export async function collectRequestFiles(
         versionId: file.serverVersionId ?? file.id,
       });
     } catch (error) {
+      if (isAppError(error) && error.kind === 'aborted') {
+        throw error;
+      }
       if (isAppError(error) && (error.status === 403 || error.status === 409)) {
-        return { type: 'ready', files: fallbackFiles(files, state), unreadable, unavailableStatus: error.status };
+        return {
+          type: 'ready',
+          files: fallbackFiles(files, state),
+          unreadable,
+          failed,
+          unavailableStatus: error.status,
+        };
       }
       unreadable.push(file.name);
+      failed.push({ name: file.name, id: file.id });
       continue;
     }
     ready.push({ ...file, file: content, size: content.size });
   }
-  if (ready.length === 0 && unreadable.length > 0) return { type: 'empty', unreadable };
-  return { type: 'ready', files: ready, unreadable, unavailableStatus: null };
+  if (ready.length === 0 && unreadable.length > 0) return { type: 'empty', unreadable, failed };
+  return { type: 'ready', files: ready, unreadable, failed, unavailableStatus: null };
 }
 
 /** Files the server can no longer serve (403/409) go back to the copies held in this screen. */

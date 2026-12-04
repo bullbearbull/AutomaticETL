@@ -27,19 +27,15 @@ const ACCESS_TOKEN = process.env.AUTOETL_E2E_TOKEN;
 
 // The server keeps the DB tab's file history under the user's real history
 // folder by default, so files one test stores would show up in the next one.
-// Point the server at a fresh folder for this run instead; fixtures.ts empties
+// Point the server at a fresh folder of this run instead; fixtures.ts empties
 // it before every test through the history API.
 //
-// The folder is created once, like the token: the main process builds the
-// server environment and the workers inherit it from `process.env`.
-function historyFolder(): string {
-  if (process.env.AUTOETL_HISTORY_DIR) return process.env.AUTOETL_HISTORY_DIR;
-  const folder = join(tmpdir(), `autoetl-e2e-history-${randomUUID()}`);
-  mkdirSync(folder, { recursive: true });
-  process.env.AUTOETL_HISTORY_DIR = folder;
-  return folder;
-}
-const HISTORY_DIR = historyFolder();
+// An inherited `AUTOETL_HISTORY_DIR` is never reused: it may be the user's real
+// folder, and the tests would delete files from it. The folder is created once,
+// like the token, and shared with the workers through its own variable.
+process.env.AUTOETL_E2E_HISTORY_DIR ??= join(tmpdir(), `autoetl-e2e-history-${randomUUID()}`);
+const HISTORY_DIR = process.env.AUTOETL_E2E_HISTORY_DIR;
+mkdirSync(HISTORY_DIR, { recursive: true });
 
 export default defineConfig({
   testDir: './e2e',

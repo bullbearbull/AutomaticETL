@@ -145,7 +145,11 @@ export type DatabaseAction =
       type: 'markFilesSaved';
       mappings: ReadonlyArray<{ id: string; insertDateMs: number; versionId: string }>;
     }
-  | { type: 'dropFailedFiles'; fileNames: readonly string[]; notice: AppError }
+  /**
+   * Drops the versions the server could not return. `ids` names exactly the
+   * versions that failed, so another version of the same name stays.
+   */
+  | { type: 'dropFailedFiles'; ids: readonly string[]; notice: AppError }
   | { type: 'removeFile'; id: string }
   | { type: 'clearAll' }
   | { type: 'setValidationError'; error: AppError }
@@ -429,8 +433,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return changed ? { ...state, files } : state;
     }
     case 'dropFailedFiles': {
-      const dropSet = new Set(action.fileNames);
-      const remaining = state.files.filter((f) => !dropSet.has(f.name));
+      const dropSet = new Set(action.ids);
+      const remaining = state.files.filter((f) => !dropSet.has(f.id));
       return {
         ...state,
         files: remaining,
@@ -451,7 +455,10 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
           editRevision: state.editRevision + 1,
         };
       }
-      const removedTables = removed
+      // Another version of the same name stays: its column drafts still apply,
+      // so they are kept until the last version of the name is removed.
+      const sameNameRemains = remaining.some((f) => f.name === removed?.name);
+      const removedTables = removed && !sameNameRemains
         ? tablesOwnedByFile(state.analysis, removed.name)
         : new Set<string>();
       return {
@@ -505,13 +512,13 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       };
     }
     case 'setOverrides':
+      // Edits to columns or settings must not hide the notice that this PC
+      // cannot keep the tab's history; only a file-list change clears it.
       return {
         ...state,
         overrides: action.overrides,
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
-        noticeError: null,
-        noticeSticky: false,
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
@@ -526,8 +533,6 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         overrides: nextOverrides,
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
-        noticeError: null,
-        noticeSticky: false,
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
@@ -595,8 +600,6 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return {
         ...state,
         savingDb: true,
-        noticeError: null,
-        noticeSticky: false,
         startedAt: action.now,
         endedAt: null,
       };

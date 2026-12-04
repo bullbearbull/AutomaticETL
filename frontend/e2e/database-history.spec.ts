@@ -41,6 +41,26 @@ async function openDatabaseTabAfterRestore(page: Page): Promise<Locator> {
   return page.getByRole('tabpanel', { name: tabLabels.database, exact: true });
 }
 
+/**
+ * Picks the files, then reloads once their history save has finished, so the
+ * stored list the reload reads includes them.
+ */
+async function pickFilesThenReload(
+  panel: Locator,
+  page: Page,
+  files: ReturnType<typeof csvPayload>[],
+  options: { button?: string; afterPick?: () => Promise<void> } = {},
+): Promise<void> {
+  const saved = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/history/add',
+  );
+  await pickFiles(panel, page, files, options.button);
+  if (options.afterPick) await options.afterPick();
+  const response = await saved;
+  expect(response.ok(), `history add answered ${response.status()}`).toBe(true);
+  await page.reload();
+}
+
 /** The uploaded file names an analyze request carried (empty for session revalidations). */
 function uploadedNames(request: { postData(): string | null }): string[] {
   const body = request.postData() ?? '';
@@ -53,11 +73,7 @@ test('a file added to the DB tab is back after a reload, and the same name is ad
   page,
 }) => {
   const panel = await openDatabaseTab(page);
-  await pickFiles(panel, page, [FIRST_CSV]);
-
   const fileRows = panel.getByRole('listitem').filter({ hasText: 'report.csv' });
-  await expect(fileRows).toHaveCount(1);
-  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
 
   // Adding the same name keeps both versions and analyzes only the newest one.
   const sent: string[][] = [];
@@ -73,7 +89,9 @@ test('a file added to the DB tab is back after a reload, and the same name is ad
 
   // Reload: the history brings the stored version back without picking it again,
   // and its original is read back for the analysis that follows.
-  await page.reload();
+  await pickFilesThenReload(panel, page, [FIRST_CSV], {
+    afterPick: () => expect(fileRows).toHaveCount(1),
+  });
   const reloaded = await openDatabaseTabAfterRestore(page);
   await expect(reloaded.getByRole('listitem').filter({ hasText: 'report.csv' })).toHaveCount(1);
   await expect(reloaded.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
@@ -108,14 +126,13 @@ test('analysis still runs with a short notice when history cannot be kept on thi
 
 test('a stored version the server cannot return is named and ends in an error, not in progress', async ({ page }) => {
   const panel = await openDatabaseTab(page);
-  await pickFiles(panel, page, [FIRST_CSV]);
-  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
-
   // The listing still has the version, but its original is gone.
   await page.route('**/api/history/get', (route) =>
     route.fulfill({ status: 404, json: { error: '파일 이력에서 원본을 찾을 수 없다.' } }),
   );
-  await page.reload();
+  const ready = () =>
+    expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+  await pickFilesThenReload(panel, page, [FIRST_CSV], { afterPick: ready });
 
   const reloaded = await openDatabaseTabAfterRestore(page);
   await expect(
@@ -126,8 +143,6 @@ test('a stored version the server cannot return is named and ends in an error, n
 
 test('files added while the stored list loads are kept, and the list joins them', async ({ page }) => {
   const first = await openDatabaseTab(page);
-  await pickFiles(first, page, [FIRST_CSV]);
-  await expect(first.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
 
   // Hold the listing until a file has been added, so the list arrives while the
   // tab already has files and an analysis of its own.
@@ -147,7 +162,9 @@ test('files added while the stored list loads are kept, and the list joins them'
     if (names.length > 0) sent.push(names);
   });
 
-  await page.reload();
+  const ready = () =>
+    expect(first.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+  await pickFilesThenReload(first, page, [FIRST_CSV], { afterPick: ready });
   const reloaded = await openDatabaseTabAfterRestore(page);
   await pickFiles(reloaded, page, [csvPayload('orders.csv', 'id,name\n1,강남\n')], buttonCopy.pickFiles);
   await expect(reloaded.getByRole('listitem').filter({ hasText: 'orders.csv' })).toHaveCount(1);
@@ -164,14 +181,13 @@ test('files added while the stored list loads are kept, and the list joins them'
 
 test('a screen that only has stored versions ends in an error asking for the files again', async ({ page }) => {
   const panel = await openDatabaseTab(page);
-  await pickFiles(panel, page, [FIRST_CSV]);
-  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
-
   // The listing loads, but the originals cannot be read and history cannot be
   // used here: only placeholders are on screen, so there is nothing to send.
   const refuse = { status: 403, json: { error: '원격 접속에서는 파일 이력을 남길 수 없다.' } };
   await page.route('**/api/history/get', (route) => route.fulfill(refuse));
-  await page.reload();
+  const ready = () =>
+    expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+  await pickFilesThenReload(panel, page, [FIRST_CSV], { afterPick: ready });
 
   const reloaded = await openDatabaseTabAfterRestore(page);
   await expect(
