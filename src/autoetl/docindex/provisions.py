@@ -387,12 +387,15 @@ class _ResolvedCitation:
     article: _CitationAnchor | None = field(default=None, compare=False)
     scope: str = field(default="", compare=False)
     paragraph: _CitationAnchor | None = field(default=None, compare=False)
+    number: _CitationAnchor | None = field(default=None, compare=False)
 
     def coordinated_parent(self, token: str) -> _CitationAnchor | None:
         if token.endswith("항"):
             return self.article
         if token.endswith("호"):
             return self.paragraph or self.article
+        if token.endswith("목"):
+            return self.number
         return None
 
 
@@ -455,13 +458,14 @@ class _ReferenceIndex:
         article = self.ancestor(target, "조") if target is not None else None
         return _CitationAnchor(article.label, article) if article is not None else None
 
-    def _paragraph_anchor(self, target: Provision | None) -> _CitationAnchor | None:
-        paragraph = self.ancestor(target, "항") if target is not None else None
-        return (
-            _CitationAnchor(self.full_labels[paragraph.seq], paragraph)
-            if paragraph is not None
-            else None
-        )
+    def _ancestor_anchor(
+        self, target: Provision | None, kind: ProvisionKind
+    ) -> _CitationAnchor | None:
+        """Keep the full label of the closest provision of the given kind."""
+        ancestor = self.ancestor(target, kind) if target is not None else None
+        if ancestor is None:
+            return None
+        return _CitationAnchor(self.full_labels[ancestor.seq], ancestor)
 
     def _relative_anchor(self, token: str, origin: Provision) -> _CitationAnchor:
         if token == "전항":
@@ -485,16 +489,19 @@ class _ReferenceIndex:
 
     def _walk(
         self, anchor: _CitationAnchor, tokens: Sequence[str]
-    ) -> tuple[_CitationAnchor, _CitationAnchor | None]:
+    ) -> tuple[_CitationAnchor, _CitationAnchor | None, _CitationAnchor | None]:
         label, current = anchor.label, anchor.target
-        paragraph = anchor if label.endswith("항") else self._paragraph_anchor(current)
+        paragraph = anchor if label.endswith("항") else self._ancestor_anchor(current, "항")
+        number = anchor if label.endswith("호") else self._ancestor_anchor(current, "호")
         for token in tokens:
             label += token
             matches = self.children.get((current.seq, token), []) if current else []
             current = matches[0] if len(matches) == 1 else None
             if token.endswith("항"):
                 paragraph = _CitationAnchor(label, current)
-        return _CitationAnchor(label, current), paragraph
+            elif token.endswith("호"):
+                number = _CitationAnchor(label, current)
+        return _CitationAnchor(label, current), paragraph, number
 
     def resolve(
         self,
@@ -528,8 +535,10 @@ class _ReferenceIndex:
         else:
             anchor = self._implicit_anchor(first, origin)
             article = self._article_anchor(anchor.target)
-        endpoint, paragraph = self._walk(anchor, tokens)
-        return _ResolvedCitation(endpoint.label, endpoint.target, None, article, scope, paragraph)
+        endpoint, paragraph, number = self._walk(anchor, tokens)
+        return _ResolvedCitation(
+            endpoint.label, endpoint.target, None, article, scope, paragraph, number
+        )
 
     def endpoints(
         self,
@@ -555,7 +564,8 @@ class _ReferenceIndex:
                     None,
                     self._article_anchor(item),
                     end.scope,
-                    self._paragraph_anchor(item),
+                    self._ancestor_anchor(item, "항"),
+                    self._ancestor_anchor(item, "호"),
                 )
                 for item in self.groups[self.group(left)]
                 if left.seq <= item.seq <= right.seq

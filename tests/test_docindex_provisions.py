@@ -743,3 +743,40 @@ def test_coordinated_number_keeps_the_parent_of_an_unresolved_number() -> None:
         ("제1조제1항제9호", None),
         ("제1조제1항제2호", 3),
     ]
+
+
+@pytest.mark.parametrize(
+    ("citation", "targets"),
+    [
+        (
+            "본칙 제1조제1항제1호 및 가목 및 나목",
+            [("제1호", 3), ("제1호가목", 4), ("제1호나목", 5)],
+        ),
+        (
+            "본칙 제1조제1항제1호가목부터 나목까지 및 가목",
+            [("제1호가목", 4), ("제1호나목", 5), ("제1호가목", 4)],
+        ),
+        ("본칙 제1조제1항제9호 및 가목", [("제9호", None), ("제9호가목", None)]),
+    ],
+)
+def test_coordinated_subitems_keep_the_cited_number_across_scopes(
+    citation: str, targets: list[tuple[str, int | None]]
+) -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(본칙)",
+            "① 모형 상자 규격이다.",
+            "1. 종이 상자.",
+            "가. 작은 상자.",
+            "나. 큰 상자.",
+            "부칙",
+            "제1조(부칙)",
+            f"① {citation}을 따른다.",
+            "1. 임시 상자.",
+            "가. 빈 상자.",
+        ]
+    )
+
+    assert [
+        (ref.target_label, ref.target_seq) for ref in find_provision_references(provisions)
+    ] == [(f"제1조제1항{label}", seq) for label, seq in targets]
