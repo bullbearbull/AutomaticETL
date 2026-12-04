@@ -35,13 +35,16 @@ function openTabFileInput(tab: SampleTabId): HTMLInputElement | null {
   return null;
 }
 
-async function waitForFileInput(tab: SampleTabId): Promise<HTMLInputElement | null> {
+function waitForFileInput(tab: SampleTabId): Promise<HTMLInputElement | null> {
   const deadline = Date.now() + INPUT_WAIT_MS;
-  for (;;) {
-    const input = openTabFileInput(tab);
-    if (input || Date.now() >= deadline) return input;
-    await new Promise((resolve) => window.setTimeout(resolve, INPUT_POLL_MS));
-  }
+  return new Promise((resolve) => {
+    const check = () => {
+      const input = openTabFileInput(tab);
+      if (input || Date.now() >= deadline) resolve(input);
+      else window.setTimeout(check, INPUT_POLL_MS);
+    };
+    check();
+  });
 }
 
 /** Puts `files` into `input` as if they had been picked, so the tab's own handler runs. */
