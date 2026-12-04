@@ -505,15 +505,13 @@ def _is_memory_target(target: str | Path) -> bool:
 def _has_duckdb_magic(db_path: Path) -> bool:
     """파일 머리에 DuckDB 매직 마커가 있는지 확인한다.
 
-    파일을 읽을 수 없으면 두 형식 모두 해당하지 않으므로 ``False``다(호출자가 원래
-    예외를 그대로 전파하는 데 쓴다).
+    파일을 열 수 없으면(다른 프로세스의 잠금·권한 오류 등 ``OSError``) 여기서 삼키지
+    않고 그대로 전파한다. 호출자(``_duckdb_connect_guard``)는 이 ``OSError``를 "마커 없음"이
+    아니라 파일 내용 문제가 아니라는 신호로 보고 원래 DuckDB 예외를 다시 던진다.
     """
-    try:
-        with db_path.open("rb") as fh:
-            fh.seek(_DUCKDB_MAGIC_OFFSET)
-            return fh.read(len(_DUCKDB_MAGIC)) == _DUCKDB_MAGIC
-    except OSError:
-        return False
+    with db_path.open("rb") as fh:
+        fh.seek(_DUCKDB_MAGIC_OFFSET)
+        return fh.read(len(_DUCKDB_MAGIC)) == _DUCKDB_MAGIC
 
 
 def _duckdb_corrupt_error(db_path: str | Path) -> InputError:
@@ -558,7 +556,11 @@ def _connect_sqlite(target: str | Path, *, read_only: bool) -> sqlite3.Connectio
         if not _is_memory_target(target):
             db_p.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(db_p), isolation_level=None)
-    _verify_sqlite_readable(conn, db_p)
+    try:
+        _verify_sqlite_readable(conn, db_p)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -3714,150 +3716,150 @@ def inspect_db_catalog(
     """
     norm_engine = _normalize_engine(engine)
     adapter = _DbAdapter(db_path, norm_engine)
-    p = adapter.placeholder
-    all_tables = adapter.list_user_tables()
-    mgmt_set = {*DEFAULT_MANAGEMENT_TABLES, _MASKING_KEY_TABLE, _KEY_HASH_COLUMNS_TABLE}
-    business_tables: list[dict[str, Any]] = []
-    for tbl in all_tables:
-        if tbl in mgmt_set:
-            continue
-        cnt_row = adapter.fetchone(f"SELECT COUNT(*) FROM {_qi(tbl)}")
-        business_tables.append(
-            {
-                "table": tbl,
-                "row_count": int(cnt_row[0]) if cnt_row is not None else 0,
-                "columns": adapter.existing_columns(tbl),
-            }
-        )
-
-    batches: list[dict[str, Any]] = []
-    if adapter.table_exists("_etl_load_batches"):
-        rows = adapter.fetchall(
-            f'SELECT "batch_id", "loaded_at", "purpose", "selected_candidate_id", '
-            f'"db_engine", "status", "table_count", "total_rows_read", '
-            f'"total_rows_loaded", "total_rows_quarantined", "notes" '
-            f'FROM "_etl_load_batches" ORDER BY "loaded_at" DESC LIMIT {p}',
-            (limit,),
-        )
-        for r in rows:
-            batches.append(
-                {
-                    "batch_id": r[0],
-                    "loaded_at": r[1],
-                    "purpose": r[2],
-                    "selected_candidate_id": r[3],
-                    "db_engine": r[4],
-                    "status": r[5],
-                    "table_count": int(r[6]),
-                    "total_rows_read": int(r[7]),
-                    "total_rows_loaded": int(r[8]),
-                    "total_rows_quarantined": int(r[9]),
-                    "notes": r[10],
-                }
-            )
-
-    datasets: list[dict[str, Any]] = []
-    if adapter.table_exists("_etl_datasets"):
-        ds_cols = set(adapter.existing_columns("_etl_datasets"))
-        has_rows_updated = "rows_updated" in ds_cols
-        extra_sel = ', "rows_updated"' if has_rows_updated else ""
-        rows = adapter.fetchall(
-            f'SELECT "dataset_id", "batch_id", "load_order_index", "target_table", '
-            f'"dataset_kind", "source_name", "source_format", "source_encoding", '
-            f'"source_sha256", "schema_fingerprint", "increment_mode", "primary_key_columns", '
-            f'"rows_read", "rows_loaded", "rows_quarantined", '
-            f'"schema_drift_detected", "loaded_at"{extra_sel} '
-            f'FROM "_etl_datasets" ORDER BY "loaded_at" DESC, "load_order_index" ASC '
-            f"LIMIT {p}",
-            (limit,),
-        )
-        for r in rows:
-            kind_str = str(r[4])
-            try:
-                kind_ko = _DATASET_KIND_LABELS_KO[DatasetKind(kind_str)]
-            except ValueError:
-                kind_ko = kind_str
-            datasets.append(
-                {
-                    "dataset_id": r[0],
-                    "batch_id": r[1],
-                    "load_order_index": int(r[2]),
-                    "target_table": r[3],
-                    "dataset_kind": kind_str,
-                    "dataset_kind_label": kind_ko,
-                    "source_name": r[5],
-                    "source_format": r[6],
-                    "source_encoding": r[7],
-                    "source_sha256": r[8],
-                    "schema_fingerprint": r[9],
-                    "increment_mode": r[10],
-                    "primary_key_columns": json.loads(str(r[11])) if r[11] else [],
-                    "rows_read": int(r[12]),
-                    "rows_loaded": int(r[13]),
-                    "rows_quarantined": int(r[14]),
-                    "rows_updated": int(r[17]) if has_rows_updated and r[17] is not None else 0,
-                    "schema_drift_detected": bool(r[15]),
-                    "loaded_at": r[16],
-                }
-            )
-
-    columns: list[dict[str, Any]] = []
-    if adapter.table_exists("_etl_column_registry"):
-        rows = adapter.fetchall(
-            f'SELECT "dataset_id", "target_table", "column_order", "source_column", '
-            f'"target_column", "data_role", "db_type", "is_primary_key", '
-            f'"is_unique", "foreign_key_ref", "transform_rule", "pii_level", '
-            f'"pii_types", "masking_policy" '
-            f'FROM "_etl_column_registry" ORDER BY "dataset_id" DESC, "column_order" ASC '
-            f"LIMIT {p}",
-            (limit * 10,),
-        )
-        for r in rows:
-            columns.append(
-                {
-                    "dataset_id": r[0],
-                    "target_table": r[1],
-                    "column_order": int(r[2]),
-                    "source_column": r[3],
-                    "target_column": r[4],
-                    "data_role": r[5],
-                    "db_type": r[6],
-                    "is_primary_key": bool(r[7]),
-                    "is_unique": bool(r[8]),
-                    "foreign_key_ref": r[9],
-                    "transform_rule": r[10],
-                    "pii_level": r[11],
-                    "pii_types": json.loads(str(r[12])) if r[12] else [],
-                    "masking_policy": r[13],
-                }
-            )
-
-    quarantine: list[dict[str, Any]] = []
-    if adapter.table_exists("_etl_quarantine_rows"):
-        rows = adapter.fetchall(
-            f'SELECT "quarantine_id", "batch_id", "dataset_id", "target_table", '
-            f'"source_row_number", "error_category", "error_column", '
-            f'"error_detail", "raw_row_json", "quarantined_at" '
-            f'FROM "_etl_quarantine_rows" ORDER BY "quarantine_id" DESC LIMIT {p}',
-            (limit,),
-        )
-        for r in rows:
-            quarantine.append(
-                {
-                    "quarantine_id": int(r[0]),
-                    "batch_id": r[1],
-                    "dataset_id": r[2],
-                    "target_table": r[3],
-                    "source_row_number": int(r[4]),
-                    "error_category": r[5],
-                    "error_column": r[6],
-                    "error_detail": r[7],
-                    "raw_row_json": r[8],
-                    "quarantined_at": r[9],
-                }
-            )
-
     try:
+        p = adapter.placeholder
+        all_tables = adapter.list_user_tables()
+        mgmt_set = {*DEFAULT_MANAGEMENT_TABLES, _MASKING_KEY_TABLE, _KEY_HASH_COLUMNS_TABLE}
+        business_tables: list[dict[str, Any]] = []
+        for tbl in all_tables:
+            if tbl in mgmt_set:
+                continue
+            cnt_row = adapter.fetchone(f"SELECT COUNT(*) FROM {_qi(tbl)}")
+            business_tables.append(
+                {
+                    "table": tbl,
+                    "row_count": int(cnt_row[0]) if cnt_row is not None else 0,
+                    "columns": adapter.existing_columns(tbl),
+                }
+            )
+
+        batches: list[dict[str, Any]] = []
+        if adapter.table_exists("_etl_load_batches"):
+            rows = adapter.fetchall(
+                f'SELECT "batch_id", "loaded_at", "purpose", "selected_candidate_id", '
+                f'"db_engine", "status", "table_count", "total_rows_read", '
+                f'"total_rows_loaded", "total_rows_quarantined", "notes" '
+                f'FROM "_etl_load_batches" ORDER BY "loaded_at" DESC LIMIT {p}',
+                (limit,),
+            )
+            for r in rows:
+                batches.append(
+                    {
+                        "batch_id": r[0],
+                        "loaded_at": r[1],
+                        "purpose": r[2],
+                        "selected_candidate_id": r[3],
+                        "db_engine": r[4],
+                        "status": r[5],
+                        "table_count": int(r[6]),
+                        "total_rows_read": int(r[7]),
+                        "total_rows_loaded": int(r[8]),
+                        "total_rows_quarantined": int(r[9]),
+                        "notes": r[10],
+                    }
+                )
+
+        datasets: list[dict[str, Any]] = []
+        if adapter.table_exists("_etl_datasets"):
+            ds_cols = set(adapter.existing_columns("_etl_datasets"))
+            has_rows_updated = "rows_updated" in ds_cols
+            extra_sel = ', "rows_updated"' if has_rows_updated else ""
+            rows = adapter.fetchall(
+                f'SELECT "dataset_id", "batch_id", "load_order_index", "target_table", '
+                f'"dataset_kind", "source_name", "source_format", "source_encoding", '
+                f'"source_sha256", "schema_fingerprint", "increment_mode", "primary_key_columns", '
+                f'"rows_read", "rows_loaded", "rows_quarantined", '
+                f'"schema_drift_detected", "loaded_at"{extra_sel} '
+                f'FROM "_etl_datasets" ORDER BY "loaded_at" DESC, "load_order_index" ASC '
+                f"LIMIT {p}",
+                (limit,),
+            )
+            for r in rows:
+                kind_str = str(r[4])
+                try:
+                    kind_ko = _DATASET_KIND_LABELS_KO[DatasetKind(kind_str)]
+                except ValueError:
+                    kind_ko = kind_str
+                datasets.append(
+                    {
+                        "dataset_id": r[0],
+                        "batch_id": r[1],
+                        "load_order_index": int(r[2]),
+                        "target_table": r[3],
+                        "dataset_kind": kind_str,
+                        "dataset_kind_label": kind_ko,
+                        "source_name": r[5],
+                        "source_format": r[6],
+                        "source_encoding": r[7],
+                        "source_sha256": r[8],
+                        "schema_fingerprint": r[9],
+                        "increment_mode": r[10],
+                        "primary_key_columns": json.loads(str(r[11])) if r[11] else [],
+                        "rows_read": int(r[12]),
+                        "rows_loaded": int(r[13]),
+                        "rows_quarantined": int(r[14]),
+                        "rows_updated": int(r[17]) if has_rows_updated and r[17] is not None else 0,
+                        "schema_drift_detected": bool(r[15]),
+                        "loaded_at": r[16],
+                    }
+                )
+
+        columns: list[dict[str, Any]] = []
+        if adapter.table_exists("_etl_column_registry"):
+            rows = adapter.fetchall(
+                f'SELECT "dataset_id", "target_table", "column_order", "source_column", '
+                f'"target_column", "data_role", "db_type", "is_primary_key", '
+                f'"is_unique", "foreign_key_ref", "transform_rule", "pii_level", '
+                f'"pii_types", "masking_policy" '
+                f'FROM "_etl_column_registry" ORDER BY "dataset_id" DESC, "column_order" ASC '
+                f"LIMIT {p}",
+                (limit * 10,),
+            )
+            for r in rows:
+                columns.append(
+                    {
+                        "dataset_id": r[0],
+                        "target_table": r[1],
+                        "column_order": int(r[2]),
+                        "source_column": r[3],
+                        "target_column": r[4],
+                        "data_role": r[5],
+                        "db_type": r[6],
+                        "is_primary_key": bool(r[7]),
+                        "is_unique": bool(r[8]),
+                        "foreign_key_ref": r[9],
+                        "transform_rule": r[10],
+                        "pii_level": r[11],
+                        "pii_types": json.loads(str(r[12])) if r[12] else [],
+                        "masking_policy": r[13],
+                    }
+                )
+
+        quarantine: list[dict[str, Any]] = []
+        if adapter.table_exists("_etl_quarantine_rows"):
+            rows = adapter.fetchall(
+                f'SELECT "quarantine_id", "batch_id", "dataset_id", "target_table", '
+                f'"source_row_number", "error_category", "error_column", '
+                f'"error_detail", "raw_row_json", "quarantined_at" '
+                f'FROM "_etl_quarantine_rows" ORDER BY "quarantine_id" DESC LIMIT {p}',
+                (limit,),
+            )
+            for r in rows:
+                quarantine.append(
+                    {
+                        "quarantine_id": int(r[0]),
+                        "batch_id": r[1],
+                        "dataset_id": r[2],
+                        "target_table": r[3],
+                        "source_row_number": int(r[4]),
+                        "error_category": r[5],
+                        "error_column": r[6],
+                        "error_detail": r[7],
+                        "raw_row_json": r[8],
+                        "quarantined_at": r[9],
+                    }
+                )
+
         return {
             "db_engine": norm_engine,
             "db_target": str(db_path),

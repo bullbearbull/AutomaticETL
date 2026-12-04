@@ -12,6 +12,7 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -72,6 +73,33 @@ def test_adapter_keeps_locking_errors_unchanged(tmp_path: Path) -> None:
     finally:
         locker.execute("ROLLBACK")
         locker.close()
+
+
+def test_adapter_closes_connection_when_verification_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """연결 확인이 실패하면 그 연결을 닫고 원래 예외를 그대로 전파한다(연결을 반환하지 않는다)."""
+    db_path = tmp_path / "verify.db"
+    opened: list[sqlite3.Connection] = []
+    original_connect = sqlite3.connect
+
+    def _record_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn: sqlite3.Connection = original_connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    def _fail_verify(conn: sqlite3.Connection, _db_path: Path) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(sqlite3, "connect", _record_connect)
+    monkeypatch.setattr(db_loader, "_verify_sqlite_readable", _fail_verify)
+
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        _DbAdapter(db_path, "sqlite")
+
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[0].execute("SELECT 1")
 
 
 def test_catalog_cli_rejects_corrupt_sqlite(corrupt_db: Path) -> None:
@@ -364,14 +392,21 @@ def test_duckdb_guard_keeps_errors_for_memory_targets(target: str) -> None:
 def test_duckdb_guard_keeps_exception_when_header_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """머리글을 읽을 수 없으면(OSError) 마커 없음으로 단정하지 않고 원래 예외를 전파한다."""
+    """머리글을 읽을 수 없으면(OSError) 마커 없음으로 단정하지 않고 원래 예외를 전파한다.
+
+    Windows에서는 다른 프로세스가 파일을 잡고 있으면 ``open`` 자체가 ``PermissionError``로
+    실패하므로, 실제 파일 접근 없이 같은 경로를 monkeypatch로 재현한다.
+    """
     db_path = tmp_path / "unreadable.duckdb"
     db_path.write_bytes(b"not a duckdb file")
+    original_open = Path.open
 
-    def _raise_os_error(*_args: object, **_kwargs: object) -> object:
-        raise OSError("cannot read header")
+    def _raise_os_error(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == db_path:
+            raise PermissionError("file is locked by another process")
+        return original_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(db_loader, "_has_duckdb_magic", _raise_os_error)
+    monkeypatch.setattr(Path, "open", _raise_os_error)
 
     with pytest.raises(duckdb.Error, match="original failure"), _duckdb_connect_guard(db_path):
         raise duckdb.Error("original failure")
