@@ -41,23 +41,39 @@ function setStatus(text, tone = '') {
   $('status').dataset.tone = tone;
 }
 
-async function pageAndReference(file) {
-  if (file) return { page: await loadPage(file), reference: null, name: file.name };
+/** Where the text the result is compared with comes from. */
+const REFERENCE_LABEL = {
+  sample: '정답 (예시 파일)',
+  textLayer: 'PDF 안의 글자 층 (스캔본이면 이것도 기계가 읽은 글자일 수 있어요)',
+  none: '비교할 글자 없음',
+};
+
+/**
+ * The page to read and the text to compare with: the sample's right text, or
+ * for a picked PDF its own text layer when it has one.
+ */
+async function pageAndReference(file, pageNumber) {
+  if (file) {
+    const page = await loadPage(file, pageNumber);
+    const hasText = page.textLayer.replaceAll(/\s+/g, '') !== '';
+    return { page, reference: hasText ? page.textLayer : null, referenceSource: hasText ? 'textLayer' : 'none', name: file.name };
+  }
   // A copy of this page that cannot carry the PDF ships the PDF's JPEG instead.
   let scan = await fetch(SAMPLE.pdf).catch(() => null);
   if (!scan?.ok) scan = await fetch(SAMPLE.jpeg);
   const text = await fetch(SAMPLE.text);
   if (!scan.ok || !text.ok) throw new Error('예시 파일을 불러오지 못했어요');
-  return { page: await loadPage(await scan.blob()), reference: await text.text(), name: SAMPLE.name };
+  return { page: await loadPage(await scan.blob()), reference: await text.text(), referenceSource: 'sample', name: SAMPLE.name };
 }
 
 /** Reads one page `repeat` times with one setting and reports the result. */
-async function measure({ backend = 'webgpu', detLongSide = 960, batchSize, repeat = 3, file = null, onStep = () => {} } = {}) {
+async function measure({ backend = 'webgpu', detLongSide = 960, batchSize, repeat = 3, file = null, pageNumber = 1, onStep = () => {} } = {}) {
   if (!BACKENDS[backend]) throw new Error(`unknown backend ${backend}`);
   // One line at a time is fastest on the CPU (no padding); the GPU gains from batches.
   batchSize ??= backend === 'cpu' ? 1 : 8;
   if (backend === 'webgpu' && !gpu.available) throw new Error(`WebGPU를 쓸 수 없어요: ${gpu.reason}`);
-  const { page, reference, name } = await pageAndReference(file);
+  onStep('쪽 그림 준비 중');
+  const { page, reference, referenceSource, name } = await pageAndReference(file, pageNumber);
   try {
     onStep('모델과 실행기 준비 중 (처음엔 내려받기 포함)');
     const before = engine.downloaded;
@@ -71,7 +87,7 @@ async function measure({ backend = 'webgpu', detLongSide = 960, batchSize, repea
     const errors = reference === null ? null : characterErrors(reference, last.text);
     return {
       file: name,
-      page: { width: page.width, height: page.height },
+      page: { width: page.width, height: page.height, number: page.pageNumber, count: page.pageCount, renderMs: page.renderMs },
       backend,
       provider: BACKENDS[backend].provider,
       detLongSide,
@@ -88,6 +104,7 @@ async function measure({ backend = 'webgpu', detLongSide = 960, batchSize, repea
       errors,
       text: last.text,
       reference,
+      referenceSource,
       items: last.items,
       preview: page,
     };
@@ -156,8 +173,8 @@ function render(report) {
   $('figures').replaceChildren(
     figure(seconds(report.firstMs), '첫 회 (WebGPU는 준비 포함)'),
     figure(seconds(report.warmMs), '2회째부터 (중앙값)'),
-    figure(percent(report.cer), '글자 오류율 (띄어쓰기 빼고)'),
-    figure(percent(report.cerWithSpaces), '띄어쓰기까지 센 오류율'),
+    figure(percent(report.cer), report.referenceSource === 'textLayer' ? '글자 층과 다른 비율 (띄어쓰기 빼고)' : '글자 오류율 (띄어쓰기 빼고)'),
+    figure(percent(report.cerWithSpaces), report.referenceSource === 'textLayer' ? '띄어쓰기까지 센 다른 비율' : '띄어쓰기까지 센 오류율'),
     figure(String(report.runs[0].boxes), '찾은 글자 상자'),
   );
   fillTable(
@@ -188,10 +205,12 @@ function render(report) {
           li.textContent = `${pair} (${times}번)`;
           return li;
         })
-      : [Object.assign(document.createElement('li'), { textContent: report.reference === null ? '정답이 있는 예시 파일에서만 셉니다' : '없음' })]),
+      : [Object.assign(document.createElement('li'), { textContent: report.reference === null ? '비교할 글자가 있을 때만 셉니다' : '없음' })]),
   );
   $('ocrText').textContent = report.text;
-  $('refText').textContent = report.reference ?? '(직접 고른 파일이라 정답이 없어요)';
+  $('refLabel').textContent = REFERENCE_LABEL[report.referenceSource];
+  $('refText').textContent = report.reference ?? '(이 파일에는 비교할 글자가 없어서 오류율을 세지 않았어요)';
+  $('pageInfo').textContent = `${report.file}: ${report.page.count}쪽 중 ${report.page.number}쪽, ${report.page.width}×${report.page.height}px, 쪽 그림 준비 ${ms(report.page.renderMs)}ms`;
   drawPreview(report);
 }
 
@@ -213,6 +232,7 @@ function options() {
     detLongSide: Number($('detLongSide').value),
     repeat: Math.min(10, Math.max(1, Number($('repeat').value) || 3)),
     file: $('file').files?.[0] ?? null,
+    pageNumber: Math.max(1, Number($('pageNumber').value) || 1),
   };
 }
 
@@ -249,11 +269,11 @@ $('controls').addEventListener('submit', (event) => {
 $('runAll').addEventListener('click', () => {
   void busy(async () => {
     reports = [];
-    const { repeat, file } = options();
+    const { repeat, file, pageNumber } = options();
     for (const [backend, detLongSide] of MATRIX) {
       const label = `${BACKENDS[backend].label} ${detLongSide}px`;
       try {
-        keep(await measure({ backend, detLongSide, repeat, file, onStep: (step) => setStatus(`${label} — ${step}`) }));
+        keep(await measure({ backend, detLongSide, repeat, file, pageNumber, onStep: (step) => setStatus(`${label} — ${step}`) }));
       } catch (error) {
         reports.push({ backend, detLongSide, error: String(error?.message ?? error) });
       }
@@ -273,8 +293,12 @@ $('copy').addEventListener('click', () => {
 
 globalThis.ocrBench = {
   environment,
+  /** As "재기"; `file` may be { name, base64 } for a file sent from outside the page. */
   async measure(settings) {
-    const report = await measure(settings);
+    const file = settings.file?.base64
+      ? new File([Uint8Array.from(atob(settings.file.base64), (c) => c.charCodeAt(0))], settings.file.name)
+      : null;
+    const report = await measure({ ...settings, file });
     report.preview.bitmap.close();
     return plain(report);
   },

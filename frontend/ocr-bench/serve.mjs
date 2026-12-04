@@ -27,6 +27,8 @@ const TYPES = {
   '.onnx': 'application/octet-stream',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain; charset=utf-8',
+  // pdf.js character maps for PDFs whose fonts are not embedded.
+  '.bcmap': 'application/octet-stream',
 };
 
 /** The demo's policy (vite.demo.config.ts); --isolated adds file workers for threads. */

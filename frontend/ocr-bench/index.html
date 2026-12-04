@@ -51,8 +51,8 @@ ul.confusions{columns:2;padding-left:18px;font-size:14px}
 <body>
 <main class="band">
   <h1>브라우저 안 한국어 OCR 시험판</h1>
-  <p>스캔 PDF 한 장을 이 브라우저 안에서 읽어 속도와 정확도를 잽니다. 파일은 어디로도 보내지 않아요.</p>
-  <p class="muted">모델: PP-OCRv5 글자 위치 찾기(mobile) + 한국어 글자 읽기(mobile), 실행기: ONNX Runtime Web 1.31.1. 처음 한 번 약 62MB를 내려받아요.</p>
+  <p>PDF(스캔본이든 일반 PDF든)나 그림 파일 한 쪽을 이 브라우저 안에서 읽어 속도와 정확도를 잽니다. 파일은 어디로도 보내지 않아요.</p>
+  <p class="muted">모델: PP-OCRv5 글자 위치 찾기(mobile) + 한국어 글자 읽기(mobile), 실행기: ONNX Runtime Web 1.31.1, PDF 그리기: pdf.js 6.5. 처음 한 번 약 64MB를 내려받아요. PDF는 고른 쪽을 200dpi 그림으로 그려서 읽어요.</p>
   <p class="muted" id="env">브라우저 확인 중…</p>
 
   <form class="controls" id="controls">
@@ -76,6 +76,9 @@ ul.confusions{columns:2;padding-left:18px;font-size:14px}
     <label>파일 (비우면 예시 스캔 PDF)
       <input id="file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp">
     </label>
+    <label>쪽
+      <input id="pageNumber" type="number" min="1" value="1">
+    </label>
     <button class="primary" type="submit" id="run">재기</button>
     <button type="button" id="runAll">모두 재기</button>
     <button type="button" id="copy" disabled>결과 복사</button>
@@ -86,6 +89,7 @@ ul.confusions{columns:2;padding-left:18px;font-size:14px}
     <div class="grid">
       <div>
         <h2>결과</h2>
+        <p class="muted" id="pageInfo"></p>
         <div class="figures" id="figures"></div>
         <div class="scroll"><table id="runs"></table></div>
         <div class="scroll"><table id="load"></table></div>
@@ -101,7 +105,7 @@ ul.confusions{columns:2;padding-left:18px;font-size:14px}
     <h2>읽은 글자와 정답</h2>
     <div class="compare">
       <div><p class="muted">읽은 글자</p><pre id="ocrText"></pre></div>
-      <div><p class="muted">정답 (예시 파일만)</p><pre id="refText"></pre></div>
+      <div><p class="muted" id="refLabel">정답</p><pre id="refText"></pre></div>
     </div>
   </section>
 </main>

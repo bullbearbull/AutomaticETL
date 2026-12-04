@@ -4,12 +4,17 @@
  * as JSON lines: what a cloud machine without a graphics chip can measure.
  *
  *   node frontend/ocr-bench/run_headless.mjs [--backend=cpu] [--sizes=960,1600] [--repeat=3] [--batch=N]
+ *                                            [--file=scan.pdf] [--page=1]
  *                                            [--isolated] [--swiftshader] [--out=result.json]
+ *
+ * Without --file it reads the sample scan; with it, page --page of that PDF
+ * (or that image), compared with the PDF's own text layer when it has one.
  *
  * --swiftshader turns on Chromium's software WebGPU, which checks that the
  * WebGPU path reads the same text; its speed says nothing about a real GPU.
  */
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { startServer } from './serve.mjs';
@@ -28,6 +33,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const isolated = flag('isolated');
   const port = Number(arg('port', '8766'));
   const out = arg('out', '');
+  const filePath = arg('file', '');
+  const file = filePath ? { name: basename(filePath), base64: (await readFile(filePath)).toString('base64') } : null;
+  const pageNumber = Number(arg('page', '1'));
 
   const server = await startServer({ port, isolated });
   const browser = await chromium.launch({
@@ -49,7 +57,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       for (const detLongSide of sizes) {
         const started = Date.now();
         try {
-          const report = await page.evaluate((settings) => globalThis.ocrBench.measure(settings), { backend, detLongSide, batchSize, repeat });
+          const report = await page.evaluate((settings) => globalThis.ocrBench.measure(settings), { backend, detLongSide, batchSize, repeat, file, pageNumber });
           results.push(report);
           const { text, reference, errors, ...summary } = report;
           console.log(JSON.stringify({ ...summary, confusions: errors?.confusions?.slice(0, 8), wallMs: Date.now() - started }));

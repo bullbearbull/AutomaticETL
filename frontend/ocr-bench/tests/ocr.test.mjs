@@ -7,7 +7,7 @@ import { boxesFromProbMap, detInputSize, detTensorData } from '../ocr/detect.mjs
 import { parseCharacterDict } from '../ocr/dict.mjs';
 import { convexHull, meanInsideQuad, minAreaRect, orderCorners, rectCorners, unclipRect } from '../ocr/geometry.mjs';
 import { groupRows, rowsToText } from '../ocr/layout.mjs';
-import { findJpegImages, jpegInfo } from '../ocr/pdf-images.mjs';
+import { jpegInfo } from '../ocr/jpeg.mjs';
 import { batchWidth, cropPlan, cropTransform, ctcDecode, planBatches, recTensorData, scaledWidth } from '../ocr/recognize.mjs';
 import { characterErrors } from '../ocr/score.mjs';
 
@@ -253,15 +253,20 @@ test('characterErrors counts errors without spaces, and with them in the second 
   assert.equal(characterErrors('', '').cer, 0);
 });
 
-test('a PDF made by imagePdf gives its JPEG back, and jpegInfo reads its size', () => {
+test('jpegInfo reads a JPEG header and imagePdf wraps the JPEG in a one-page PDF', () => {
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x02, 0x00, 0x03, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9]);
   assert.deepEqual(jpegInfo(jpeg), { height: 2, width: 3, components: 1 });
-  const pdf = imagePdf(jpeg, 595.92, 842.88);
-  const images = findJpegImages(new Uint8Array(pdf));
-  assert.equal(images.length, 1);
-  assert.deepEqual(Buffer.from(images[0]), jpeg);
   assert.equal(jpegInfo(Buffer.from('not a jpeg')), null);
-  assert.deepEqual(findJpegImages(new TextEncoder().encode('%PDF-1.4\n1 0 obj << /Filter /FlateDecode >>\nstream\nxx\nendstream\nendobj')), []);
+  const pdf = imagePdf(jpeg, 595.92, 842.88);
+  const text = pdf.toString('latin1');
+  assert.ok(text.startsWith('%PDF-1.4'));
+  assert.match(text, /\/Width 3 \/Height 2 \/ColorSpace \/DeviceGray \/BitsPerComponent 8 \/Filter \/DCTDecode \/Length 23/);
+  assert.ok(pdf.includes(jpeg));
+  const xref = Number(/startxref\n(\d+)/.exec(text)[1]);
+  assert.equal(text.slice(xref, xref + 4), 'xref');
+  for (const [, offset] of text.matchAll(/^(\d{10}) 00000 n $/gm)) {
+    assert.match(text.slice(Number(offset)), /^\d+ 0 obj/);
+  }
 });
 
 test('readTar returns the regular files of an archive', () => {

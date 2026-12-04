@@ -5,7 +5,7 @@
  */
 import { boxesFromProbMap, detInputSize, detTensorData } from './detect.mjs';
 import { groupRows, rowsToText } from './layout.mjs';
-import { findJpegImages } from './pdf-images.mjs';
+import { looksLikePdf, renderPdfPage } from './pdf-render.mjs';
 import {
   REC_HEIGHT,
   batchWidth,
@@ -76,17 +76,20 @@ async function fetchBytes(url, onBytes) {
   return bytes;
 }
 
-/** The page image of a scanned PDF (its first JPEG) or of an image file. */
-export async function loadPage(file) {
+/**
+ * The page to read: page `pageNumber` of a PDF drawn by pdf.js (any PDF, with
+ * its own text layer when it has one), or an image file as it is. Also how
+ * long getting the picture took (ms).
+ */
+export async function loadPage(file, pageNumber = 1) {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  let blob = file;
-  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
-    const images = findJpegImages(bytes);
-    if (images.length === 0) throw new Error('이 PDF에서는 JPEG로 담긴 쪽 그림을 찾지 못했어요. 시험판은 JPEG 스캔 PDF나 그림 파일만 읽어요.');
-    blob = new Blob([images[0]], { type: 'image/jpeg' });
+  const start = now();
+  if (looksLikePdf(bytes)) {
+    const page = await renderPdfPage(bytes, pageNumber);
+    return { ...page, renderMs: round(now() - start) };
   }
-  const bitmap = await createImageBitmap(blob);
-  return { bitmap, width: bitmap.width, height: bitmap.height };
+  const bitmap = await createImageBitmap(file);
+  return { bitmap, width: bitmap.width, height: bitmap.height, pageNumber: 1, pageCount: 1, textLayer: '', renderMs: round(now() - start) };
 }
 
 /** WebGPU as this browser offers it, or why it is not there. */
