@@ -3,9 +3,12 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import {
   collectRequestFiles,
+  dropStaleHistoryEntries,
   fallbackFiles,
   fallbackToMemoryFiles,
+  historyAfterRemoval,
   historyFromFiles,
+  historyInsertError,
   historyRetryFailure,
   historyUnavailableNotice,
   initialHistoryState,
@@ -19,9 +22,9 @@ import {
 } from '../../src/features/database/history.ts';
 import { databaseReducer, initialDatabaseState, type DatabaseFileItemWithHistory } from '../../src/features/database/state.ts';
 import { normalizeAnalyzeResponse } from '../../src/features/database/api.ts';
+import { MAX_TOTAL_UPLOAD_BYTES } from '../../src/features/database/formats.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { resolveVersion, setPinned } from '../../src/lib/fileHistory.ts';
-import { MAX_TOTAL_UPLOAD_BYTES } from '../../src/features/database/formats.ts';
 import { checkTotalUploadBytes } from '../../src/lib/tabFormats.ts';
 
 function csv(name: string, rows: string): File {
@@ -576,6 +579,7 @@ describe('DB tab history saves', () => {
     const saved: Array<{ id: string; insertDateMs: number; versionId: string }> = [];
     const readNames: string[] = [];
     const unavailable: Array<number | null> = [];
+    const rejected: Array<{ name: string; error: AppError }> = [];
     const deps: Parameters<typeof saveHistoryFiles>[1] = {
       isClosed: () => false,
       read: (file: File) => {
@@ -585,10 +589,11 @@ describe('DB tab history saves', () => {
       add: (request) =>
         Promise.resolve({ insertDateMs: 9_000, versionId: `v-${request.contentBase64}` }),
       saved: (mapping) => saved.push({ id: mapping.id, insertDateMs: mapping.insertDateMs, versionId: mapping.versionId }),
+      rejected: (file, error) => rejected.push({ name: file.name, error }),
       unavailable: (status) => unavailable.push(status),
       ...overrides,
     };
-    return { deps, saved, readNames, unavailable };
+    return { deps, saved, readNames, unavailable, rejected };
   }
 
   test('a later add does not cancel an earlier one, and each saved file is recorded', async () => {
@@ -657,10 +662,126 @@ describe('DB tab history saves', () => {
     assert.deepEqual(unavailable, [403]);
     assert.deepEqual(saved, []);
   });
+
+  test('a file over the analysis size limit is never read or sent', async () => {
+    const big = item('big', 'big.csv', 1_000);
+    big.size = MAX_TOTAL_UPLOAD_BYTES + 1;
+    const { deps, saved, readNames, rejected } = saveDeps();
+
+    await saveHistoryFiles([big, item('ok', 'ok.csv', 1_100)], deps);
+
+    assert.deepEqual(readNames, ['ok.csv']);
+    assert.deepEqual(
+      saved.map((entry) => entry.id),
+      ['ok'],
+    );
+    assert.equal(rejected.length, 1);
+    assert.equal(rejected[0]?.name, 'big.csv');
+    assert.equal(rejected[0]?.error.kind, 'tooLarge');
+    assert.match(rejected[0]?.error.why ?? '', /50MB/);
+  });
+
+  test('a file exactly at the limit is still saved', async () => {
+    const atLimit = item('limit', 'limit.csv', 1_000);
+    atLimit.size = MAX_TOTAL_UPLOAD_BYTES;
+    const { deps, saved, rejected } = saveDeps();
+
+    await saveHistoryFiles([atLimit], deps);
+
+    assert.deepEqual(rejected, []);
+    assert.deepEqual(
+      saved.map((entry) => entry.id),
+      ['limit'],
+    );
+  });
+});
+
+describe('DB tab history insert size', () => {
+  test('the history uses the same limit as the analysis path', () => {
+    assert.equal(historyInsertError(MAX_TOTAL_UPLOAD_BYTES), null);
+    assert.equal(historyInsertError(0), null);
+    const error = historyInsertError(MAX_TOTAL_UPLOAD_BYTES + 1);
+    assert.equal(error?.kind, 'tooLarge');
+    assert.equal(error?.what, '파일이 너무 커서 읽을 수 없어요');
+    assert.match(error?.why ?? '', /50MB/);
+    assert.match(error?.how ?? '', /주세요/);
+  });
+});
+
+describe('DB tab history removal', () => {
+  // Stored copies have a server version id different from their screen id.
+  function serverFile(id: string, name: string, insertedAt: number, versionId: string) {
+    return { ...item(id, name, insertedAt, '', 'server'), serverVersionId: versionId };
+  }
+
+  test('a pin that pointed at a removed version is dropped', () => {
+    const files = [item('c1', 'customers.csv', 1_000), item('c2', 'customers.csv', 2_000)];
+    // c2 is the pinned version and the one being removed.
+    const state = historyAfterRemoval(
+      { ...initialHistoryState, pins: { 'customers.csv': 'c2' } },
+      new Set(['c2']),
+    );
+    const remaining = files.filter((file) => file.id !== 'c2');
+
+    assert.deepEqual(state.pins, {});
+    // The name still uses c1 instead of pointing at the deleted version.
+    assert.equal(pickHistoryVersion(remaining, state)[0]?.id, 'c1');
+  });
+
+  test('a pin on a version that stays keeps the other names intact', () => {
+    const state: HistoryState = {
+      ...initialHistoryState,
+      pins: { 'customers.csv': 'a1', 'orders.csv': 'o1' },
+    };
+    assert.equal(historyAfterRemoval(state, new Set(['a2'])), state);
+  });
+
+  test('the pin of the removed name is dropped and other names keep theirs', () => {
+    const state: HistoryState = {
+      ...initialHistoryState,
+      pins: { 'customers.csv': 'a2', 'orders.csv': 'o1' },
+    };
+    const next = historyAfterRemoval(state, new Set(['a2']));
+
+    assert.deepEqual(next.pins, { 'orders.csv': 'o1' });
+  });
+
+  test('reload falls back to the newest remaining version instead of a deleted one', () => {
+    const files = [item('c1', 'customers.csv', 1_000), item('c3', 'customers.csv', 3_000)];
+    // The stored pin still names the deleted c2; it is not on screen any more,
+    // so the tab default picks the newest version that is.
+    const state: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'c2' } };
+    assert.equal(pickHistoryVersion(files, state)[0]?.id, 'c3');
+    assert.equal(resolveVersion(historyFromFiles(files, state), 'customers.csv', 'latest')?.id, 'c3');
+  });
+
+  test('a removed stored copy leaves the screen, a copy with content loses its version', () => {
+    const storedOnly = serverFile('r1', 'orders.csv', 3_000, 'v-orders');
+    const keptWithContent = { ...item('m1', 'items.csv', 4_000, '1,x'), serverVersionId: 'v-items' };
+    const untouched = item('m2', 'other.csv', 5_000);
+
+    const next = dropStaleHistoryEntries(
+      [storedOnly, keptWithContent, untouched],
+      new Set(['v-orders', 'v-items']),
+    );
+
+    assert.deepEqual(
+      next.map((file) => file.id),
+      ['m1', 'm2'],
+    );
+    // The deleted version id must not be sent or read back again.
+    assert.equal(next[0]?.serverVersionId, undefined);
+    assert.ok(next[0]!.file.size > 0);
+  });
+
+  test('files are returned unchanged when no version was removed', () => {
+    const files = [item('a1', 'customers.csv', 1_000), item('a2', 'customers.csv', 2_000)];
+    assert.equal(dropStaleHistoryEntries(files, new Set()), files);
+  });
 });
 
 /*
- * The tab component needs a DOM, so the two wiring rules below are checked as
+ * The tab component needs a DOM, so the wiring rules below are checked as
  * source text, the way dataTable-source.test.ts checks its component. The
  * behaviour each rule depends on is covered by the tests above.
  */
@@ -687,6 +808,25 @@ describe('DB tab history wiring', () => {
     assert.doesNotMatch(branch, /latest\.files\.map\(/);
     assert.match(branch, /collectForRequest\(latest\.files/);
   });
+
+  test('a file over the size limit is refused before it joins the list', () => {
+    // The same limit the analysis path uses decides, and the save run reports
+    // it instead of reading the file.
+    const addStart = source.indexOf('const addFiles = (');
+    const addEnd = source.indexOf('const handleHandoffOffer', addStart);
+    assert.ok(addStart !== -1 && addEnd > addStart, 'addFiles is still present');
+    const addFiles = source.slice(addStart, addEnd);
+    assert.match(addFiles, /historyInsertError\(file\.size\)/);
+    assert.match(addFiles, /prepareTabUploadBatch\(accepted,/);
+    assert.match(source, /rejected: \(file, error\) =>/);
+  });
+
+  test('removing a version drops any pin that pointed at it', () => {
+    const removeStart = source.indexOf('const removeFile = (');
+    const removeEnd = source.indexOf('const revalidateForSettings', removeStart);
+    assert.ok(removeStart !== -1 && removeEnd > removeStart, 'removeFile is still present');
+    assert.match(source.slice(removeStart, removeEnd), /historyAfterRemoval\(historyRef\.current/);
+  });
 });
 
 /*
@@ -706,7 +846,7 @@ describe('DB tab upload size check', () => {
       source,
       /const baselineFiles = pickHistoryVersion\(stateRef\.current\.files, historyRef\.current\);/,
     );
-    assert.match(source, /prepareTabUploadBatch\(incoming, baselineFiles,/);
+    assert.match(source, /prepareTabUploadBatch\(accepted, baselineFiles,/);
   });
 
   test('one baseline per name fits while every version of the name would not', () => {

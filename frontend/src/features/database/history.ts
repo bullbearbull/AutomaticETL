@@ -1,6 +1,13 @@
-import { applyPinByName, historyFromVersions, resolveVersion, type FileHistory } from '../../lib/fileHistory.ts';
+import {
+  applyPinByName,
+  historyFromVersions,
+  resolveVersion,
+  type FileHistory,
+} from '../../lib/fileHistory.ts';
 import { databaseErrorCopy } from './copy.ts';
-import { AppError, isAppError } from '../../lib/errors.ts';
+import { AppError, fileTooLargeError, isAppError } from '../../lib/errors.ts';
+import { formatBytes } from '../../lib/files.ts';
+import { MAX_TOTAL_UPLOAD_BYTES } from './formats.ts';
 import { isHistoryUnavailable, type HistoryListing } from './api.ts';
 import type { DatabaseFileViewItem } from './state.ts';
 
@@ -12,8 +19,9 @@ import type { DatabaseFileViewItem } from './state.ts';
  * - a file the server kept is read back only when a request needs it.
  *
  * `historyFromFiles`, `restoredFiles`, `pickHistoryVersion`, `fallbackFiles`,
- * `mergeRestoredFiles`, `planHistoryRestore` and `saveHistoryFiles` (with its
- * dependencies injected) run in a unit test without a DOM.
+ * `mergeRestoredFiles`, `planHistoryRestore`, `historyInsertError`,
+ * `historyAfterRemoval`, `dropStaleHistoryEntries` and `saveHistoryFiles` (with
+ * its dependencies injected) run in a unit test without a DOM.
  */
 
 export interface HistoryState {
@@ -263,6 +271,17 @@ export function unreadableVersionError(names: readonly string[]): AppError {
 }
 
 /**
+ * Why a version of this size cannot be added to the history, or `null` when it
+ * can. The analysis path refuses a file over `MAX_TOTAL_UPLOAD_BYTES`, so the
+ * history refuses the same size here with the same message, before the file is
+ * read or sent, instead of failing after it was already accepted on screen.
+ */
+export function historyInsertError(size: number): AppError | null {
+  if (!Number.isFinite(size) || size <= MAX_TOTAL_UPLOAD_BYTES) return null;
+  return fileTooLargeError(formatBytes(size), formatBytes(MAX_TOTAL_UPLOAD_BYTES));
+}
+
+/**
  * The error that ends a request that can send nothing.
  *
  * - Versions the server could not return are named, so the user knows which
@@ -345,6 +364,8 @@ export interface HistorySaveDeps {
   }>;
   /** Records that the screen's file now has a stored version. */
   saved: (mapping: { id: string; insertDateMs: number; versionId: string }) => void;
+  /** A file is too large to be added, with the reason to show. */
+  rejected: (file: DatabaseFileViewItem, error: AppError) => void;
   /** A 403/409: the server cannot keep history for this client. */
   unavailable: (status: number | null) => void;
 }
@@ -353,6 +374,8 @@ export interface HistorySaveDeps {
  * Saves every file into the history, one after another, and reports each one
  * as soon as the server answers.
  *
+ * A file over the analysis path's size limit is never read or sent: it is
+ * reported through `rejected` and keeps its version free for a later add.
  * A run is never cancelled by a later add: files accepted on screen must reach
  * the server, so only closing the tab stops the run (between two files).
  * Another failure leaves the screen's copy in place for the next add to retry.
@@ -365,6 +388,11 @@ export async function saveHistoryFiles(
 ): Promise<void> {
   for (const item of items) {
     if (deps.isClosed()) return;
+    const tooLarge = historyInsertError(item.size);
+    if (tooLarge !== null) {
+      deps.rejected(item, tooLarge);
+      continue;
+    }
     let contentBase64: string;
     try {
       contentBase64 = await deps.read(item.file);
@@ -383,4 +411,75 @@ export async function saveHistoryFiles(
       }
     }
   }
+}
+
+/**
+ * Where a file that is no longer in the history belongs: `null` keeps it,
+ * `'drop'` removes the whole file and `'forget-version'` keeps the file but
+ * clears the stored version id it can no longer read back.
+ */
+export type StaleFilePlan = 'drop' | 'forget-version' | null;
+
+/**
+ * What to do with `keep` after `removed` left the history. A file whose own
+ * stored version was removed is dropped when it was only a stored copy, and
+ * kept with its on-screen content when this screen still holds it. A file that
+ * was never removed stays.
+ */
+export function planStaleFile(
+  file: DatabaseFileViewItem,
+  removed: ReadonlySet<string>,
+): StaleFilePlan {
+  if (!removed.has(modelId(file))) return null;
+  return hasContent(file) ? 'forget-version' : 'drop';
+}
+
+/**
+ * The screen's files without versions that were deleted from the history.
+ *
+ * - A file that was only a stored copy is removed.
+ * - A file whose content is still on screen keeps it and loses its stored
+ *   version id, so the next request sends the copy on screen instead of
+ *   looking up a version the server no longer has.
+ *
+ * Returns `files` itself when no file was affected.
+ */
+export function dropStaleHistoryEntries(
+  files: readonly DatabaseFileViewItem[],
+  removedVersionIds: ReadonlySet<string>,
+): DatabaseFileViewItem[] {
+  let changed = false;
+  const next: DatabaseFileViewItem[] = [];
+  for (const file of files) {
+    const plan = planStaleFile(file, removedVersionIds);
+    if (plan === null) {
+      next.push(file);
+      continue;
+    }
+    changed = true;
+    if (plan === 'forget-version') {
+      const { serverVersionId: _removedVersionId, ...rest } = file;
+      next.push({ ...rest, source: 'memory' });
+    }
+  }
+  return changed ? next : (files as DatabaseFileViewItem[]);
+}
+
+/**
+ * The history after `removedVersionIds` were deleted: no pin points at one of
+ * them any more, so `resolveVersion` falls back to the newest or oldest version
+ * that remains. Returns `state` itself when nothing changed.
+ */
+export function historyAfterRemoval(
+  state: HistoryState,
+  removedVersionIds: ReadonlySet<string>,
+): HistoryState {
+  if (removedVersionIds.size === 0) return state;
+  const pins: Record<string, string> = {};
+  let changed = false;
+  for (const [name, versionId] of Object.entries(state.pins)) {
+    if (removedVersionIds.has(versionId)) changed = true;
+    else pins[name] = versionId;
+  }
+  return changed ? { ...state, pins } : state;
 }

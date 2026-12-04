@@ -75,6 +75,9 @@ import {
 import { PurposeSelector } from './PurposeSelector.tsx';
 import {
   collectRequestFiles,
+  dropStaleHistoryEntries,
+  historyAfterRemoval,
+  historyInsertError,
   historyRetryFailure,
   historyUnavailableNotice,
   initialHistoryState,
@@ -326,14 +329,25 @@ export default function DatabaseTab({
     dispatchSynced({ type: 'updateNoticeError', error: notice });
   };
 
+  /**
+   * Reports files that were not recorded as a version: a file over the
+   * analysis path's size limit, or one the server could not store. The file
+   * stays on screen and keeps its version free for the next add.
+   */
+  const setHistoryInsertNotice = (rejected: ReadonlyArray<{ name: string; error: AppError }>) => {
+    if (rejected.length === 0) return;
+    const notice = buildRejectedFilesError(rejected, stateRef.current.files.length);
+    dispatchSynced({ type: 'updateNoticeError', error: notice });
+  };
+
 
   /**
    * Stores each added file as a new version on this PC. Same-name files add a
    * version instead of replacing one. Every accepted file is saved to
    * completion, even when more files arrive meanwhile; the save indicator is
-   * recorded per file as each one finishes. A 403/409 switches the tab to
-   * screen-only files with one short notice; other failures keep the file on
-   * screen and leave the next add to retry.
+   * recorded per file as each one finishes. A file the history refuses (too
+   * large, or another failure) keeps its place on screen with one notice; a
+   * 403/409 switches the tab to screen-only files with its own notice.
    */
   const pushHistoryFiles = (items: readonly DatabaseFileItemWithHistory[]) => {
     void saveHistoryFiles(items, {
@@ -348,6 +362,7 @@ export default function DatabaseTab({
           // two files of one name keep separate versions.
           mappings: [mapping],
         }),
+      rejected: (file, error) => setHistoryInsertNotice([{ name: file.name, error }]),
       unavailable: (status) => setHistoryUnavailableNotice(status),
     });
   };
@@ -797,6 +812,24 @@ export default function DatabaseTab({
   ): boolean => {
     if (incoming.length === 0 || stateRef.current.savingDb) return false;
 
+    // A file too large for the history is refused here, before it joins the
+    // list: the analysis path applies the same limit, so it would fail later.
+    const tooLarge: Array<{ name: string; error: AppError }> = [];
+    const accepted = incoming.filter((file) => {
+      const error = historyInsertError(file.size);
+      if (error === null) return true;
+      tooLarge.push({ name: file.name, error });
+      return false;
+    });
+    if (tooLarge.length > 0) {
+      setHistoryInsertNotice(tooLarge);
+      if (accepted.length === 0) {
+        if (focus) pendingFocus.current = 'result';
+        return false;
+      }
+      setHandoffState(null);
+    }
+
     const pendingHandoffFiles =
       !options?.fromHandoff &&
       incomingHandoff !== null &&
@@ -808,7 +841,7 @@ export default function DatabaseTab({
     // version per name (`pickHistoryVersion`), so adding the same name again
     // measures only that version and placeholders use the server's size.
     const baselineFiles = pickHistoryVersion(stateRef.current.files, historyRef.current);
-    const batch = prepareTabUploadBatch(incoming, baselineFiles, {
+    const batch = prepareTabUploadBatch(accepted, baselineFiles, {
       currentTab: 'database',
       hasActiveResult: Boolean(stateRef.current.analysis),
       fromHandoff: Boolean(options?.fromHandoff),
@@ -900,8 +933,18 @@ export default function DatabaseTab({
   const removeFile = (id: string) => {
     if (stateRef.current.savingDb) return;
     setHandoffState(null);
-    const removed = stateRef.current.files.find((f) => f.id === id);
-    const remaining = stateRef.current.files.filter((f) => f.id !== id);
+    const currentFiles = stateRef.current.files;
+    const removed = currentFiles.find((f) => f.id === id);
+    // The removed version must not be chosen again: a pin that pointed at it
+    // stops here, so a version that is gone is never sent and a reload falls
+    // back to the newest or oldest version that remains. A file the screen only
+    // knew from the server leaves no placeholder behind either.
+    const removedVersionIds = new Set(removed ? [removed.serverVersionId ?? removed.id] : []);
+    historyRef.current = historyAfterRemoval(historyRef.current, removedVersionIds);
+    const remaining = dropStaleHistoryEntries(
+      currentFiles.filter((f) => f.id !== id),
+      removedVersionIds,
+    );
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     downloadSeq.current += 1;
