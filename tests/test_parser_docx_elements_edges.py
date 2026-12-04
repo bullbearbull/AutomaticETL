@@ -1244,6 +1244,64 @@ def test_table_trailing_empty_rows_trimmed_to_two(tmp_path: Path) -> None:
     assert tbl.rows == [["매출", "100"]]
 
 
+def _three_para_cell(text: str) -> str:
+    paragraphs = "".join(f"<w:p><w:r><w:t>{text}{i}</w:t></w:r></w:p>" for i in range(3))
+    return f"<w:tc>{paragraphs}</w:tc>"
+
+
+def _split_table_markup(*, cols: int, last_cell_props: str = "") -> str:
+    """3문단짜리 셀 2개로 이루어진 둘째 행을 가진 `cols`열 표 마크업을 만든다.
+
+    병합 표시가 없으면 이 행은 3행으로 분할되고, 병합으로 인식되면 2행으로 남는다.
+    마지막 열의 셀에는 `last_cell_props`를 붙여 상한 밖으로 잘리는 열에도 속성을 준다.
+    """
+    head = "<w:tblGrid>" + "<w:gridCol w:w='600'/>" * cols + "</w:tblGrid>"
+    plain = "<w:tc><w:p><w:r><w:t>h</w:t></w:r></w:p></w:tc>"
+    last_cell = f"<w:tc>{last_cell_props}<w:p><w:r><w:t>m</w:t></w:r></w:p></w:tc>"
+    first_row = f"<w:tr>{plain * (cols - 1)}{last_cell}</w:tr>"
+    second_row = f"<w:tr>{_three_para_cell('a')}{_three_para_cell('b')}</w:tr>"
+    return f"<w:tbl>{head}{first_row}{second_row}</w:tbl>"
+
+
+def test_table_clipped_column_grid_span_disables_row_split(tmp_path: Path) -> None:
+    """상한(1024열) 밖으로 잘린 열의 gridSpan도 병합으로 인식되어 행 분할을 막는다."""
+    pkg = _make_pkg(
+        tmp_path,
+        _split_table_markup(
+            cols=_MAX_TABLE_COLS + 1,
+            last_cell_props='<w:tcPr><w:gridSpan w:val="2"/></w:tcPr>',
+        ),
+    )
+    tbl = _tables(_items(pkg))[0].table
+
+    assert tbl.col_count == _MAX_TABLE_COLS
+    assert tbl.row_count == 2
+
+
+def test_table_clipped_column_vmerge_disables_row_split(tmp_path: Path) -> None:
+    """상한(1024열) 밖으로 잘린 열의 vMerge도 병합으로 인식되어 행 분할을 막는다."""
+    pkg = _make_pkg(
+        tmp_path,
+        _split_table_markup(
+            cols=_MAX_TABLE_COLS + 1,
+            last_cell_props='<w:tcPr><w:vMerge w:val="restart"/></w:tcPr>',
+        ),
+    )
+    tbl = _tables(_items(pkg))[0].table
+
+    assert tbl.col_count == _MAX_TABLE_COLS
+    assert tbl.row_count == 2
+
+
+def test_table_without_merges_still_splits_rows(tmp_path: Path) -> None:
+    """열 수 상한 이내이고 병합이 없는 표는 기존처럼 셀 내 문단을 여러 행으로 분할한다."""
+    pkg = _make_pkg(tmp_path, _split_table_markup(cols=_MAX_TABLE_COLS))
+    tbl = _tables(_items(pkg))[0].table
+
+    assert tbl.col_count == _MAX_TABLE_COLS
+    assert tbl.row_count == 4
+
+
 # ---------------------------------------------------------------------------
 # 페이지 분할: 오류 · 빈 본문 · 각주/미주/주석 · 머리글/바닥글 · 가상 분할
 # ---------------------------------------------------------------------------

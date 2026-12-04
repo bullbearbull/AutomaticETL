@@ -1660,6 +1660,8 @@ def _extract_docx_table(
     cm_ids: list[str] = []
     side_visuals: list[RawDocxBodyItem] = []
 
+    # 상한 밖으로 잘린 열에만 있던 병합 표시는 격자에서 사라지므로 절단 여부를 따로 기록한다.
+    clipped_merge_columns = False
     for r_idx, (_, grid_before, row_tcs) in enumerate(parsed_rows):
         c_idx = grid_before
         active_hmerge_anchor = None
@@ -1667,7 +1669,10 @@ def _extract_docx_table(
             row_has_merges[r_idx] = True
         for tc, col_span, v_merge, h_merge in row_tcs:
             if c_idx >= n_cols:
+                clipped_merge_columns = True
                 break
+            if col_span > n_cols - c_idx:
+                clipped_merge_columns = True
             col_span = min(col_span, n_cols - c_idx)
 
             # 레거시 hMerge="continue" 처리
@@ -1792,7 +1797,7 @@ def _extract_docx_table(
         return None, side_visuals, table_warnings
 
     # 병합 없는 표에서 단일 <w:tr>의 비어 있지 않은 열들이 동일 줄 수(K>=3)를 담고 있으면 행 분할
-    if not has_merged and not any(row_has_merges):
+    if not has_merged and not any(row_has_merges) and not clipped_merge_columns:
         expanded_grid: list[list[str]] = []
         did_expand = False
         skipped_expand_rows = 0
