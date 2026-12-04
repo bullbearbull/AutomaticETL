@@ -22,14 +22,15 @@ from .test_parser_pdf import _build_pdf_bytes, _PdfPageSpec
 _CONTENT_STREAM_RE = re.compile(
     rb"<< /Length \d+ >>\s*stream\r?\n(?P<body>.*?)\r?\nendstream", re.DOTALL
 )
+_BODY_GROUP = "body"
 
 
 def _flate_stream_payload(pdf_bytes: bytes, *, text: str) -> tuple[int, int]:
     """지정한 텍스트를 담은 페이지 내용 스트림(`<< /Length n >> stream ... endstream`) 본문 구간."""
     needle = text.encode("latin-1")
     for match in _CONTENT_STREAM_RE.finditer(pdf_bytes):
-        if needle in match.group("body"):
-            return match.start("body"), match.end("body")
+        if needle in match.group(_BODY_GROUP):
+            return match.start(_BODY_GROUP), match.end(_BODY_GROUP)
     raise AssertionError("텍스트를 담은 페이지 내용 스트림을 찾지 못했다")
 
 

@@ -27,7 +27,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
@@ -503,21 +503,28 @@ def _duckdb_corruption_guard(target: str | Path, conn: Any | None = None) -> Ite
 
     다른 형식(SQLite 등) 파일은 연결 단계를 통과한 뒤 첫 조회에서 ``duckdb.Error``
     ("file is not a database")로 드러나므로 조회 구간까지 감싼다. 파일에 DuckDB 매직
-    마커가 있으면 잠금·권한·손상 등 원래 예외를 그대로 전파하고, 마커가 없으면 형식이
-    다른 파일이므로 입력 오류로 바꾼다. 연결 설정 충돌(``ConnectionException``)은 파일
-    내용 문제가 아니므로 항상 그대로 전파한다.
+    마커가 있으면 잠금·권한·자원·SQL 오류 등 원래 예외를 그대로 전파하고, 마커가 없으면
+    형식이 다른 파일이므로 입력 오류로 바꾼다. 연결 설정 충돌(``ConnectionException``)과
+    이 모듈을 이미 통과한 ``InputError``는 파일 내용 문제가 아니므로 항상 그대로 전파한다.
     """
     db_p = Path(target)
     try:
         yield
-    except duckdb.ConnectionException:
+    except (duckdb.ConnectionException, InputError):
         raise
     except duckdb.Error as exc:
         if str(target) == _MEMORY_DB_TARGET or _has_duckdb_magic(db_p):
             raise
-        if conn is not None:
-            conn.close()
+        _close_quietly(conn)
         raise _duckdb_corrupt_error(db_p) from exc
+
+
+def _close_quietly(conn: Any | None) -> None:
+    """입력 오류로 바꾸기 전에 연결을 닫되, 닫기 오류는 원래 예외를 가리지 않게 무시한다."""
+    if conn is None:
+        return
+    with suppress(Exception):
+        conn.close()
 
 
 def _connect_sqlite(target: str | Path, *, read_only: bool) -> sqlite3.Connection:
@@ -563,7 +570,11 @@ class _DuckDbGuardedConnection:
     def fetchall(self, *args: Any) -> Any:
         return self._call("fetchall", *args)
 
+    def cursor(self) -> Any:
+        return self._call("cursor")
+
     def close(self) -> None:
+        # 정리 경로에서는 손상 판정을 하지 않고 원래 duckdb.Error를 그대로 둔다.
         self._conn.close()
 
 
@@ -3719,17 +3730,35 @@ def inspect_db_catalog(
             adapter.close()
 
 
-def _collect_catalog(
-    adapter: _DbAdapter,
-    db_path: str | Path,
-    norm_engine: str,
-    limit: int,
-) -> dict[str, Any]:
-    p = adapter.placeholder
-    all_tables = adapter.list_user_tables()
+_CATALOG_BATCH_COLUMNS = (
+    '"batch_id", "loaded_at", "purpose", "selected_candidate_id", '
+    '"db_engine", "status", "table_count", "total_rows_read", '
+    '"total_rows_loaded", "total_rows_quarantined", "notes"'
+)
+_CATALOG_DATASET_COLUMNS = (
+    '"dataset_id", "batch_id", "load_order_index", "target_table", '
+    '"dataset_kind", "source_name", "source_format", "source_encoding", '
+    '"source_sha256", "schema_fingerprint", "increment_mode", "primary_key_columns", '
+    '"rows_read", "rows_loaded", "rows_quarantined", '
+    '"schema_drift_detected", "loaded_at"'
+)
+_CATALOG_COLUMN_COLUMNS = (
+    '"dataset_id", "target_table", "column_order", "source_column", '
+    '"target_column", "data_role", "db_type", "is_primary_key", '
+    '"is_unique", "foreign_key_ref", "transform_rule", "pii_level", '
+    '"pii_types", "masking_policy"'
+)
+_CATALOG_QUARANTINE_COLUMNS = (
+    '"quarantine_id", "batch_id", "dataset_id", "target_table", '
+    '"source_row_number", "error_category", "error_column", '
+    '"error_detail", "raw_row_json", "quarantined_at"'
+)
+
+
+def _catalog_business_tables(adapter: _DbAdapter) -> list[dict[str, Any]]:
     mgmt_set = {*DEFAULT_MANAGEMENT_TABLES, _MASKING_KEY_TABLE, _KEY_HASH_COLUMNS_TABLE}
     business_tables: list[dict[str, Any]] = []
-    for tbl in all_tables:
+    for tbl in adapter.list_user_tables():
         if tbl in mgmt_set:
             continue
         cnt_row = adapter.fetchone(f"SELECT COUNT(*) FROM {_qi(tbl)}")
@@ -3740,143 +3769,150 @@ def _collect_catalog(
                 "columns": adapter.existing_columns(tbl),
             }
         )
+    return business_tables
 
-    batches: list[dict[str, Any]] = []
-    if adapter.table_exists("_etl_load_batches"):
-        rows = adapter.fetchall(
-            f'SELECT "batch_id", "loaded_at", "purpose", "selected_candidate_id", '
-            f'"db_engine", "status", "table_count", "total_rows_read", '
-            f'"total_rows_loaded", "total_rows_quarantined", "notes" '
-            f'FROM "_etl_load_batches" ORDER BY "loaded_at" DESC LIMIT {p}',
-            (limit,),
-        )
-        for r in rows:
-            batches.append(
-                {
-                    "batch_id": r[0],
-                    "loaded_at": r[1],
-                    "purpose": r[2],
-                    "selected_candidate_id": r[3],
-                    "db_engine": r[4],
-                    "status": r[5],
-                    "table_count": int(r[6]),
-                    "total_rows_read": int(r[7]),
-                    "total_rows_loaded": int(r[8]),
-                    "total_rows_quarantined": int(r[9]),
-                    "notes": r[10],
-                }
-            )
 
-    datasets: list[dict[str, Any]] = []
-    if adapter.table_exists("_etl_datasets"):
-        ds_cols = set(adapter.existing_columns("_etl_datasets"))
-        has_rows_updated = "rows_updated" in ds_cols
-        extra_sel = ', "rows_updated"' if has_rows_updated else ""
-        rows = adapter.fetchall(
-            f'SELECT "dataset_id", "batch_id", "load_order_index", "target_table", '
-            f'"dataset_kind", "source_name", "source_format", "source_encoding", '
-            f'"source_sha256", "schema_fingerprint", "increment_mode", "primary_key_columns", '
-            f'"rows_read", "rows_loaded", "rows_quarantined", '
-            f'"schema_drift_detected", "loaded_at"{extra_sel} '
-            f'FROM "_etl_datasets" ORDER BY "loaded_at" DESC, "load_order_index" ASC '
-            f"LIMIT {p}",
-            (limit,),
-        )
-        for r in rows:
-            kind_str = str(r[4])
-            try:
-                kind_ko = _DATASET_KIND_LABELS_KO[DatasetKind(kind_str)]
-            except ValueError:
-                kind_ko = kind_str
-            datasets.append(
-                {
-                    "dataset_id": r[0],
-                    "batch_id": r[1],
-                    "load_order_index": int(r[2]),
-                    "target_table": r[3],
-                    "dataset_kind": kind_str,
-                    "dataset_kind_label": kind_ko,
-                    "source_name": r[5],
-                    "source_format": r[6],
-                    "source_encoding": r[7],
-                    "source_sha256": r[8],
-                    "schema_fingerprint": r[9],
-                    "increment_mode": r[10],
-                    "primary_key_columns": json.loads(str(r[11])) if r[11] else [],
-                    "rows_read": int(r[12]),
-                    "rows_loaded": int(r[13]),
-                    "rows_quarantined": int(r[14]),
-                    "rows_updated": int(r[17]) if has_rows_updated and r[17] is not None else 0,
-                    "schema_drift_detected": bool(r[15]),
-                    "loaded_at": r[16],
-                }
-            )
+def _catalog_batches(adapter: _DbAdapter, limit: int) -> list[dict[str, Any]]:
+    if not adapter.table_exists("_etl_load_batches"):
+        return []
+    rows = adapter.fetchall(
+        f"SELECT {_CATALOG_BATCH_COLUMNS} "
+        f'FROM "_etl_load_batches" ORDER BY "loaded_at" DESC LIMIT {adapter.placeholder}',
+        (limit,),
+    )
+    return [
+        {
+            "batch_id": r[0],
+            "loaded_at": r[1],
+            "purpose": r[2],
+            "selected_candidate_id": r[3],
+            "db_engine": r[4],
+            "status": r[5],
+            "table_count": int(r[6]),
+            "total_rows_read": int(r[7]),
+            "total_rows_loaded": int(r[8]),
+            "total_rows_quarantined": int(r[9]),
+            "notes": r[10],
+        }
+        for r in rows
+    ]
 
-    columns: list[dict[str, Any]] = []
-    if adapter.table_exists("_etl_column_registry"):
-        rows = adapter.fetchall(
-            f'SELECT "dataset_id", "target_table", "column_order", "source_column", '
-            f'"target_column", "data_role", "db_type", "is_primary_key", '
-            f'"is_unique", "foreign_key_ref", "transform_rule", "pii_level", '
-            f'"pii_types", "masking_policy" '
-            f'FROM "_etl_column_registry" ORDER BY "dataset_id" DESC, "column_order" ASC '
-            f"LIMIT {p}",
-            (limit * 10,),
-        )
-        for r in rows:
-            columns.append(
-                {
-                    "dataset_id": r[0],
-                    "target_table": r[1],
-                    "column_order": int(r[2]),
-                    "source_column": r[3],
-                    "target_column": r[4],
-                    "data_role": r[5],
-                    "db_type": r[6],
-                    "is_primary_key": bool(r[7]),
-                    "is_unique": bool(r[8]),
-                    "foreign_key_ref": r[9],
-                    "transform_rule": r[10],
-                    "pii_level": r[11],
-                    "pii_types": json.loads(str(r[12])) if r[12] else [],
-                    "masking_policy": r[13],
-                }
-            )
 
-    quarantine: list[dict[str, Any]] = []
-    if adapter.table_exists("_etl_quarantine_rows"):
-        rows = adapter.fetchall(
-            f'SELECT "quarantine_id", "batch_id", "dataset_id", "target_table", '
-            f'"source_row_number", "error_category", "error_column", '
-            f'"error_detail", "raw_row_json", "quarantined_at" '
-            f'FROM "_etl_quarantine_rows" ORDER BY "quarantine_id" DESC LIMIT {p}',
-            (limit,),
-        )
-        for r in rows:
-            quarantine.append(
-                {
-                    "quarantine_id": int(r[0]),
-                    "batch_id": r[1],
-                    "dataset_id": r[2],
-                    "target_table": r[3],
-                    "source_row_number": int(r[4]),
-                    "error_category": r[5],
-                    "error_column": r[6],
-                    "error_detail": r[7],
-                    "raw_row_json": r[8],
-                    "quarantined_at": r[9],
-                }
-            )
+def _dataset_kind_label(kind_str: str) -> str:
+    try:
+        return _DATASET_KIND_LABELS_KO[DatasetKind(kind_str)]
+    except ValueError:
+        return kind_str
 
+
+def _catalog_datasets(adapter: _DbAdapter, limit: int) -> list[dict[str, Any]]:
+    if not adapter.table_exists("_etl_datasets"):
+        return []
+    has_rows_updated = "rows_updated" in set(adapter.existing_columns("_etl_datasets"))
+    extra_sel = ', "rows_updated"' if has_rows_updated else ""
+    rows = adapter.fetchall(
+        f"SELECT {_CATALOG_DATASET_COLUMNS}{extra_sel} "
+        f'FROM "_etl_datasets" ORDER BY "loaded_at" DESC, "load_order_index" ASC '
+        f"LIMIT {adapter.placeholder}",
+        (limit,),
+    )
+    return [
+        {
+            "dataset_id": r[0],
+            "batch_id": r[1],
+            "load_order_index": int(r[2]),
+            "target_table": r[3],
+            "dataset_kind": str(r[4]),
+            "dataset_kind_label": _dataset_kind_label(str(r[4])),
+            "source_name": r[5],
+            "source_format": r[6],
+            "source_encoding": r[7],
+            "source_sha256": r[8],
+            "schema_fingerprint": r[9],
+            "increment_mode": r[10],
+            "primary_key_columns": json.loads(str(r[11])) if r[11] else [],
+            "rows_read": int(r[12]),
+            "rows_loaded": int(r[13]),
+            "rows_quarantined": int(r[14]),
+            "rows_updated": int(r[17]) if has_rows_updated and r[17] is not None else 0,
+            "schema_drift_detected": bool(r[15]),
+            "loaded_at": r[16],
+        }
+        for r in rows
+    ]
+
+
+def _catalog_columns(adapter: _DbAdapter, limit: int) -> list[dict[str, Any]]:
+    if not adapter.table_exists("_etl_column_registry"):
+        return []
+    rows = adapter.fetchall(
+        f"SELECT {_CATALOG_COLUMN_COLUMNS} "
+        f'FROM "_etl_column_registry" ORDER BY "dataset_id" DESC, "column_order" ASC '
+        f"LIMIT {adapter.placeholder}",
+        (limit * 10,),
+    )
+    return [
+        {
+            "dataset_id": r[0],
+            "target_table": r[1],
+            "column_order": int(r[2]),
+            "source_column": r[3],
+            "target_column": r[4],
+            "data_role": r[5],
+            "db_type": r[6],
+            "is_primary_key": bool(r[7]),
+            "is_unique": bool(r[8]),
+            "foreign_key_ref": r[9],
+            "transform_rule": r[10],
+            "pii_level": r[11],
+            "pii_types": json.loads(str(r[12])) if r[12] else [],
+            "masking_policy": r[13],
+        }
+        for r in rows
+    ]
+
+
+def _catalog_quarantine(adapter: _DbAdapter, limit: int) -> list[dict[str, Any]]:
+    if not adapter.table_exists("_etl_quarantine_rows"):
+        return []
+    rows = adapter.fetchall(
+        f"SELECT {_CATALOG_QUARANTINE_COLUMNS} "
+        f'FROM "_etl_quarantine_rows" ORDER BY "quarantine_id" DESC LIMIT {adapter.placeholder}',
+        (limit,),
+    )
+    return [
+        {
+            "quarantine_id": int(r[0]),
+            "batch_id": r[1],
+            "dataset_id": r[2],
+            "target_table": r[3],
+            "source_row_number": int(r[4]),
+            "error_category": r[5],
+            "error_column": r[6],
+            "error_detail": r[7],
+            "raw_row_json": r[8],
+            "quarantined_at": r[9],
+        }
+        for r in rows
+    ]
+
+
+def _collect_catalog(
+    adapter: _DbAdapter,
+    db_path: str | Path,
+    norm_engine: str,
+    limit: int,
+) -> dict[str, Any]:
+    all_tables = adapter.list_user_tables()
     return {
         "db_engine": norm_engine,
         "db_target": str(db_path),
         "management_tables": [t for t in DEFAULT_MANAGEMENT_TABLES if t in set(all_tables)],
-        "business_tables": business_tables,
-        "batches": batches,
-        "datasets": datasets,
-        "columns": columns,
-        "quarantine": quarantine,
+        "business_tables": _catalog_business_tables(adapter),
+        "batches": _catalog_batches(adapter, limit),
+        "datasets": _catalog_datasets(adapter, limit),
+        "columns": _catalog_columns(adapter, limit),
+        "quarantine": _catalog_quarantine(adapter, limit),
     }
 
 

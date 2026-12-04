@@ -26,6 +26,9 @@ from autoetl.core.db_loader import (
 from autoetl.core.errors import InputError
 
 _CORRUPT_SQLITE_BYTES = b"SQLite format 3\x00" + bytes(200)
+_SQLITE = "sqlite"
+_DUCKDB = "duckdb"
+_CATALOG = "catalog"
 
 
 def _write_corrupt_sqlite(path: Path) -> bytes:
@@ -50,7 +53,7 @@ def test_adapter_rejects_corrupt_sqlite_file(corrupt_db: Path, read_only: bool) 
     original = _write_corrupt_sqlite(corrupt_db)
 
     with pytest.raises(InputError):
-        _DbAdapter(corrupt_db, "sqlite", read_only=read_only)
+        _DbAdapter(corrupt_db, _SQLITE, read_only=read_only)
 
     assert corrupt_db.read_bytes() == original
 
@@ -64,7 +67,7 @@ def test_adapter_keeps_locking_errors_unchanged(tmp_path: Path) -> None:
     try:
         locker.execute("BEGIN EXCLUSIVE")
         with pytest.raises(sqlite3.OperationalError):
-            _DbAdapter(db_path, "sqlite")
+            _DbAdapter(db_path, _SQLITE)
     finally:
         locker.execute("ROLLBACK")
         locker.close()
@@ -73,7 +76,7 @@ def test_adapter_keeps_locking_errors_unchanged(tmp_path: Path) -> None:
 def test_catalog_cli_rejects_corrupt_sqlite(corrupt_db: Path) -> None:
     original = _write_corrupt_sqlite(corrupt_db)
 
-    assert cli_main(["catalog", str(corrupt_db)]) == 1
+    assert cli_main([_CATALOG, str(corrupt_db)]) == 1
 
     assert corrupt_db.read_bytes() == original
 
@@ -81,7 +84,7 @@ def test_catalog_cli_rejects_corrupt_sqlite(corrupt_db: Path) -> None:
 def test_catalog_rollback_cli_rejects_corrupt_sqlite(corrupt_db: Path) -> None:
     original = _write_corrupt_sqlite(corrupt_db)
 
-    assert cli_main(["catalog", str(corrupt_db), "--rollback", "x"]) == 1
+    assert cli_main([_CATALOG, str(corrupt_db), "--rollback", "x"]) == 1
 
     assert corrupt_db.read_bytes() == original
 
@@ -99,7 +102,7 @@ def test_duckdb_engine_rejects_non_db_file(tmp_path: Path) -> None:
     original = b"just some plain text, not a database\n"
     db_path.write_bytes(original)
 
-    assert cli_main(["catalog", str(db_path), "--engine", "duckdb"]) == 1
+    assert cli_main([_CATALOG, str(db_path), "--engine", _DUCKDB]) == 1
 
     assert db_path.read_bytes() == original
 
@@ -111,7 +114,7 @@ def test_duckdb_engine_rejects_foreign_format_file(tmp_path: Path) -> None:
     db_path.write_bytes(original)
 
     with pytest.raises(InputError):
-        inspect_db_catalog(db_path, engine="duckdb")
+        inspect_db_catalog(db_path, engine=_DUCKDB)
 
     assert db_path.read_bytes() == original
 
@@ -149,7 +152,7 @@ def test_duckdb_lock_error_is_not_reported_as_corruption(tmp_path: Path) -> None
     holder = _hold_duckdb_file(db_path)
     try:
         try:
-            inspect_db_catalog(db_path, engine="duckdb")
+            inspect_db_catalog(db_path, engine=_DUCKDB)
         except duckdb.IOException:
             pass
         except Exception as exc:
@@ -178,7 +181,7 @@ def test_duckdb_lock_io_error_keeps_original_exception(
     monkeypatch.setattr(duckdb, "connect", _raise_lock)
 
     with pytest.raises(duckdb.IOException, match="Could not set lock"):
-        _DbAdapter(db_path, "duckdb")
+        _DbAdapter(db_path, _DUCKDB)
 
 
 def _overwrite_table_root_page(path: Path, table: str) -> None:
@@ -204,14 +207,14 @@ def test_catalog_cli_rejects_corrupted_table_page(tmp_path: Path) -> None:
         connection.executemany("INSERT INTO items (label) VALUES (?)", [("row",)] * 50)
     _overwrite_table_root_page(db_path, "items")
 
-    assert cli_main(["catalog", str(db_path)]) == 1
+    assert cli_main([_CATALOG, str(db_path)]) == 1
 
 
 def test_rollback_converts_corrupted_table_page_to_input_error(tmp_path: Path) -> None:
     """롤백 중 표 페이지 손상도 같은 입력 오류로 정리된다."""
     db_path = tmp_path / "page_broken_rollback.sqlite"
     with closing(sqlite3.connect(db_path)) as connection, connection:
-        for statement in render_management_tables_ddl("sqlite").split(";"):
+        for statement in render_management_tables_ddl(_SQLITE).split(";"):
             if statement.strip():
                 connection.execute(statement)
         connection.execute(
@@ -270,4 +273,4 @@ def test_rollback_recovers_a_hot_journal_left_by_a_crashed_process(tmp_path: Pat
 
     # 관리 테이블이 없어 롤백은 입력 오류(종료 코드 1)로 끝나지만, 읽기 전용 연결이
     # 핫 저널을 복구하지 못해 내부 오류(종료 코드 3)가 되면 안 된다.
-    assert cli_main(["catalog", str(db_path), "--rollback", "synthetic-batch"]) == 1
+    assert cli_main([_CATALOG, str(db_path), "--rollback", "synthetic-batch"]) == 1
