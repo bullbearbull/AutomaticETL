@@ -605,6 +605,47 @@ def test_hwpx_corrupt_body_section_is_rejected(tmp_path: Path) -> None:
         inspect_document(corrupted)
 
 
+_HWPX_METADATA_DAMAGED_WARNING = (
+    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 그 안의 제목·작성자 정보는 쓰지 않았다."
+)
+
+
+def _rewrite_hwpx_member(source: Path, target: Path, member_name: str, payload: bytes) -> Path:
+    """HWPX 아카이브를 다시 작성하면서 지정 멤버의 내용만 `payload`로 교체한다."""
+    with zipfile.ZipFile(source) as src, zipfile.ZipFile(target, "w") as dst:
+        for info in src.infolist():
+            data = payload if info.filename == member_name else src.read(info)
+            dst.writestr(info.filename, data)
+    return target
+
+
+def test_hwpx_invalid_metadata_xml_warns_and_keeps_processing(tmp_path: Path) -> None:
+    """`content.hpf`가 잘못된 XML이어도 본문은 처리하고 메타데이터 손상 경고를 남긴다."""
+    source = _build_rich_sample_hwpx(tmp_path / "source.hwpx")
+    broken = _rewrite_hwpx_member(
+        source,
+        tmp_path / "invalid_hpf_xml.hwpx",
+        "Contents/content.hpf",
+        b"<?xml version='1.0'?><opf:package><opf:metadata>",
+    )
+
+    doc = parse_and_export(broken, tmp_path / "xml_out")[0]
+
+    assert doc.document.title is None
+    assert len(doc.pages) == 4
+    assert _HWPX_METADATA_DAMAGED_WARNING in doc.warnings
+
+
+def test_hwpx_valid_metadata_has_no_damage_warning(tmp_path: Path) -> None:
+    """정상 `content.hpf`에서는 메타데이터 손상 경고가 나타나지 않는다."""
+    source = _build_rich_sample_hwpx(tmp_path / "source.hwpx")
+
+    doc = parse_and_export(source, tmp_path / "ok_out")[0]
+
+    assert doc.document.title == "2026년도 차세대 공공데이터 표준화 사업 계획서"
+    assert _HWPX_METADATA_DAMAGED_WARNING not in doc.warnings
+
+
 def test_hwpx_rich_document_inspection_and_parsing(tmp_path: Path) -> None:
     """`rhwp` 기반 HWPX 어댑터가 개요·목록·수식·각주·병합표·그림·머리글/바닥글을 추출한다."""
     hwpx_path = _build_rich_sample_hwpx(tmp_path / "rich.hwpx")

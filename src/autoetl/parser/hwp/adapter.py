@@ -90,6 +90,9 @@ _EXISTING_LIST_PREFIX_RE = re.compile(
     r"^(?:\d+(?:\.\d+)*[.)]|[가-하ㄱ-ㅎ][.)]|[•·▪▫◦○●□■▸▹►▶\-\u2013\u2014*])\s*"
 )
 _SECTION_NUM_RE = re.compile(r"(\d+)")
+_HWPX_METADATA_DAMAGED_WARNING = (
+    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 그 안의 제목·작성자 정보는 쓰지 않았다."
+)
 
 
 @dataclass(frozen=True)
@@ -104,6 +107,7 @@ class _ContainerMetadata:
     page_size_pt: dict[int, tuple[float, float]] = field(default_factory=dict)
     page_columns: dict[int, int] = field(default_factory=dict)
     total_pages: int = 1
+    warnings: tuple[str, ...] = ()
 
 
 def _mime_to_extension(mime_type: str | None) -> str:
@@ -347,7 +351,7 @@ def _read_hwpx_container(
         raise ParserInputError(
             f"본문 섹션(Contents/section*.xml)이 없는 HWPX 문서다: {source_path.name}"
         )
-    title, author = _extract_hwpx_opf_metadata(zf, lower_names)
+    title, author, metadata_warnings = _extract_hwpx_opf_metadata(zf, lower_names)
     p2p, sec_start, p2s, p_sizes, p_cols, tot_pages = _scan_hwpx_sections(
         zf, section_infos, source_path
     )
@@ -360,6 +364,7 @@ def _read_hwpx_container(
         page_size_pt=p_sizes,
         page_columns=p_cols,
         total_pages=tot_pages,
+        warnings=metadata_warnings,
     )
 
 
@@ -458,18 +463,23 @@ def _read_hwpx_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes | Non
 
 def _extract_hwpx_opf_metadata(
     zf: zipfile.ZipFile, lower_names: dict[str, zipfile.ZipInfo]
-) -> tuple[str | None, str | None]:
-    """HWPX OPF(`Contents/content.hpf`)에서 제목·작성자(lastsaveby 폴백 포함)를 읽는다."""
+) -> tuple[str | None, str | None, tuple[str, ...]]:
+    """HWPX OPF(`Contents/content.hpf`)에서 제목·작성자(lastsaveby 폴백 포함)를 읽는다.
+
+    메타데이터 파트가 없으면 경고 없이 `(None, None, ())`을 돌려준다. 파트가 있으나
+    손상(CRC 불일치·BadZipFile)하거나 XML 파싱에 실패하면 본문 처리는 계속하되, 이 파트에
+    있던 제목·작성자 정보는 사용하지 않는다는 경고를 함께 돌려준다.
+    """
     hpf_info = lower_names.get("contents/content.hpf")
     if hpf_info is None:
-        return None, None
+        return None, None, ()
     try:
         raw = _read_hwpx_member(zf, hpf_info)
         if raw is None:
-            return None, None
+            return None, None, (_HWPX_METADATA_DAMAGED_WARNING,)
         root = ET.fromstring(raw)
     except (ET.ParseError, KeyError):
-        return None, None
+        return None, None, (_HWPX_METADATA_DAMAGED_WARNING,)
 
     title: str | None = None
     author: str | None = None
@@ -492,7 +502,7 @@ def _extract_hwpx_opf_metadata(
                 author = author or val
             elif mname == "lastsaveby" and val and val.lower() != "text":
                 lastsaveby = lastsaveby or val
-    return title, author or lastsaveby
+    return title, author or lastsaveby, ()
 
 
 def _scan_hwpx_sections(
@@ -1089,7 +1099,7 @@ class RhwpDocumentAdapter:
         all_tables: list[ExtractedTable] = []
         all_visuals: list[VisualRegion] = []
         outline_entries: list[OutlineEntry] = []
-        warnings: list[str] = []
+        warnings: list[str] = list(container_meta.warnings)
         if endnote_texts and total_pages not in selected_pages:
             warnings.append(
                 f"선택한 페이지 범위({selected_pages})에 마지막 페이지({total_pages}p)가 "
