@@ -344,6 +344,9 @@ _MAX_VISION_TEXT_CHARS = 100_000
 _DEFAULT_VISION_SOURCE = "provided_text"
 _VISION_REGION_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 _VISION_SOURCE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# `options.replaces_bundle_id`: 같은 파일을 다시 읽어 앞 결과를 대신할 때(체험판은 OCR 글자를 넣어
+# 한 번 더 묻는다), 쓰이지 않게 된 앞 결과의 묶음을 지워 다운로드 보관함 칸을 아낀다.
+_BUNDLE_ID_RE = re.compile(r"[0-9a-f]{24}")
 
 
 def _provided_vision_from_options(opts_in: Mapping[str, Any]) -> ProvidedTextVisionAdapter | None:
@@ -371,6 +374,19 @@ def _provided_vision_from_options(opts_in: Mapping[str, Any]) -> ProvidedTextVis
     if not isinstance(source, str) or not _VISION_SOURCE_RE.fullmatch(source):
         raise ParserInputError("`vision_source`는 영문·숫자·`._-`로 된 64자 이하 이름이어야 한다.")
     return ProvidedTextVisionAdapter(texts, name=source)
+
+
+def _replaced_bundle_from_options(opts_in: Mapping[str, Any]) -> str | None:
+    """`options.replaces_bundle_id`: 이 결과가 대신하는 앞 결과의 `bundle_id`. 없으면 None.
+
+    모양이 맞지 않으면 `ParserInputError`.
+    """
+    raw = opts_in.get("replaces_bundle_id")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not _BUNDLE_ID_RE.fullmatch(raw):
+        raise ParserInputError("`replaces_bundle_id`는 앞 결과의 `bundle_id`(16진수 24자)여야 한다")
+    return raw
 
 
 def _load_ui_html() -> bytes:
@@ -413,11 +429,31 @@ class _BundleStore:
             _old_tok, (old_path, _old_name, _old_ct) = self._items.popitem(last=False)
             old_path.unlink(missing_ok=True)
 
-    def put_zip(self, bundle_dir: Path, download_name: str) -> str:
+    def _retire_locked(self, token: str, download_name: str) -> None:
+        """새 묶음이 대신하는 `token`을 뺀다. 내려받기 이름이 같은 묶음(같은 파일의 결과)만 뺀다.
+
+        다른 파일의 결과나 DB 파일은 그대로 둔다. 파일을 지우지 못해도(다른 요청이 내려받는 중 등)
+        새 묶음은 넣어야 하므로 넘어가고, 남은 파일은 `close()`에서 폴더째 지운다.
+        """
+        entry = self._items.get(token)
+        if entry is None or entry[1] != download_name:
+            return
+        del self._items[token]
+        with contextlib.suppress(OSError):
+            entry[0].unlink(missing_ok=True)
+
+    def put_zip(self, bundle_dir: Path, download_name: str, *, replaces: str | None = None) -> str:
+        """`bundle_dir`를 ZIP으로 묶어 보관하고 내려받기 토큰을 돌려준다.
+
+        `replaces`: 이 묶음이 대신하는 앞 묶음의 토큰. 새 묶음을 넣는 잠금 안에서 먼저 빼므로,
+        보관함이 차 있어도 상관없는 오래된 묶음이 아니라 그 칸이 비워진다(`_retire_locked`).
+        """
         token = secrets.token_hex(12)
         zip_path = self._dir / f"{token}.zip"
         _zip_directory(bundle_dir, zip_path)
         with self._lock:
+            if replaces is not None:
+                self._retire_locked(replaces, download_name)
             self._items[token] = (zip_path, download_name, "application/zip")
             self._evict_locked()
         return token
@@ -2123,6 +2159,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 create_layout_detector("heuristic") if layout_kind == "heuristic" else None
             )
             provided_vision = _provided_vision_from_options(opts_in)
+            replaced_bundle_id = _replaced_bundle_from_options(opts_in)
 
             parse_opts = ParseOptions(
                 pages=pages,
@@ -2150,6 +2187,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 bundle_id = self.server.bundle_store.put_zip(
                     bundle_dir,
                     f"{src_path.stem}_autoetl_bundle.zip",
+                    replaces=replaced_bundle_id,
                 )
 
                 chunks = chunk_document(doc, options=chunk_opts) if include_chunks else []

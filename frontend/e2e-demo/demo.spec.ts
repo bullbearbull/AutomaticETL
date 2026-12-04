@@ -83,6 +83,11 @@ test('reads the text of the scanned sample PDF in this browser', async () => {
   // The page is only a picture, so this text on the screen was read from it.
   await expect(result.getByText('2027년 고객 상담 운영 결과 보고서').first()).toBeVisible();
   await expect(result.getByText(/합계 45,765/).first()).toBeVisible();
+  // The ZIP is the second answer's: the engine dropped the first one's when it was asked again.
+  const download = page.waitForEvent('download');
+  await extract.getByRole('button', { name: extractExportCopy.saveZip }).click();
+  const zip = await readFile(await (await download).path());
+  expect(zip.subarray(0, 2).toString('ascii')).toBe('PK');
   // Only the engine's line is left in the demo strip: the scan-reading line is gone.
   await expect(page.getByRole('region', { name: demoCopy.regionLabel }).getByRole('status')).toHaveCount(1);
   // The models came from this site's own ocr/ folder.

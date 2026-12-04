@@ -28,6 +28,11 @@ export interface ScanPlan {
   targets: ScanTarget[];
   /** Areas left unread because of the limit. */
   skipped: number;
+  /**
+   * Areas to read that came with no image this browser can use: outside a
+   * PDF, the image the engine cut out is needed, and it leaves out large ones.
+   */
+  unreadable: number;
   /** Whether the file is a PDF, whose pages can be drawn again at full resolution. */
   isPdf: boolean;
 }
@@ -67,8 +72,15 @@ function routingBoxes(plan: unknown): Map<string, NormBox> {
   return boxes;
 }
 
-/** The area of `visual` to read, or null when it needs no OCR or cannot be found. */
-function scanTarget(visual: unknown, boxes: ReadonlyMap<string, NormBox>, isPdf: boolean): ScanTarget | null {
+/**
+ * The area of `visual` to read; `unreadable` when it needs reading but comes
+ * with no image to read; null when it needs no reading.
+ */
+function scanTarget(
+  visual: unknown,
+  boxes: ReadonlyMap<string, NormBox>,
+  isPdf: boolean,
+): ScanTarget | 'unreadable' | null {
   if (!isObject(visual)) return null;
   const { region_id: regionId, page, element_kind: kind, recommended_strategy: strategy } = visual;
   if (kind !== 'scanned_page' && strategy !== 'embedded_image_ocr') return null;
@@ -79,22 +91,25 @@ function scanTarget(visual: unknown, boxes: ReadonlyMap<string, NormBox>, isPdf:
   const imageDataUrl = typeof url === 'string' && IMAGE_DATA_URL.test(url) ? url : null;
   // A PDF page can be drawn again; any other file needs the image the engine cut out.
   if ((isPdf && box) || imageDataUrl) return { regionId, page, box, imageDataUrl };
-  return null;
+  return 'unreadable';
 }
 
 /** Reads `POST /api/parse`'s answer and picks the areas to read. */
 export function scanTargets(result: unknown): ScanPlan {
   const isPdf = isObject(result) && isObject(result.document) && result.document.format === 'pdf';
-  if (!isObject(result)) return { targets: [], skipped: 0, isPdf };
+  if (!isObject(result)) return { targets: [], skipped: 0, unreadable: 0, isPdf };
   const boxes = routingBoxes(result.routing_plan);
   const readable: ScanTarget[] = [];
+  let unreadable = 0;
   for (const visual of list(result.visuals)) {
     const target = scanTarget(visual, boxes, isPdf);
-    if (target) readable.push(target);
+    if (target === 'unreadable') unreadable++;
+    else if (target) readable.push(target);
   }
   return {
     targets: readable.slice(0, MAX_SCAN_REGIONS),
     skipped: Math.max(0, readable.length - MAX_SCAN_REGIONS),
+    unreadable,
     isPdf,
   };
 }

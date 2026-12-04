@@ -10,7 +10,7 @@
 import type { Engine } from './bridge.ts';
 import { demoCopy } from './copy.ts';
 import type { ScanReader } from './ocr/reader.ts';
-import { scanTargets, MAX_SCAN_REGIONS } from './ocr/targets.ts';
+import { scanTargets, MAX_SCAN_REGIONS, type ScanPlan } from './ocr/targets.ts';
 import type { EngineRequest, EngineResponse } from './protocol.ts';
 
 /** The reader's name in the result (`<!-- p001_v01: scanned_page via ... -->`). */
@@ -30,10 +30,24 @@ function readJson(bytes: Uint8Array): unknown {
 
 const encodeJson = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 
-/** `answer` with `message` added to its `warnings`. */
-export function withWarning(answer: EngineResponse, result: Record<string, unknown>, message: string): EngineResponse {
+/** `answer` with `messages` added to its `warnings`, or `answer` itself when there are none. */
+export function withWarnings(
+  answer: EngineResponse,
+  result: Record<string, unknown>,
+  messages: readonly string[],
+): EngineResponse {
+  if (messages.length === 0) return answer;
   const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-  return { ...answer, body: encodeJson({ ...result, warnings: [...warnings, message] }) };
+  return { ...answer, body: encodeJson({ ...result, warnings: [...warnings, ...messages] }) };
+}
+
+/** Notes on the areas left without text: those past the limit, and those whose image could not be opened. */
+function unreadNotes(plan: ScanPlan, texts: Record<string, string>): string[] {
+  const notes: string[] = [];
+  if (plan.skipped > 0) notes.push(demoCopy.ocr.tooMany(MAX_SCAN_REGIONS, plan.skipped));
+  const unopened = plan.unreadable + plan.targets.length - Object.keys(texts).length;
+  if (unopened > 0) notes.push(demoCopy.ocr.unread(unopened));
+  return notes;
 }
 
 /** The bytes of a base64 string. */
@@ -50,7 +64,7 @@ export function withScanReading(engine: Engine, readScans: ScanReader): Engine {
     const asked = readJson(request.body);
     if (!isObject(result) || !isObject(asked) || typeof asked.content_base64 !== 'string') return first;
     const plan = scanTargets(result);
-    if (plan.targets.length === 0) return first;
+    if (plan.targets.length === 0) return withWarnings(first, result, unreadNotes(plan, {}));
 
     let texts: Record<string, string>;
     try {
@@ -58,21 +72,25 @@ export function withScanReading(engine: Engine, readScans: ScanReader): Engine {
     } catch (error) {
       if (signal?.aborted) throw error;
       console.warn('Scan reading failed:', error);
-      return withWarning(first, result, demoCopy.ocr.failed);
+      return withWarnings(first, result, [demoCopy.ocr.failed]);
     }
-    if (Object.keys(texts).length === 0) return first;
+    if (Object.keys(texts).length === 0) return withWarnings(first, result, unreadNotes(plan, texts));
 
+    // The second answer takes the first one's place, so the engine can drop the first one's ZIP.
+    const replaces = typeof result.bundle_id === 'string' ? { replaces_bundle_id: result.bundle_id } : {};
     const options = isObject(asked.options) ? asked.options : {};
     const second = await engine(
       {
         ...request,
-        body: encodeJson({ ...asked, options: { ...options, vision_texts: texts, vision_source: SCAN_TEXT_SOURCE } }),
+        body: encodeJson({
+          ...asked,
+          options: { ...options, vision_texts: texts, vision_source: SCAN_TEXT_SOURCE, ...replaces },
+        }),
       },
       signal,
     );
     const secondResult = readJson(second.body);
-    if (second.status !== 200 || !isObject(secondResult)) return withWarning(first, result, demoCopy.ocr.failed);
-    if (plan.skipped === 0) return second;
-    return withWarning(second, secondResult, demoCopy.ocr.tooMany(MAX_SCAN_REGIONS, plan.skipped));
+    if (second.status !== 200 || !isObject(secondResult)) return withWarnings(first, result, [demoCopy.ocr.failed]);
+    return withWarnings(second, secondResult, unreadNotes(plan, texts));
   };
 }

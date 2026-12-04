@@ -98,9 +98,12 @@ function context(canvas: OffscreenCanvas): OffscreenCanvasRenderingContext2D {
   return ctx;
 }
 
+/** Both drawings start from white: the models ignore alpha, so a transparent background would read as black. */
 const raster: Raster<ImageBitmap> = {
   scaled(image, width, height) {
     const ctx = context(new OffscreenCanvas(width, height));
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
     ctx.drawImage(image, 0, 0, width, height);
     return ctx.getImageData(0, 0, width, height).data;
   },
