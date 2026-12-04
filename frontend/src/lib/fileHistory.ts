@@ -126,8 +126,7 @@ function latestEffective(candidates: readonly FileVersion[]): FileVersion {
   for (const candidate of candidates) {
     const start = candidate.effectiveStartDate ?? '';
     const bestStart = best.effectiveStartDate ?? '';
-    if (start > bestStart) best = candidate;
-    else if (start === bestStart && candidate.insertedAt > best.insertedAt) best = candidate;
+    if (start > bestStart || (start === bestStart && candidate.insertedAt > best.insertedAt)) best = candidate;
   }
   return best;
 }
