@@ -14,6 +14,9 @@ import { demoCopy } from './copy.ts';
 import { DemoBanner } from './DemoBanner.tsx';
 import { createEngineClient, type EngineClient } from './engineClient.ts';
 import { readManifest } from './manifest.ts';
+import { createBrowserScanReader } from './ocr/browser.ts';
+import { createOcrStatus } from './ocr/status.ts';
+import { withScanReading } from './scanReading.ts';
 import EngineWorker from './worker.ts?worker&inline';
 
 const realFetch = globalThis.fetch.bind(globalThis);
@@ -22,7 +25,10 @@ const realFetch = globalThis.fetch.bind(globalThis);
 // so the engine cannot connect to another site or start a worker that could.
 const worker = new EngineWorker({ name: 'autoetl-engine' });
 const engine = createEngineClient(worker);
-globalThis.fetch = createDemoFetch(engine.request, realFetch, window.location.origin);
+// Scanned pages are read in this browser after the engine marks them (see scanReading.ts).
+const ocrStatus = createOcrStatus();
+const readScans = createBrowserScanReader(realFetch, ocrStatus);
+globalThis.fetch = createDemoFetch(withScanReading(engine.request, readScans), realFetch, window.location.origin);
 
 async function startEngine(client: EngineClient) {
   try {
@@ -42,7 +48,7 @@ const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <DemoBanner engine={engine} />
+      <DemoBanner engine={engine} ocr={ocrStatus} />
       <App />
     </StrictMode>,
   );

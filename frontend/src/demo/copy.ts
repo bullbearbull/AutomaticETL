@@ -18,6 +18,7 @@ export const demoCopy = {
 
   sampleButton: {
     extract: '예시 PDF 넣기',
+    scan: '예시 스캔 PDF 넣기',
     database: '예시 CSV 3개 넣기',
     search: '예시 문서 3개 넣기',
   },
@@ -27,6 +28,20 @@ export const demoCopy = {
   /** The detail behind the screen's "이 파일을 읽지 못했어요" for HWP and HWPX. */
   hwpUnsupported:
     '체험판은 브라우저 안에서 돌아서 한글(HWP·HWPX) 파일을 읽지 못해요. 내 PC에 설치한 AutoETL에서는 읽을 수 있어요. 설치 방법은 맨 위 "내 PC에 설치하기"에 있어요.',
+  /** Reading text on scanned pages in this browser (src/demo/ocr/). */
+  ocr: {
+    preparing: (megabytes: number | null) =>
+      megabytes === null
+        ? '스캔 쪽 글자를 읽을 준비를 하는 중이에요'
+        : `스캔 쪽 글자를 읽을 준비를 하는 중이에요 · 처음 한 번 ${megabytes}MB쯤 내려받아요`,
+    reading: (done: number, total: number, backend: string) =>
+      `스캔 쪽 글자를 읽는 중이에요 · ${done}/${total} · ${backend}`,
+    backend: { webgpu: '그래픽 칩(WebGPU)', cpu: 'CPU' },
+    failed: '스캔 쪽 글자를 읽지 못해 글자 없이 보여 드려요. 새로고침한 뒤 다시 해 보세요.',
+    tooMany: (read: number, left: number) =>
+      `체험판은 스캔한 곳을 앞에서부터 ${read}곳까지만 읽어요. 나머지 ${left}곳은 글자 없이 보여 드려요.`,
+  },
+
   engineUnavailable: (detail: string) => `체험판 엔진이 답하지 못했어요: ${detail}`,
   manifestFailed: (status: number) => `엔진 파일 목록을 받지 못했어요 (HTTP ${status})`,
 } as const;

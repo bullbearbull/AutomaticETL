@@ -5,6 +5,7 @@
 - 어댑터 레지스트리 등록/조회/미지원 형식 오류
 - inspect/parse/parse_and_export의 옵션 전달과 크롭 디렉터리 기본값
 - apply_vision_to_document의 사후 OCR/VLM 적용(성공·실패·예외·크롭 해석·문맥 추출)
+- 밖에서 읽어 온 글자(ProvidedTextVisionAdapter)를 고른 영역에만 넣기
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from autoetl.parser import (
     ParseOptions,
     ParserInputError,
     ParseStrategy,
+    ProvidedTextVisionAdapter,
     RoutingPlan,
     RoutingSummary,
     SourceFormat,
@@ -613,3 +615,80 @@ def test_apply_vision_aggregates_multiple_pages() -> None:
     assert out.pages[1].blocks[0].text == "페이지2"
     assert out.pages[0].visual_regions[0].vision_text == "페이지1"
     assert out.pages[1].visual_regions[0].vision_text == "페이지2"
+
+
+# ---------------------------------------------------------------------------
+# 5. 밖에서 읽어 온 글자(ProvidedTextVisionAdapter)
+# ---------------------------------------------------------------------------
+
+
+def test_provided_text_adapter_answers_only_its_regions() -> None:
+    """받은 영역은 그 글자로 성공, 받지 않은 영역은 실패로 답한다."""
+    adapter = ProvidedTextVisionAdapter({"r1": "읽은 글자", "r2": ""}, name="browser-ocr")
+    assert adapter.name == "browser-ocr"
+    assert adapter.region_ids == frozenset({"r1", "r2"})
+
+    def request(region_id: str) -> VisionRequest:
+        return VisionRequest(
+            region_id=region_id,
+            page=1,
+            element_kind=ElementKind.SCANNED_PAGE,
+            recommended_strategy=ParseStrategy.EMBEDDED_IMAGE_OCR,
+            bbox=_bbox(),
+            reason="합성",
+        )
+
+    assert adapter.parse_region(request("r1")) == VisionResult(
+        adapter_name="browser-ocr", succeeded=True, text="읽은 글자"
+    )
+    assert adapter.parse_region(request("r2")).succeeded is True
+    assert adapter.parse_region(request("r3")) == VisionResult(
+        adapter_name="browser-ocr", succeeded=False, error="no_provided_text"
+    )
+    assert ProvidedTextVisionAdapter({}).name == "provided_text"
+
+
+def test_apply_vision_region_ids_leaves_other_regions_and_blocks_alone() -> None:
+    """region_ids 밖의 영역은 대기 상태로, 그 블록 글자도 (캡션이 있어도) 그대로 둔다."""
+    picked = _visual("r_pick", 1)
+    other = _visual("r_other", 1, caption="다른 영역 캡션")
+    blocks = [_visual_block("b1", 1, 0, "r_pick"), _visual_block("b2", 1, 1, "r_other")]
+    doc = _doc([_page(1, blocks, [picked, other])])
+    adapter = _FakeVisionAdapter(
+        VisionResult(adapter_name="fake-vision", succeeded=True, text="고른 영역 글자")
+    )
+
+    out = apply_vision_to_document(doc, adapter, region_ids={"r_pick"})
+
+    assert [r.region_id for r in adapter.requests] == ["r_pick"]
+    assert out.visual_regions[0].vision_status == VisionStatus.COMPLETED
+    assert out.visual_regions[1] == other
+    assert out.pages[0].blocks[0].text == "고른 영역 글자"
+    assert out.pages[0].blocks[1].text == "시각 영역 자리표시자"
+
+
+def test_parse_and_export_puts_provided_text_in_before_saving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """provided_vision의 글자가 저장되는 Markdown·청크에 들어가고, 다른 영역은 대기로 남는다."""
+    blocks = [_visual_block("b1", 1, 0, "r1"), _visual_block("b2", 1, 1, "r2")]
+    doc = _doc([_page(1, blocks, [_visual("r1", 1), _visual("r2", 1)])])
+    monkeypatch.setattr(pipeline_mod, "_ADAPTER_REGISTRY", dict(pipeline_mod._ADAPTER_REGISTRY))
+    register_adapter(_FakeFormatAdapter(doc))
+    src = tmp_path / "scan.fake"
+    src.write_bytes(b"fake")
+
+    got, manifest = parse_and_export(
+        src,
+        tmp_path / "out",
+        provided_vision=ProvidedTextVisionAdapter({"r1": "브라우저가 읽은 글자"}, name="web-ocr"),
+    )
+
+    assert got.visual_regions[0].vision_status == VisionStatus.COMPLETED
+    assert got.visual_regions[0].vision_adapter == "web-ocr"
+    assert got.visual_regions[1].vision_status == VisionStatus.PENDING
+    markdown = manifest.document_markdown.read_text(encoding="utf-8")
+    assert "<!-- r1: figure_image via web-ocr -->" in markdown
+    assert "브라우저가 읽은 글자" in markdown
+    assert manifest.chunks_jsonl is not None
+    assert "브라우저가 읽은 글자" in manifest.chunks_jsonl.read_text(encoding="utf-8")

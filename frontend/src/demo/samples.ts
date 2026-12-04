@@ -7,6 +7,9 @@ import { SAMPLES_PATH } from './config.ts';
 
 export type SampleTabId = 'extract' | 'database' | 'search';
 
+/** A sample button: `scan` puts a scanned PDF into the extract tab. */
+export type SampleSetId = SampleTabId | 'scan';
+
 export interface SampleFile {
   /** File name under samples/. */
   path: string;
@@ -19,10 +22,21 @@ const PDF = 'application/pdf';
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const CSV = 'text/csv';
 
-export const sampleTabs: readonly SampleTabId[] = ['extract', 'database', 'search'];
+/** The sample buttons, in the order the demo strip shows them. */
+export const sampleSets: readonly SampleSetId[] = ['extract', 'scan', 'database', 'search'];
 
-export const samplesByTab: Record<SampleTabId, readonly SampleFile[]> = {
+/** The tab each sample button opens. */
+export const sampleTabOf: Record<SampleSetId, SampleTabId> = {
+  extract: 'extract',
+  scan: 'extract',
+  database: 'database',
+  search: 'search',
+};
+
+export const samplesBySet: Record<SampleSetId, readonly SampleFile[]> = {
   extract: [{ path: 'support-report.pdf', name: '고객상담_운영보고서.pdf', type: PDF }],
+  // Page 1 of support-report.pdf printed and scanned (an image only, no text layer).
+  scan: [{ path: 'support-report-scan.pdf', name: '고객상담_운영보고서_스캔본.pdf', type: PDF }],
   database: [
     { path: 'branches.csv', name: '지점.csv', type: CSV },
     { path: 'customers.csv', name: '고객.csv', type: CSV },

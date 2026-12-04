@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createEngineClient, type EngineStatus, type WorkerLike } from '../../src/demo/engineClient.ts';
 import { readManifest } from '../../src/demo/manifest.ts';
 import type { FromWorkerMessage, InitMessage, ToWorkerMessage } from '../../src/demo/protocol.ts';
-import { loadSampleFiles, samplesByTab, sampleTabs } from '../../src/demo/samples.ts';
+import { loadSampleFiles, samplesBySet, sampleSets, sampleTabOf } from '../../src/demo/samples.ts';
 
 class FakeWorker implements WorkerLike {
   readonly sent: Array<{ message: ToWorkerMessage; transfer: Transferable[] }> = [];
@@ -156,14 +156,22 @@ test('readManifest refuses missing lists and names that are not plain', () => {
   assert.throws(() => readManifest({ wheels, packages: ['-x'] }, base), /bad package name/);
 });
 
-test('every sample tab has files, and loadSampleFiles names them for the tab', async () => {
-  for (const tab of sampleTabs) assert.ok(samplesByTab[tab].length > 0);
+test('every sample button has files and a tab, and loadSampleFiles names them for the tab', async () => {
+  for (const set of sampleSets) assert.ok(samplesBySet[set].length > 0);
+  assert.deepEqual(
+    sampleSets.map((set) => sampleTabOf[set]),
+    ['extract', 'extract', 'database', 'search'],
+  );
+  assert.deepEqual(
+    samplesBySet.scan.map((sample) => [sample.path, sample.type]),
+    [['support-report-scan.pdf', 'application/pdf']],
+  );
   const asked: string[] = [];
   const fetchImpl = (async (input: RequestInfo | URL) => {
     asked.push(String(input));
     return new Response('a,b\n1,2\n');
   }) as typeof fetch;
-  const files = await loadSampleFiles(samplesByTab.database, 'https://example.github.io/AutomaticETL/', fetchImpl);
+  const files = await loadSampleFiles(samplesBySet.database, 'https://example.github.io/AutomaticETL/', fetchImpl);
   assert.deepEqual(
     files.map((file) => file.name),
     ['지점.csv', '고객.csv', '주문.csv'],
@@ -172,5 +180,5 @@ test('every sample tab has files, and loadSampleFiles names them for the tab', a
   assert.equal(asked[0], 'https://example.github.io/AutomaticETL/samples/branches.csv');
 
   const missing = (async () => new Response('', { status: 404 })) as typeof fetch;
-  await assert.rejects(loadSampleFiles(samplesByTab.extract, 'https://example.github.io/', missing), /HTTP 404/);
+  await assert.rejects(loadSampleFiles(samplesBySet.extract, 'https://example.github.io/', missing), /HTTP 404/);
 });

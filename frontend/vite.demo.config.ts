@@ -8,13 +8,18 @@ import appConfig from './vite.config.ts';
  * The in-browser demo (`npm run build:demo`): the same screen as `/next/`,
  * built from demo.html into dist-demo/ for a static host such as GitHub
  * Pages, with the site's install page (install.html) beside it. Run
- * `npm run demo:wheels` first; it puts the engine files (Pyodide and the
- * Python wheels) into demo-public/py/, so the built demo needs no other site.
+ * `npm run demo:wheels` and `npm run demo:ocr` first: they put the engine
+ * files (Pyodide and the Python wheels) into demo-public/py/ and the scan
+ * reading files (ONNX Runtime Web, pdf.js and the OCR models) into
+ * demo-public/ocr/, so the built demo needs no other site.
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.join(here, 'dist-demo');
-const WHEEL_MANIFEST = path.join(here, 'demo-public', 'py', 'manifest.json');
+const REQUIRED_FILES = [
+  { file: path.join(here, 'demo-public', 'py', 'manifest.json'), command: 'npm run demo:wheels' },
+  { file: path.join(here, 'demo-public', 'ocr', 'manifest.json'), command: 'npm run demo:ocr' },
+];
 
 /**
  * Like the server's header for `/next/` (src/autoetl/ui/static_files.py),
@@ -39,14 +44,17 @@ const CONTENT_SECURITY_POLICY = [
   "form-action 'self'",
 ].join('; ');
 
-/** Stops the build at once when the engine files are missing, instead of shipping a demo that cannot start. */
-function requireWheels(): Plugin {
+/**
+ * Stops the build at once when the engine or scan reading files are missing,
+ * instead of shipping a demo that cannot start or cannot read scans.
+ */
+function requireEngineFiles(): Plugin {
   return {
-    name: 'demo-require-wheels',
+    name: 'demo-require-engine-files',
     apply: 'build',
     buildStart() {
-      if (!fs.existsSync(WHEEL_MANIFEST)) {
-        this.error(`${WHEEL_MANIFEST} is missing. Run \`npm run demo:wheels\` first.`);
+      for (const { file, command } of REQUIRED_FILES) {
+        if (!fs.existsSync(file)) this.error(`${file} is missing. Run \`${command}\` first.`);
       }
     },
   };
@@ -80,7 +88,7 @@ export default mergeConfig(
     // Relative addresses, so the demo works under any folder (for example /AutomaticETL/).
     base: './',
     publicDir: 'demo-public',
-    plugins: [requireWheels(), demoPage()],
+    plugins: [requireEngineFiles(), demoPage()],
     // A module worker; main.tsx builds it into the page (`?worker&inline`).
     worker: { format: 'es' },
     build: {

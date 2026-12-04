@@ -67,6 +67,27 @@ test('extracts the sample PDF and saves the ZIP', async () => {
   await extract.getByRole('button', { name: extractExportCopy.saveZip }).click();
   const zip = await readFile(await (await download).path());
   expect(zip.subarray(0, 2).toString('ascii')).toBe('PK');
+  // A file with no scanned page downloads nothing for scan reading.
+  expect(requests.filter((request) => request.url().startsWith(`${DEMO_ORIGIN}/ocr/`))).toEqual([]);
+});
+
+test('reads the text of the scanned sample PDF in this browser', async () => {
+  await page.getByRole('button', { name: demoCopy.sampleButton.scan }).click();
+  const extract = panel(tabLabels.extract);
+  // The tab already holds the sample PDF, so it reports both files and shows the new one.
+  await expect(extract.getByRole('status').filter({ hasText: statusText.doneAll(2) })).toBeVisible({
+    timeout: 120_000,
+  });
+  const result = extract.getByRole('region', { name: workspaceCopy.result, exact: true });
+  await expect(result.getByRole('heading', { level: 2, name: '고객상담_운영보고서_스캔본.pdf' })).toBeVisible();
+  // The page is only a picture, so this text on the screen was read from it.
+  await expect(result.getByText('2027년 고객 상담 운영 결과 보고서').first()).toBeVisible();
+  await expect(result.getByText(/합계 45,765/).first()).toBeVisible();
+  // Only the engine's line is left in the demo strip: the scan-reading line is gone.
+  await expect(page.getByRole('region', { name: demoCopy.regionLabel }).getByRole('status')).toHaveCount(1);
+  // The models came from this site's own ocr/ folder.
+  expect(requests.some((request) => request.url() === `${DEMO_ORIGIN}/ocr/models/rec_korean.onnx`)).toBe(true);
+  expect(problems).toEqual([]);
 });
 
 test('turns the sample CSVs into a masked SQLite file', async () => {

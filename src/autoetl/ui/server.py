@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from autoetl.contracts import NameStyle
 from autoetl.doctor import collect_doctor_report
 from autoetl.error_reporting import report_current_exception
-from autoetl.parser.adapters import ParseOptions, ParserInputError
+from autoetl.parser.adapters import ParseOptions, ParserInputError, ProvidedTextVisionAdapter
 from autoetl.parser.chunker import ChunkOptions, chunk_document
 from autoetl.parser.exporters import (
     render_document_markdown,
@@ -337,6 +337,40 @@ _MIME_BY_EXT: dict[str, str] = {
     ".webp": "image/webp",
     ".bmp": "image/bmp",
 }
+
+# `/api/parse`의 `options.vision_texts`: 서버 밖(체험판은 브라우저 안 OCR)에서 이미 읽어 온 글자.
+_MAX_VISION_TEXTS = 1000
+_MAX_VISION_TEXT_CHARS = 100_000
+_DEFAULT_VISION_SOURCE = "provided_text"
+_VISION_REGION_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+_VISION_SOURCE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def _provided_vision_from_options(opts_in: Mapping[str, Any]) -> ProvidedTextVisionAdapter | None:
+    """`options.vision_texts`(시각 영역 ID → 글자)와 `vision_source`(읽은 도구 이름)를 읽는다.
+
+    `vision_texts`가 없으면 None이다. 모양이 맞지 않으면 `ParserInputError`.
+    """
+    raw_texts = opts_in.get("vision_texts")
+    if raw_texts is None:
+        return None
+    if not isinstance(raw_texts, dict) or len(raw_texts) > _MAX_VISION_TEXTS:
+        raise ParserInputError(
+            f"`vision_texts`는 시각 영역 ID별 글자 객체(최대 {_MAX_VISION_TEXTS}개)여야 한다."
+        )
+    texts: dict[str, str] = {}
+    for region_id, text in raw_texts.items():
+        if not isinstance(region_id, str) or not _VISION_REGION_ID_RE.fullmatch(region_id):
+            raise ParserInputError("`vision_texts`의 시각 영역 ID가 올바르지 않다.")
+        if not isinstance(text, str) or len(text) > _MAX_VISION_TEXT_CHARS:
+            raise ParserInputError(
+                f"`vision_texts`의 글자는 {_MAX_VISION_TEXT_CHARS:,}자 이하 문자열이어야 한다."
+            )
+        texts[region_id] = text
+    source = opts_in.get("vision_source", _DEFAULT_VISION_SOURCE)
+    if not isinstance(source, str) or not _VISION_SOURCE_RE.fullmatch(source):
+        raise ParserInputError("`vision_source`는 영문·숫자·`._-`로 된 64자 이하 이름이어야 한다.")
+    return ProvidedTextVisionAdapter(texts, name=source)
 
 
 def _load_ui_html() -> bytes:
@@ -2088,6 +2122,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             layout_detector = (
                 create_layout_detector("heuristic") if layout_kind == "heuristic" else None
             )
+            provided_vision = _provided_vision_from_options(opts_in)
 
             parse_opts = ParseOptions(
                 pages=pages,
@@ -2109,6 +2144,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     layout_detector=layout_detector,
                     include_chunks=include_chunks,
                     chunk_options=chunk_opts,
+                    provided_vision=provided_vision,
                 )
 
                 bundle_id = self.server.bundle_store.put_zip(

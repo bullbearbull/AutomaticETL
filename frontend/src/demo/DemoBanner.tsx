@@ -5,7 +5,8 @@ import { Button, Icon, type IconName } from '../components/index.ts';
 import { INSTALL_PAGE } from './config.ts';
 import { demoCopy } from './copy.ts';
 import type { EngineClient, EngineStatus } from './engineClient.ts';
-import { loadSampleFiles, samplesByTab, sampleTabs, type SampleTabId } from './samples.ts';
+import type { OcrStatus, OcrStatusStore } from './ocr/status.ts';
+import { loadSampleFiles, samplesBySet, sampleSets, sampleTabOf, type SampleSetId, type SampleTabId } from './samples.ts';
 import styles from './DemoBanner.module.css';
 
 /** How long to wait for a tab to open and show its file input. */
@@ -21,6 +22,15 @@ function statusText(status: EngineStatus): string {
   if (status.state === 'ready') return demoCopy.ready;
   if (status.state === 'failed') return demoCopy.failed;
   return demoCopy.loading[status.phase];
+}
+
+/** The scan-reading line, or null when nothing is being read. */
+function ocrText(status: OcrStatus): string | null {
+  if (status.state === 'preparing') return demoCopy.ocr.preparing(status.megabytes);
+  if (status.state === 'reading') {
+    return demoCopy.ocr.reading(status.done + 1, status.total, demoCopy.ocr.backend[status.backend]);
+  }
+  return null;
 }
 
 /** The file input of the open tab, once the tab `tab` is the open one. */
@@ -55,22 +65,29 @@ function putFiles(input: HTMLInputElement, files: File[]) {
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-/** The strip above the app: what the demo is, the engine's state and the sample files. */
-export function DemoBanner({ engine }: Readonly<{ engine: EngineClient }>) {
+/** The strip above the app: what the demo is, the engine's state, scan reading and the sample files. */
+export function DemoBanner({ engine, ocr }: Readonly<{ engine: EngineClient; ocr: OcrStatusStore }>) {
   const [status, setStatus] = useState<EngineStatus>(() => engine.status());
+  const [ocrStatus, setOcrStatus] = useState<OcrStatus>(() => ocr.get());
   const [sampleNotice, setSampleNotice] = useState<string | null>(null);
-  const [busyTab, setBusyTab] = useState<SampleTabId | null>(null);
+  const [busySet, setBusySet] = useState<SampleSetId | null>(null);
 
   useEffect(() => {
     setStatus(engine.status());
     return engine.subscribe(setStatus);
   }, [engine]);
 
-  const putSamples = async (tab: SampleTabId) => {
+  useEffect(() => {
+    setOcrStatus(ocr.get());
+    return ocr.subscribe(setOcrStatus);
+  }, [ocr]);
+
+  const putSamples = async (set: SampleSetId) => {
+    const tab = sampleTabOf[set];
     setSampleNotice(null);
-    setBusyTab(tab);
+    setBusySet(set);
     try {
-      const filesPromise = loadSampleFiles(samplesByTab[tab], document.baseURI, (input, init) => fetch(input, init));
+      const filesPromise = loadSampleFiles(samplesBySet[set], document.baseURI, (input, init) => fetch(input, init));
       if (window.location.hash !== hashForTab(tab)) window.location.hash = hashForTab(tab);
       const [files, input] = await Promise.all([filesPromise, waitForFileInput(tab)]);
       if (input === null) {
@@ -81,11 +98,12 @@ export function DemoBanner({ engine }: Readonly<{ engine: EngineClient }>) {
     } catch {
       setSampleNotice(demoCopy.sampleFailed);
     } finally {
-      setBusyTab(null);
+      setBusySet(null);
     }
   };
 
   const tone = toneOf[status.state];
+  const reading = ocrText(ocrStatus);
 
   return (
     <section className={styles.banner} aria-label={demoCopy.regionLabel}>
@@ -110,10 +128,16 @@ export function DemoBanner({ engine }: Readonly<{ engine: EngineClient }>) {
             <Button onPress={() => window.location.reload()}>{demoCopy.reload}</Button>
           ) : null}
         </div>
+        {reading ? (
+          <output className={styles.status} data-tone="busy">
+            <Icon name="spinner" />
+            <span>{reading}</span>
+          </output>
+        ) : null}
         <div className={styles.samples}>
-          {sampleTabs.map((tab) => (
-            <Button key={tab} isDisabled={busyTab !== null} onPress={() => void putSamples(tab)}>
-              {demoCopy.sampleButton[tab]}
+          {sampleSets.map((set) => (
+            <Button key={set} isDisabled={busySet !== null} onPress={() => void putSamples(set)}>
+              {demoCopy.sampleButton[set]}
             </Button>
           ))}
         </div>
