@@ -84,6 +84,16 @@ test('turns the sample CSVs into a masked SQLite file', async () => {
   expect(file.suggestedFilename()).toMatch(/\.sqlite$/);
   const bytes = await readFile(await file.path());
   expect(bytes.subarray(0, 15).toString('ascii')).toBe('SQLite format 3');
+  // Masked, not empty: the branch names are kept, and no customer's name,
+  // phone number or e-mail address from the sample is stored as it was.
+  for (const branch of ['강남점', '분당점', '해운대점']) expect(bytes.includes(branch)).toBe(true);
+  const customers = await readFile(new URL('../demo-public/samples/customers.csv', import.meta.url), 'utf-8');
+  const [header = '', ...rows] = customers.trim().split(/\r?\n/);
+  const personal = ['고객명', '전화번호', '이메일'].map((name) => header.split(',').indexOf(name));
+  expect(personal).not.toContain(-1);
+  expect(rows).toHaveLength(20);
+  const values = rows.flatMap((row) => personal.map((index) => row.split(',')[index] ?? ''));
+  expect(values.filter((value) => value === '' || bytes.includes(value))).toEqual([]);
 });
 
 test('searches the sample documents', async () => {

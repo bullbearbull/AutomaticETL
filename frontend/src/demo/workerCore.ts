@@ -27,7 +27,10 @@ export type PyFunctionLike = ((...args: unknown[]) => PyProxyLike) & PyProxyLike
 
 /** The parts of the Pyodide API that the worker uses. */
 export interface PyodideLike {
-  loadPackage(names: string[], options?: { messageCallback?: (message: string) => void }): Promise<unknown>;
+  loadPackage(
+    names: string[],
+    options?: { messageCallback?: (message: string) => void; errorCallback?: (message: string) => void },
+  ): Promise<unknown>;
   runPython(code: string): unknown;
   globals: { get(name: string): unknown };
 }
@@ -75,7 +78,14 @@ export function createWorkerCore(loadPyodide: LoadPyodide, post: Post): (message
       const pyodide = await loadPyodide(init.indexUrl);
       post({ type: 'progress', phase: 'packages' });
       // Without a callback Pyodide prints every package it loads to the console.
-      await pyodide.loadPackage([...init.packages, ...init.wheelUrls], { messageCallback: () => undefined });
+      // A package that fails to download or install does not reject the promise:
+      // Pyodide only reports it to errorCallback, so collect those and stop here.
+      const loadErrors: string[] = [];
+      await pyodide.loadPackage([...init.packages, ...init.wheelUrls], {
+        messageCallback: () => undefined,
+        errorCallback: (message) => loadErrors.push(message),
+      });
+      if (loadErrors.length > 0) throw new Error(loadErrors.join('\n'));
       post({ type: 'progress', phase: 'engine' });
       pyodide.runPython(ENGINE_BOOT_PY);
       handle = pyodide.globals.get('handle') as PyFunctionLike;

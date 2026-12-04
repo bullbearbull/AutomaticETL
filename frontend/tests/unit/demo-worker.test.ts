@@ -166,6 +166,29 @@ test('a load failure is reported once and every request fails with it', async ()
   assert.deepEqual(requestFailed, { type: 'requestFailed', id: 3, message: failed.message });
 });
 
+test('a package Pyodide reports as not loaded stops the engine before it boots', async () => {
+  const runtime = fakeRuntime(() => engineResult(200, [], []).result);
+  runtime.pyodide.loadPackage = async (names, options) => {
+    runtime.loaded.push(names);
+    options?.messageCallback?.('Loading duckdb');
+    options?.errorCallback?.('The following error occurred while loading duckdb:');
+    options?.errorCallback?.('HTTP 503');
+  };
+  const posted: FromWorkerMessage[] = [];
+  const onMessage = createWorkerCore(async () => runtime.pyodide, (message) => posted.push(message));
+  onMessage(INIT);
+  onMessage(requestMessage(4));
+  await settle();
+  assert.deepEqual(runtime.ran, []);
+  assert.equal(posted.filter((message) => message.type === 'ready').length, 0);
+  const message = 'The following error occurred while loading duckdb:\nHTTP 503';
+  assert.deepEqual(
+    posted.filter((entry) => entry.type === 'failed'),
+    [{ type: 'failed', message }],
+  );
+  assert.deepEqual(posted.at(-1), { type: 'requestFailed', id: 4, message });
+});
+
 test('a Python error fails only its request; any other error stops the engine', async () => {
   let mode: 'python' | 'fatal' = 'python';
   const runtime = fakeRuntime(() => {

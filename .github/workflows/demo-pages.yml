@@ -25,9 +25,11 @@ on:
       - ".github/workflows/demo-pages.yml"
   workflow_dispatch:
 
+# A hand-started run (the only one that deploys) has its own group and is never
+# cancelled, so a later push to main cannot stop a deployment halfway.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
