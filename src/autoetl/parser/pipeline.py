@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
 
 from autoetl.parser.adapters import (
@@ -17,6 +18,7 @@ from autoetl.parser.adapters import (
     PageRenderer,
     ParseOptions,
     ParserInputError,
+    ProvidedTextVisionAdapter,
     VisionParserAdapter,
     VisionRequest,
 )
@@ -150,8 +152,13 @@ def parse_and_export(
     layout_detector: PageLayoutDetector | None = None,
     include_chunks: bool = True,
     chunk_options: ChunkOptions | None = None,
+    provided_vision: ProvidedTextVisionAdapter | None = None,
 ) -> tuple[ParsedDocument, ExportManifest]:
-    """문서를 파싱하고 크롭·표·Markdown·청크(JSONL)·전략 리포트 일체를 `out_dir`에 저장한다."""
+    """문서를 파싱하고 크롭·표·Markdown·청크(JSONL)·전략 리포트 일체를 `out_dir`에 저장한다.
+
+    `provided_vision`을 주면 파싱 뒤, 저장하기 전에 그 어댑터가 글자를 가진 시각 영역에만
+    그 글자를 넣는다(밖에서 읽어 온 OCR 결과). 나머지 영역은 그대로 둔다.
+    """
     path = Path(source_path)
     target = Path(out_dir)
     base_opts = options or ParseOptions()
@@ -174,6 +181,13 @@ def parse_and_export(
         page_renderer=page_renderer,
         layout_detector=layout_detector,
     )
+    if provided_vision is not None:
+        doc = apply_vision_to_document(
+            doc,
+            provided_vision,
+            base_dir=target,
+            region_ids=provided_vision.region_ids,
+        )
     manifest = export_parse_bundle(
         doc,
         target,
@@ -190,8 +204,12 @@ def apply_vision_to_document(
     *,
     only_pending: bool = True,
     base_dir: Path | None = None,
+    region_ids: Collection[str] | None = None,
 ) -> ParsedDocument:
-    """이미 파싱된 `ParsedDocument`의 저장된 시각 크롭에 OCR/VLM 어댑터를 사후 적용한다."""
+    """이미 파싱된 `ParsedDocument`의 저장된 시각 크롭에 OCR/VLM 어댑터를 사후 적용한다.
+
+    `region_ids`를 주면 그 ID의 시각 영역에만 적용하고 나머지는 그대로 둔다.
+    """
     if isinstance(vision_adapter, NoopVisionAdapter):
         return doc
 
@@ -202,6 +220,10 @@ def apply_vision_to_document(
         updated_visuals: list[VisualRegion] = []
         vis_map: dict[str, VisualRegion] = {}
         for vis in page.visual_regions:
+            if region_ids is not None and vis.region_id not in region_ids:
+                # 고르지 않은 영역은 영역도, 그 영역을 가리키는 블록도 손대지 않는다.
+                updated_visuals.append(vis)
+                continue
             if only_pending and vis.vision_status == VisionStatus.COMPLETED:
                 updated_visuals.append(vis)
                 vis_map[vis.region_id] = vis

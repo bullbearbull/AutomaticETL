@@ -12,6 +12,7 @@ import importlib
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -157,6 +158,34 @@ class NoopVisionAdapter:
             succeeded=False,
             error="vision_adapter_not_configured",
         )
+
+
+class ProvidedTextVisionAdapter:
+    """밖에서 이미 읽어 온 글자를 시각 영역 ID별로 돌려주는 어댑터.
+
+    브라우저 안 체험판처럼 OCR을 파이썬 밖에서 돌린 뒤, 그 결과를 원래의 시각 해석 자리
+    (`vision_text`)에 넣을 때 쓴다. 글자를 받지 않은 영역은 실패로 답하므로, 받은 영역만
+    고치려면 `apply_vision_to_document(..., region_ids=adapter.region_ids)`로 쓴다.
+    """
+
+    def __init__(self, texts: Mapping[str, str], *, name: str = "provided_text") -> None:
+        self._texts = dict(texts)
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def region_ids(self) -> frozenset[str]:
+        """글자를 받은 시각 영역 ID들."""
+        return frozenset(self._texts)
+
+    def parse_region(self, request: VisionRequest) -> VisionResult:
+        text = self._texts.get(request.region_id)
+        if text is None:
+            return VisionResult(adapter_name=self._name, succeeded=False, error="no_provided_text")
+        return VisionResult(adapter_name=self._name, succeeded=True, text=text)
 
 
 class PageRenderer(Protocol):

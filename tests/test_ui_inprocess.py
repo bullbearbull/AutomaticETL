@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from autoetl.ui.inprocess import InProcessResponse, InProcessUiApp
+from tests.test_parser_vision import _build_minimal_pdf
 
 
 def _mini_docx_bytes(text: str = "체험판 실행기 문장입니다.") -> bytes:
@@ -38,6 +39,19 @@ def _json_body(payload: object) -> bytes:
 
 def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
+
+
+def _scanned_pdf_bytes() -> bytes:
+    """쪽 전체가 그림 하나인 PDF. 파서가 1쪽(`p001_v01`)을 글자 읽기(OCR) 대상으로 고른다."""
+    rgb = bytes([235, 235, 235]) * (60 * 84)
+    return _build_minimal_pdf("q 595 0 0 842 0 0 cm /Im0 Do Q", images=[("Im0", 60, 84, rgb)])
+
+
+def _parse_scan(app: InProcessUiApp, options: dict[str, object]) -> InProcessResponse:
+    body = _json_body(
+        {"filename": "스캔.pdf", "content_base64": _b64(_scanned_pdf_bytes()), "options": options}
+    )
+    return app.handle("POST", "/api/parse", body)
 
 
 @pytest.fixture
@@ -77,6 +91,59 @@ def test_parse_docx_then_download_bundle(app: InProcessUiApp) -> None:
     assert dl.content_type == "application/zip"
     with zipfile.ZipFile(io.BytesIO(dl.body)) as zf:
         assert zf.namelist()
+
+
+def test_parse_without_read_text_leaves_the_scan_waiting(app: InProcessUiApp) -> None:
+    """읽어 온 글자가 없으면 스캔 쪽은 지금처럼 시각 해석 대기로 남는다."""
+    res = _parse_scan(app, {})
+    assert res.status == 200, res.body
+    parsed = json.loads(res.body)
+    assert [v["region_id"] for v in parsed["visuals"]] == ["p001_v01"]
+    assert parsed["visuals"][0]["recommended_strategy"] == "embedded_image_ocr"
+    assert "`pending_vision`" in parsed["markdown"]
+    assert parsed["chunks"] == []
+
+
+def test_parse_puts_text_read_outside_into_the_scanned_page(app: InProcessUiApp) -> None:
+    """`vision_texts`의 글자가 그 영역의 시각 해석 결과가 되어 본문·청크·결과 묶음에 들어간다."""
+    text = "브라우저에서 읽은 첫 줄\n둘째 줄"
+    res = _parse_scan(
+        app,
+        {
+            "vision_texts": {"p001_v01": text, "p009_v09": "없는 영역은 무시"},
+            "vision_source": "pp-ocrv5-browser",
+        },
+    )
+    assert res.status == 200, res.body
+    parsed = json.loads(res.body)
+    assert "<!-- p001_v01: scanned_page via pp-ocrv5-browser -->" in parsed["markdown"]
+    assert text in parsed["markdown"]
+    assert "`pending_vision`" not in parsed["markdown"]
+    assert [chunk["text"] for chunk in parsed["chunks"]] == [text]
+
+    dl = app.handle("GET", f"/api/download/{parsed['bundle_id']}")
+    assert dl.status == 200
+    with zipfile.ZipFile(io.BytesIO(dl.body)) as zf:
+        assert text in zf.read("document.md").decode("utf-8")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"vision_texts": ["p001_v01"]},
+        {"vision_texts": {f"p{n:04d}_v01": "" for n in range(1001)}},
+        {"vision_texts": {"p001 v01": "글자"}},
+        {"vision_texts": {"p001_v01": 3}},
+        {"vision_texts": {"p001_v01": "가" * 100_001}},
+        {"vision_texts": {"p001_v01": "글자"}, "vision_source": "../ocr"},
+        {"vision_texts": {"p001_v01": "글자"}, "vision_source": 7},
+    ],
+)
+def test_parse_rejects_malformed_read_text(app: InProcessUiApp, options: dict[str, object]) -> None:
+    """모양이 맞지 않는 `vision_texts`·`vision_source`는 입력 오류(422)로 거절한다."""
+    res = _parse_scan(app, options)
+    assert res.status == 422
+    assert "vision_" in json.loads(res.body)["error"]
 
 
 def test_tables_analyze_load_sqlite_and_download(app: InProcessUiApp, tmp_path: Path) -> None:
