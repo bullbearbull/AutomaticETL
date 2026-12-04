@@ -110,6 +110,8 @@ _MEMORY_DB_TARGET = ":memory:"
 # DuckDB DB 파일 머리글(8바이트 뒤 4바이트)의 매직 마커.
 _DUCKDB_MAGIC = b"DUCK"
 _DUCKDB_MAGIC_OFFSET = 8
+# 체크섬 손상 메시지(duckdb 1.x ``IO Error: ...``, 2.x 접두사 없음)를 문장 첫머리에서만 인식한다.
+_DUCKDB_CORRUPT_RE = re.compile(r"^(?:IO Error: )?Corrupt database file:")
 
 _KeyHashColumns = Mapping[str, Mapping[str, tuple[str, int]]]
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -524,10 +526,11 @@ def _duckdb_connect_guard(target: str | Path) -> Iterator[None]:
 
     다른 형식(SQLite 등) 파일은 ``duckdb.connect``를 통과한 뒤 첫 카탈로그 조회에서
     ``duckdb.Error``("file is not a database")로 드러나므로 연결 직후 조회까지 감싼다.
-    메모리 DB와 DuckDB 매직 마커가 있는 파일의 오류(잠금·권한·손상)는 원래 예외를
-    그대로 전파한다. 머리글을 읽을 수 없으면(``OSError``) "마커 없음"으로 단정하지 않고
-    원래 예외를 전파한다. 연결 설정 충돌(``ConnectionException``)도 파일 내용 문제가
-    아니므로 항상 그대로 전파한다.
+    메모리 DB와 DuckDB 매직 마커가 있는 파일의 오류(잠금·권한)는 원래 예외를 그대로
+    전파하되, 마커가 있는 파일의 체크섬 손상(``Corrupt database file``)만 입력 오류로
+    바꾼다. 머리글을 읽을 수 없으면(``OSError``) "마커 없음"으로 단정하지 않고 원래 예외를
+    전파한다. 연결 설정 충돌(``ConnectionException``)도 파일 내용 문제가 아니므로 항상
+    그대로 전파한다.
     """
     try:
         yield
@@ -541,6 +544,10 @@ def _duckdb_connect_guard(target: str | Path) -> Iterator[None]:
         except OSError:
             raise exc from None
         if has_magic:
+            # duckdb 1.x는 ``IOException``, 2.x는 ``Error``로 체크섬 손상을 올리므로
+            # 예외 종류 대신 메시지로 판별한다.
+            if _DUCKDB_CORRUPT_RE.match(str(exc)):
+                raise _duckdb_corrupt_error(target) from exc
             raise
         raise _duckdb_corrupt_error(target) from exc
 

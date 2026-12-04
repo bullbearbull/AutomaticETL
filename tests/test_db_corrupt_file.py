@@ -213,6 +213,87 @@ def test_duckdb_lock_io_error_keeps_original_exception(
         _DbAdapter(db_path, "duckdb")
 
 
+def test_duckdb_lock_path_containing_corrupt_text_is_not_input_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """잠금 오류 메시지 속 경로에 손상 문구가 있어도 입력 오류로 바꾸지 않는다."""
+    db_path = tmp_path / "locked.duckdb"
+    writer = duckdb.connect(str(db_path))
+    writer.close()
+    lock_message = (
+        'IO Error: Could not set lock on file "/x/Corrupt database file.duckdb": '
+        "Conflicting lock is held"
+    )
+
+    def _raise_lock(*_args: object, **_kwargs: object) -> object:
+        raise duckdb.IOException(lock_message)
+
+    monkeypatch.setattr(duckdb, "connect", _raise_lock)
+
+    with pytest.raises(duckdb.IOException, match="Could not set lock"):
+        _DbAdapter(db_path, "duckdb")
+
+
+def test_duckdb_2x_checksum_corruption_becomes_input_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """duckdb 2.x가 ``Error``로 올리는 체크섬 손상은 입력 오류로 바꾼다."""
+    db_path = tmp_path / "valid.duckdb"
+    writer = duckdb.connect(str(db_path))
+    writer.close()
+    corrupt_message = (
+        "Corrupt database file: computed checksum 1 does not match "
+        "stored checksum 2 in block at location 12288"
+    )
+
+    def _raise_corrupt(*_args: object, **_kwargs: object) -> object:
+        raise duckdb.Error(corrupt_message)
+
+    monkeypatch.setattr(duckdb, "connect", _raise_corrupt)
+
+    with pytest.raises(InputError):
+        _DbAdapter(db_path, "duckdb")
+
+
+_DUCKDB_CORRUPT_OFFSET = 12288
+_DUCKDB_CORRUPT_LEN = 512
+
+
+def _write_corrupted_duckdb(path: Path) -> None:
+    """행이 있는 실제 DuckDB 파일을 만든 뒤 블록 체크섬이 깨지도록 바이트를 뒤집는다."""
+    writer = duckdb.connect(str(path))
+    try:
+        writer.execute("CREATE TABLE t (i INTEGER)")
+        writer.execute("INSERT INTO t VALUES (1)")
+    finally:
+        writer.close()
+    data = bytearray(path.read_bytes())
+    end = min(len(data), _DUCKDB_CORRUPT_OFFSET + _DUCKDB_CORRUPT_LEN)
+    for index in range(_DUCKDB_CORRUPT_OFFSET, end):
+        data[index] ^= 0xFF
+    path.write_bytes(bytes(data))
+
+
+def test_catalog_cli_rejects_checksum_corrupted_duckdb(tmp_path: Path) -> None:
+    """체크섬이 깨진 DuckDB 파일은 내부 오류가 아니라 입력 오류(종료 코드 1)로 끝난다."""
+    db_path = tmp_path / "checksum_broken.duckdb"
+    _write_corrupted_duckdb(db_path)
+    original = db_path.read_bytes()
+
+    assert cli_main(["catalog", str(db_path), "--engine", "duckdb"]) == 1
+
+    assert db_path.read_bytes() == original
+
+
+def test_adapter_rejects_checksum_corrupted_duckdb(tmp_path: Path) -> None:
+    """체크섬이 깨진 DuckDB 파일은 어댑터 생성 단계에서 입력 오류로 정리된다."""
+    db_path = tmp_path / "checksum_broken_adapter.duckdb"
+    _write_corrupted_duckdb(db_path)
+
+    with pytest.raises(InputError):
+        _DbAdapter(db_path, "duckdb")
+
+
 def _overwrite_table_root_page(path: Path, table: str) -> None:
     """테이블 루트 페이지 바이트를 훼손해 머리글은 정상이지만 표 페이지가 깨지게 한다."""
     with closing(sqlite3.connect(path)) as connection, connection:
