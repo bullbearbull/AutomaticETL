@@ -220,7 +220,7 @@ class _StyleBook:
             (
                 "</cellXfs>",
                 '<cellStyles count="1">'
-                '<cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>',
+                + '<cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>',
                 "</styleSheet>",
             )
         )
