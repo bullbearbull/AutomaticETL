@@ -346,7 +346,8 @@ def write_rows_csv(
 
     같은 폴더의 임시 파일에 다 쓴 뒤 `os.replace`로 한 번에 바꾸므로, 쓰다 실패해도 이전
     파일 내용은 그대로 남는다. 임시 파일은 `tempfile.mkstemp`가 0600(내 계정만 읽고 쓰기)
-    으로 만들고, `fsync`는 하지 않는다.
+    으로 만들고 `os.replace`가 그 파일을 그대로 옮기므로, 결과 파일도 0600이 된다. 이미 있던
+    파일을 다시 쓸 때도 이전 권한 대신 0600이 된다. `fsync`는 하지 않는다.
     """
     limit = _check_max_columns(max_columns)
     header = _collect_keys(rows, limit)
