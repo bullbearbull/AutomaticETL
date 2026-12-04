@@ -13,6 +13,8 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import math
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -71,6 +73,14 @@ _PAGE_READ_ERRORS: tuple[type[BaseException], ...] = (
 
 def _page_skip_warning(page_num: int) -> str:
     return f"{page_num}쪽 내용을 읽지 못해 건너뜀"
+
+
+_SKIPPED_PAGE_WARNING_RE = re.compile(r"^\d+쪽 내용을 읽지 못해 건너뜀$")
+
+
+def skipped_page_warnings(warnings: Iterable[str]) -> list[str]:
+    """경고 목록에서 페이지 내용을 읽지 못해 건너뛴 경고만 원래 순서대로 골라낸다."""
+    return [warning for warning in warnings if _SKIPPED_PAGE_WARNING_RE.match(warning)]
 
 
 def _all_pages_failed_error(exc: BaseException) -> ParserInputError:

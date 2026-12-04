@@ -74,6 +74,7 @@ from autoetl.docindex.tokenizer import (
 from autoetl.parser.adapters import ParseOptions, ParserInputError
 from autoetl.parser.contracts import ElementKind, ExtractedTable, ParsedDocument
 from autoetl.parser.exporters import render_table_markdown
+from autoetl.parser.pdf.extractor import skipped_page_warnings
 from autoetl.parser.pipeline import parse_document, supported_extensions
 
 _OPEN_PROVISION_END = "2999-12-31"
@@ -1842,6 +1843,9 @@ def build_document_index(
                     parsed = parse_document(fpath, options=ParseOptions(extract_crops=False))
                 doc_id, did_index, n_sec, n_tbl = idx.index_parsed_document(
                     parsed, replace=replace, doc_type=doc_type
+                )
+                warnings.extend(
+                    f"{fpath.name}: {warning}" for warning in skipped_page_warnings(parsed.warnings)
                 )
                 if did_index:
                     indexed += 1

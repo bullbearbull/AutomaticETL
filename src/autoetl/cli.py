@@ -10,11 +10,42 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from autoetl import __version__
 from autoetl.contracts import Purpose
 from autoetl.core.pipeline import InputError
 from autoetl.error_reporting import init_error_reporting, report_current_exception
+
+if TYPE_CHECKING:
+    from autoetl.parser import ChunkOptions, ParsedDocument
+
+
+def _print_skipped_page_warnings(warnings: list[str]) -> None:
+    """내용을 읽지 못해 건너뛴 페이지가 있으면 경고를 stderr로 한 줄씩 알린다."""
+    from autoetl.parser.pdf.extractor import skipped_page_warnings
+
+    for warning in skipped_page_warnings(warnings):
+        print(f"경고: {warning}", file=sys.stderr)
+
+
+def _print_parsed_document(doc: ParsedDocument, fmt: str, chunk_opts: ChunkOptions) -> None:
+    """stdout 형식(report/markdown/json/chunks)에 맞춰 파싱 결과를 출력한다."""
+    from autoetl.parser import (
+        chunk_document,
+        render_chunks_jsonl,
+        render_document_markdown,
+        render_routing_report_markdown,
+    )
+
+    if fmt == "json":
+        print(doc.model_dump_json(indent=2))
+    elif fmt == "markdown":
+        print(render_document_markdown(doc), end="")
+    elif fmt == "chunks":
+        print(render_chunks_jsonl(chunk_document(doc, options=chunk_opts)), end="")
+    else:
+        print(render_routing_report_markdown(doc.routing_plan), end="")
 
 
 def _targets_same_file(out: Path, source: Path) -> bool:
@@ -356,7 +387,6 @@ def _run_parse(args: argparse.Namespace) -> int:
         ParseOptions,
         ParserInputError,
         VisionStatus,
-        chunk_document,
         create_layout_detector,
         create_vision_adapter,
         inspect_document,
@@ -364,8 +394,6 @@ def _run_parse(args: argparse.Namespace) -> int:
         parse_batch,
         parse_document,
         parse_page_selection,
-        render_chunks_jsonl,
-        render_document_markdown,
         render_routing_report_markdown,
     )
 
@@ -556,6 +584,7 @@ def _run_parse(args: argparse.Namespace) -> int:
             if manifest.crop_paths:
                 crops_dir = manifest.out_dir / "crops"
                 print(f"- 시각 영역 크롭: {len(manifest.crop_paths)}개 ({crops_dir})")
+            _print_skipped_page_warnings(doc.warnings)
             if vision_adapter is not None and doc.visual_regions:
                 done_cnt = sum(
                     1 for v in doc.visual_regions if v.vision_status == VisionStatus.COMPLETED
@@ -576,14 +605,8 @@ def _run_parse(args: argparse.Namespace) -> int:
             page_renderer=pptx_renderer,
             layout_detector=layout_detector,
         )
-        if args.format == "json":
-            print(doc.model_dump_json(indent=2))
-        elif args.format == "markdown":
-            print(render_document_markdown(doc), end="")
-        elif args.format == "chunks":
-            print(render_chunks_jsonl(chunk_document(doc, options=chunk_opts)), end="")
-        else:
-            print(render_routing_report_markdown(doc.routing_plan), end="")
+        _print_parsed_document(doc, args.format, chunk_opts)
+        _print_skipped_page_warnings(doc.warnings)
         return 0
     except ParserInputError as exc:
         print(f"문서를 처리할 수 없다: {exc}", file=sys.stderr)
