@@ -9,7 +9,7 @@
 | 글자 위치 찾기 | PaddlePaddle `PP-OCRv5_mobile_det_onnx` (4.8MB) | Apache-2.0 |
 | 한국어 글자 읽기 | PaddlePaddle `korean_PP-OCRv5_mobile_rec_onnx` (13.4MB, 글자 11,945개) | Apache-2.0 |
 | 실행기 | `onnxruntime-web` 1.31.1: WebGPU용 `ort.min.mjs`(JSEP, 29.5MB), CPU용 `ort.wasm.min.mjs`(14.8MB) | MIT |
-| PDF 그리기 | `pdfjs-dist` 6.5.438: `pdf.min.mjs`·`pdf.worker.min.mjs`(1.7MB), 그림 풀기 wasm 3개(JBIG2·JPEG 2000·색 관리, 0.4MB), 한국어 CMap 26개 | Apache-2.0 |
+| PDF 그리기 | `pdfjs-dist` 6.5.438: `pdf.min.mjs`·`pdf.worker.min.mjs`(1.7MB), 그림 풀기 wasm 3개(JBIG2·JPEG 2000·색 관리, 0.4MB), 한국어 CMap 24개 | Apache-2.0 |
 
 파일은 저장소에 넣지 않고 `fetch_assets.mjs`가 받아 `assets/`에 둔다. 받을 때마다 고정한 SHA-256(실행기는 npm 무결성 값)과 맞춰 보고, 다르면 멈춘다. 모델은 Hugging Face 커밋 해시로 고정했다.
 
