@@ -17,20 +17,29 @@ import pytest
 
 from autoetl.collect import client as collect_client
 from autoetl.collect.client import (
+    INVALID_RESPONSE,
+    MAX_INT_DIGITS,
     ApiConnectionError,
     ApiError,
     ApiKey,
     ApiLimitExceeded,
     ApiResponseTooLargeError,
+    CollectError,
     CsvTooWideError,
     DtdDeclarationError,
     MissingApiKeyError,
     RateLimiter,
+    TooManyPagesError,
+    ascii_int,
+    check_page_echo,
+    check_page_limit,
     decode_json,
     decode_json_object,
     mask_secret_in_error,
     mask_secret_params,
+    pages_for,
     read_capped,
+    read_int,
     reject_dtd_declarations,
     resolve_api_key,
     urllib_transport,
@@ -51,6 +60,14 @@ LONG_BODY = b"abcdefghij"
 HUGE_INT_JSON_BODY = b'{"a": ' + b"1" * 5_000 + b"}"
 #: `_Boom`이 글로 바뀌지 못할 때 내는 오류의 글.
 BOOM_MESSAGE = "칸 값을 글로 바꾸지 못했습니다."
+#: 쪽 상한·쪽 번호 대조를 살필 때 쓰는 지어낸 서비스 이름과 필드 이름.
+LIMIT_SERVICE = "sample"
+ECHO_FIELD = "pageNo"
+#: 18자리(`MAX_INT_DIGITS`)와 그보다 한 자리 긴 숫자 글자.
+MAX_DIGIT_TOKEN = "9" * MAX_INT_DIGITS
+OVER_DIGIT_TOKEN = "9" * (MAX_INT_DIGITS + 1)
+#: 테스트가 줄여 끼우는 쪽 상한.
+SMALL_PAGE_LIMIT = 2
 
 
 class _FakeResponse:
@@ -627,3 +644,117 @@ def test_mask_secret_in_error_masks_a_plain_collect_error() -> None:
 def test_mask_secret_in_error_returns_the_same_error_for_an_empty_secret() -> None:
     error = ApiError("ecos", "ERROR-100", "필수 값이 누락되었습니다.")
     assert mask_secret_in_error(error, "") is error
+
+
+def test_ascii_int_reads_eighteen_digits() -> None:
+    assert ascii_int(MAX_DIGIT_TOKEN) == int(MAX_DIGIT_TOKEN)
+
+
+def test_ascii_int_rejects_nineteen_digits() -> None:
+    assert ascii_int(OVER_DIGIT_TOKEN) is None
+
+
+@pytest.mark.parametrize("token", ["", "-1", "+1", " 1", "\uff11", "\u00b2"])
+def test_ascii_int_rejects_a_token_that_is_not_plain_digits(token: str) -> None:
+    assert ascii_int(token) is None
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_read_int_ignores_a_boolean(value: bool) -> None:
+    assert read_int(value) is None
+
+
+def test_read_int_keeps_an_integer() -> None:
+    assert read_int(5) == 5
+
+
+def test_read_int_keeps_a_negative_integer() -> None:
+    assert read_int(-3) == -3
+
+
+def test_read_int_trims_a_string() -> None:
+    assert read_int(" 12 ") == 12
+
+
+def test_read_int_rejects_nineteen_digits() -> None:
+    assert read_int(OVER_DIGIT_TOKEN) is None
+
+
+@pytest.mark.parametrize("value", [1.5, None, []])
+def test_read_int_ignores_another_type(value: object) -> None:
+    assert read_int(value) is None
+
+
+def test_pages_for_no_rows_is_no_page() -> None:
+    assert pages_for(0, 10) == 0
+
+
+def test_pages_for_a_full_page_is_one_page() -> None:
+    assert pages_for(10, 10) == 1
+
+
+def test_pages_for_one_extra_row_needs_a_second_page() -> None:
+    assert pages_for(11, 10) == 2
+
+
+@pytest.mark.parametrize("page_size", [0, True, 1.5])
+def test_pages_for_rejects_a_bad_page_size(page_size: object) -> None:
+    with pytest.raises(ValueError):
+        pages_for(10, page_size)  # type: ignore[arg-type]
+
+
+def test_check_page_limit_allows_the_last_page_under_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", SMALL_PAGE_LIMIT)
+    check_page_limit(LIMIT_SERVICE, SMALL_PAGE_LIMIT)
+
+
+def test_check_page_limit_rejects_the_next_page_past_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", SMALL_PAGE_LIMIT)
+    with pytest.raises(TooManyPagesError) as info:
+        check_page_limit(LIMIT_SERVICE, SMALL_PAGE_LIMIT + 1)
+    assert "상한(2쪽)" in str(info.value)
+
+
+def test_check_page_limit_rejects_a_last_page_past_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", SMALL_PAGE_LIMIT)
+    with pytest.raises(TooManyPagesError):
+        check_page_limit(LIMIT_SERVICE, SMALL_PAGE_LIMIT, SMALL_PAGE_LIMIT + 1)
+
+
+def test_check_page_limit_accepts_an_unknown_last_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", SMALL_PAGE_LIMIT)
+    check_page_limit(LIMIT_SERVICE, SMALL_PAGE_LIMIT, None)
+
+
+def test_check_page_echo_accepts_the_requested_page() -> None:
+    check_page_echo(LIMIT_SERVICE, ECHO_FIELD, SMALL_PAGE_LIMIT, SMALL_PAGE_LIMIT, has_rows=True)
+
+
+def test_check_page_echo_rejects_another_page_that_has_rows() -> None:
+    with pytest.raises(ApiError) as info:
+        check_page_echo(LIMIT_SERVICE, ECHO_FIELD, SMALL_PAGE_LIMIT, 1, has_rows=True)
+    assert info.value.code == INVALID_RESPONSE
+    assert "요청한 값(2)" in str(info.value)
+
+
+def test_check_page_echo_ignores_another_page_without_rows() -> None:
+    check_page_echo(LIMIT_SERVICE, ECHO_FIELD, SMALL_PAGE_LIMIT, 1, has_rows=False)
+
+
+def test_check_page_echo_ignores_a_missing_echo() -> None:
+    check_page_echo(LIMIT_SERVICE, ECHO_FIELD, SMALL_PAGE_LIMIT, None, has_rows=True)
+
+
+def test_too_many_pages_is_a_collect_error() -> None:
+    error = TooManyPagesError("sample: 넘음")
+    assert isinstance(error, CollectError)
+
+
+def test_too_many_pages_is_not_an_api_error() -> None:
+    assert not isinstance(TooManyPagesError("sample: 넘음"), ApiError)

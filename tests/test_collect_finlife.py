@@ -11,12 +11,14 @@ from typing import Any
 
 import pytest
 
+from autoetl.collect import client as collect_client
 from autoetl.collect.client import (
     ApiConnectionError,
     ApiError,
     ApiLimitExceeded,
     MissingApiKeyError,
     RateLimiter,
+    TooManyPagesError,
 )
 from autoetl.collect.presets import finlife as finlife_module
 from autoetl.collect.presets.finlife import (
@@ -33,6 +35,7 @@ from autoetl.collect.presets.finlife import (
     KEY_ENV_VAR,
     KEY_PARAM,
     LIMIT_CODE,
+    NOW_PAGE_COUNT,
     OK_CODE,
     OPTION_LIST,
     PAGE_COUNT,
@@ -58,6 +61,11 @@ KEY_ERROR_MESSAGE = "미등록 인증키"
 LIMIT_MESSAGE = "일일검색 허용횟수 초과"
 MASK = "****"
 ENCODING = "utf-8-sig"
+#: 쪽 상한을 살피려고 테스트가 줄여 끼우는 쪽 수.
+TWO_PAGES = 2
+#: 쪽 수를 넘어서는지 보는 18자리·19자리 숫자 글자.
+EIGHTEEN_NINES = "9" * 18
+NINETEEN_NINES = "9" * 19
 ANNUI = "annuitySavingProductsSearch"
 PRODUCT_FIELD = "fin_prdt_nm"
 _MISSING = object()
@@ -690,3 +698,70 @@ def test_a_huge_int_json_body_gives_the_same_error_as_a_truncated_one() -> None:
     assert type(caught) is type(expected)
     assert caught.code == expected.code
     assert caught.message == expected.message
+
+
+def _numbered_page(rows: list[Any], max_page: int, now_page: int) -> tuple[int, bytes]:
+    """쪽 번호(`now_page_no`)를 실은 한 쪽 응답."""
+    result = _result(rows)
+    result[PAGE_COUNT] = max_page
+    result[NOW_PAGE_COUNT] = now_page
+    return _json({RESULT: result})
+
+
+def test_pagination_collects_two_pages_under_the_page_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    responses = [
+        _numbered_page([_product()], TWO_PAGES, 1),
+        _numbered_page([_product()], TWO_PAGES, 2),
+    ]
+    transport = FakeTransport(responses)
+    rows = _client(transport).search(COMPANY_SERVICE, BANK_GROUP)
+    assert len(rows.base) == 2
+    assert len(transport.urls) == 2
+
+
+def test_pagination_raises_when_the_page_limit_leaves_pages_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    transport = FakeTransport([_numbered_page([_product()], 3, 1)])
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.search(COMPANY_SERVICE, BANK_GROUP)
+    assert len(transport.urls) == 1
+
+
+def test_a_page_number_that_does_not_match_is_invalid_response() -> None:
+    responses = [_numbered_page([_product()], 2, 1), _numbered_page([_product()], 2, 1)]
+    transport = FakeTransport(responses)
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.search(COMPANY_SERVICE, BANK_GROUP)
+    assert caught.value.code == INVALID_RESPONSE
+    assert NOW_PAGE_COUNT in str(caught.value)
+    assert len(transport.urls) == 2
+
+
+def test_a_page_number_on_an_empty_page_is_ignored() -> None:
+    responses = [_numbered_page([_product()], 3, 1), _numbered_page([], 3, 9)]
+    transport = FakeTransport(responses)
+    rows = _client(transport).search(COMPANY_SERVICE, BANK_GROUP)
+    assert len(rows.base) == 1
+    assert len(transport.urls) == 2
+
+
+def test_an_eighteen_digit_page_count_raises_too_many_pages() -> None:
+    transport = FakeTransport([_page([_product()], max_page=EIGHTEEN_NINES)])
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.search(COMPANY_SERVICE, BANK_GROUP)
+
+
+def test_a_nineteen_digit_page_count_is_invalid_response() -> None:
+    transport = FakeTransport([_page([_product()], max_page=NINETEEN_NINES)])
+    client = _client(transport)
+    with pytest.raises(ApiError) as caught:
+        client.search(COMPANY_SERVICE, BANK_GROUP)
+    assert caught.value.code == INVALID_RESPONSE

@@ -27,6 +27,12 @@ MAX_RESPONSE_BYTES = 200 * 1024 * 1024
 MAX_ERROR_BODY_BYTES = 1024 * 1024
 #: 결과 CSV의 칸(머리글) 수 상한.
 MAX_CSV_COLUMNS = 1_000
+#: 한 조건으로 받아들이는 쪽 수 상한. 넘으면 조건을 좁히라고 알린다.
+MAX_PAGES = 1_000
+#: 응답의 숫자 글자를 정수로 읽을 때 받아들이는 자릿수 상한.
+MAX_INT_DIGITS = 18
+#: 응답을 해석할 수 없거나 정해진 모양이 아닐 때의 오류 코드.
+INVALID_RESPONSE = "invalid-response"
 #: 비밀값을 가릴 때 쓰는 글.
 MASK = "****"
 
@@ -76,6 +82,75 @@ class ApiError(CollectError):
 
 class ApiLimitExceeded(ApiError):
     """요청 한도를 넘었다는 상태 코드(020 등)를 받았을 때."""
+
+
+class TooManyPagesError(CollectError):
+    """한 조건으로 받을 쪽 수가 정한 상한을 넘을 때. 응답 오류가 아니라 조건의 문제다."""
+
+
+def ascii_int(token: str) -> int | None:
+    """ASCII 숫자로만 된 짧은 글자를 정수로 바꾼다(자릿수 상한을 `int()`보다 먼저 본다).
+
+    길이가 1~`MAX_INT_DIGITS`가 아니거나 ASCII 숫자가 아니면 `None`이다. 앞뒤 공백은
+    다듬지 않으므로 공백이 낀 값도 `None`이다.
+    """
+    if not 1 <= len(token) <= MAX_INT_DIGITS:
+        return None
+    if not token.isascii() or not token.isdigit():
+        return None
+    return int(token)
+
+
+def read_int(value: object) -> int | None:
+    """응답의 값을 정수로 읽는다. 참·거짓은 `None`, 문자열은 ASCII 숫자일 때만 정수다."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        return ascii_int(value.strip())
+    return None
+
+
+def pages_for(rows: int, page_size: int) -> int:
+    """전체 행 수를 한 쪽 크기로 나눠 올린 쪽 수를 돌려준다(0행 이하면 0).
+
+    `page_size`가 `bool`이 아닌 1 이상 정수가 아니면 `ValueError`다.
+    """
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
+        raise ValueError("page_size는 1 이상의 정수여야 합니다.")
+    if rows <= 0:
+        return 0
+    return -(-rows // page_size)
+
+
+def check_page_limit(service: str, next_page: int, last_page: int | None = None) -> None:
+    """다음에 받을 쪽이 상한을 넘으면 `TooManyPagesError`를 낸다.
+
+    부를 때마다 모듈의 `MAX_PAGES`를 읽으므로 테스트가 그 값을 줄여 끼울 수 있다.
+    `last_page`(응답이 알려 준 마지막 쪽)가 상한을 넘어도 같은 오류다.
+    """
+    limit = MAX_PAGES
+    if next_page > limit or (last_page is not None and last_page > limit):
+        raise TooManyPagesError(
+            f"{service}: 받을 쪽이 상한({limit}쪽)을 넘습니다. 조건을 좁혀 주세요."
+        )
+
+
+def check_page_echo(
+    service: str, field: str, requested: int, echoed: int | None, *, has_rows: bool
+) -> None:
+    """응답이 되돌려준 쪽 번호가 요청한 값과 다르면 `ApiError`를 낸다.
+
+    행이 있는 쪽에서만 대조하므로 빈 쪽이나 쪽 번호를 싣지 않은 응답은 그냥 지나간다.
+    """
+    if not has_rows or echoed is None or echoed == requested:
+        return
+    raise ApiError(
+        service,
+        INVALID_RESPONSE,
+        f"응답의 {field} 값이 요청한 값({requested})과 다릅니다.",
+    )
 
 
 @dataclass(frozen=True)

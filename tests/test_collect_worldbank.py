@@ -11,7 +11,8 @@ from typing import Any
 
 import pytest
 
-from autoetl.collect.client import ApiError, ApiLimitExceeded, RateLimiter
+from autoetl.collect import client as collect_client
+from autoetl.collect.client import ApiError, ApiLimitExceeded, RateLimiter, TooManyPagesError
 from autoetl.collect.presets import worldbank as worldbank_module
 from autoetl.collect.presets.worldbank import (
     BASE_URL,
@@ -55,6 +56,13 @@ OK = 200
 INVALID_CODE = "120"
 INVALID_TEXT = "The provided parameter value is not valid"
 RATE_LIMITED = 429
+#: 쪽 상한을 살피려고 테스트가 줄여 끼우는 쪽 수.
+TWO_PAGES = 2
+#: 쪽 수를 넘어서는지 보는 18자리·19자리 숫자 글자.
+EIGHTEEN_NINES = "9" * 18
+NINETEEN_NINES = "9" * 19
+#: 사용자 상한(`max_rows`)을 살피는 값 — 2행이면 한 쪽에서 끝난다.
+SHORT_ROW_CAP = 2
 SERVER_ERROR = 502
 _MISSING = object()
 
@@ -464,8 +472,8 @@ def test_a_null_second_cell_is_an_empty_result() -> None:
 
 def test_max_rows_stops_requesting_and_truncates_the_last_page() -> None:
     responses = [
-        _body([{ROW_ID: "A"}, {ROW_ID: "B"}], pages=9),
-        _body([{ROW_ID: "C"}, {ROW_ID: "D"}], pages=9),
+        _body([{ROW_ID: "A"}, {ROW_ID: "B"}], pages=9, page=1),
+        _body([{ROW_ID: "C"}, {ROW_ID: "D"}], pages=9, page=2),
     ]
     transport = FakeTransport(responses)
     rows = _client(transport).indicators(max_rows=3)
@@ -1003,3 +1011,81 @@ def test_a_huge_int_json_body_gives_the_same_error_as_a_truncated_one() -> None:
     assert type(caught) is type(expected)
     assert caught.code == expected.code
     assert caught.message == expected.message
+
+
+def test_pagination_collects_two_pages_under_the_page_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    responses = [
+        _body([{ROW_ID: "A"}], pages=TWO_PAGES, page=1),
+        _body([{ROW_ID: "B"}], pages=TWO_PAGES, page=2),
+    ]
+    transport = FakeTransport(responses)
+    rows = _client(transport).indicators()
+    assert [row[ROW_ID] for row in rows] == ["A", "B"]
+    assert len(transport.urls) == 2
+
+
+def test_pagination_raises_when_the_page_limit_leaves_pages_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    transport = FakeTransport([_body([{ROW_ID: "A"}], pages=3, page=1)])
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.indicators()
+    assert len(transport.urls) == 1
+
+
+def test_a_user_row_cap_under_the_limit_is_not_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    responses = [
+        _body([{ROW_ID: "A"}], pages=3, page=1),
+        _body([{ROW_ID: "B"}], pages=3, page=2),
+    ]
+    transport = FakeTransport(responses)
+    rows = _client(transport).indicators(max_rows=SHORT_ROW_CAP)
+    assert len(rows) == SHORT_ROW_CAP
+    assert len(transport.urls) == 2
+
+
+def test_a_page_number_that_does_not_match_is_invalid_response() -> None:
+    responses = [
+        _body([{ROW_ID: "A"}], pages=3, page=1),
+        _body([{ROW_ID: "B"}], pages=3, page=1),
+    ]
+    transport = FakeTransport(responses)
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.indicators()
+    assert info.value.code == INVALID_RESPONSE
+    assert len(transport.urls) == 2
+
+
+def test_a_page_number_on_an_empty_page_is_ignored() -> None:
+    responses = [
+        _body([{ROW_ID: "A"}], pages=3, page=1),
+        _body(None, pages=3, page=0),
+    ]
+    transport = FakeTransport(responses)
+    rows = _client(transport).indicators()
+    assert [row[ROW_ID] for row in rows] == ["A"]
+    assert len(transport.urls) == 2
+
+
+def test_a_nineteen_digit_page_count_is_invalid_response() -> None:
+    transport = FakeTransport([_body([{ROW_ID: "A"}], pages=NINETEEN_NINES)])
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.indicators()
+    assert info.value.code == INVALID_RESPONSE
+
+
+def test_an_eighteen_digit_page_count_raises_too_many_pages() -> None:
+    transport = FakeTransport([_body([{ROW_ID: "A"}], pages=EIGHTEEN_NINES)])
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.indicators()

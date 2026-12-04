@@ -16,7 +16,10 @@ from autoetl.collect.client import (
     DtdDeclarationError,
     RateLimiter,
     Transport,
+    check_page_echo,
+    check_page_limit,
     decode_json_object,
+    read_int,
     read_limited,
     reject_dtd_declarations,
     resolve_api_key,
@@ -130,7 +133,8 @@ class OpenDartClient:
         """공시 목록을 `total_page`까지 `page_no`를 넘기며 모두 모은다.
 
         `max_pages`를 주면 그 수만큼만 받는다(문서의 `page_count` 상한 100을 넘는
-        값은 `ValueError`).
+        값은 `ValueError`). 받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는
+        쪽의 쪽 번호가 요청한 값과 다르면 `ApiError`를 낸다.
         """
         if not 1 <= page_count <= MAX_PAGE_COUNT:
             raise ValueError(f"page_count는 1~{MAX_PAGE_COUNT} 사이여야 합니다.")
@@ -146,13 +150,21 @@ class OpenDartClient:
             payload = self._call("list.json", params)
             if _text(payload.get("status")) == STATUS_NO_DATA:
                 break
-            rows.extend(_rows(payload))
+            page_rows = _rows(payload)
+            echoed = read_int(payload.get("page_no"))
+            check_page_echo(SERVICE, "page_no", page_no, echoed, has_rows=bool(page_rows))
+            rows.extend(page_rows)
             if max_pages is not None and page_no >= max_pages:
                 break
             total_page = _int_field(payload, "total_page")
             if total_page is None or page_no >= total_page:
                 break
-            page_no += 1
+            next_page = page_no + 1
+            last_page = total_page
+            if max_pages is not None:
+                last_page = min(last_page, max_pages)
+            check_page_limit(SERVICE, next_page, last_page)
+            page_no = next_page
         return rows
 
     def financial_statements(
@@ -251,17 +263,8 @@ def _text(value: Any) -> str:
 
 
 def _int_field(payload: Mapping[str, Any], name: str) -> int | None:
-    """JSON 값에서 정수를 꺼낸다. 정수나 ASCII 숫자 문자열이 아니면 `None`."""
-    value = payload.get(name)
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        token = value.strip()
-        if token.isascii() and token.isdigit():
-            return int(token)
-    return None
+    """JSON 값에서 정수를 꺼낸다. 정수나 짧은 ASCII 숫자 문자열이 아니면 `None`."""
+    return read_int(payload.get(name))
 
 
 def _optional_params(**values: str | None) -> dict[str, str]:
