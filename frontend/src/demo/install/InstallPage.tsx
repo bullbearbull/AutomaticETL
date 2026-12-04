@@ -25,11 +25,15 @@ function visitorPlatform(): Platform {
 
 function CommandRow({ label, command, note }: Readonly<{ label: string; command: string; note?: string }>) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const copy = () => {
-    navigator.clipboard.writeText(command).then(
-      () => setCopyState('copied'),
-      () => setCopyState('failed'),
-    );
+  const copy = async () => {
+    try {
+      // Browsers leave out navigator.clipboard on a plain-HTTP page that is not localhost.
+      if (!navigator.clipboard) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(command);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
   };
   let message = '';
   if (copyState === 'copied') message = installCopy.now.copied;
@@ -39,7 +43,7 @@ function CommandRow({ label, command, note }: Readonly<{ label: string; command:
       <span className={styles.stepLabel}>{label}</span>
       <div className={styles.commandRow}>
         <code className={styles.command}>{command}</code>
-        <Button onPress={copy} aria-label={`${label}: ${installCopy.now.copy}`}>
+        <Button onPress={() => void copy()} aria-label={`${label}: ${installCopy.now.copy}`}>
           {installCopy.now.copy}
         </Button>
       </div>
