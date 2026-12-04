@@ -1216,7 +1216,8 @@ def test_table_warning_follows_unit_across_virtual_page_split(tmp_path: Path) ->
     pages = extract_docx_pages(_make_pkg(tmp_path, filler + oversized_table))
 
     assert len(pages) == 2
-    assert _paras(pages[0].items) and not _tables(pages[0].items)
+    assert _paras(pages[0].items)
+    assert not _tables(pages[0].items)
     assert not any("상한" in w for w in pages[0].warnings)
     table_pages = [p for p in pages if any(isinstance(it, RawDocxTableItem) for it in p.items)]
     assert len(table_pages) == 1
