@@ -292,6 +292,9 @@ def _run_catalog(args: argparse.Namespace) -> int:
 
     try:
         if args.rollback:
+            # 쓰기 연결은 첫 페이지를 읽는 PRAGMA 확인으로 DB가 아닌 파일을 거부하므로,
+            # 읽기 전용 사전 검사 없이 바로 롤백한다. 읽기 전용 연결은 이전 프로세스가
+            # 남긴 핫 저널을 복구할 수 없어 정상 파일도 실패할 수 있다.
             res = rollback_batch(args.db, args.rollback, engine=args.engine)
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))

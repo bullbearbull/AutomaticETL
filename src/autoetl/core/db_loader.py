@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -26,12 +27,13 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar, cast
 
 import duckdb
 
@@ -103,7 +105,14 @@ _HASH_PREFIX = "h_"
 _MASKING_SCHEME = "hmac-sha256-24"
 _MASKING_KEY_ID_RE = re.compile(r"k_[0-9a-f]{12}\Z")
 
+# SQLite/DuckDB가 파일 대신 메모리 DB를 뜻하는 특수 대상 이름.
+_MEMORY_DB_TARGET = ":memory:"
+# DuckDB DB 파일 머리글(8바이트 뒤 4바이트)의 매직 마커.
+_DUCKDB_MAGIC = b"DUCK"
+_DUCKDB_MAGIC_OFFSET = 8
+
 _KeyHashColumns = Mapping[str, Mapping[str, tuple[str, int]]]
+_F = TypeVar("_F", bound=Callable[..., Any])
 _TableAliases = Mapping[str, Collection[str]]
 _ColumnAliases = Mapping[tuple[str, str], Collection[str]]
 
@@ -441,6 +450,143 @@ def render_management_tables_ddl(dialect: str = "postgres") -> str:
     return ";\n\n".join(stmts) + ";\n"
 
 
+def _sqlite_corrupt_error(db_path: str | Path) -> InputError:
+    return InputError(f"SQLite DB 파일이 아니거나 손상됐다: {Path(db_path).name}")
+
+
+def _translate_sqlite_corruption(func: _F) -> _F:
+    """SQLite 손상 오류(``DatabaseError``)를 입력 오류로 바꾸는 데코레이터.
+
+    머리글은 유효하지만 표 페이지가 손상된 파일은 연결 단계의 ``PRAGMA`` 검사를 통과한
+    뒤 조회·변경 중에 ``sqlite3.DatabaseError``("file is not a database", "malformed" 등)로
+    드러난다. 잠금·디스크 오류(``OperationalError``)와 무결성 제약 위반
+    (``IntegrityError``)·SQL 오류(``ProgrammingError``)는 파일 내용 문제가 아니므로 그대로
+    전파한다. ``sqlite3.DatabaseError``의 하위 클래스 중 정확히 그 형식일 때만 바꾼다.
+    """
+
+    @functools.wraps(func)
+    def wrapper(db_path: str | Path, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return func(db_path, *args, **kwargs)
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError as exc:
+            if type(exc) is not sqlite3.DatabaseError:
+                raise
+            raise _sqlite_corrupt_error(db_path) from exc
+
+    return cast(_F, wrapper)
+
+
+def _verify_sqlite_readable(conn: sqlite3.Connection, db_path: Path) -> None:
+    """연결이 실제 DB 파일을 읽는지 확인한다(손상·비DB 파일은 입력 오류).
+
+    `PRAGMA foreign_keys`는 파일을 읽지 않으므로 첫 페이지를 읽는 `schema_version`으로
+    검사한다. 잠금·디스크 오류(`sqlite3.OperationalError`)와 하위 형식
+    (`IntegrityError` 등)은 그대로 전파한다.
+    """
+    try:
+        conn.execute("PRAGMA schema_version").fetchone()
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as exc:
+        if type(exc) is not sqlite3.DatabaseError:
+            raise
+        conn.close()
+        raise _sqlite_corrupt_error(db_path) from exc
+
+
+def _is_memory_target(target: str | Path) -> bool:
+    """파일 대신 메모리 DB를 쓰는 대상 이름인지 확인한다."""
+    text = str(target)
+    return text == _MEMORY_DB_TARGET or text.startswith(_MEMORY_DB_TARGET)
+
+
+def _has_duckdb_magic(db_path: Path) -> bool:
+    """파일 머리에 DuckDB 매직 마커가 있는지 확인한다.
+
+    파일을 열 수 없으면(다른 프로세스의 잠금·권한 오류 등 ``OSError``) 여기서 삼키지
+    않고 그대로 전파한다. 호출자(``_duckdb_connect_guard``)는 이 ``OSError``를 "마커 없음"이
+    아니라 파일 내용 문제가 아니라는 신호로 보고 원래 DuckDB 예외를 다시 던진다.
+    """
+    with db_path.open("rb") as fh:
+        fh.seek(_DUCKDB_MAGIC_OFFSET)
+        return fh.read(len(_DUCKDB_MAGIC)) == _DUCKDB_MAGIC
+
+
+def _duckdb_corrupt_error(db_path: str | Path) -> InputError:
+    return InputError(f"DuckDB DB 파일이 아니거나 손상됐다: {Path(db_path).name}")
+
+
+@contextmanager
+def _duckdb_connect_guard(target: str | Path) -> Iterator[None]:
+    """DuckDB 연결 직후의 카탈로그 조회를 감싸 비DB 파일을 입력 오류로 바꾼다.
+
+    다른 형식(SQLite 등) 파일은 ``duckdb.connect``를 통과한 뒤 첫 카탈로그 조회에서
+    ``duckdb.Error``("file is not a database")로 드러나므로 연결 직후 조회까지 감싼다.
+    메모리 DB와 DuckDB 매직 마커가 있는 파일의 오류(잠금·권한·손상)는 원래 예외를
+    그대로 전파한다. 머리글을 읽을 수 없으면(``OSError``) "마커 없음"으로 단정하지 않고
+    원래 예외를 전파한다. 연결 설정 충돌(``ConnectionException``)도 파일 내용 문제가
+    아니므로 항상 그대로 전파한다.
+    """
+    try:
+        yield
+    except duckdb.ConnectionException:
+        raise
+    except duckdb.Error as exc:
+        if _is_memory_target(target):
+            raise
+        try:
+            has_magic = _has_duckdb_magic(Path(target))
+        except OSError:
+            raise exc from None
+        if has_magic:
+            raise
+        raise _duckdb_corrupt_error(target) from exc
+
+
+def _connect_sqlite(target: str | Path, *, read_only: bool) -> sqlite3.Connection:
+    """SQLite 연결을 열고 실제로 파일을 읽을 수 있는지 확인한다."""
+    db_p = Path(target)
+    if read_only:
+        conn = sqlite3.connect(
+            f"{db_p.absolute().as_uri()}?mode=ro", uri=True, isolation_level=None
+        )
+    else:
+        if not _is_memory_target(target):
+            db_p.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_p), isolation_level=None)
+    try:
+        _verify_sqlite_readable(conn, db_p)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _connect_duckdb(target: str | Path, *, read_only: bool = False) -> Any:
+    """DuckDB 연결을 열고 카탈로그 조회로 실제 DB 파일인지 확인한다.
+
+    DB가 아닌 파일·손상 파일은 입력 오류로 정리한다. 같은 프로세스가 이미 파일을 다른
+    설정(읽기 전용 여부)으로 열어 둔 경우처럼 연결 설정 충돌은 파일 내용 문제가 아니므로
+    기존 예외를 그대로 전파한다. 다른 프로세스의 파일 잠금도 같은 ``duckdb.Error``로
+    올라와 예외 종류만으로는 구분할 수 없으므로, 파일 머리에 DuckDB 매직 마커가 없을
+    때만 입력 오류로 바꾸고 마커가 있으면 잠금·권한 등 원래 예외를 그대로 전파한다.
+    이후 쿼리의 SQL 오류는 그대로 전파한다.
+    """
+    db_p = Path(target)
+    if not read_only and not _is_memory_target(target):
+        db_p.parent.mkdir(parents=True, exist_ok=True)
+    with _duckdb_connect_guard(target):
+        conn = duckdb.connect(str(db_p), read_only=read_only)
+        try:
+            conn.execute("SHOW TABLES").fetchall()
+        except BaseException:
+            conn.close()
+            raise
+    return conn
+
+
 class _DbAdapter:
     """SQLite · DuckDB · 선택적 PostgreSQL(psycopg) 공통 경량 DB 어댑터."""
 
@@ -452,22 +598,10 @@ class _DbAdapter:
         self._in_tx = False
 
         if self.engine == "sqlite":
-            db_p = Path(target)
-            if read_only:
-                conn = sqlite3.connect(
-                    f"{db_p.absolute().as_uri()}?mode=ro", uri=True, isolation_level=None
-                )
-            else:
-                if self.target_str != ":memory:":
-                    db_p.parent.mkdir(parents=True, exist_ok=True)
-                conn = sqlite3.connect(str(db_p), isolation_level=None)
-            conn.execute("PRAGMA foreign_keys = ON")
-            self._conn = conn
+            self._conn = _connect_sqlite(target, read_only=read_only)
+            self._conn.execute("PRAGMA foreign_keys = ON")
         elif self.engine == "duckdb":
-            db_p = Path(target)
-            if not read_only and self.target_str != ":memory:":
-                db_p.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = duckdb.connect(str(db_p), read_only=read_only)
+            self._conn = _connect_duckdb(target, read_only=read_only)
         else:
             try:
                 import psycopg  # type: ignore[import-not-found]
@@ -1525,7 +1659,7 @@ def _prepare_masking_key(
     source_names: Mapping[str, str] | None = None,
 ) -> tuple[MaskingKey | None, bool]:
     database_id = None
-    if engine == "postgres" or (str(db_path) != ":memory:" and Path(db_path).exists()):
+    if engine == "postgres" or (str(db_path) != _MEMORY_DB_TARGET and Path(db_path).exists()):
         try:
             database_id = _read_existing_hash_state(
                 db_path,
@@ -3568,13 +3702,18 @@ def load_tables(
     )
 
 
+@_translate_sqlite_corruption
 def inspect_db_catalog(
     db_path: str | Path,
     *,
     engine: str = "sqlite",
     limit: int = 50,
 ) -> dict[str, Any]:
-    """적재된 DB의 기본 데이터 관리 테이블(배치·데이터셋·컬럼 사전·격리함)과 표 현황을 조회한다."""
+    """적재된 DB의 기본 데이터 관리 테이블(배치·데이터셋·컬럼 사전·격리함)과 표 현황을 조회한다.
+
+    머리글은 유효하지만 표 페이지가 손상된 SQLite 파일은 조회 중 ``DatabaseError``
+    (잠금·디스크 오류인 ``OperationalError``·제약 위반은 제외)로 드러나 입력 오류로 정리된다.
+    """
     norm_engine = _normalize_engine(engine)
     adapter = _DbAdapter(db_path, norm_engine)
     try:
@@ -3735,13 +3874,18 @@ def inspect_db_catalog(
         adapter.close()
 
 
+@_translate_sqlite_corruption
 def rollback_batch(
     db_path: str | Path,
     batch_id: str,
     *,
     engine: str = "sqlite",
 ) -> dict[str, Any]:
-    """지정 ``batch_id``의 신규 적재 행은 역순 삭제하고, UPSERT로 갱신된 기존 행은 원복한다."""
+    """지정 ``batch_id``의 신규 적재 행은 역순 삭제하고, UPSERT로 갱신된 기존 행은 원복한다.
+
+    머리글은 유효하지만 표 페이지가 손상된 SQLite 파일은 롤백 중 ``DatabaseError``
+    (잠금·디스크 오류인 ``OperationalError``·제약 위반은 제외)로 드러나 입력 오류로 정리된다.
+    """
     norm_engine = _normalize_engine(engine)
     adapter = _DbAdapter(db_path, norm_engine)
     try:

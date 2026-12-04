@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +54,53 @@ class ExtractedPdfDocument:
     metadata: DocumentMetadata
     outline: list[OutlineEntry]
     pages: list[RawPageData]
+    # 내용을 읽지 못해 건너뛴 페이지의 경고(사용자에게 표시).
+    warnings: list[str] = field(default_factory=list)
+
+
+# 페이지 내용 스트림이 손상됐을 때 pypdf가 올리는 예외.
+# PdfReadError 하위 예외(PdfStreamError 등)와 잘못된 자료 구조를 가리키는
+# 내장 예외만 잡고, 프로그래밍 오류나 자원 오류는 그대로 전파한다.
+_PAGE_READ_ERRORS: tuple[type[BaseException], ...] = (
+    PdfReadError,
+    ValueError,
+    KeyError,
+    TypeError,
+)
+
+
+def _page_skip_warning(page_num: int) -> str:
+    return f"{page_num}쪽 내용을 읽지 못해 건너뜀"
+
+
+def _all_pages_failed_error(exc: BaseException) -> ParserInputError:
+    return ParserInputError(
+        f"PDF 내용을 읽을 수 없다(모든 페이지의 내용 스트림이 손상됨): {type(exc).__name__}"
+    )
+
+
+def _extract_pages_tolerating_errors(
+    reader: pypdf.PdfReader, target_pages: list[int]
+) -> tuple[list[RawPageData], list[str]]:
+    """페이지마다 추출을 시도하고, 읽지 못한 페이지만 경고와 함께 건너뛴다."""
+    raw_pages: list[RawPageData] = []
+    skipped_warnings: list[str] = []
+    last_error: BaseException | None = None
+    for page_num in target_pages:
+        try:
+            raw_pages.append(extract_page_primitives(reader.pages[page_num - 1], page_num))
+        except ParserInputError:
+            # ParserInputError는 ValueError 하위라 페이지 오류 처리에 먼저 잡히므로,
+            # 입력 오류는 페이지를 건너뛰지 않고 그대로 전파한다.
+            raise
+        except _PAGE_READ_ERRORS as exc:
+            last_error = exc
+            skipped_warnings.append(_page_skip_warning(page_num))
+
+    # 선택한 페이지가 원래 없었던 경우가 아니라 모두 읽기 실패한 경우만 입력 오류로 본다.
+    if not raw_pages and skipped_warnings and last_error is not None:
+        raise _all_pages_failed_error(last_error)
+    return raw_pages, skipped_warnings
 
 
 def _sha256_file(path: Path) -> str:
@@ -1230,8 +1277,11 @@ def extract_pdf_document(
         is_encrypted=is_encrypted,
     )
 
-    raw_pages: list[RawPageData] = []
-    for page_num in target_pages:
-        raw_pages.append(extract_page_primitives(reader.pages[page_num - 1], page_num))
+    raw_pages, page_warnings = _extract_pages_tolerating_errors(reader, target_pages)
 
-    return ExtractedPdfDocument(metadata=metadata, outline=outline, pages=raw_pages)
+    return ExtractedPdfDocument(
+        metadata=metadata,
+        outline=outline,
+        pages=raw_pages,
+        warnings=page_warnings,
+    )
