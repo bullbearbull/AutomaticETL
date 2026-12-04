@@ -110,6 +110,8 @@ _MEMORY_DB_TARGET = ":memory:"
 # DuckDB DB 파일 머리글(8바이트 뒤 4바이트)의 매직 마커.
 _DUCKDB_MAGIC = b"DUCK"
 _DUCKDB_MAGIC_OFFSET = 8
+# 체크섬 손상 메시지(duckdb 1.x ``IO Error: ...``, 2.x 접두사 없음)를 문장 첫머리에서만 인식한다.
+_DUCKDB_CORRUPT_RE = re.compile(r"^(?:IO Error: )?Corrupt database file:")
 
 _KeyHashColumns = Mapping[str, Mapping[str, tuple[str, int]]]
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -534,11 +536,8 @@ def _duckdb_connect_guard(target: str | Path) -> Iterator[None]:
         yield
     except duckdb.ConnectionException:
         raise
-    # DuckDB 2.0은 잠금·손상 오류를 ``duckdb.Error`` 계열로 올려 잡을 수는 있지만, 손상 예외를
-    # ``IOException``이 아닌 ``Error``로 던지므로 예외 종류 대신 메시지로 판별한다.
-    except Exception as exc:
-        is_duckdb_error = isinstance(exc, duckdb.Error) or type(exc).__module__ == "_duckdb"
-        if not is_duckdb_error or _is_memory_target(target):
+    except duckdb.Error as exc:
+        if _is_memory_target(target):
             raise
         try:
             has_magic = _has_duckdb_magic(Path(target))
@@ -547,7 +546,7 @@ def _duckdb_connect_guard(target: str | Path) -> Iterator[None]:
         if has_magic:
             # duckdb 1.x는 ``IOException``, 2.x는 ``Error``로 체크섬 손상을 올리므로
             # 예외 종류 대신 메시지로 판별한다.
-            if "Corrupt database file" in str(exc):
+            if _DUCKDB_CORRUPT_RE.match(str(exc)):
                 raise _duckdb_corrupt_error(target) from exc
             raise
         raise _duckdb_corrupt_error(target) from exc

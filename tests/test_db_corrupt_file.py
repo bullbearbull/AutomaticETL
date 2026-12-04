@@ -213,6 +213,48 @@ def test_duckdb_lock_io_error_keeps_original_exception(
         _DbAdapter(db_path, "duckdb")
 
 
+def test_duckdb_lock_path_containing_corrupt_text_is_not_input_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """잠금 오류 메시지 속 경로에 손상 문구가 있어도 입력 오류로 바꾸지 않는다."""
+    db_path = tmp_path / "locked.duckdb"
+    writer = duckdb.connect(str(db_path))
+    writer.close()
+    lock_message = (
+        'IO Error: Could not set lock on file "/x/Corrupt database file.duckdb": '
+        "Conflicting lock is held"
+    )
+
+    def _raise_lock(*_args: object, **_kwargs: object) -> object:
+        raise duckdb.IOException(lock_message)
+
+    monkeypatch.setattr(duckdb, "connect", _raise_lock)
+
+    with pytest.raises(duckdb.IOException, match="Could not set lock"):
+        _DbAdapter(db_path, "duckdb")
+
+
+def test_duckdb_2x_checksum_corruption_becomes_input_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """duckdb 2.x가 ``Error``로 올리는 체크섬 손상은 입력 오류로 바꾼다."""
+    db_path = tmp_path / "valid.duckdb"
+    writer = duckdb.connect(str(db_path))
+    writer.close()
+    corrupt_message = (
+        "Corrupt database file: computed checksum 1 does not match "
+        "stored checksum 2 in block at location 12288"
+    )
+
+    def _raise_corrupt(*_args: object, **_kwargs: object) -> object:
+        raise duckdb.Error(corrupt_message)
+
+    monkeypatch.setattr(duckdb, "connect", _raise_corrupt)
+
+    with pytest.raises(InputError):
+        _DbAdapter(db_path, "duckdb")
+
+
 _DUCKDB_CORRUPT_OFFSET = 12288
 _DUCKDB_CORRUPT_LEN = 512
 
