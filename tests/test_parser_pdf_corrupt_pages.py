@@ -84,3 +84,21 @@ def test_all_corrupt_pages_raise_input_error_and_cli_exits_one(tmp_path: Path) -
         parse_document(pdf_path, options=ParseOptions(extract_crops=False))
 
     assert cli_main(["parse", str(pdf_path)]) == 1
+
+
+def test_page_parser_input_error_is_not_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """페이지 추출 중 입력 오류는 경고로 건너뛰지 않고 그대로 전파한다."""
+    import io
+
+    import pypdf
+
+    from autoetl.parser.pdf import extractor
+
+    def _raise_input_error(_page: object, _page_number: int) -> object:
+        raise ParserInputError("페이지 입력 오류")
+
+    monkeypatch.setattr(extractor, "extract_page_primitives", _raise_input_error)
+    reader = pypdf.PdfReader(io.BytesIO(_build_multipage_pdf(["PageA", "PageB"])))
+
+    with pytest.raises(ParserInputError, match="페이지 입력 오류"):
+        extractor._extract_pages_tolerating_errors(reader, [1, 2])

@@ -284,7 +284,7 @@ def _run_key(args: argparse.Namespace) -> int:
 def _run_catalog(args: argparse.Namespace) -> int:
     import json
 
-    from autoetl.core.db_loader import inspect_db_catalog, rollback_batch, verify_db_file_readable
+    from autoetl.core.db_loader import inspect_db_catalog, rollback_batch
 
     if args.engine in {"sqlite", "duckdb"} and not Path(args.db).is_file():
         print(f"DB 파일이 없다: {args.db}", file=sys.stderr)
@@ -292,10 +292,9 @@ def _run_catalog(args: argparse.Namespace) -> int:
 
     try:
         if args.rollback:
-            # 카탈로그 명령은 기존 DB만 다루므로, DB가 아닌 파일에 롤백용 관리 스키마를 새로
-            # 만들지 않도록 쓰기 연결 전에 읽기 전용으로 먼저 확인한다.
-            if getattr(args, "existing_db", False):
-                verify_db_file_readable(args.db, engine=args.engine)
+            # 쓰기 연결은 첫 페이지를 읽는 PRAGMA 확인으로 DB가 아닌 파일을 거부하므로,
+            # 읽기 전용 사전 검사 없이 바로 롤백한다. 읽기 전용 연결은 이전 프로세스가
+            # 남긴 핫 저널을 복구할 수 없어 정상 파일도 실패할 수 있다.
             res = rollback_batch(args.db, args.rollback, engine=args.engine)
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -1261,8 +1260,6 @@ def main(argv: list[str] | None = None) -> int:
             "적재된 DB의 데이터 관리 대장(_etl_load_batches/_etl_datasets/격리함) 조회 및 배치 롤백"
         ),
     )
-    # 조회·롤백은 기존 DB를 열기만 하므로 없는 파일을 새로 만들지 않는다.
-    catalog_cmd.set_defaults(existing_db=True)
     catalog_cmd.add_argument(
         "db",
         type=str,

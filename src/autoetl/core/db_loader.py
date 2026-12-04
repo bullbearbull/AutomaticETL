@@ -26,7 +26,8 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
@@ -102,6 +103,12 @@ _LEGACY_HASH_HEX_DIGITS = 16
 _HASH_PREFIX = "h_"
 _MASKING_SCHEME = "hmac-sha256-24"
 _MASKING_KEY_ID_RE = re.compile(r"k_[0-9a-f]{12}\Z")
+
+# SQLite/DuckDB가 파일 대신 메모리 DB를 뜻하는 특수 대상 이름.
+_MEMORY_DB_TARGET = ":memory:"
+# DuckDB DB 파일 머리글(8바이트 뒤 4바이트)의 매직 마커.
+_DUCKDB_MAGIC = b"DUCK"
+_DUCKDB_MAGIC_OFFSET = 8
 
 _KeyHashColumns = Mapping[str, Mapping[str, tuple[str, int]]]
 _TableAliases = Mapping[str, Collection[str]]
@@ -441,6 +448,26 @@ def render_management_tables_ddl(dialect: str = "postgres") -> str:
     return ";\n\n".join(stmts) + ";\n"
 
 
+def _sqlite_corrupt_error(db_path: str | Path) -> InputError:
+    return InputError(f"SQLite DB 파일이 아니거나 손상됐다: {Path(db_path).name}")
+
+
+@contextmanager
+def _corruption_guard(db_path: str | Path) -> Iterator[None]:
+    """SQLite 손상 오류를 입력 오류로 바꾼다.
+
+    머리글은 유효하지만 표 페이지가 손상된 파일은 연결 단계의 ``PRAGMA`` 검사를 통과한
+    뒤 조회·변경 중에 ``DatabaseError``로 드러난다. 잠금·디스크 오류
+    (``OperationalError``)는 파일 내용 문제가 아니므로 그대로 전파한다.
+    """
+    try:
+        yield
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as exc:
+        raise _sqlite_corrupt_error(db_path) from exc
+
+
 def _verify_sqlite_readable(conn: sqlite3.Connection, db_path: Path) -> None:
     """연결이 실제 DB 파일을 읽는지 확인한다(손상·비DB 파일은 입력 오류).
 
@@ -453,15 +480,44 @@ def _verify_sqlite_readable(conn: sqlite3.Connection, db_path: Path) -> None:
         raise
     except sqlite3.DatabaseError as exc:
         conn.close()
-        raise InputError(f"SQLite DB 파일이 아니거나 손상됐다: {db_path.name}") from exc
+        raise _sqlite_corrupt_error(db_path) from exc
 
 
-def _open_duckdb(db_path: Path, *, read_only: bool) -> Any:
-    """DuckDB 연결을 열고, DB가 아닌 파일·손상 파일은 입력 오류로 정리한다."""
+def _has_duckdb_magic(db_path: Path) -> bool:
+    """파일 머리에 DuckDB 매직 마커가 있는지 확인한다. 읽을 수 없으면 ``False``다."""
     try:
-        return duckdb.connect(str(db_path), read_only=read_only)
+        with db_path.open("rb") as fh:
+            fh.seek(_DUCKDB_MAGIC_OFFSET)
+            return fh.read(len(_DUCKDB_MAGIC)) == _DUCKDB_MAGIC
+    except OSError:
+        return False
+
+
+def _duckdb_corrupt_error(db_path: str | Path) -> InputError:
+    return InputError(f"DuckDB DB 파일이 아니거나 손상됐다: {Path(db_path).name}")
+
+
+@contextmanager
+def _duckdb_corruption_guard(target: str | Path, conn: Any | None = None) -> Iterator[None]:
+    """DuckDB의 ``Error``를 입력 오류로 바꾼다.
+
+    다른 형식(SQLite 등) 파일은 연결 단계를 통과한 뒤 첫 조회에서 ``duckdb.Error``
+    ("file is not a database")로 드러나므로 조회 구간까지 감싼다. 파일에 DuckDB 매직
+    마커가 있으면 잠금·권한·손상 등 원래 예외를 그대로 전파하고, 마커가 없으면 형식이
+    다른 파일이므로 입력 오류로 바꾼다. 연결 설정 충돌(``ConnectionException``)은 파일
+    내용 문제가 아니므로 항상 그대로 전파한다.
+    """
+    db_p = Path(target)
+    try:
+        yield
+    except duckdb.ConnectionException:
+        raise
     except duckdb.Error as exc:
-        raise InputError(f"DuckDB DB 파일이 아니거나 손상됐다: {db_path.name}") from exc
+        if str(target) == _MEMORY_DB_TARGET or _has_duckdb_magic(db_p):
+            raise
+        if conn is not None:
+            conn.close()
+        raise _duckdb_corrupt_error(db_p) from exc
 
 
 def _connect_sqlite(target: str | Path, *, read_only: bool) -> sqlite3.Connection:
@@ -472,29 +528,60 @@ def _connect_sqlite(target: str | Path, *, read_only: bool) -> sqlite3.Connectio
             f"{db_p.absolute().as_uri()}?mode=ro", uri=True, isolation_level=None
         )
     else:
-        if str(target) != ":memory:":
+        if str(target) != _MEMORY_DB_TARGET:
             db_p.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(db_p), isolation_level=None)
     _verify_sqlite_readable(conn, db_p)
     return conn
 
 
-def _connect_duckdb(target: str | Path, *, read_only: bool) -> Any:
+class _DuckDbGuardedConnection:
+    """DuckDB 연결을 감싸 모든 호출의 ``duckdb.Error``를 입력 오류로 정리한다.
+
+    다른 형식(SQLite 등) 파일은 연결 단계를 통과한 뒤 첫 조회에서 ``duckdb.Error``
+    ("file is not a database")로 드러나므로, 어댑터가 쓰는 메서드를 조회 구간까지 감싸야
+    적재·롤백·카탈로그가 같은 입력 오류로 끝난다.
+    """
+
+    def __init__(self, conn: Any, target: str | Path) -> None:
+        self._conn = conn
+        self._target = target
+
+    def _call(self, method: str, *args: Any) -> Any:
+        with _duckdb_corruption_guard(self._target, self._conn):
+            return getattr(self._conn, method)(*args)
+
+    def execute(self, *args: Any) -> Any:
+        return self._call("execute", *args)
+
+    def executemany(self, *args: Any) -> Any:
+        return self._call("executemany", *args)
+
+    def fetchone(self, *args: Any) -> Any:
+        return self._call("fetchone", *args)
+
+    def fetchall(self, *args: Any) -> Any:
+        return self._call("fetchall", *args)
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _connect_duckdb(target: str | Path, *, read_only: bool = False) -> Any:
     """DuckDB 연결을 연다.
 
     DB가 아닌 파일·손상 파일은 입력 오류로 정리한다. 같은 프로세스가 이미 파일을 다른
     설정(읽기 전용 여부)으로 열어 둔 경우처럼 연결 설정 충돌은 파일 내용 문제가 아니므로
-    기존 예외를 그대로 전파한다.
+    기존 예외를 그대로 전파한다. 다른 프로세스의 파일 잠금도 같은 ``duckdb.Error``로
+    올라와 예외 종류만으로는 구분할 수 없으므로, 파일 머리에 DuckDB 매직 마커가 없을
+    때만 입력 오류로 바꾸고 마커가 있으면 잠금·권한 등 원래 예외를 그대로 전파한다.
     """
     db_p = Path(target)
-    if not read_only and str(target) != ":memory:":
+    if not read_only and str(target) != _MEMORY_DB_TARGET:
         db_p.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        return duckdb.connect(str(db_p), read_only=read_only)
-    except duckdb.ConnectionException:
-        raise
-    except duckdb.Error as exc:
-        raise InputError(f"DuckDB DB 파일이 아니거나 손상됐다: {db_p.name}") from exc
+    with _duckdb_corruption_guard(target):
+        conn = duckdb.connect(str(db_p), read_only=read_only)
+    return _DuckDbGuardedConnection(conn, target)
 
 
 class _DbAdapter:
@@ -1569,7 +1656,7 @@ def _prepare_masking_key(
     source_names: Mapping[str, str] | None = None,
 ) -> tuple[MaskingKey | None, bool]:
     database_id = None
-    if engine == "postgres" or (str(db_path) != ":memory:" and Path(db_path).exists()):
+    if engine == "postgres" or (str(db_path) != _MEMORY_DB_TARGET and Path(db_path).exists()):
         try:
             database_id = _read_existing_hash_state(
                 db_path,
@@ -3612,177 +3699,185 @@ def load_tables(
     )
 
 
-def verify_db_file_readable(db_path: str | Path, *, engine: str = "sqlite") -> None:
-    """기존 DB 파일을 읽기 전용으로 열어 손상·비DB 파일이면 입력 오류로 끝낸다."""
-    adapter = _DbAdapter(db_path, _normalize_engine(engine), read_only=True)
-    adapter.close()
-
-
 def inspect_db_catalog(
     db_path: str | Path,
     *,
     engine: str = "sqlite",
     limit: int = 50,
 ) -> dict[str, Any]:
-    """적재된 DB의 기본 데이터 관리 테이블(배치·데이터셋·컬럼 사전·격리함)과 표 현황을 조회한다."""
+    """적재된 DB의 기본 데이터 관리 테이블(배치·데이터셋·컬럼 사전·격리함)과 표 현황을 조회한다.
+
+    머리글은 유효하지만 표 페이지가 손상된 SQLite 파일은 조회 중 ``DatabaseError``
+    (잠금·디스크 오류인 ``OperationalError`` 제외)로 드러나 입력 오류로 정리된다.
+    """
     norm_engine = _normalize_engine(engine)
     adapter = _DbAdapter(db_path, norm_engine)
-    try:
-        p = adapter.placeholder
-        all_tables = adapter.list_user_tables()
-        mgmt_set = {*DEFAULT_MANAGEMENT_TABLES, _MASKING_KEY_TABLE, _KEY_HASH_COLUMNS_TABLE}
-        business_tables: list[dict[str, Any]] = []
-        for tbl in all_tables:
-            if tbl in mgmt_set:
-                continue
-            cnt_row = adapter.fetchone(f"SELECT COUNT(*) FROM {_qi(tbl)}")
-            business_tables.append(
+    with _corruption_guard(db_path):
+        try:
+            return _collect_catalog(adapter, db_path, norm_engine, limit)
+        finally:
+            adapter.close()
+
+
+def _collect_catalog(
+    adapter: _DbAdapter,
+    db_path: str | Path,
+    norm_engine: str,
+    limit: int,
+) -> dict[str, Any]:
+    p = adapter.placeholder
+    all_tables = adapter.list_user_tables()
+    mgmt_set = {*DEFAULT_MANAGEMENT_TABLES, _MASKING_KEY_TABLE, _KEY_HASH_COLUMNS_TABLE}
+    business_tables: list[dict[str, Any]] = []
+    for tbl in all_tables:
+        if tbl in mgmt_set:
+            continue
+        cnt_row = adapter.fetchone(f"SELECT COUNT(*) FROM {_qi(tbl)}")
+        business_tables.append(
+            {
+                "table": tbl,
+                "row_count": int(cnt_row[0]) if cnt_row is not None else 0,
+                "columns": adapter.existing_columns(tbl),
+            }
+        )
+
+    batches: list[dict[str, Any]] = []
+    if adapter.table_exists("_etl_load_batches"):
+        rows = adapter.fetchall(
+            f'SELECT "batch_id", "loaded_at", "purpose", "selected_candidate_id", '
+            f'"db_engine", "status", "table_count", "total_rows_read", '
+            f'"total_rows_loaded", "total_rows_quarantined", "notes" '
+            f'FROM "_etl_load_batches" ORDER BY "loaded_at" DESC LIMIT {p}',
+            (limit,),
+        )
+        for r in rows:
+            batches.append(
                 {
-                    "table": tbl,
-                    "row_count": int(cnt_row[0]) if cnt_row is not None else 0,
-                    "columns": adapter.existing_columns(tbl),
+                    "batch_id": r[0],
+                    "loaded_at": r[1],
+                    "purpose": r[2],
+                    "selected_candidate_id": r[3],
+                    "db_engine": r[4],
+                    "status": r[5],
+                    "table_count": int(r[6]),
+                    "total_rows_read": int(r[7]),
+                    "total_rows_loaded": int(r[8]),
+                    "total_rows_quarantined": int(r[9]),
+                    "notes": r[10],
                 }
             )
 
-        batches: list[dict[str, Any]] = []
-        if adapter.table_exists("_etl_load_batches"):
-            rows = adapter.fetchall(
-                f'SELECT "batch_id", "loaded_at", "purpose", "selected_candidate_id", '
-                f'"db_engine", "status", "table_count", "total_rows_read", '
-                f'"total_rows_loaded", "total_rows_quarantined", "notes" '
-                f'FROM "_etl_load_batches" ORDER BY "loaded_at" DESC LIMIT {p}',
-                (limit,),
+    datasets: list[dict[str, Any]] = []
+    if adapter.table_exists("_etl_datasets"):
+        ds_cols = set(adapter.existing_columns("_etl_datasets"))
+        has_rows_updated = "rows_updated" in ds_cols
+        extra_sel = ', "rows_updated"' if has_rows_updated else ""
+        rows = adapter.fetchall(
+            f'SELECT "dataset_id", "batch_id", "load_order_index", "target_table", '
+            f'"dataset_kind", "source_name", "source_format", "source_encoding", '
+            f'"source_sha256", "schema_fingerprint", "increment_mode", "primary_key_columns", '
+            f'"rows_read", "rows_loaded", "rows_quarantined", '
+            f'"schema_drift_detected", "loaded_at"{extra_sel} '
+            f'FROM "_etl_datasets" ORDER BY "loaded_at" DESC, "load_order_index" ASC '
+            f"LIMIT {p}",
+            (limit,),
+        )
+        for r in rows:
+            kind_str = str(r[4])
+            try:
+                kind_ko = _DATASET_KIND_LABELS_KO[DatasetKind(kind_str)]
+            except ValueError:
+                kind_ko = kind_str
+            datasets.append(
+                {
+                    "dataset_id": r[0],
+                    "batch_id": r[1],
+                    "load_order_index": int(r[2]),
+                    "target_table": r[3],
+                    "dataset_kind": kind_str,
+                    "dataset_kind_label": kind_ko,
+                    "source_name": r[5],
+                    "source_format": r[6],
+                    "source_encoding": r[7],
+                    "source_sha256": r[8],
+                    "schema_fingerprint": r[9],
+                    "increment_mode": r[10],
+                    "primary_key_columns": json.loads(str(r[11])) if r[11] else [],
+                    "rows_read": int(r[12]),
+                    "rows_loaded": int(r[13]),
+                    "rows_quarantined": int(r[14]),
+                    "rows_updated": int(r[17]) if has_rows_updated and r[17] is not None else 0,
+                    "schema_drift_detected": bool(r[15]),
+                    "loaded_at": r[16],
+                }
             )
-            for r in rows:
-                batches.append(
-                    {
-                        "batch_id": r[0],
-                        "loaded_at": r[1],
-                        "purpose": r[2],
-                        "selected_candidate_id": r[3],
-                        "db_engine": r[4],
-                        "status": r[5],
-                        "table_count": int(r[6]),
-                        "total_rows_read": int(r[7]),
-                        "total_rows_loaded": int(r[8]),
-                        "total_rows_quarantined": int(r[9]),
-                        "notes": r[10],
-                    }
-                )
 
-        datasets: list[dict[str, Any]] = []
-        if adapter.table_exists("_etl_datasets"):
-            ds_cols = set(adapter.existing_columns("_etl_datasets"))
-            has_rows_updated = "rows_updated" in ds_cols
-            extra_sel = ', "rows_updated"' if has_rows_updated else ""
-            rows = adapter.fetchall(
-                f'SELECT "dataset_id", "batch_id", "load_order_index", "target_table", '
-                f'"dataset_kind", "source_name", "source_format", "source_encoding", '
-                f'"source_sha256", "schema_fingerprint", "increment_mode", "primary_key_columns", '
-                f'"rows_read", "rows_loaded", "rows_quarantined", '
-                f'"schema_drift_detected", "loaded_at"{extra_sel} '
-                f'FROM "_etl_datasets" ORDER BY "loaded_at" DESC, "load_order_index" ASC '
-                f"LIMIT {p}",
-                (limit,),
+    columns: list[dict[str, Any]] = []
+    if adapter.table_exists("_etl_column_registry"):
+        rows = adapter.fetchall(
+            f'SELECT "dataset_id", "target_table", "column_order", "source_column", '
+            f'"target_column", "data_role", "db_type", "is_primary_key", '
+            f'"is_unique", "foreign_key_ref", "transform_rule", "pii_level", '
+            f'"pii_types", "masking_policy" '
+            f'FROM "_etl_column_registry" ORDER BY "dataset_id" DESC, "column_order" ASC '
+            f"LIMIT {p}",
+            (limit * 10,),
+        )
+        for r in rows:
+            columns.append(
+                {
+                    "dataset_id": r[0],
+                    "target_table": r[1],
+                    "column_order": int(r[2]),
+                    "source_column": r[3],
+                    "target_column": r[4],
+                    "data_role": r[5],
+                    "db_type": r[6],
+                    "is_primary_key": bool(r[7]),
+                    "is_unique": bool(r[8]),
+                    "foreign_key_ref": r[9],
+                    "transform_rule": r[10],
+                    "pii_level": r[11],
+                    "pii_types": json.loads(str(r[12])) if r[12] else [],
+                    "masking_policy": r[13],
+                }
             )
-            for r in rows:
-                kind_str = str(r[4])
-                try:
-                    kind_ko = _DATASET_KIND_LABELS_KO[DatasetKind(kind_str)]
-                except ValueError:
-                    kind_ko = kind_str
-                datasets.append(
-                    {
-                        "dataset_id": r[0],
-                        "batch_id": r[1],
-                        "load_order_index": int(r[2]),
-                        "target_table": r[3],
-                        "dataset_kind": kind_str,
-                        "dataset_kind_label": kind_ko,
-                        "source_name": r[5],
-                        "source_format": r[6],
-                        "source_encoding": r[7],
-                        "source_sha256": r[8],
-                        "schema_fingerprint": r[9],
-                        "increment_mode": r[10],
-                        "primary_key_columns": json.loads(str(r[11])) if r[11] else [],
-                        "rows_read": int(r[12]),
-                        "rows_loaded": int(r[13]),
-                        "rows_quarantined": int(r[14]),
-                        "rows_updated": int(r[17]) if has_rows_updated and r[17] is not None else 0,
-                        "schema_drift_detected": bool(r[15]),
-                        "loaded_at": r[16],
-                    }
-                )
 
-        columns: list[dict[str, Any]] = []
-        if adapter.table_exists("_etl_column_registry"):
-            rows = adapter.fetchall(
-                f'SELECT "dataset_id", "target_table", "column_order", "source_column", '
-                f'"target_column", "data_role", "db_type", "is_primary_key", '
-                f'"is_unique", "foreign_key_ref", "transform_rule", "pii_level", '
-                f'"pii_types", "masking_policy" '
-                f'FROM "_etl_column_registry" ORDER BY "dataset_id" DESC, "column_order" ASC '
-                f"LIMIT {p}",
-                (limit * 10,),
+    quarantine: list[dict[str, Any]] = []
+    if adapter.table_exists("_etl_quarantine_rows"):
+        rows = adapter.fetchall(
+            f'SELECT "quarantine_id", "batch_id", "dataset_id", "target_table", '
+            f'"source_row_number", "error_category", "error_column", '
+            f'"error_detail", "raw_row_json", "quarantined_at" '
+            f'FROM "_etl_quarantine_rows" ORDER BY "quarantine_id" DESC LIMIT {p}',
+            (limit,),
+        )
+        for r in rows:
+            quarantine.append(
+                {
+                    "quarantine_id": int(r[0]),
+                    "batch_id": r[1],
+                    "dataset_id": r[2],
+                    "target_table": r[3],
+                    "source_row_number": int(r[4]),
+                    "error_category": r[5],
+                    "error_column": r[6],
+                    "error_detail": r[7],
+                    "raw_row_json": r[8],
+                    "quarantined_at": r[9],
+                }
             )
-            for r in rows:
-                columns.append(
-                    {
-                        "dataset_id": r[0],
-                        "target_table": r[1],
-                        "column_order": int(r[2]),
-                        "source_column": r[3],
-                        "target_column": r[4],
-                        "data_role": r[5],
-                        "db_type": r[6],
-                        "is_primary_key": bool(r[7]),
-                        "is_unique": bool(r[8]),
-                        "foreign_key_ref": r[9],
-                        "transform_rule": r[10],
-                        "pii_level": r[11],
-                        "pii_types": json.loads(str(r[12])) if r[12] else [],
-                        "masking_policy": r[13],
-                    }
-                )
 
-        quarantine: list[dict[str, Any]] = []
-        if adapter.table_exists("_etl_quarantine_rows"):
-            rows = adapter.fetchall(
-                f'SELECT "quarantine_id", "batch_id", "dataset_id", "target_table", '
-                f'"source_row_number", "error_category", "error_column", '
-                f'"error_detail", "raw_row_json", "quarantined_at" '
-                f'FROM "_etl_quarantine_rows" ORDER BY "quarantine_id" DESC LIMIT {p}',
-                (limit,),
-            )
-            for r in rows:
-                quarantine.append(
-                    {
-                        "quarantine_id": int(r[0]),
-                        "batch_id": r[1],
-                        "dataset_id": r[2],
-                        "target_table": r[3],
-                        "source_row_number": int(r[4]),
-                        "error_category": r[5],
-                        "error_column": r[6],
-                        "error_detail": r[7],
-                        "raw_row_json": r[8],
-                        "quarantined_at": r[9],
-                    }
-                )
-
-        return {
-            "db_engine": norm_engine,
-            "db_target": str(db_path),
-            "management_tables": [t for t in DEFAULT_MANAGEMENT_TABLES if t in set(all_tables)],
-            "business_tables": business_tables,
-            "batches": batches,
-            "datasets": datasets,
-            "columns": columns,
-            "quarantine": quarantine,
-        }
-    finally:
-        adapter.close()
+    return {
+        "db_engine": norm_engine,
+        "db_target": str(db_path),
+        "management_tables": [t for t in DEFAULT_MANAGEMENT_TABLES if t in set(all_tables)],
+        "business_tables": business_tables,
+        "batches": batches,
+        "datasets": datasets,
+        "columns": columns,
+        "quarantine": quarantine,
+    }
 
 
 def rollback_batch(
@@ -3791,489 +3886,490 @@ def rollback_batch(
     *,
     engine: str = "sqlite",
 ) -> dict[str, Any]:
-    """지정 ``batch_id``의 신규 적재 행은 역순 삭제하고, UPSERT로 갱신된 기존 행은 원복한다."""
-    norm_engine = _normalize_engine(engine)
-    adapter = _DbAdapter(db_path, norm_engine)
-    try:
-        p = adapter.placeholder
-        if not adapter.table_exists("_etl_load_batches") or not adapter.table_exists(
-            "_etl_datasets"
-        ):
-            raise InputError(
-                "데이터 관리 테이블(_etl_load_batches/_etl_datasets)이 없어 롤백할 수 없습니다."
-            )
+    """지정 ``batch_id``의 신규 적재 행은 역순 삭제하고, UPSERT로 갱신된 기존 행은 원복한다.
 
-        batch_row = adapter.fetchone(
-            f'SELECT "status" FROM "_etl_load_batches" WHERE "batch_id" = {p}',
+    머리글은 유효하지만 표 페이지가 손상된 SQLite 파일은 롤백 중 ``DatabaseError``
+    (잠금·디스크 오류인 ``OperationalError`` 제외)로 드러나 입력 오류로 정리된다.
+    """
+    norm_engine = _normalize_engine(engine)
+    with _corruption_guard(db_path):
+        adapter = _DbAdapter(db_path, norm_engine)
+        try:
+            return _rollback_batch_rows(adapter, batch_id, norm_engine)
+        except Exception:
+            adapter.rollback()
+            raise
+        finally:
+            adapter.close()
+
+
+def _rollback_batch_rows(
+    adapter: _DbAdapter,
+    batch_id: str,
+    norm_engine: str,
+) -> dict[str, Any]:
+    p = adapter.placeholder
+    if not adapter.table_exists("_etl_load_batches") or not adapter.table_exists("_etl_datasets"):
+        raise InputError(
+            "데이터 관리 테이블(_etl_load_batches/_etl_datasets)이 없어 롤백할 수 없습니다."
+        )
+
+    batch_row = adapter.fetchone(
+        f'SELECT "status" FROM "_etl_load_batches" WHERE "batch_id" = {p}',
+        (batch_id,),
+    )
+    if batch_row is None:
+        raise InputError(f"존재하지 않는 batch_id입니다: {batch_id}")
+    if str(batch_row[0]) == "rolled_back":
+        raise InputError(f"이미 롤백된 배치입니다: {batch_id}")
+
+    ds_cols = set(adapter.existing_columns("_etl_datasets"))
+    has_snapshot_col = "rollback_snapshots_json" in ds_cols
+    has_src_batches_col = "snapshot_source_batches_json" in ds_cols
+    has_rows_updated_col = "rows_updated" in ds_cols
+    snap_select = '"rollback_snapshots_json"' if has_snapshot_col else "NULL"
+
+    ds_rows = adapter.fetchall(
+        f'SELECT "target_table", "increment_mode", "primary_key_columns", '
+        f'"loaded_at", {snap_select} '
+        f'FROM "_etl_datasets" WHERE "batch_id" = {p} '
+        f'ORDER BY "load_order_index" DESC',
+        (batch_id,),
+    )
+
+    # 위상 적재 역순(자식 테이블 먼저, 부모 테이블 나중)으로 롤백 계획을 수립·사전 검증한다.
+    adapter.begin()
+    if norm_engine == "postgres":
+        # 동시 PostgreSQL 적재·롤백과 동일한 테이블명 정렬 순서로 잠금(AB-BA 교착 방지)
+        targets = sorted({str(r[0]) for r in ds_rows})
+        adapter.lock_postgres_target_names(targets)
+        for lock_tbl in targets:
+            if adapter.table_exists(lock_tbl):
+                adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
+        # 잠금 대기 중 다른 롤백이 먼저 커밋했을 수 있으므로 행 잠금 후 상태를 재확인한다.
+        locked_status = adapter.fetchone(
+            f'SELECT "status" FROM "_etl_load_batches" WHERE "batch_id" = {p} FOR UPDATE',
             (batch_id,),
         )
-        if batch_row is None:
-            raise InputError(f"존재하지 않는 batch_id입니다: {batch_id}")
-        if str(batch_row[0]) == "rolled_back":
+        if locked_status is not None and str(locked_status[0]) == "rolled_back":
             raise InputError(f"이미 롤백된 배치입니다: {batch_id}")
 
-        ds_cols = set(adapter.existing_columns("_etl_datasets"))
-        has_snapshot_col = "rollback_snapshots_json" in ds_cols
-        has_src_batches_col = "snapshot_source_batches_json" in ds_cols
-        has_rows_updated_col = "rows_updated" in ds_cols
-        snap_select = '"rollback_snapshots_json"' if has_snapshot_col else "NULL"
-
-        ds_rows = adapter.fetchall(
-            f'SELECT "target_table", "increment_mode", "primary_key_columns", '
-            f'"loaded_at", {snap_select} '
-            f'FROM "_etl_datasets" WHERE "batch_id" = {p} '
-            f'ORDER BY "load_order_index" DESC',
-            (batch_id,),
-        )
-
-        # 위상 적재 역순(자식 테이블 먼저, 부모 테이블 나중)으로 롤백 계획을 수립·사전 검증한다.
-        adapter.begin()
-        if norm_engine == "postgres":
-            # 동시 PostgreSQL 적재·롤백과 동일한 테이블명 정렬 순서로 잠금(AB-BA 교착 방지)
-            targets = sorted({str(r[0]) for r in ds_rows})
-            adapter.lock_postgres_target_names(targets)
-            for lock_tbl in targets:
-                if adapter.table_exists(lock_tbl):
-                    adapter.execute(f"LOCK TABLE {_qi(lock_tbl)} IN SHARE ROW EXCLUSIVE MODE")
-            # 잠금 대기 중 다른 롤백이 먼저 커밋했을 수 있으므로 행 잠금 후 상태를 재확인한다.
-            locked_status = adapter.fetchone(
-                f'SELECT "status" FROM "_etl_load_batches" WHERE "batch_id" = {p} FOR UPDATE',
-                (batch_id,),
-            )
-            if locked_status is not None and str(locked_status[0]) == "rolled_back":
-                raise InputError(f"이미 롤백된 배치입니다: {batch_id}")
-
-        rollback_plans: list[
-            tuple[str, list[str], list[str], list[tuple[str, dict[str, Any]]], bool]
-        ] = []
-        seen_tables: set[str] = set()
-        for tbl_raw, inc_mode_raw, pk_json_raw, target_loaded_at_raw, snap_raw in ds_rows:
-            tbl = str(tbl_raw)
-            if tbl in seen_tables or not adapter.table_exists(tbl):
-                continue
-            seen_tables.add(tbl)
-            writable_cols = adapter.writable_columns(tbl)
-            if "_etl_batch_id" not in writable_cols:
-                raise InputError(
-                    f"`{tbl}` 테이블에 `_etl_batch_id` 이력 컬럼이 없어 "
-                    "배치 롤백을 수행할 수 없습니다."
-                )
-
-            inc_mode = str(inc_mode_raw or "")
-            pk_cols: list[str] = (
-                [str(c) for c in json.loads(str(pk_json_raw))] if pk_json_raw else []
+    rollback_plans: list[
+        tuple[str, list[str], list[str], list[tuple[str, dict[str, Any]]], bool]
+    ] = []
+    seen_tables: set[str] = set()
+    for tbl_raw, inc_mode_raw, pk_json_raw, target_loaded_at_raw, snap_raw in ds_rows:
+        tbl = str(tbl_raw)
+        if tbl in seen_tables or not adapter.table_exists(tbl):
+            continue
+        seen_tables.add(tbl)
+        writable_cols = adapter.writable_columns(tbl)
+        if "_etl_batch_id" not in writable_cols:
+            raise InputError(
+                f"`{tbl}` 테이블에 `_etl_batch_id` 이력 컬럼이 없어 배치 롤백을 수행할 수 없습니다."
             )
 
-            # 1) 스냅샷이 없는 UPSERT/WATERMARK 배치는 신규 삽입 여부를 보장할 수 없으므로 차단
-            if snap_raw is None and inc_mode in {
-                IncrementMode.UPSERT.value,
-                IncrementMode.WATERMARK.value,
-            }:
-                raise InputError(
-                    f"`{tbl}` 테이블의 UPSERT/WATERMARK 적재에 변경 전 스냅샷이 없어 "
-                    f"배치 `{batch_id}`를 안전하게 롤백할 수 없습니다."
-                )
+        inc_mode = str(inc_mode_raw or "")
+        pk_cols: list[str] = [str(c) for c in json.loads(str(pk_json_raw))] if pk_json_raw else []
 
-            # 2) 후속 활성 배치가 이 배치의 행을 갱신한 경우 먼저 롤백하면 좀비 행이 되므로 차단
-            if has_src_batches_col:
-                later_meta_rows = adapter.fetchall(
-                    f'SELECT d."batch_id", d."snapshot_source_batches_json" '
-                    f'FROM "_etl_datasets" d '
-                    f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
-                    f'WHERE d."target_table" = {p} AND d."batch_id" != {p} '
-                    f"AND b.\"status\" IN ('succeeded', 'partial') "
-                    f'AND d."snapshot_source_batches_json" IS NOT NULL '
-                    f"AND d.\"snapshot_source_batches_json\" != '[]'",
-                    (tbl, batch_id),
-                )
-                for later_batch_id, src_batches_raw in later_meta_rows:
-                    if batch_id in json.loads(str(src_batches_raw)):
-                        raise InputError(
-                            f"`{tbl}` 테이블의 행이 후속 배치(`{later_batch_id}`)에 의해 갱신되어 "
-                            f"배치 `{batch_id}`를 먼저 롤백할 수 없습니다. "
-                            f"후속 배치(`{later_batch_id}`)를 먼저 롤백해 주세요."
-                        )
-            if has_snapshot_col:
-                extra_filter = (
-                    'AND d."snapshot_source_batches_json" IS NULL ' if has_src_batches_col else ""
-                )
-                later_rows = adapter.fetchall(
-                    f'SELECT d."batch_id", d."rollback_snapshots_json" '
-                    f'FROM "_etl_datasets" d '
-                    f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
-                    f'WHERE d."target_table" = {p} AND d."batch_id" != {p} '
-                    f"AND b.\"status\" IN ('succeeded', 'partial') "
-                    f"{extra_filter}"
-                    f'AND d."rollback_snapshots_json" IS NOT NULL '
-                    f"AND d.\"rollback_snapshots_json\" != '[]'",
-                    (tbl, batch_id),
-                )
-                for later_batch_id, later_snaps_raw in later_rows:
-                    later_snaps = json.loads(str(later_snaps_raw))
-                    if any(
-                        isinstance(s, dict)
-                        and _SNAPSHOT_OP_KEY not in s
-                        and s.get("_etl_batch_id") == batch_id
-                        for s in later_snaps
-                    ):
-                        raise InputError(
-                            f"`{tbl}` 테이블의 행이 후속 배치(`{later_batch_id}`)에 의해 갱신되어 "
-                            f"배치 `{batch_id}`를 먼저 롤백할 수 없습니다. "
-                            f"후속 배치(`{later_batch_id}`)를 먼저 롤백해 주세요."
-                        )
-            # 스냅샷·선행 배치 목록이 모두 없는 후속 갱신 배치(rows_updated > 0)는
-            # 커밋 순서를 보장하는 단조 증가 loaded_at 기준으로 이후 배치만 차단한다.
-            target_loaded_at = str(target_loaded_at_raw or "")
-            ts_op = ">" if "." in target_loaded_at else ">="
-            unknown_upd_filter = (
-                'AND d."rows_updated" > 0 '
-                if has_rows_updated_col
-                else "AND d.\"increment_mode\" IN ('upsert', 'watermark') "
+        # 1) 스냅샷이 없는 UPSERT/WATERMARK 배치는 신규 삽입 여부를 보장할 수 없으므로 차단
+        if snap_raw is None and inc_mode in {
+            IncrementMode.UPSERT.value,
+            IncrementMode.WATERMARK.value,
+        }:
+            raise InputError(
+                f"`{tbl}` 테이블의 UPSERT/WATERMARK 적재에 변경 전 스냅샷이 없어 "
+                f"배치 `{batch_id}`를 안전하게 롤백할 수 없습니다."
             )
-            snap_null_filter = (
-                'AND d."rollback_snapshots_json" IS NULL ' if has_snapshot_col else ""
-            )
-            src_null_filter = (
-                'AND d."snapshot_source_batches_json" IS NULL ' if has_src_batches_col else ""
-            )
-            unknown_later_rows = adapter.fetchall(
-                f'SELECT d."batch_id" FROM "_etl_datasets" d '
+
+        # 2) 후속 활성 배치가 이 배치의 행을 갱신한 경우 먼저 롤백하면 좀비 행이 되므로 차단
+        if has_src_batches_col:
+            later_meta_rows = adapter.fetchall(
+                f'SELECT d."batch_id", d."snapshot_source_batches_json" '
+                f'FROM "_etl_datasets" d '
                 f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
                 f'WHERE d."target_table" = {p} AND d."batch_id" != {p} '
                 f"AND b.\"status\" IN ('succeeded', 'partial') "
-                f'AND d."loaded_at" {ts_op} {p} '
-                f"{unknown_upd_filter}{snap_null_filter}{src_null_filter}",
-                (tbl, batch_id, target_loaded_at),
+                f'AND d."snapshot_source_batches_json" IS NOT NULL '
+                f"AND d.\"snapshot_source_batches_json\" != '[]'",
+                (tbl, batch_id),
             )
-            if unknown_later_rows:
-                later_bid = str(unknown_later_rows[0][0])
-                raise InputError(
-                    f"`{tbl}` 테이블에 스냅샷·선행 배치 정보가 없는 후속 갱신 배치"
-                    f"(`{later_bid}`)가 있어 배치 `{batch_id}`를 안전하게 롤백할 수 없습니다."
-                )
-
-            rollback_ops: list[tuple[str, dict[str, Any]]] = []
-            has_delete_ops = False
-            if snap_raw is not None:
-                parsed_snaps = json.loads(str(snap_raw))
-                for raw_snap in parsed_snaps:
-                    if not isinstance(raw_snap, dict):
-                        continue
-                    if (
-                        raw_snap.get(_SNAPSHOT_OP_KEY) == "delete"
-                        and set(raw_snap.keys()) == {_SNAPSHOT_OP_KEY, "pk"}
-                        and isinstance(raw_snap.get("pk"), dict)
-                    ):
-                        raw_pk = raw_snap["pk"]
-                        has_delete_ops = True
-                        rollback_ops.append(
-                            (
-                                "delete",
-                                {str(k): _decode_snapshot_value(v) for k, v in raw_pk.items()},
-                            )
-                        )
-                    else:
-                        rollback_ops.append(
-                            (
-                                "restore",
-                                {str(k): _decode_snapshot_value(v) for k, v in raw_snap.items()},
-                            )
-                        )
-
-            decoded_snapshots = [op_d for op_kind, op_d in rollback_ops if op_kind == "restore"]
-
-            # 3) 스냅샷·연산 대상 행이 현재도 이 배치 소유인지 청크 조회로 일괄 확인
-            if rollback_ops:
-                if not pk_cols or any(c not in writable_cols for c in pk_cols):
+            for later_batch_id, src_batches_raw in later_meta_rows:
+                if batch_id in json.loads(str(src_batches_raw)):
                     raise InputError(
-                        f"`{tbl}` 테이블의 기본 키 메타데이터가 현재 스키마와 일치하지 않아 "
-                        f"배치 `{batch_id}`의 갱신 행을 복원할 수 없습니다."
+                        f"`{tbl}` 테이블의 행이 후속 배치(`{later_batch_id}`)에 의해 갱신되어 "
+                        f"배치 `{batch_id}`를 먼저 롤백할 수 없습니다. "
+                        f"후속 배치(`{later_batch_id}`)를 먼저 롤백해 주세요."
                     )
-                op_pks = [tuple(op_d[c] for c in pk_cols) for _, op_d in rollback_ops]
-                pk_sel = ", ".join(_qi(c) for c in pk_cols)
-                current_owner_by_pk: dict[tuple[Any, ...], str] = {}
-                chunk_size = max(1, _PK_CHUNK_PARAM_LIMIT // len(pk_cols))
-                for start in range(0, len(op_pks), chunk_size):
-                    chunk = op_pks[start : start + chunk_size]
-                    where_chunk, pk_params = _pk_predicate_and_params(pk_cols, chunk, p)
-                    owner_rows = adapter.fetchall(
-                        f'SELECT {pk_sel}, "_etl_batch_id" FROM {_qi(tbl)} WHERE {where_chunk}',
-                        pk_params,
-                    )
-                    for o_row in owner_rows:
-                        norm_pk = tuple(_normalize_key_for_lookup(v) for v in o_row[:-1])
-                        current_owner_by_pk[norm_pk] = str(o_row[-1])
-                where_one_pk = " AND ".join(f"{_qi(c)} = {p}" for c in pk_cols)
-                for op_kind, op_d in rollback_ops:
-                    norm_pk = tuple(_normalize_key_for_lookup(op_d[c]) for c in pk_cols)
-                    owner = current_owner_by_pk.get(norm_pk)
-                    if owner is None:
-                        # SQLite NUMERIC/COLLATE 등 DB 동등성과 Python 비교가 다를 때 단건 DB 재확인
-                        single_row = adapter.fetchone(
-                            f'SELECT "_etl_batch_id" FROM {_qi(tbl)} WHERE {where_one_pk} LIMIT 1',
-                            [op_d[c] for c in pk_cols],
-                        )
-                        if single_row is not None and single_row[0] is not None:
-                            owner = str(single_row[0])
-                    target_label = "갱신 대상 행" if op_kind == "restore" else "신규 삽입 행"
-                    if owner is None:
-                        raise InputError(
-                            f"`{tbl}` 테이블의 {target_label}이 이미 삭제되어 "
-                            f"배치 `{batch_id}`를 롤백할 수 없습니다."
-                        )
-                    if owner != batch_id:
-                        raise InputError(
-                            f"`{tbl}` 테이블의 {target_label}이 후속 배치(`{owner}`)에 의해 "
-                            f"변경되어 배치 `{batch_id}`를 롤백할 수 없습니다. "
-                            "후속 배치를 먼저 롤백해 주세요."
-                        )
-
-                # 구버전·폴백 스냅샷(삽입 마커 없음)은 저비용 자기참조 FK 여부를 먼저 검사하고,
-                # 참일 때만 미기록 삽입 행 존재 여부를 확인해 불필요한 전체 PK 조회를 피한다.
-                if (
-                    decoded_snapshots
-                    and not has_delete_ops
-                    and adapter.has_self_referencing_fk(tbl)
+        if has_snapshot_col:
+            extra_filter = (
+                'AND d."snapshot_source_batches_json" IS NULL ' if has_src_batches_col else ""
+            )
+            later_rows = adapter.fetchall(
+                f'SELECT d."batch_id", d."rollback_snapshots_json" '
+                f'FROM "_etl_datasets" d '
+                f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
+                f'WHERE d."target_table" = {p} AND d."batch_id" != {p} '
+                f"AND b.\"status\" IN ('succeeded', 'partial') "
+                f"{extra_filter}"
+                f'AND d."rollback_snapshots_json" IS NOT NULL '
+                f"AND d.\"rollback_snapshots_json\" != '[]'",
+                (tbl, batch_id),
+            )
+            for later_batch_id, later_snaps_raw in later_rows:
+                later_snaps = json.loads(str(later_snaps_raw))
+                if any(
+                    isinstance(s, dict)
+                    and _SNAPSHOT_OP_KEY not in s
+                    and s.get("_etl_batch_id") == batch_id
+                    for s in later_snaps
                 ):
-                    snap_pk_set = {
-                        tuple(_normalize_key_for_lookup(snap[c]) for c in pk_cols)
-                        for snap in decoded_snapshots
-                    }
-                    batch_pk_rows = adapter.fetchall(
-                        f'SELECT {pk_sel} FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p}',
-                        (batch_id,),
-                    )
-                    has_unrecorded_inserts = any(
-                        tuple(_normalize_key_for_lookup(v) for v in row) not in snap_pk_set
-                        for row in batch_pk_rows
-                    )
-                    if has_unrecorded_inserts:
-                        raise InputError(
-                            f"`{tbl}` 테이블에 자기참조 외래 키가 있고 배치 `{batch_id}`의 "
-                            "삽입·갱신 실행 순서 정보가 없어 안전하게 롤백할 수 없습니다."
-                        )
-
-            rollback_plans.append((tbl, pk_cols, writable_cols, rollback_ops, has_delete_ops))
-
-        deleted_by_table: dict[str, int] = {}
-        restored_by_table: dict[str, int] = {}
-        total_deleted = 0
-        total_restored = 0
-
-        for tbl, pk_cols, writable_cols, rollback_ops, has_delete_ops in rollback_plans:
-            n_del = 0
-            n_restored = 0
-            if not rollback_ops:
-                cnt_row = adapter.fetchone(
-                    f'SELECT COUNT(*) FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p}',
-                    (batch_id,),
-                )
-                n_del = int(cnt_row[0]) if cnt_row is not None else 0
-                try:
-                    adapter.execute(
-                        f'DELETE FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p}',
-                        (batch_id,),
-                    )
-                except Exception as exc:
-                    if _is_integrity_error(exc, norm_engine):
-                        raise InputError(
-                            f"`{tbl}` 테이블의 행을 다른 자식 테이블이 참조하고 있어 "
-                            f"배치 `{batch_id}`를 롤백할 수 없습니다. "
-                            "참조하는 자식 배치를 먼저 롤백해 주세요."
-                        ) from exc
-                    raise
-                leftover_row = adapter.fetchone(
-                    f'SELECT 1 FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p} LIMIT 1',
-                    (batch_id,),
-                )
-                if leftover_row is not None:
                     raise InputError(
-                        f"`{tbl}` 테이블의 배치 `{batch_id}` 행이 삭제 후에도 남아 있어 "
-                        "롤백을 중단했습니다."
+                        f"`{tbl}` 테이블의 행이 후속 배치(`{later_batch_id}`)에 의해 갱신되어 "
+                        f"배치 `{batch_id}`를 먼저 롤백할 수 없습니다. "
+                        f"후속 배치(`{later_batch_id}`)를 먼저 롤백해 주세요."
                     )
-            else:
-                col_types = adapter.column_data_types(tbl)
-                has_self_fk = adapter.has_self_referencing_fk(tbl)
-                pk_set = set(pk_cols)
-                where_pk = " AND ".join(f"{_qi(c)} = {p}" for c in pk_cols)
+        # 스냅샷·선행 배치 목록이 모두 없는 후속 갱신 배치(rows_updated > 0)는
+        # 커밋 순서를 보장하는 단조 증가 loaded_at 기준으로 이후 배치만 차단한다.
+        target_loaded_at = str(target_loaded_at_raw or "")
+        ts_op = ">" if "." in target_loaded_at else ">="
+        unknown_upd_filter = (
+            'AND d."rows_updated" > 0 '
+            if has_rows_updated_col
+            else "AND d.\"increment_mode\" IN ('upsert', 'watermark') "
+        )
+        snap_null_filter = 'AND d."rollback_snapshots_json" IS NULL ' if has_snapshot_col else ""
+        src_null_filter = (
+            'AND d."snapshot_source_batches_json" IS NULL ' if has_src_batches_col else ""
+        )
+        unknown_later_rows = adapter.fetchall(
+            f'SELECT d."batch_id" FROM "_etl_datasets" d '
+            f'JOIN "_etl_load_batches" b ON d."batch_id" = b."batch_id" '
+            f'WHERE d."target_table" = {p} AND d."batch_id" != {p} '
+            f"AND b.\"status\" IN ('succeeded', 'partial') "
+            f'AND d."loaded_at" {ts_op} {p} '
+            f"{unknown_upd_filter}{snap_null_filter}{src_null_filter}",
+            (tbl, batch_id, target_loaded_at),
+        )
+        if unknown_later_rows:
+            later_bid = str(unknown_later_rows[0][0])
+            raise InputError(
+                f"`{tbl}` 테이블에 스냅샷·선행 배치 정보가 없는 후속 갱신 배치"
+                f"(`{later_bid}`)가 있어 배치 `{batch_id}`를 안전하게 롤백할 수 없습니다."
+            )
 
-                def _exec_delete_pks(
-                    pk_tuples_to_del: Sequence[tuple[Any, ...]],
-                    _tbl: str = tbl,
-                    _pk_cols: list[str] = pk_cols,
-                    _has_self_fk: bool = has_self_fk,
-                ) -> int:
-                    if not pk_tuples_to_del:
-                        return 0
-                    # 자기참조 FK 테이블은 역순 개별 삭제로 RESTRICT/CASCADE 순서를 엄격 보장
-                    c_size = 1 if _has_self_fk else max(1, _PK_CHUNK_PARAM_LIMIT // len(_pk_cols))
-                    for st in range(0, len(pk_tuples_to_del), c_size):
-                        chunk = pk_tuples_to_del[st : st + c_size]
-                        where_pk_chunk, pk_params = _pk_predicate_and_params(_pk_cols, chunk, p)
-                        try:
-                            adapter.execute(
-                                f'DELETE FROM {_qi(_tbl)} WHERE "_etl_batch_id" = {p} '
-                                f"AND {where_pk_chunk}",
-                                [batch_id, *pk_params],
-                            )
-                        except Exception as exc:
-                            if _is_integrity_error(exc, norm_engine):
-                                raise InputError(
-                                    f"`{_tbl}` 테이블의 신규 행을 다른 자식 테이블이 참조하고 있어 "
-                                    f"배치 `{batch_id}`를 롤백할 수 없습니다. "
-                                    "참조하는 자식 배치를 먼저 롤백해 주세요."
-                                ) from exc
-                            raise
-                        leftover_del = adapter.fetchone(
-                            f'SELECT 1 FROM {_qi(_tbl)} WHERE "_etl_batch_id" = {p} '
-                            f"AND {where_pk_chunk} LIMIT 1",
+        rollback_ops: list[tuple[str, dict[str, Any]]] = []
+        has_delete_ops = False
+        if snap_raw is not None:
+            parsed_snaps = json.loads(str(snap_raw))
+            for raw_snap in parsed_snaps:
+                if not isinstance(raw_snap, dict):
+                    continue
+                if (
+                    raw_snap.get(_SNAPSHOT_OP_KEY) == "delete"
+                    and set(raw_snap.keys()) == {_SNAPSHOT_OP_KEY, "pk"}
+                    and isinstance(raw_snap.get("pk"), dict)
+                ):
+                    raw_pk = raw_snap["pk"]
+                    has_delete_ops = True
+                    rollback_ops.append(
+                        (
+                            "delete",
+                            {str(k): _decode_snapshot_value(v) for k, v in raw_pk.items()},
+                        )
+                    )
+                else:
+                    rollback_ops.append(
+                        (
+                            "restore",
+                            {str(k): _decode_snapshot_value(v) for k, v in raw_snap.items()},
+                        )
+                    )
+
+        decoded_snapshots = [op_d for op_kind, op_d in rollback_ops if op_kind == "restore"]
+
+        # 3) 스냅샷·연산 대상 행이 현재도 이 배치 소유인지 청크 조회로 일괄 확인
+        if rollback_ops:
+            if not pk_cols or any(c not in writable_cols for c in pk_cols):
+                raise InputError(
+                    f"`{tbl}` 테이블의 기본 키 메타데이터가 현재 스키마와 일치하지 않아 "
+                    f"배치 `{batch_id}`의 갱신 행을 복원할 수 없습니다."
+                )
+            op_pks = [tuple(op_d[c] for c in pk_cols) for _, op_d in rollback_ops]
+            pk_sel = ", ".join(_qi(c) for c in pk_cols)
+            current_owner_by_pk: dict[tuple[Any, ...], str] = {}
+            chunk_size = max(1, _PK_CHUNK_PARAM_LIMIT // len(pk_cols))
+            for start in range(0, len(op_pks), chunk_size):
+                chunk = op_pks[start : start + chunk_size]
+                where_chunk, pk_params = _pk_predicate_and_params(pk_cols, chunk, p)
+                owner_rows = adapter.fetchall(
+                    f'SELECT {pk_sel}, "_etl_batch_id" FROM {_qi(tbl)} WHERE {where_chunk}',
+                    pk_params,
+                )
+                for o_row in owner_rows:
+                    norm_pk = tuple(_normalize_key_for_lookup(v) for v in o_row[:-1])
+                    current_owner_by_pk[norm_pk] = str(o_row[-1])
+            where_one_pk = " AND ".join(f"{_qi(c)} = {p}" for c in pk_cols)
+            for op_kind, op_d in rollback_ops:
+                norm_pk = tuple(_normalize_key_for_lookup(op_d[c]) for c in pk_cols)
+                owner = current_owner_by_pk.get(norm_pk)
+                if owner is None:
+                    # SQLite NUMERIC/COLLATE 등 DB 동등성과 Python 비교가 다를 때 단건 DB 재확인
+                    single_row = adapter.fetchone(
+                        f'SELECT "_etl_batch_id" FROM {_qi(tbl)} WHERE {where_one_pk} LIMIT 1',
+                        [op_d[c] for c in pk_cols],
+                    )
+                    if single_row is not None and single_row[0] is not None:
+                        owner = str(single_row[0])
+                target_label = "갱신 대상 행" if op_kind == "restore" else "신규 삽입 행"
+                if owner is None:
+                    raise InputError(
+                        f"`{tbl}` 테이블의 {target_label}이 이미 삭제되어 "
+                        f"배치 `{batch_id}`를 롤백할 수 없습니다."
+                    )
+                if owner != batch_id:
+                    raise InputError(
+                        f"`{tbl}` 테이블의 {target_label}이 후속 배치(`{owner}`)에 의해 "
+                        f"변경되어 배치 `{batch_id}`를 롤백할 수 없습니다. "
+                        "후속 배치를 먼저 롤백해 주세요."
+                    )
+
+            # 구버전·폴백 스냅샷(삽입 마커 없음)은 저비용 자기참조 FK 여부를 먼저 검사하고,
+            # 참일 때만 미기록 삽입 행 존재 여부를 확인해 불필요한 전체 PK 조회를 피한다.
+            if decoded_snapshots and not has_delete_ops and adapter.has_self_referencing_fk(tbl):
+                snap_pk_set = {
+                    tuple(_normalize_key_for_lookup(snap[c]) for c in pk_cols)
+                    for snap in decoded_snapshots
+                }
+                batch_pk_rows = adapter.fetchall(
+                    f'SELECT {pk_sel} FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p}',
+                    (batch_id,),
+                )
+                has_unrecorded_inserts = any(
+                    tuple(_normalize_key_for_lookup(v) for v in row) not in snap_pk_set
+                    for row in batch_pk_rows
+                )
+                if has_unrecorded_inserts:
+                    raise InputError(
+                        f"`{tbl}` 테이블에 자기참조 외래 키가 있고 배치 `{batch_id}`의 "
+                        "삽입·갱신 실행 순서 정보가 없어 안전하게 롤백할 수 없습니다."
+                    )
+
+        rollback_plans.append((tbl, pk_cols, writable_cols, rollback_ops, has_delete_ops))
+
+    deleted_by_table: dict[str, int] = {}
+    restored_by_table: dict[str, int] = {}
+    total_deleted = 0
+    total_restored = 0
+
+    for tbl, pk_cols, writable_cols, rollback_ops, has_delete_ops in rollback_plans:
+        n_del = 0
+        n_restored = 0
+        if not rollback_ops:
+            cnt_row = adapter.fetchone(
+                f'SELECT COUNT(*) FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p}',
+                (batch_id,),
+            )
+            n_del = int(cnt_row[0]) if cnt_row is not None else 0
+            try:
+                adapter.execute(
+                    f'DELETE FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p}',
+                    (batch_id,),
+                )
+            except Exception as exc:
+                if _is_integrity_error(exc, norm_engine):
+                    raise InputError(
+                        f"`{tbl}` 테이블의 행을 다른 자식 테이블이 참조하고 있어 "
+                        f"배치 `{batch_id}`를 롤백할 수 없습니다. "
+                        "참조하는 자식 배치를 먼저 롤백해 주세요."
+                    ) from exc
+                raise
+            leftover_row = adapter.fetchone(
+                f'SELECT 1 FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p} LIMIT 1',
+                (batch_id,),
+            )
+            if leftover_row is not None:
+                raise InputError(
+                    f"`{tbl}` 테이블의 배치 `{batch_id}` 행이 삭제 후에도 남아 있어 "
+                    "롤백을 중단했습니다."
+                )
+        else:
+            col_types = adapter.column_data_types(tbl)
+            has_self_fk = adapter.has_self_referencing_fk(tbl)
+            pk_set = set(pk_cols)
+            where_pk = " AND ".join(f"{_qi(c)} = {p}" for c in pk_cols)
+
+            def _exec_delete_pks(
+                pk_tuples_to_del: Sequence[tuple[Any, ...]],
+                _tbl: str = tbl,
+                _pk_cols: list[str] = pk_cols,
+                _has_self_fk: bool = has_self_fk,
+            ) -> int:
+                if not pk_tuples_to_del:
+                    return 0
+                # 자기참조 FK 테이블은 역순 개별 삭제로 RESTRICT/CASCADE 순서를 엄격 보장
+                c_size = 1 if _has_self_fk else max(1, _PK_CHUNK_PARAM_LIMIT // len(_pk_cols))
+                for st in range(0, len(pk_tuples_to_del), c_size):
+                    chunk = pk_tuples_to_del[st : st + c_size]
+                    where_pk_chunk, pk_params = _pk_predicate_and_params(_pk_cols, chunk, p)
+                    try:
+                        adapter.execute(
+                            f'DELETE FROM {_qi(_tbl)} WHERE "_etl_batch_id" = {p} '
+                            f"AND {where_pk_chunk}",
                             [batch_id, *pk_params],
                         )
-                        if leftover_del is not None:
-                            raise InputError(
-                                f"`{_tbl}` 테이블의 삭제 대상 신규 행이 삭제 후에도 남아 있어 "
-                                f"배치 `{batch_id}` 롤백을 중단했습니다."
-                            )
-                    return len(pk_tuples_to_del)
-
-                def _exec_restore_run(
-                    restore_sig: tuple[tuple[str, str | None], ...],
-                    batch_params: list[list[Any]],
-                    _tbl: str = tbl,
-                    _where_pk: str = where_pk,
-                ) -> int:
-                    set_sql = ", ".join(
-                        f"{_qi(c)} = CAST({p} AS {pg_cast})" if pg_cast else f"{_qi(c)} = {p}"
-                        for c, pg_cast in restore_sig
-                    )
-                    update_sql = (
-                        f"UPDATE {_qi(_tbl)} SET {set_sql} "
-                        f'WHERE {_where_pk} AND "_etl_batch_id" = {p}'
-                    )
-                    try:
-                        affected = adapter.execute_updates_checked(update_sql, batch_params)
                     except Exception as exc:
                         if _is_integrity_error(exc, norm_engine):
                             raise InputError(
-                                f"`{_tbl}` 테이블의 기존 행 복원 중 무결성 제약 충돌이 발생하여 "
-                                f"배치 `{batch_id}`를 롤백할 수 없습니다."
+                                f"`{_tbl}` 테이블의 신규 행을 다른 자식 테이블이 참조하고 있어 "
+                                f"배치 `{batch_id}`를 롤백할 수 없습니다. "
+                                "참조하는 자식 배치를 먼저 롤백해 주세요."
                             ) from exc
                         raise
-                    if affected != len(batch_params):
+                    leftover_del = adapter.fetchone(
+                        f'SELECT 1 FROM {_qi(_tbl)} WHERE "_etl_batch_id" = {p} '
+                        f"AND {where_pk_chunk} LIMIT 1",
+                        [batch_id, *pk_params],
+                    )
+                    if leftover_del is not None:
                         raise InputError(
-                            f"`{_tbl}` 테이블의 기존 행 복원 대상({len(batch_params)}건) 중 "
-                            f"{affected}건만 반영되어 배치 `{batch_id}` 롤백을 중단했습니다."
+                            f"`{_tbl}` 테이블의 삭제 대상 신규 행이 삭제 후에도 남아 있어 "
+                            f"배치 `{batch_id}` 롤백을 중단했습니다."
                         )
-                    return affected
+                return len(pk_tuples_to_del)
 
-                def _build_restore_spec(
-                    snap: dict[str, Any],
-                    _writable: list[str] = writable_cols,
-                    _pk_set: set[str] = pk_set,
-                    _pk_cols: list[str] = pk_cols,
-                    _col_types: dict[str, str] = col_types,
-                ) -> tuple[tuple[tuple[str, str | None], ...], list[Any]] | None:
-                    r_cols = tuple(c for c in _writable if c not in _pk_set and c in snap)
-                    if not r_cols:
-                        return None
-                    r_sig = tuple(
-                        (
-                            c,
-                            _PG_TEXT_CAST_TYPES.get(_col_types.get(c, ""))
-                            if norm_engine == "postgres"
-                            and _col_types.get(c, "") in _PG_TEXT_CAST_TYPES
-                            and (isinstance(snap[c], _PgTypedText) or snap[c] is None)
-                            else None,
-                        )
+            def _exec_restore_run(
+                restore_sig: tuple[tuple[str, str | None], ...],
+                batch_params: list[list[Any]],
+                _tbl: str = tbl,
+                _where_pk: str = where_pk,
+            ) -> int:
+                set_sql = ", ".join(
+                    f"{_qi(c)} = CAST({p} AS {pg_cast})" if pg_cast else f"{_qi(c)} = {p}"
+                    for c, pg_cast in restore_sig
+                )
+                update_sql = (
+                    f'UPDATE {_qi(_tbl)} SET {set_sql} WHERE {_where_pk} AND "_etl_batch_id" = {p}'
+                )
+                try:
+                    affected = adapter.execute_updates_checked(update_sql, batch_params)
+                except Exception as exc:
+                    if _is_integrity_error(exc, norm_engine):
+                        raise InputError(
+                            f"`{_tbl}` 테이블의 기존 행 복원 중 무결성 제약 충돌이 발생하여 "
+                            f"배치 `{batch_id}`를 롤백할 수 없습니다."
+                        ) from exc
+                    raise
+                if affected != len(batch_params):
+                    raise InputError(
+                        f"`{_tbl}` 테이블의 기존 행 복원 대상({len(batch_params)}건) 중 "
+                        f"{affected}건만 반영되어 배치 `{batch_id}` 롤백을 중단했습니다."
+                    )
+                return affected
+
+            def _build_restore_spec(
+                snap: dict[str, Any],
+                _writable: list[str] = writable_cols,
+                _pk_set: set[str] = pk_set,
+                _pk_cols: list[str] = pk_cols,
+                _col_types: dict[str, str] = col_types,
+            ) -> tuple[tuple[tuple[str, str | None], ...], list[Any]] | None:
+                r_cols = tuple(c for c in _writable if c not in _pk_set and c in snap)
+                if not r_cols:
+                    return None
+                r_sig = tuple(
+                    (
+                        c,
+                        _PG_TEXT_CAST_TYPES.get(_col_types.get(c, ""))
+                        if norm_engine == "postgres"
+                        and _col_types.get(c, "") in _PG_TEXT_CAST_TYPES
+                        and (isinstance(snap[c], _PgTypedText) or snap[c] is None)
+                        else None,
+                    )
+                    for c in r_cols
+                )
+                params = (
+                    [
+                        _bind_restore_value(snap[c], _col_types.get(c, ""), norm_engine)
                         for c in r_cols
-                    )
-                    params = (
-                        [
-                            _bind_restore_value(snap[c], _col_types.get(c, ""), norm_engine)
-                            for c in r_cols
-                        ]
-                        + [
-                            _bind_restore_value(snap[c], _col_types.get(c, ""), norm_engine)
-                            for c in _pk_cols
-                        ]
-                        + [batch_id]
-                    )
-                    return r_sig, params
-
-                if not has_delete_ops:
-                    # 구버전 스냅샷(삽입 마커 없음): 신규 삽입 행을 먼저 삭제 후 역순 복원
-                    recorded_pk_set = {
-                        tuple(_normalize_key_for_lookup(op_d[c]) for c in pk_cols)
-                        for _, op_d in rollback_ops
-                    }
-                    pk_sel = ", ".join(_qi(c) for c in pk_cols)
-                    batch_pk_rows = adapter.fetchall(
-                        f'SELECT {pk_sel} FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p}',
-                        (batch_id,),
-                    )
-                    inserted_pks = [
-                        row
-                        for row in batch_pk_rows
-                        if tuple(_normalize_key_for_lookup(v) for v in row) not in recorded_pk_set
                     ]
-                    n_del += _exec_delete_pks(inserted_pks)
+                    + [
+                        _bind_restore_value(snap[c], _col_types.get(c, ""), norm_engine)
+                        for c in _pk_cols
+                    ]
+                    + [batch_id]
+                )
+                return r_sig, params
 
-                # 기록된 삽입·갱신 연산을 실제 실행의 정확한 역순으로 되돌린다.
-                pending_deletes: list[tuple[Any, ...]] = []
-                pending_sig: tuple[tuple[str, str | None], ...] | None = None
-                pending_restores: list[list[Any]] = []
+            if not has_delete_ops:
+                # 구버전 스냅샷(삽입 마커 없음): 신규 삽입 행을 먼저 삭제 후 역순 복원
+                recorded_pk_set = {
+                    tuple(_normalize_key_for_lookup(op_d[c]) for c in pk_cols)
+                    for _, op_d in rollback_ops
+                }
+                pk_sel = ", ".join(_qi(c) for c in pk_cols)
+                batch_pk_rows = adapter.fetchall(
+                    f'SELECT {pk_sel} FROM {_qi(tbl)} WHERE "_etl_batch_id" = {p}',
+                    (batch_id,),
+                )
+                inserted_pks = [
+                    row
+                    for row in batch_pk_rows
+                    if tuple(_normalize_key_for_lookup(v) for v in row) not in recorded_pk_set
+                ]
+                n_del += _exec_delete_pks(inserted_pks)
 
-                for op_kind, op_d in reversed(rollback_ops):
-                    if op_kind == "delete":
+            # 기록된 삽입·갱신 연산을 실제 실행의 정확한 역순으로 되돌린다.
+            pending_deletes: list[tuple[Any, ...]] = []
+            pending_sig: tuple[tuple[str, str | None], ...] | None = None
+            pending_restores: list[list[Any]] = []
+
+            for op_kind, op_d in reversed(rollback_ops):
+                if op_kind == "delete":
+                    if pending_sig is not None and pending_restores:
+                        n_restored += _exec_restore_run(pending_sig, pending_restores)
+                        pending_sig = None
+                        pending_restores = []
+                    pending_deletes.append(tuple(op_d[c] for c in pk_cols))
+                else:
+                    if pending_deletes:
+                        n_del += _exec_delete_pks(pending_deletes)
+                        pending_deletes = []
+                    spec_row = _build_restore_spec(op_d)
+                    if spec_row is None:
+                        continue
+                    r_sig, row_params = spec_row
+                    if pending_sig == r_sig:
+                        pending_restores.append(row_params)
+                    else:
                         if pending_sig is not None and pending_restores:
                             n_restored += _exec_restore_run(pending_sig, pending_restores)
-                            pending_sig = None
-                            pending_restores = []
-                        pending_deletes.append(tuple(op_d[c] for c in pk_cols))
-                    else:
-                        if pending_deletes:
-                            n_del += _exec_delete_pks(pending_deletes)
-                            pending_deletes = []
-                        spec_row = _build_restore_spec(op_d)
-                        if spec_row is None:
-                            continue
-                        r_sig, row_params = spec_row
-                        if pending_sig == r_sig:
-                            pending_restores.append(row_params)
-                        else:
-                            if pending_sig is not None and pending_restores:
-                                n_restored += _exec_restore_run(pending_sig, pending_restores)
-                            pending_sig = r_sig
-                            pending_restores = [row_params]
+                        pending_sig = r_sig
+                        pending_restores = [row_params]
 
-                if pending_deletes:
-                    n_del += _exec_delete_pks(pending_deletes)
-                if pending_sig is not None and pending_restores:
-                    n_restored += _exec_restore_run(pending_sig, pending_restores)
+            if pending_deletes:
+                n_del += _exec_delete_pks(pending_deletes)
+            if pending_sig is not None and pending_restores:
+                n_restored += _exec_restore_run(pending_sig, pending_restores)
 
-            deleted_by_table[tbl] = n_del
-            restored_by_table[tbl] = n_restored
-            total_deleted += n_del
-            total_restored += n_restored
+        deleted_by_table[tbl] = n_del
+        restored_by_table[tbl] = n_restored
+        total_deleted += n_del
+        total_restored += n_restored
 
-        adapter.execute(
-            f'UPDATE "_etl_load_batches" SET "status" = \'rolled_back\' WHERE "batch_id" = {p}',
-            (batch_id,),
-        )
-        adapter.commit()
-        return {
-            "batch_id": batch_id,
-            "status": "rolled_back",
-            "deleted_by_table": deleted_by_table,
-            "total_deleted": total_deleted,
-            "restored_by_table": restored_by_table,
-            "total_restored": total_restored,
-        }
-    except Exception:
-        adapter.rollback()
-        raise
-    finally:
-        adapter.close()
+    adapter.execute(
+        f'UPDATE "_etl_load_batches" SET "status" = \'rolled_back\' WHERE "batch_id" = {p}',
+        (batch_id,),
+    )
+    adapter.commit()
+    return {
+        "batch_id": batch_id,
+        "status": "rolled_back",
+        "deleted_by_table": deleted_by_table,
+        "total_deleted": total_deleted,
+        "restored_by_table": restored_by_table,
+        "total_restored": total_restored,
+    }
 
 
 __all__ = [

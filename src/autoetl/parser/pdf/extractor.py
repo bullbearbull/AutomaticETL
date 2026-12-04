@@ -89,6 +89,10 @@ def _extract_pages_tolerating_errors(
     for page_num in target_pages:
         try:
             raw_pages.append(extract_page_primitives(reader.pages[page_num - 1], page_num))
+        except ParserInputError:
+            # ParserInputError는 ValueError 하위라 페이지 오류 처리에 먼저 잡히므로,
+            # 입력 오류는 페이지를 건너뛰지 않고 그대로 전파한다.
+            raise
         except _PAGE_READ_ERRORS as exc:
             last_error = exc
             skipped_warnings.append(_page_skip_warning(page_num))
