@@ -540,7 +540,7 @@ def test_hwpx_adapter_registration_and_error_handling(tmp_path: Path) -> None:
     enc_hwpx = tmp_path / "encrypted.hwpx"
     with zipfile.ZipFile(enc_hwpx, "w") as zf:
         zf.writestr(
-            "META-INF/manifest.xml",
+            "meta-inf/manifest.xml",
             "<manifest><file-entry>"
             '<encryption-data algorithm-name="PBKDF2"/>'
             "</file-entry></manifest>",
