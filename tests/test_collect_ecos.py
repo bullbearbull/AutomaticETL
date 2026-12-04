@@ -583,3 +583,48 @@ def test_limit_error_from_the_transport_keeps_its_type() -> None:
     with pytest.raises(ApiLimitExceeded) as info:
         client.key_statistic_list()
     assert TEST_KEY not in str(info.value)
+
+
+#: 잘린 JSON 본문 — 같은 오류가 나는지 견주는 기준.
+TRUNCATED_JSON_BODY = b'{"a":'
+#: 깊게 겹친 JSON — 해석기가 재귀 한도에서 멈춘다.
+DEEP_JSON_BODY = b"[" * 100_000
+#: 5,000자리 정수 — 파이썬 정수 자릿수 제한(기본 4,300자리)이 켜져 있어야 풀리지 않는다.
+HUGE_INT_JSON_BODY = b'{"a": ' + b"1" * 5_000 + b"}"
+
+
+def _json_error_for(body: bytes) -> ApiError:
+    """정해진 본문을 받은 수집기가 낸 `ApiError`를 돌려준다."""
+    client = _client(FakeTransport({"StatisticSearch": [(200, body)]}))
+    with pytest.raises(ApiError) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    return info.value
+
+
+def test_a_deep_json_body_gives_the_same_error_as_a_truncated_one() -> None:
+    expected = _json_error_for(TRUNCATED_JSON_BODY)
+    caught = _json_error_for(DEEP_JSON_BODY)
+    assert type(caught) is type(expected)
+    assert caught.code == expected.code
+    assert caught.message == expected.message
+
+
+@pytest.mark.usefixtures("int_digit_limit")
+def test_a_huge_int_json_body_gives_the_same_error_as_a_truncated_one() -> None:
+    expected = _json_error_for(TRUNCATED_JSON_BODY)
+    caught = _json_error_for(HUGE_INT_JSON_BODY)
+    assert type(caught) is type(expected)
+    assert caught.code == expected.code
+    assert caught.message == expected.message
+
+
+def test_search_masks_the_plus_encoded_key_in_the_result_message() -> None:
+    encoded = urllib.parse.quote_plus("key/with space")
+    message = _echo_url_message("다시 보내세요:", encoded)
+    payload = {"RESULT": {"CODE": "ERROR-100", "MESSAGE": message}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    client = EcosClient("key/with space", transport=transport, limiter=RateLimiter(0.0))
+    with pytest.raises(ApiError) as info:
+        client.statistic_search("722Y001", "M", "202401", "202401")
+    assert encoded not in str(info.value)
+    assert "****" in info.value.message

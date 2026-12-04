@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
 import zipfile
@@ -17,6 +16,7 @@ from autoetl.collect.client import (
     DtdDeclarationError,
     RateLimiter,
     Transport,
+    decode_json_object,
     read_limited,
     reject_dtd_declarations,
     resolve_api_key,
@@ -190,7 +190,7 @@ class OpenDartClient:
         `invalid-response` 오류를 낸다.
         """
         status, body = self._get(endpoint, params)
-        payload = _decode_json_object(body)
+        payload = decode_json_object(body)
         if status != HTTP_OK:
             if payload is None:
                 raise ApiError(SERVICE, str(status), "응답을 해석하지 못했습니다.", status=status)
@@ -228,21 +228,18 @@ def collect_opendart(
     """
     client = OpenDartClient(api_key, transport=transport, limiter=limiter)
     directory = Path(out_dir)
+    company = client.company(corp_code)
+    disclosures = client.disclosures(corp_code=corp_code, bgn_de=bgn_de, end_de=end_de)
+    statements = None
+    if bsns_year and bsns_year.strip():
+        statements = client.financial_statements(corp_code, bsns_year.strip(), reprt_code)
     directory.mkdir(parents=True, exist_ok=True)
     paths = [
-        write_rows_csv([client.company(corp_code)], directory / "company.csv"),
-        write_rows_csv(
-            client.disclosures(corp_code=corp_code, bgn_de=bgn_de, end_de=end_de),
-            directory / "disclosures.csv",
-        ),
+        write_rows_csv([company], directory / "company.csv"),
+        write_rows_csv(disclosures, directory / "disclosures.csv"),
     ]
-    if bsns_year and bsns_year.strip():
-        paths.append(
-            write_rows_csv(
-                client.financial_statements(corp_code, bsns_year.strip(), reprt_code),
-                directory / "financial_statements.csv",
-            )
-        )
+    if statements is not None:
+        paths.append(write_rows_csv(statements, directory / "financial_statements.csv"))
     return paths
 
 
@@ -279,20 +276,9 @@ def _optional_params(**values: str | None) -> dict[str, str]:
     return params
 
 
-def _decode_json_object(body: bytes) -> dict[str, Any] | None:
-    """본문이 JSON 객체면 사전으로 돌려주고, 아니면 `None`."""
-    try:
-        parsed: object = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    return {str(key): value for key, value in parsed.items()}
-
-
 def _decode_error_payload(body: bytes) -> dict[str, Any] | None:
     """오류 응답 본문을 JSON으로 먼저, 안 되면 XML로 읽어 상태·메시지를 꺼낸다."""
-    payload = _decode_json_object(body)
+    payload = decode_json_object(body)
     if payload is not None:
         return payload
     return _decode_xml_status(body)

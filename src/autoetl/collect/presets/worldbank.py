@@ -470,7 +470,7 @@ def _decode_json(body: bytes) -> object:
     """본문이 UTF-8 JSON이면 푼 값을, 아니면 `None`을 돌려준다(실수는 고정소수점 글자)."""
     try:
         parsed: object = json.loads(body, parse_float=_fixed_point)
-    except (UnicodeDecodeError, json.JSONDecodeError, decimal.InvalidOperation):
+    except (ValueError, RecursionError, decimal.InvalidOperation):
         return None
     return parsed
 

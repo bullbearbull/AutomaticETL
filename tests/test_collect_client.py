@@ -5,10 +5,13 @@ from __future__ import annotations
 import csv
 import io
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.parsers.expat
+from collections.abc import Mapping
 from email.message import Message
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -19,18 +22,35 @@ from autoetl.collect.client import (
     ApiKey,
     ApiLimitExceeded,
     ApiResponseTooLargeError,
+    CsvTooWideError,
     DtdDeclarationError,
     MissingApiKeyError,
     RateLimiter,
+    decode_json,
+    decode_json_object,
+    mask_secret_in_error,
     mask_secret_params,
+    read_capped,
     reject_dtd_declarations,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
 )
+from autoetl.parser.exporters import spreadsheet_safe_cell
 
 TEST_KEY = "test-key-1234567890"
 ENV_NAME = "AUTOETL_TEST_API_KEY"
+MASK = collect_client.MASK
+#: 수집기가 만드는 결과 CSV 이름 — 여러 테스트가 같은 이름을 쓴다.
+ROWS_CSV = "rows.csv"
+#: `read_capped`의 상한을 살피는 본문들.
+SHORT_BODY = b"abc"
+EXACT_BODY = b"abcd"
+LONG_BODY = b"abcdefghij"
+#: 5,000자리 정수가 든 JSON — 파이썬 정수 자릿수 제한(기본 4,300자리)이 켜져 있어야 풀린다.
+HUGE_INT_JSON_BODY = b'{"a": ' + b"1" * 5_000 + b"}"
+#: `_Boom`이 글로 바뀌지 못할 때 내는 오류의 글.
+BOOM_MESSAGE = "칸 값을 글로 바꾸지 못했습니다."
 
 
 class _FakeResponse:
@@ -308,13 +328,13 @@ def test_rate_limiter_with_zero_interval_never_sleeps() -> None:
 
 
 def test_write_rows_csv_starts_with_a_utf8_bom(tmp_path: Path) -> None:
-    path = write_rows_csv([{"corp_name": "가나다전자"}], tmp_path / "rows.csv")
+    path = write_rows_csv([{"corp_name": "가나다전자"}], tmp_path / ROWS_CSV)
     assert path.read_bytes().startswith(b"\xef\xbb\xbf")
 
 
 def test_write_rows_csv_collects_keys_in_first_seen_order(tmp_path: Path) -> None:
     rows = [{"name": "가나다전자", "code": "00000001"}, {"extra": "값", "name": "라마바상사"}]
-    path = write_rows_csv(rows, tmp_path / "rows.csv")
+    path = write_rows_csv(rows, tmp_path / ROWS_CSV)
     with path.open(encoding="utf-8-sig", newline="") as stream:
         written = list(csv.reader(stream))
     assert written[0] == ["name", "code", "extra"]
@@ -324,14 +344,14 @@ def test_write_rows_csv_collects_keys_in_first_seen_order(tmp_path: Path) -> Non
 
 def test_write_rows_csv_blanks_none_and_blocks_formulas(tmp_path: Path) -> None:
     row = {"a": None, "b": "=1+1", "c": "+SUM(A1)", "d": "@sum", "e": "-1,234", "f": "-"}
-    path = write_rows_csv([row], tmp_path / "rows.csv")
+    path = write_rows_csv([row], tmp_path / ROWS_CSV)
     with path.open(encoding="utf-8-sig", newline="") as stream:
         written = list(csv.reader(stream))
     assert written[1] == ["", "'=1+1", "'+SUM(A1)", "'@sum", "-1,234", "-"]
 
 
 def test_write_rows_csv_makes_parent_directories(tmp_path: Path) -> None:
-    path = write_rows_csv([{"name": "가나다전자"}], tmp_path / "nested" / "rows.csv")
+    path = write_rows_csv([{"name": "가나다전자"}], tmp_path / "nested" / ROWS_CSV)
     assert path.is_file()
 
 
@@ -345,3 +365,265 @@ def test_api_limit_exceeded_is_an_api_error() -> None:
     error = ApiLimitExceeded("opendart", "020", "요청 제한을 초과하였습니다.")
     assert isinstance(error, ApiError)
     assert error.code == "020"
+
+
+class _Boom:
+    """`str()`을 부르면 실패하는 값 — 쓰다 실패하는 상황을 만든다."""
+
+    def __str__(self) -> str:
+        raise RuntimeError(BOOM_MESSAGE)
+
+
+class _RecordingStream:
+    """읽힌 크기를 기록하는 스트림 — 상한을 채운 뒤 더 읽지 않는지 본다."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+        self.reads: list[int] = []
+
+    @property
+    def remaining(self) -> int:
+        """아직 읽지 않은 바이트 수."""
+        return len(self._body)
+
+    def read(self, size: int = -1) -> bytes:
+        """최대 `size`바이트를 읽고, 읽으려 한 크기를 기록한다."""
+        self.reads.append(size)
+        if size < 0:
+            size = len(self._body)
+        data, self._body = self._body[:size], self._body[size:]
+        return data
+
+
+class _GreedyStream:
+    """요청한 크기보다 늘 5바이트 더 돌려주는 스트림 — 마지막 자르기를 본다."""
+
+    def read(self, size: int = -1) -> bytes:
+        """요청한 크기를 넘긴 바이트를 돌려준다."""
+        if size < 0:
+            return b"x" * 10
+        return b"x" * (size + 5)
+
+
+def _written_rows(path: Path) -> list[list[str]]:
+    """저장한 CSV를 행별 칸 목록으로 읽는다."""
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.reader(stream))
+
+
+def test_write_rows_csv_leaves_no_temp_file_and_keeps_the_content(tmp_path: Path) -> None:
+    path = write_rows_csv([{"a": "=1+1", "b": "값"}], tmp_path / ROWS_CSV)
+    assert [entry.name for entry in tmp_path.iterdir()] == [ROWS_CSV]
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert _written_rows(path) == [["a", "b"], ["'=1+1", "값"]]
+
+
+def test_write_rows_csv_keeps_the_old_file_when_a_later_row_fails(tmp_path: Path) -> None:
+    path = write_rows_csv([{"a": "처음"}], tmp_path / ROWS_CSV)
+    before = path.read_bytes()
+    rows: list[Mapping[str, Any]] = [{"a": "둘째"}, {"a": _Boom()}]
+    with pytest.raises(RuntimeError, match=BOOM_MESSAGE) as info:
+        write_rows_csv(rows, path)
+    assert str(info.value) == BOOM_MESSAGE
+    assert path.read_bytes() == before
+    assert [entry.name for entry in tmp_path.iterdir()] == [ROWS_CSV]
+
+
+def test_write_rows_csv_leaves_no_file_when_the_first_row_fails(tmp_path: Path) -> None:
+    rows: list[Mapping[str, Any]] = [{"a": _Boom()}]
+    with pytest.raises(RuntimeError):
+        write_rows_csv(rows, tmp_path / ROWS_CSV)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_rows_csv_accepts_a_row_as_wide_as_the_limit(tmp_path: Path) -> None:
+    path = write_rows_csv([{"a": 1, "b": 2, "c": 3}], tmp_path / ROWS_CSV, max_columns=3)
+    assert _written_rows(path) == [["a", "b", "c"], ["1", "2", "3"]]
+
+
+def test_write_rows_csv_rejects_a_row_wider_than_the_limit(tmp_path: Path) -> None:
+    row = {"a": 1, "b": 2, "c": 3, "d": 4}
+    with pytest.raises(CsvTooWideError) as info:
+        write_rows_csv([row], tmp_path / "out" / ROWS_CSV, max_columns=3)
+    assert str(info.value) == "CSV 칸 수가 상한(3개)을 넘었습니다."
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_write_rows_csv_rejects_a_bad_column_limit(tmp_path: Path, limit: object) -> None:
+    with pytest.raises(ValueError):
+        write_rows_csv([{"a": 1}], tmp_path / ROWS_CSV, max_columns=limit)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", ["\ud800", "\udc00", "\udfff"])
+def test_write_rows_csv_replaces_a_lone_surrogate_in_a_cell(tmp_path: Path, value: str) -> None:
+    path = write_rows_csv([{"a": value}], tmp_path / ROWS_CSV)
+    assert _written_rows(path)[1] == ["\ufffd"]
+
+
+def test_write_rows_csv_replaces_a_lone_surrogate_in_a_header(tmp_path: Path) -> None:
+    path = write_rows_csv([{"\ud800": "값"}], tmp_path / ROWS_CSV)
+    assert _written_rows(path)[0] == ["\ufffd"]
+
+
+def test_write_rows_csv_keeps_a_paired_emoji(tmp_path: Path) -> None:
+    path = write_rows_csv([{"a": "😀"}], tmp_path / ROWS_CSV)
+    assert _written_rows(path)[1] == ["😀"]
+
+
+def test_write_rows_csv_guards_formulas_after_replacing_a_surrogate(tmp_path: Path) -> None:
+    path = write_rows_csv([{"a": "=\ud800"}], tmp_path / ROWS_CSV)
+    assert _written_rows(path)[1] == [spreadsheet_safe_cell("=\ufffd")]
+
+
+def test_read_capped_stops_at_the_limit() -> None:
+    stream = _RecordingStream(LONG_BODY)
+    assert read_capped(stream, 4) == EXACT_BODY
+
+
+def test_read_capped_does_not_read_again_after_filling_the_limit() -> None:
+    stream = _RecordingStream(LONG_BODY)
+    read_capped(stream, 4)
+    assert stream.reads == [4]
+
+
+def test_read_capped_leaves_the_rest_of_the_body_unread() -> None:
+    stream = _RecordingStream(LONG_BODY)
+    read_capped(stream, 4)
+    assert stream.remaining == 6
+
+
+def test_read_capped_returns_a_shorter_body_whole() -> None:
+    assert read_capped(_RecordingStream(SHORT_BODY), 10) == SHORT_BODY
+
+
+def test_read_capped_reads_a_body_exactly_at_the_limit() -> None:
+    assert read_capped(_RecordingStream(EXACT_BODY), 4) == EXACT_BODY
+
+
+def test_read_capped_trims_a_stream_that_returns_more_than_asked() -> None:
+    assert read_capped(_GreedyStream(), 4) == b"xxxx"
+
+
+def test_read_capped_reads_nothing_for_a_zero_limit() -> None:
+    stream = _RecordingStream(SHORT_BODY)
+    assert read_capped(stream, 0) == b""
+
+
+def test_read_capped_does_not_touch_the_stream_for_a_zero_limit() -> None:
+    stream = _RecordingStream(SHORT_BODY)
+    read_capped(stream, 0)
+    assert stream.reads == []
+
+
+@pytest.mark.parametrize("limit", [True, -1, 1.5])
+def test_read_capped_rejects_a_bad_limit(limit: object) -> None:
+    stream = _RecordingStream(SHORT_BODY)
+    with pytest.raises(ValueError):
+        read_capped(stream, limit)  # type: ignore[arg-type]
+
+
+def test_urllib_transport_caps_a_large_error_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "https://example.com/api/list.json"
+    body = b"x" * (collect_client.MAX_ERROR_BODY_BYTES + 10)
+    error = urllib.error.HTTPError(url, 429, "too many requests", Message(), io.BytesIO(body))
+    monkeypatch.setattr(collect_client, "_OPENER", _FakeOpener(error=error))
+    status, received = urllib_transport(url, 5.0)
+    assert status == 429
+    assert len(received) == collect_client.MAX_ERROR_BODY_BYTES
+
+
+def test_urllib_transport_caps_an_error_body_to_the_smaller_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "https://example.com/api/list.json"
+    error = urllib.error.HTTPError(url, 429, "too many requests", Message(), io.BytesIO(b"abcdef"))
+    monkeypatch.setattr(collect_client, "_OPENER", _FakeOpener(error=error))
+    status, received = urllib_transport(url, 5.0, max_bytes=4)
+    assert status == 429
+    assert received == EXACT_BODY
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"[" * 100_000,
+        b'{"a":' * 100_000,
+        b"\xff\xfe\x00",
+        b"not json",
+    ],
+)
+def test_decode_json_returns_none_for_an_unreadable_body(body: bytes) -> None:
+    assert decode_json(body) is None
+
+
+@pytest.mark.usefixtures("int_digit_limit")
+def test_decode_json_returns_none_for_a_number_over_the_digit_limit() -> None:
+    assert decode_json(HUGE_INT_JSON_BODY) is None
+
+
+def test_decode_json_reads_an_object() -> None:
+    assert decode_json(b'{"a": 1}') == {"a": 1}
+
+
+def test_decode_json_reads_an_array() -> None:
+    assert decode_json(b"[1, 2]") == [1, 2]
+
+
+def test_decode_json_reads_a_number() -> None:
+    assert decode_json(b"3") == 3
+
+
+def test_decode_json_object_returns_a_string_keyed_dict() -> None:
+    assert decode_json_object(b'{"a": 1}') == {"a": 1}
+
+
+def test_decode_json_object_returns_none_for_an_array() -> None:
+    assert decode_json_object(b"[1, 2]") is None
+
+
+def test_mask_covers_the_raw_and_quoted_forms_of_a_secret() -> None:
+    secret = "ab+cd/ef gh"
+    forms = (
+        secret,
+        urllib.parse.quote(secret, safe=""),
+        urllib.parse.quote_plus(secret),
+    )
+    text = " / ".join(forms)
+    masked = mask_secret_in_error(ApiConnectionError(text), secret)
+    assert str(masked) == f"{MASK} / {MASK} / {MASK}"
+
+
+def test_mask_secret_in_error_hides_the_code_of_an_api_error() -> None:
+    secret = "ab+cd/ef gh"
+    error = ApiLimitExceeded("ecos", secret, f"키 {secret} 가 만료되었습니다.")
+    masked = mask_secret_in_error(error, secret)
+    assert isinstance(masked, ApiLimitExceeded)
+    assert masked.code == MASK
+
+
+def test_mask_secret_in_error_keeps_the_type_service_and_status() -> None:
+    error = ApiLimitExceeded("ecos", "ERROR-602", "한도 초과", status=429)
+    masked = mask_secret_in_error(error, "secret-key")
+    assert type(masked) is ApiLimitExceeded
+    assert isinstance(masked, ApiError)
+    assert masked.service == "ecos"
+    assert masked.status == 429
+
+
+def test_mask_secret_in_error_replaces_the_longer_encoded_form_first() -> None:
+    secret = "%25"
+    encoded = urllib.parse.quote(secret, safe="")
+    message = f"키 {encoded} 가 만료되었습니다."
+    masked = mask_secret_in_error(ApiConnectionError(message), secret)
+    assert str(masked) == "키 **** 가 만료되었습니다."
+
+
+def test_mask_secret_in_error_masks_a_plain_collect_error() -> None:
+    masked = mask_secret_in_error(MissingApiKeyError("키 abc 가 없습니다."), "abc")
+    assert str(masked) == "키 **** 가 없습니다."
+
+
+def test_mask_secret_in_error_returns_the_same_error_for_an_empty_secret() -> None:
+    error = ApiError("ecos", "ERROR-100", "필수 값이 누락되었습니다.")
+    assert mask_secret_in_error(error, "") is error

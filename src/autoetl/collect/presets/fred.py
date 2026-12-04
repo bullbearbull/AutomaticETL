@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import json
 import re
 import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
@@ -18,6 +17,8 @@ from autoetl.collect.client import (
     CollectError,
     RateLimiter,
     Transport,
+    decode_json_object,
+    mask_secret_in_error,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -54,7 +55,6 @@ OBSERVATIONS_LIMIT = 100000
 SEARCH_LIMIT = 1000
 HTTP_OK = 200
 LIMIT_STATUS = 429
-MASK = "****"
 #: 응답을 해석할 수 없거나 정해진 모양이 아닐 때의 오류 코드.
 INVALID_RESPONSE = "invalid-response"
 #: 저장 CSV에 시계열을 구분해 넣는 칸 이름.
@@ -183,7 +183,7 @@ class FredClient:
             status, body = self._transport(url, self._timeout)
             return _page_from_body(body, status, row_key)
         except CollectError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
 
 
 def collect_fred(
@@ -405,7 +405,7 @@ def _pages(fetch: Callable[[int], _Page], max_rows: int | None) -> list[dict[str
 
 def _page_from_body(body: bytes, status: int, row_key: str) -> _Page:
     """응답 본문을 한 쪽으로 푼다. 비-200은 `ApiError`, 429는 `ApiLimitExceeded`."""
-    payload = _decode_json_object(body)
+    payload = decode_json_object(body)
     if payload is not None:
         _raise_for_error(payload, status)
     if status != HTTP_OK:
@@ -453,30 +453,3 @@ def _row_count(value: object, status: int) -> int | None:
 def _invalid(message: str, status: int) -> ApiError:
     """정해진 모양이 아닌 응답에 대한 오류를 만든다."""
     return ApiError(SERVICE, INVALID_RESPONSE, message, status=status)
-
-
-def _masked_error(exc: CollectError, secret: str) -> CollectError:
-    """오류의 글에서 키 값을 가린 같은 종류의 새 오류를 만든다."""
-    if isinstance(exc, ApiError):
-        return type(exc)(exc.service, exc.code, _mask(exc.message, secret), status=exc.status)
-    return type(exc)(_mask(str(exc), secret))
-
-
-def _mask(text: str, secret: str) -> str:
-    """글에 든 키 값(원문과 `quote`·`quote_plus` 형태)을 `****`로 바꾼다."""
-    forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
-    masked = text
-    for form in forms:
-        masked = masked.replace(form, MASK)
-    return masked
-
-
-def _decode_json_object(body: bytes) -> dict[str, Any] | None:
-    """본문이 JSON 객체면 사전으로 돌려주고, 아니면 `None`."""
-    try:
-        parsed: object = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    return {str(key): value for key, value in parsed.items()}

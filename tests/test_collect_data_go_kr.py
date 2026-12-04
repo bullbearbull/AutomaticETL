@@ -438,3 +438,36 @@ def test_errors_keep_the_key_out() -> None:
         client.get_items(PATH, {})
     assert TEST_KEY not in str(info.value)
     assert TEST_KEY not in repr(info.value)
+
+
+#: 잘린 JSON 본문 — 같은 오류가 나는지 견주는 기준.
+TRUNCATED_JSON_BODY = b'{"a":'
+#: 깊게 겹친 JSON — 해석기가 재귀 한도에서 멈춘다.
+DEEP_JSON_BODY = b"[" * 100_000
+#: 5,000자리 정수 — 파이썬 정수 자릿수 제한(기본 4,300자리)이 켜져 있어야 풀리지 않는다.
+HUGE_INT_JSON_BODY = b'{"a": ' + b"1" * 5_000 + b"}"
+
+
+def _json_error_for(body: bytes) -> ApiError:
+    """정해진 본문을 받은 수집기가 낸 `ApiError`를 돌려준다."""
+    client = _client(FakeTransport([(200, body)]))
+    with pytest.raises(ApiError) as info:
+        client.get_items(PATH, {})
+    return info.value
+
+
+def test_a_deep_json_body_gives_the_same_error_as_a_truncated_one() -> None:
+    expected = _json_error_for(TRUNCATED_JSON_BODY)
+    caught = _json_error_for(DEEP_JSON_BODY)
+    assert type(caught) is type(expected)
+    assert caught.code == expected.code
+    assert caught.message == expected.message
+
+
+@pytest.mark.usefixtures("int_digit_limit")
+def test_a_huge_int_json_body_gives_the_same_error_as_a_truncated_one() -> None:
+    expected = _json_error_for(TRUNCATED_JSON_BODY)
+    caught = _json_error_for(HUGE_INT_JSON_BODY)
+    assert type(caught) is type(expected)
+    assert caught.code == expected.code
+    assert caught.message == expected.message

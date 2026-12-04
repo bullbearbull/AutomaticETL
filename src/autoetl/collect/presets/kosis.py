@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import json
 import re
 import urllib.parse
 from collections.abc import Mapping, Sequence
@@ -18,6 +17,8 @@ from autoetl.collect.client import (
     CollectError,
     RateLimiter,
     Transport,
+    decode_json,
+    mask_secret_in_error,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -67,6 +68,7 @@ PERIODS = ("D", "M", "Q", "H", "S", "Y", "F", "IR")
 CODE_SEPARATOR = " "
 #: 분류1 다음에 붙일 수 있는 분류 코드 수(objL2~objL8).
 MAX_OBJECT_LEVELS = 7
+#: 가린 값 표시 — 테스트가 참조하는 이름이라 남긴다.
 MASK = "****"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 _MIXED_PERIOD_MESSAGE = "기간(start·end)과 최근 시점 개수(latest)는 함께 쓸 수 없습니다."
@@ -198,7 +200,7 @@ class KosisClient:
             status, body = self._send(self._url(path, params))
             return _rows_from_body(body, status)
         except ApiError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
 
     def _send(self, url: str) -> tuple[int, bytes]:
         """전송 도구의 오류를 키 값을 가린 같은 종류의 오류로 바꾼다."""
@@ -206,7 +208,7 @@ class KosisClient:
             self._limiter.wait()
             return self._transport(url, self._timeout)
         except CollectError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
 
     def _url(self, path: str, params: Mapping[str, str]) -> str:
         """고정 인자와 키를 붙인 주소를 한 번만 인코딩해 만든다."""
@@ -247,7 +249,7 @@ def collect_kosis(
 
 def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
     """응답 본문을 행 목록으로 푼다. 정상은 배열, 오류는 `err`이 든 객체다."""
-    payload = _decode_json(body)
+    payload = decode_json(body)
     if status != HTTP_OK:
         raise _error_from_body(payload, status)
     if isinstance(payload, list):
@@ -299,22 +301,6 @@ def _code_error(code: str, message: str, status: int) -> ApiError:
     if code in LIMIT_EXCEEDED_CODES:
         return ApiLimitExceeded(SERVICE, code, text, status=status)
     return ApiError(SERVICE, code, text, status=status)
-
-
-def _masked_error(exc: CollectError, secret: str) -> CollectError:
-    """오류의 글에서 키 값을 가린 같은 종류의 새 오류를 만든다."""
-    if isinstance(exc, ApiError):
-        return type(exc)(exc.service, exc.code, _mask(exc.message, secret), status=exc.status)
-    return type(exc)(_mask(str(exc), secret))
-
-
-def _mask(text: str, secret: str) -> str:
-    """글에 든 키 값(원문과 인코딩된 형태)을 `****`로 바꾼다."""
-    masked = text
-    forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
-    for form in forms:
-        masked = masked.replace(form, MASK)
-    return masked
 
 
 def _require_code(value: str, label: str) -> str:
@@ -452,11 +438,3 @@ def _text(value: object) -> str:
     if isinstance(value, str):
         return value.strip()
     return ""
-
-
-def _decode_json(body: bytes) -> object:
-    """본문을 JSON으로 풀고, 아니면 `None`을 돌려준다."""
-    try:
-        return json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None

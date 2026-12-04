@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -16,6 +15,8 @@ from autoetl.collect.client import (
     CollectError,
     RateLimiter,
     Transport,
+    decode_json_object,
+    mask_secret_in_error,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -41,7 +42,6 @@ ERROR_CODE = "err_cd"
 ERROR_MESSAGE = "err_msg"
 
 HTTP_OK = 200
-MASK = "****"
 #: 응답을 해석할 수 없거나 정해진 모양이 아닐 때의 오류 코드.
 INVALID_RESPONSE = "invalid-response"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
@@ -142,11 +142,11 @@ class FinlifeClient:
             self._limiter.wait()
             status, body = self._transport(url, self._timeout)
         except CollectError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
         try:
             return _page_from_body(body, status)
         except ApiError as exc:
-            raise _masked_error(exc, self._api_key.secret) from None
+            raise mask_secret_in_error(exc, self._api_key.secret) from None
 
 
 def collect_finlife(
@@ -240,7 +240,7 @@ def _url(api_key: ApiKey, service: str, group: str, company: str | None, page_no
 
 def _page_from_body(body: bytes, status: int) -> _Page:
     """응답 본문을 한 쪽으로 푼다. 오류 모양이거나 해석할 수 없으면 `ApiError`."""
-    payload = _decode_json_object(body)
+    payload = decode_json_object(body)
     result = None if payload is None else _result_object(payload)
     code = None if result is None else result.get(ERROR_CODE)
     if result is not None and isinstance(code, str) and code != OK_CODE:
@@ -305,36 +305,9 @@ def _text_or_blank(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _masked_error(exc: CollectError, secret: str) -> CollectError:
-    """오류의 글에서 키 값을 가린 같은 종류의 새 오류를 만든다."""
-    if isinstance(exc, ApiError):
-        return type(exc)(exc.service, exc.code, _mask(exc.message, secret), status=exc.status)
-    return type(exc)(_mask(str(exc), secret))
-
-
-def _mask(text: str, secret: str) -> str:
-    """글에 든 키 값(원문과 `quote`·`quote_plus` 형태)을 `****`로 바꾼다."""
-    forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
-    masked = text
-    for form in forms:
-        masked = masked.replace(form, MASK)
-    return masked
-
-
 def _result_object(payload: Mapping[str, Any]) -> dict[str, Any] | None:
     """`result` 값이 객체면 사전으로 돌려주고, 아니면 `None`."""
     value = payload.get(RESULT)
     if not isinstance(value, dict):
         return None
     return {str(key): item for key, item in value.items()}
-
-
-def _decode_json_object(body: bytes) -> dict[str, Any] | None:
-    """본문이 JSON 객체면 사전으로 돌려주고, 아니면 `None`."""
-    try:
-        parsed: object = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    return {str(key): value for key, value in parsed.items()}
