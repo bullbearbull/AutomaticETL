@@ -22,9 +22,10 @@ build/
 node_modules/
 frontend/test-results/
 frontend/playwright-report/
-# In-browser demo: build output and the wheels tools/build_demo_wheels.py collects
+# In-browser demo: build output and what tools/build_demo_wheels.py and build_demo_ocr.py collect
 frontend/dist-demo/
 frontend/demo-public/py/
+frontend/demo-public/ocr/
 
 # CI wheel check
 dist-check/

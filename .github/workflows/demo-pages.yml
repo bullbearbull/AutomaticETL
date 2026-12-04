@@ -11,6 +11,7 @@ on:
       - "frontend/**"
       - "src/autoetl/**"
       - "tools/build_demo_wheels.py"
+      - "tools/build_demo_ocr.py"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/demo-pages.yml"
@@ -20,6 +21,7 @@ on:
       - "frontend/**"
       - "src/autoetl/**"
       - "tools/build_demo_wheels.py"
+      - "tools/build_demo_ocr.py"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/demo-pages.yml"
@@ -55,6 +57,8 @@ jobs:
         run: npm ci --ignore-scripts
       - name: 엔진 휠 모으기
         run: npm run demo:wheels
+      - name: 스캔 글자 읽기(OCR) 파일 모으기
+        run: npm run demo:ocr
       - name: 체험판 빌드
         run: npm run build:demo
       - name: Playwright 브라우저 설치
