@@ -23,6 +23,9 @@ npm ci
 | `npm run test:unit` | `tests/unit/*.test.ts`를 `node --test`로 돌린다. Node의 타입 제거 기능을 써서 따로 설치할 것이 없다. |
 | `npm run build` | `../src/autoetl/ui/static/`을 비우고 새로 빌드한다. |
 | `npm run test:e2e` | Playwright로 화면 조작 테스트와 axe 접근성 검사를 돌린다. |
+| `npm run demo:wheels` | 체험판 엔진이 설치할 파이썬 휠을 `demo-public/py/`에 모은다(아래 [체험판](#체험판)). |
+| `npm run build:demo` | 체험판을 `dist-demo/`에 빌드한다. |
+| `npm run test:e2e:demo` | 빌드한 체험판을 Chromium으로 조작한다. 인터넷이 필요하다. |
 
 개발 서버는 `/api` 요청을 `http://127.0.0.1:8765`로 넘긴다. 다른 창에서 `uv run autoetl ui --no-browser`로 로컬 서버를 먼저 띄운다. 로컬 서버는 `Origin`이 `http://<Host>`와 다른 POST를 거절하므로, 프록시가 `Host`와 함께 `Origin`도 `http://127.0.0.1:8765`로 바꿔 보낸다(`vite.config.ts`).
 
@@ -50,8 +53,12 @@ frontend/
       database/           엑셀·CSV로 DB 만들기 탭 (DatabaseTab.tsx)
       search/             문서 내용 검색 탭 (SearchTab.tsx)
       settings/           설정 탭 (SettingsTab.tsx)
+    demo/                 브라우저 안 체험판의 입구·엔진 연결(아래 체험판)
+  demo.html               체험판 페이지, vite.demo.config.ts로 빌드
+  demo-public/            체험판에만 복사되는 파일(예시 파일, 모은 휠)
   tests/unit/             공유 lib·api의 단위 테스트
   e2e/                    Playwright 테스트
+  e2e-demo/               체험판 Playwright 테스트(playwright.demo.config.ts)
 ```
 
 ### 탭을 고칠 때 건드리는 곳
@@ -70,6 +77,25 @@ frontend/
 - 탭이 `react` 같은 CommonJS 패키지를 직접 가져오면 `assets/rolldown-runtime.js`가 생긴다. 여러 결과 파일이 함께 쓰는 번들러 실행 도우미(CommonJS 모듈을 ES 모듈로 바꾸는 함수 등)다. 이름은 고정이고, `index.html`이 `modulepreload`로 미리 불러온다.
 - `THIRD_PARTY_LICENSES.md`는 빌드가 번들에 들어간 패키지의 라이선스를 모아 쓴 파일이다. 손대지 않는다.
 - 새 main으로 리베이스한 뒤에는 `npm ci && npm run build`를 다시 실행하고 그 결과를 커밋한다. **`src/autoetl/ui/static/` 아래 파일은 충돌이 나도 손으로 합치지 않는다.** 다시 빌드한 결과가 정답이다.
+
+## 체험판
+
+`demo.html`은 설치 없이 브라우저에서 써 보는 체험판이다. 화면은 `/next/`와 같은 `App`이고, 화면이 보내는 `/api/*` 요청을 서버 대신 브라우저 안의 파이썬(Pyodide)이 받는다. 그래서 넣은 파일은 브라우저 밖으로 나가지 않는다.
+
+- `src/demo/bridge.ts`: `fetch`를 감싸 `/api/*`만 엔진으로 보낸다. 탭 코드는 그대로다.
+- `src/demo/worker.ts`·`workerCore.ts`: Web Worker에서 Pyodide를 불러 `autoetl.ui.inprocess.InProcessUiApp`(로컬 서버와 같은 요청 처리기)으로 요청을 하나씩 처리한다. Pyodide는 `eval`이 필요해서, 작업자는 페이지의 CSP를 물려받지 않도록 따로 된 파일로 둔다. 페이지 CSP는 `'self'`만 허용한다(`vite.demo.config.ts`).
+- Pyodide 본체와 Pyodide가 가진 패키지(duckdb·pydantic·pyyaml·charset-normalizer)는 jsDelivr에서, 나머지(autoetl·pypdf·sqlglot 휠)는 체험판과 같은 곳에서 받는다. 휠은 `tools/build_demo_wheels.py`가 `uv.lock`의 sha256으로 확인해 모은다.
+- 한글(HWP·HWPX)은 `rhwp-python`의 브라우저용 빌드가 없어 읽지 못한다. 그 오류는 체험판 안내 문구로 바꿔 보여 준다.
+- `demo-public/samples/`의 예시 파일은 모두 연습용으로 지어낸 내용이다. 전화번호는 `010-0000-xxxx`, 이메일은 `example.com`이다.
+
+```bash
+npm run demo:wheels   # 저장소 루트의 uv가 필요하다
+npm run build:demo
+npm run preview:demo  # http://localhost:4173/
+npm run test:e2e:demo
+```
+
+`.github/workflows/demo-pages.yml`이 PR마다 빌드와 브라우저 테스트를 돌린다. GitHub Pages에는 main에서 그 워크플로를 손으로 실행할 때만 올린다.
 
 ## 디자인 토큰
 
