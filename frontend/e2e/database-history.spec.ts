@@ -123,3 +123,59 @@ test('a stored version the server cannot return is named and ends in an error, n
   ).toBeVisible({ timeout: 20_000 });
   await expect(reloaded.getByText(databaseErrorCopy.historyFilesUnreadable(['report.csv']).what).first()).toBeVisible();
 });
+
+test('files added while the stored list loads are kept, and the list joins them', async ({ page }) => {
+  const first = await openDatabaseTab(page);
+  await pickFiles(first, page, [FIRST_CSV]);
+  await expect(first.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+
+  // Hold the listing until a file has been added, so the list arrives while the
+  // tab already has files and an analysis of its own.
+  let releaseListing = () => {};
+  const listingHeld = new Promise<void>((resolve) => {
+    releaseListing = resolve;
+  });
+  await page.route('**/api/history', async (route) => {
+    await listingHeld;
+    await route.continue();
+  });
+
+  const sent: string[][] = [];
+  page.on('request', (request) => {
+    if (!request.url().endsWith('/api/analyze-tables') || request.method() !== 'POST') return;
+    const names = uploadedNames(request);
+    if (names.length > 0) sent.push(names);
+  });
+
+  await page.reload();
+  const reloaded = await openDatabaseTabAfterRestore(page);
+  await pickFiles(reloaded, page, [csvPayload('orders.csv', 'id,name\n1,강남\n')], buttonCopy.pickFiles);
+  await expect(reloaded.getByRole('listitem').filter({ hasText: 'orders.csv' })).toHaveCount(1);
+  await expect(reloaded.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+
+  // Nothing was dropped: the stored version comes back with the added file.
+  releaseListing();
+  await expect(reloaded.getByRole('listitem').filter({ hasText: 'report.csv' })).toHaveCount(1);
+  await expect(reloaded.getByRole('listitem').filter({ hasText: 'orders.csv' })).toHaveCount(1);
+  await expect
+    .poll(() => sent.some((names) => names.includes('report.csv') && names.includes('orders.csv')))
+    .toBe(true);
+});
+
+test('a screen that only has stored versions ends in an error asking for the files again', async ({ page }) => {
+  const panel = await openDatabaseTab(page);
+  await pickFiles(panel, page, [FIRST_CSV]);
+  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+
+  // The listing loads, but the originals cannot be read and history cannot be
+  // used here: only placeholders are on screen, so there is nothing to send.
+  const refuse = { status: 403, json: { error: '원격 접속에서는 파일 이력을 남길 수 없다.' } };
+  await page.route('**/api/history/get', (route) => route.fulfill(refuse));
+  await page.reload();
+
+  const reloaded = await openDatabaseTabAfterRestore(page);
+  await expect(
+    reloaded.getByRole('heading', { level: 2, name: resultCopy.errorTitle }),
+  ).toBeVisible({ timeout: 20_000 });
+  await expect(reloaded.getByText(databaseErrorCopy.historyNothingToSend.what).first()).toBeVisible();
+});

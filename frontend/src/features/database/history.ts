@@ -1,7 +1,7 @@
 import { applyPinByName, historyFromVersions, resolveVersion, type FileHistory } from '../../lib/fileHistory.ts';
 import { databaseErrorCopy } from './copy.ts';
 import { AppError, isAppError } from '../../lib/errors.ts';
-import type { HistoryListing } from './api.ts';
+import { isHistoryUnavailable, type HistoryListing } from './api.ts';
 import type { DatabaseFileViewItem } from './state.ts';
 
 /**
@@ -11,9 +11,9 @@ import type { DatabaseFileViewItem } from './state.ts';
  * - analyze and save send exactly one base version per name,
  * - a file the server kept is read back only when a request needs it.
  *
- * `historyFromFiles`, `restoredFiles` and `pickHistoryVersion` are pure;
- * `collectRequestFiles` reads originals through an injected function so it
- * runs in a unit test.
+ * `historyFromFiles`, `restoredFiles`, `pickHistoryVersion`, `fallbackFiles`,
+ * `mergeRestoredFiles`, `planHistoryRestore` and `saveHistoryFiles` (with its
+ * dependencies injected) run in a unit test without a DOM.
  */
 
 export interface HistoryState {
@@ -128,16 +128,57 @@ export function restoredFiles(listing: HistoryListing): DatabaseFileViewItem[] {
 }
 
 export type CollectedFiles =
-  | { type: 'ready'; files: DatabaseFileViewItem[]; unreadable: string[] }
-  | { type: 'unavailable'; status: number | null };
+  | {
+      type: 'ready';
+      files: DatabaseFileViewItem[];
+      unreadable: string[];
+      /**
+       * Set when the server cannot keep or serve history here (403/409). The
+       * caller shows the notice and keeps working with the `files` above.
+       */
+      unavailableStatus: number | null;
+    }
+  | {
+      /**
+       * Nothing left to send: the screen holds no content and the server did
+       * not answer 403/409 (every version was unreadable).
+       */
+      type: 'empty';
+      unreadable: string[];
+    };
+
+/**
+ * The files to send when history is unavailable: one per name, keeping the
+ * pinned version or the tab default (`pickHistoryVersion`) and only versions
+ * whose content this screen holds. When that chosen version is a placeholder
+ * whose original cannot be read, an older version of the same name that the
+ * screen does hold is sent instead, so a name never silently drops out.
+ * A name the screen holds no usable version of is left out.
+ */
+export function fallbackFiles(
+  files: readonly DatabaseFileViewItem[],
+  state: HistoryState,
+): DatabaseFileViewItem[] {
+  const picked = pickHistoryVersion(files, state);
+  const fallback = picked.map((file): DatabaseFileViewItem | null => {
+    if (hasContent(file)) return file;
+    const sameName = files.filter((other) => other.name === file.name);
+    const older = [...sameName]
+      .filter(hasContent)
+      .sort((a, b) => b.insertedAt - a.insertedAt || b.id.localeCompare(a.id));
+    return older[0] ?? null;
+  });
+  return fallback.filter((file): file is DatabaseFileViewItem => file !== null);
+}
 
 /**
  * The files one analyze/save request should send. A placeholder for a version
  * held only on the server is read back through `fetchContent` first; a file
  * whose content this screen already holds is sent as it is.
  *
- * A 403/409 means the server cannot keep or serve history here, and the caller
- * falls back to the files this screen holds. Any other failure (404 for a
+ * A 403/409 means the server cannot keep or serve history here. The result
+ * then holds the versions this screen can still send (`fallbackFiles`), or
+ * none at all, together with `unavailableStatus`. Any other failure (404 for a
  * version the server no longer has, 500, a dropped connection) skips that one
  * version and names it in `unreadable`, so the caller reports it rather than
  * silently sending fewer files.
@@ -164,14 +205,15 @@ export async function collectRequestFiles(
       });
     } catch (error) {
       if (isAppError(error) && (error.status === 403 || error.status === 409)) {
-        return { type: 'unavailable', status: error.status };
+        return { type: 'ready', files: fallbackFiles(files, state), unreadable, unavailableStatus: error.status };
       }
       unreadable.push(file.name);
       continue;
     }
     ready.push({ ...file, file: content, size: content.size });
   }
-  return { type: 'ready', files: ready, unreadable };
+  if (ready.length === 0 && unreadable.length > 0) return { type: 'empty', unreadable };
+  return { type: 'ready', files: ready, unreadable, unavailableStatus: null };
 }
 
 /** Files the server can no longer serve (403/409) go back to the copies held in this screen. */
@@ -188,4 +230,132 @@ export function historyUnavailableNotice(status: number | null): AppError {
     ...databaseErrorCopy.historyNotSaved,
     status: status ?? undefined,
   });
+}
+
+/** Error for stored versions the server could not return, naming each one. */
+export function unreadableVersionError(names: readonly string[]): AppError {
+  return new AppError({ kind: 'unreadable', ...databaseErrorCopy.historyFilesUnreadable(names) });
+}
+
+/**
+ * The error that ends a request that can send nothing.
+ *
+ * - Versions the server could not return are named, so the user knows which
+ *   files to add again.
+ * - With `unavailableStatus` set, the server cannot serve history and the
+ *   screen holds no usable copy (only restore placeholders): the user is asked
+ *   to add the files again.
+ * - Otherwise the failure that started the retry (an expired session) is shown.
+ *
+ * A request that would send no file at all must end in one of these errors,
+ * never in an "analyzing" state left behind by an empty send.
+ */
+export function historyRetryFailure(
+  unreadable: readonly string[],
+  fallback: AppError,
+  unavailableStatus: number | null = null,
+): AppError {
+  if (unreadable.length > 0) return unreadableVersionError(unreadable);
+  if (unavailableStatus !== null) {
+    return new AppError({
+      kind: unavailableStatus === 403 ? 'forbidden' : 'request',
+      ...databaseErrorCopy.historyNothingToSend,
+      status: unavailableStatus,
+    });
+  }
+  return fallback;
+}
+
+/**
+ * The listing's versions plus the files already on screen, without a file that
+ * appears twice. A stored version is left out when a file with the same name
+ * was inserted at the same millisecond, so saving-then-reloading, or a list
+ * that arrives twice, does not double an entry.
+ */
+export function mergeRestoredFiles(
+  existing: readonly DatabaseFileViewItem[],
+  listing: HistoryListing,
+): DatabaseFileViewItem[] {
+  const known = new Set(existing.map((file) => `${file.name}\u0000${file.insertedAt}`));
+  const added = restoredFiles(listing).filter(
+    (file) => !known.has(`${file.name}\u0000${file.insertedAt}`),
+  );
+  return [...existing, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
+}
+
+/**
+ * What the screen does with the stored list when it arrives.
+ *
+ * - `restore`: nothing is on screen, so the stored versions show and their
+ *   files are analyzed.
+ * - `defer`: new files are being saved; the list is kept and merged once the
+ *   save settles (`takePendingRestore`).
+ * - `reanalyze`: files picked before the list arrived keep the analysis that
+ *   is running; once it ends, the caller re-runs it with the merged list so the
+ *   stored versions are not dropped.
+ */
+export type HistoryRestorePlan = 'restore' | 'defer' | 'reanalyze' | 'none';
+
+export function planHistoryRestore(input: {
+  restoredCount: number;
+  fileCount: number;
+  savingDb: boolean;
+}): HistoryRestorePlan {
+  if (input.restoredCount === 0) return 'none';
+  if (input.savingDb) return 'defer';
+  if (input.fileCount === 0) return 'restore';
+  return 'reanalyze';
+}
+
+/** What a save run needs from the screen; everything else is pure. */
+export interface HistorySaveDeps {
+  /** True once the tab is gone; the run then stops between files. */
+  isClosed: () => boolean;
+  /** Reads the file's content as base64, ready for `/api/history/add`. */
+  read: (file: File) => Promise<string>;
+  /** Stores one version and returns the server's own insert time and id. */
+  add: (request: { filename: string; contentBase64: string }) => Promise<{
+    insertDateMs: number;
+    versionId: string;
+  }>;
+  /** Records that the screen's file now has a stored version. */
+  saved: (mapping: { id: string; insertDateMs: number; versionId: string }) => void;
+  /** A 403/409: the server cannot keep history for this client. */
+  unavailable: (status: number | null) => void;
+}
+
+/**
+ * Saves every file into the history, one after another, and reports each one
+ * as soon as the server answers.
+ *
+ * A run is never cancelled by a later add: files accepted on screen must reach
+ * the server, so only closing the tab stops the run (between two files).
+ * Another failure leaves the screen's copy in place for the next add to retry.
+ * A 403/409 means no further file can be stored here, so the run ends after
+ * reporting it once.
+ */
+export async function saveHistoryFiles(
+  items: readonly DatabaseFileViewItem[],
+  deps: HistorySaveDeps,
+): Promise<void> {
+  for (const item of items) {
+    if (deps.isClosed()) return;
+    let contentBase64: string;
+    try {
+      contentBase64 = await deps.read(item.file);
+      if (deps.isClosed()) return;
+    } catch {
+      continue;
+    }
+    try {
+      const stored = await deps.add({ filename: item.name, contentBase64 });
+      if (deps.isClosed()) return;
+      deps.saved({ id: item.id, insertDateMs: stored.insertDateMs, versionId: stored.versionId });
+    } catch (error) {
+      if (isHistoryUnavailable(error)) {
+        deps.unavailable(isAppError(error) ? error.status ?? null : null);
+        return;
+      }
+    }
+  }
 }

@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import {
   collectRequestFiles,
+  fallbackFiles,
   fallbackToMemoryFiles,
   historyFromFiles,
+  historyRetryFailure,
   historyUnavailableNotice,
   initialHistoryState,
+  mergeRestoredFiles,
   pickHistoryVersion,
   pinsFromListing,
+  planHistoryRestore,
+  saveHistoryFiles,
   type HistoryState,
 } from '../../src/features/database/history.ts';
 import { databaseReducer, initialDatabaseState, type DatabaseFileItemWithHistory } from '../../src/features/database/state.ts';
@@ -162,20 +168,19 @@ describe('DB tab history', () => {
 
       const collected = await collectRequestFiles(files, initialHistoryState, () => Promise.reject(error));
 
-      assert.equal(collected.type, 'unavailable');
-      if (collected.type !== 'unavailable') return;
-      assert.equal(collected.status, status);
+      assert.equal(collected.type, 'ready');
+      if (collected.type !== 'ready') return;
+      assert.equal(collected.unavailableStatus, status);
+      // The newest version is a placeholder that cannot be read, so the older
+      // version this screen holds is sent; one version, never both.
+      assert.deepEqual(
+        collected.files.map((file) => file.id),
+        ['a1'],
+      );
 
-      const notice = historyUnavailableNotice(collected.status);
+      const notice = historyUnavailableNotice(collected.unavailableStatus);
       assert.equal(notice.what, '이 PC에 기록을 남기지 못했어요');
       assert.equal(notice.status, status);
-
-      // The file this screen still holds can be analyzed without the server.
-      const local = files.filter((file) => file.source === 'memory');
-      const fallback = await collectRequestFiles(local, initialHistoryState, noFetch);
-      assert.equal(fallback.type, 'ready');
-      if (fallback.type !== 'ready') return;
-      assert.equal(fallback.files.length, 1);
     });
   }
 
@@ -301,12 +306,9 @@ describe('DB tab history', () => {
       Promise.reject(new Error('network down')),
     );
 
-    assert.equal(collected.type, 'ready');
-    if (collected.type !== 'ready') return;
+    assert.equal(collected.type, 'empty');
+    if (collected.type !== 'empty') return;
     assert.deepEqual(collected.unreadable, ['customers.csv']);
-    // Nothing is left to analyze; the caller reports the error instead of
-    // waiting in the analyzing state.
-    assert.equal(collected.files.length, 0);
   });
 
   test('the notice that this PC cannot keep history survives a successful analysis', () => {
@@ -355,5 +357,296 @@ describe('DB tab history', () => {
       now: 30,
     });
     assert.equal(state.noticeError, null);
+  });
+});
+
+describe('DB tab history fallback when history is unavailable', () => {
+  function unavailable(status: number) {
+    return new AppError({
+      kind: status === 403 ? 'forbidden' : 'request',
+      what: 'not saved',
+      why: 'why',
+      how: 'how',
+      status,
+    });
+  }
+
+  for (const status of [403, 409]) {
+    test(`a ${status} fallback sends one baseline version per name`, async () => {
+      // Two versions of one name are on screen and a third version is a
+      // placeholder that triggers the 403/409: the fallback sends the tab
+      // default of the first name once, plus the other name as it is.
+      const files = [
+        item('a1', 'customers.csv', 1_000),
+        item('b1', 'orders.csv', 1_500),
+        item('a2', 'customers.csv', 2_000),
+        item('c1', 'branches.csv', 2_500, '', 'server'),
+      ];
+
+      const collected = await collectRequestFiles(files, initialHistoryState, () =>
+        Promise.reject(unavailable(status)),
+      );
+
+      assert.equal(collected.type, 'ready');
+      if (collected.type !== 'ready') return;
+      assert.equal(collected.unavailableStatus, status);
+      assert.deepEqual(
+        collected.files.map((file) => `${file.name}#${file.id}`),
+        ['customers.csv#a2', 'orders.csv#b1'],
+      );
+      // The pure helper the caller uses on screen agrees.
+      assert.deepEqual(
+        fallbackFiles(files, initialHistoryState).map((file) => file.id),
+        ['a2', 'b1'],
+      );
+    });
+  }
+
+  test('a pinned version is the one the fallback sends', () => {
+    const files = [item('a1', 'customers.csv', 1_000), item('a2', 'customers.csv', 2_000)];
+    const state: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'a1' } };
+    assert.deepEqual(
+      fallbackFiles(files, state).map((file) => file.id),
+      ['a1'],
+    );
+  });
+
+  test('the fallback drops restore placeholders, which the server would refuse', async () => {
+    const files = [
+      item('a1', 'customers.csv', 1_000, '', 'server'),
+      item('b1', 'orders.csv', 2_000, '1,강남'),
+    ];
+    const collected = await collectRequestFiles(files, initialHistoryState, () =>
+      Promise.reject(unavailable(403)),
+    );
+
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['b1'],
+    );
+  });
+
+  test('a fallback with nothing to send reports no file instead of an empty request', async () => {
+    const files = [item('a1', 'customers.csv', 1_000, '', 'server'), item('b1', 'orders.csv', 2_000, '', 'server')];
+
+    const collected = await collectRequestFiles(files, initialHistoryState, () =>
+      Promise.reject(unavailable(403)),
+    );
+
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    assert.equal(collected.files.length, 0);
+  });
+});
+
+describe('DB tab history retry errors', () => {
+  test('an empty retry ends in an error the user can act on', () => {
+    const notice = historyRetryFailure(
+      ['customers.csv'],
+      new AppError({ kind: 'expired', what: 'expired', why: 'e', how: 'e' }),
+    );
+    assert.equal(notice.kind, 'unreadable');
+    assert.equal(notice.what, 'customers.csv 파일을 이 PC에서 불러오지 못했어요');
+
+    // No unreadable version but still nothing to send: the retry's own error,
+    // never an empty request that leaves the screen "analyzing".
+    const expired = new AppError({ kind: 'expired', what: 'expired', why: 'e', how: 'e' });
+    assert.equal(historyRetryFailure([], expired), expired);
+
+    // History is unavailable and only placeholders are left: the user is asked
+    // to add the files again instead of seeing a request with no file.
+    const nothing = historyRetryFailure([], expired, 403);
+    assert.equal(nothing.what, '보낼 수 있는 파일이 없어요');
+    assert.equal(nothing.status, 403);
+    assert.match(nothing.how, /다시 넣어 주세요/);
+  });
+});
+
+describe('DB tab history save recovery', () => {
+  test('an expired session recovers with one baseline version per name, placeholders read back', async () => {
+    const saved = item('f1', 'customers.csv', 5_000, '1,홍길동');
+    saved.source = 'server';
+    saved.serverVersionId = 'v1';
+    const newer = item('f2', 'customers.csv', 6_000, '', 'server');
+    const placeholder = item('f3', 'orders.csv', 7_000, '', 'server');
+    const asked: string[] = [];
+
+    const collected = await collectRequestFiles([saved, newer, placeholder], initialHistoryState, (version) => {
+      asked.push(version.name);
+      return Promise.resolve(csv(version.name, '1,x'));
+    });
+
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    // The newest version of each name is sent once; the saved copy's own
+    // content is not read back, only the newer placeholder's.
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['f2', 'f3'],
+    );
+    assert.deepEqual(asked, ['customers.csv', 'orders.csv']);
+    for (const file of collected.files) assert.ok(file.file.size > 0);
+  });
+});
+
+describe('DB tab history restore while a list is loading', () => {
+  test('files picked before the list arrives keep the stored versions', () => {
+    const picked = item('f1', 'report.csv', 1_500, '1,new');
+    const listing = listingOf([
+      {
+        name: 'report.csv',
+        versions: [{ versionId: 'v1', name: 'report.csv', insertDateMs: 1_000 }],
+      },
+      { name: 'orders.csv', versions: [{ versionId: 'v2', name: 'orders.csv', insertDateMs: 2_000 }] },
+    ]);
+
+    assert.equal(planHistoryRestore({ restoredCount: 2, fileCount: 1, savingDb: false }), 'reanalyze');
+
+    const merged = mergeRestoredFiles([picked], listing);
+    assert.deepEqual(
+      merged.map((file) => `${file.name}@${file.insertedAt}`),
+      ['report.csv@1000', 'report.csv@1500', 'orders.csv@2000'],
+    );
+    // Both versions of the stored name are on screen, and the newest pick is
+    // the one the request would send.
+    assert.equal(pickHistoryVersion(merged, initialHistoryState).length, 2);
+  });
+
+  test('the same version is not listed twice', () => {
+    const saved = item('f1', 'report.csv', 1_000, '1,a');
+    const listing = listingOf([
+      { name: 'report.csv', versions: [{ versionId: 'v1', name: 'report.csv', insertDateMs: 1_000 }] },
+    ]);
+    assert.deepEqual(
+      mergeRestoredFiles([saved], listing).map((file) => file.id),
+      ['f1'],
+    );
+  });
+
+  test('a list arriving during a save is merged after the save settles', () => {
+    assert.equal(planHistoryRestore({ restoredCount: 1, fileCount: 0, savingDb: true }), 'defer');
+    assert.equal(planHistoryRestore({ restoredCount: 0, fileCount: 3, savingDb: false }), 'none');
+    assert.equal(planHistoryRestore({ restoredCount: 1, fileCount: 0, savingDb: false }), 'restore');
+  });
+});
+
+describe('DB tab history saves', () => {
+  /** The file each `read` call was handed, in the order the run processed them. */
+  function saveDeps(overrides: Partial<Parameters<typeof saveHistoryFiles>[1]> = {}) {
+    const saved: Array<{ id: string; insertDateMs: number; versionId: string }> = [];
+    const readNames: string[] = [];
+    const unavailable: Array<number | null> = [];
+    const deps: Parameters<typeof saveHistoryFiles>[1] = {
+      isClosed: () => false,
+      read: (file: File) => {
+        readNames.push(file.name);
+        return Promise.resolve(`content:${file.name}`);
+      },
+      add: (request) =>
+        Promise.resolve({ insertDateMs: 9_000, versionId: `v-${request.contentBase64}` }),
+      saved: (mapping) => saved.push({ id: mapping.id, insertDateMs: mapping.insertDateMs, versionId: mapping.versionId }),
+      unavailable: (status) => unavailable.push(status),
+      ...overrides,
+    };
+    return { deps, saved, readNames, unavailable };
+  }
+
+  test('a later add does not cancel an earlier one, and each saved file is recorded', async () => {
+    // The first batch's second file waits for the second batch to start, as a
+    // slow server would make it: the old batch-wide sequence check dropped it.
+    let releaseFirst = () => {};
+    const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
+    const { deps, saved } = saveDeps({
+      add: async (request) => {
+        if (request.contentBase64 === 'content:b.csv') await firstGate;
+        return { insertDateMs: 9_000, versionId: `v-${request.contentBase64}` };
+      },
+    });
+
+    const first = saveHistoryFiles([item('a1', 'a.csv', 1_000), item('a2', 'b.csv', 1_100)], deps);
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = saveHistoryFiles([item('c1', 'c.csv', 1_200)], deps);
+    await new Promise((resolve) => setImmediate(resolve));
+    releaseFirst();
+    await Promise.all([first, second]);
+
+    assert.deepEqual(
+      saved.map((entry) => `${entry.id}:${entry.versionId}`).sort(),
+      ['a1:v-content:a.csv', 'a2:v-content:b.csv', 'c1:v-content:c.csv'],
+    );
+  });
+
+  test('a closed tab stops the remaining saves', async () => {
+    let closed = false;
+    let adds = 0;
+    const { deps, saved, readNames } = saveDeps({
+      isClosed: () => closed,
+      add: async (request) => {
+        adds += 1;
+        if (request.contentBase64 === 'content:a.csv') closed = true;
+        return { insertDateMs: 8_000, versionId: `v-${request.contentBase64}` };
+      },
+    });
+
+    await saveHistoryFiles([item('a1', 'a.csv', 1_000), item('a2', 'b.csv', 1_100)], deps);
+
+    assert.deepEqual(readNames, ['a.csv']);
+    assert.equal(adds, 1);
+    // The server stored a.csv, but the tab is gone: no screen update is posted.
+    assert.deepEqual(saved, []);
+  });
+
+  test('one failing file does not stop the rest, a 403 does', async () => {
+    const { deps, saved, readNames, unavailable } = saveDeps({
+      add: async (request) => {
+        if (request.contentBase64 === 'content:a.csv') throw new Error('network down');
+        if (request.contentBase64 === 'content:b.csv') {
+          throw new AppError({ kind: 'forbidden', what: 'a', why: 'b', how: 'c', status: 403 });
+        }
+        return { insertDateMs: 9_000, versionId: `v-${request.contentBase64}` };
+      },
+    });
+
+    await saveHistoryFiles(
+      [item('a1', 'a.csv', 1_000), item('a2', 'b.csv', 1_100), item('c1', 'c.csv', 1_200)],
+      deps,
+    );
+
+    // a.csv is retried by the next add, b.csv ends the run with one notice.
+    assert.deepEqual(readNames, ['a.csv', 'b.csv']);
+    assert.deepEqual(unavailable, [403]);
+    assert.deepEqual(saved, []);
+  });
+});
+
+/*
+ * The tab component needs a DOM, so the two wiring rules below are checked as
+ * source text, the way dataTable-source.test.ts checks its component. The
+ * behaviour each rule depends on is covered by the tests above.
+ */
+describe('DB tab history wiring', () => {
+  const source = readFileSync(
+    new URL('../../src/features/database/DatabaseTab.tsx', import.meta.url),
+    'utf8',
+  );
+
+  test('adding files saves every batch to completion instead of cancelling earlier ones', () => {
+    // A batch-wide sequence check dropped a file whose save was still in flight
+    // when the next batch started.
+    assert.doesNotMatch(source, /historyPushSeq/);
+    assert.match(source, /saveHistoryFiles\(items,/);
+  });
+
+  test('an expired session while saving rebuilds the request like an analysis does', () => {
+    const start = source.indexOf("error.kind === 'expired'");
+    const end = source.indexOf('const refreshed = await analyzeTables', start);
+    assert.ok(start !== -1 && end > start, 'the expired-save branch is still present');
+    const branch = source.slice(start, end);
+    // Placeholders have empty content, so encoding every on-screen file sent the
+    // server nothing usable and sent duplicate versions of one name.
+    assert.doesNotMatch(branch, /latest\.files\.map\(/);
+    assert.match(branch, /collectForRequest\(latest\.files/);
   });
 });
