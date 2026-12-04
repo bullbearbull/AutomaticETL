@@ -753,7 +753,8 @@ def test_pptx_rich_deck_classification_extraction_and_export(tmp_path: Path) -> 
     assert len(p3.tables) == 1
     t3 = p3.tables[0]
     assert t3.has_merged_cells is True
-    assert t3.row_count == 3 and t3.col_count == 3
+    assert t3.row_count == 3
+    assert t3.col_count == 3
     assert t3.headers == ["구분", "상반기 매출", ""]
     assert t3.caption == "표 1. 분기별 지역 매출 현황(억원)"
     assert any(c.col_span == 2 and c.text == "상반기 매출" for c in t3.cells)
@@ -771,7 +772,8 @@ def test_pptx_rich_deck_classification_extraction_and_export(tmp_path: Path) -> 
         ["Q3", "168", "15.2"],
         ["Q4", "210", "24.8"],
     ]
-    assert t4.caption is not None and "2026년 분기별 매출 및 성장률" in t4.caption
+    assert t4.caption is not None
+    assert "2026년 분기별 매출 및 성장률" in t4.caption
 
     # Slide 5: SmartArt 계층 트리 + 연결선 도식 흐름 + VECTOR_DIAGRAM 영역
     p5 = pages[5]
@@ -791,7 +793,8 @@ def test_pptx_rich_deck_classification_extraction_and_export(tmp_path: Path) -> 
     v6 = p6.visual_regions[0]
     assert v6.element_kind == ElementKind.FIGURE_IMAGE
     assert v6.crop_status == CropStatus.SAVED
-    assert v6.crop_path is not None and Path(v6.crop_path).is_file()
+    assert v6.crop_path is not None
+    assert Path(v6.crop_path).is_file()
     assert "2026년 국내 시장 점유율 차트" in v6.embedded_text_hints
     assert v6.caption == "그림 1. 2026년 시장 점유율 추이"
 
@@ -859,7 +862,8 @@ def test_pptx_scanned_slide_layout_detection_and_vlm_routing(tmp_path: Path) -> 
         assert vis.crop_status == CropStatus.SAVED
         assert vis.crop_path is not None
         dec = decode_png(Path(vis.crop_path).read_bytes())
-        assert dec is not None and dec.height < 840
+        assert dec is not None
+        assert dec.height < 840
         assert vis.vision_status == VisionStatus.COMPLETED
 
     assert "Table Recognition:" in prompts_by_call
@@ -1466,7 +1470,8 @@ def test_pptx_libreoffice_renderer_caching_vector_priority_and_ppt_convert(
             dpi: int = 150,
         ) -> EncodedImage | None:
             _ = (bbox, dpi)
-            assert source_path.suffix == ".pdf" and source_path.is_file()
+            assert source_path.suffix == ".pdf"
+            assert source_path.is_file()
             self.calls.append((source_path.name, page_number))
             return EncodedImage(data=rendered_png, extension=".png", width=120, height=90)
 
@@ -1484,7 +1489,8 @@ def test_pptx_libreoffice_renderer_caching_vector_priority_and_ppt_convert(
         )
         # 두 번째 호출도 동일 파일 캐시를 재사용해야 함
         extra = lo_renderer.render_region(deck, 5, None, dpi=150)
-        assert extra is not None and extra.extension == ".png"
+        assert extra is not None
+        assert extra.extension == ".png"
 
     # soffice는 동일 .pptx에 대해 단 1회만 실행됨
     assert len(calls) == 1
@@ -1492,13 +1498,15 @@ def test_pptx_libreoffice_renderer_caching_vector_priority_and_ppt_convert(
         v for v in doc.pages[0].visual_regions if v.element_kind == ElementKind.VECTOR_DIAGRAM
     )
     assert p5_vec.crop_status == CropStatus.SAVED
-    assert p5_vec.crop_path is not None and p5_vec.crop_path.endswith(".png")
+    assert p5_vec.crop_path is not None
+    assert p5_vec.crop_path.endswith(".png")
 
     # 구형 .ppt → .pptx 변환 헬퍼 검증
     fake_ppt = tmp_path / "legacy_deck.ppt"
     fake_ppt.write_bytes(OLE_MAGIC + b"\x00" * 32)
     converted = convert_ppt_to_pptx(fake_ppt, tmp_path / "converted", binary=str(fake_bin))
-    assert converted.is_file() and converted.name == "legacy_deck.pptx"
+    assert converted.is_file()
+    assert converted.name == "legacy_deck.pptx"
 
     # 존재하지 않는 바이너리는 명확한 ParserInputError
     with pytest.raises(ParserInputError, match="LibreOffice"):

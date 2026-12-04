@@ -351,7 +351,11 @@ def test_chunk_document_emits_heading_only_sections_with_pages() -> None:
     )
     mixed_chunks = chunk_document(doc_mixed)
     assert len(mixed_chunks) == 4
-    assert mixed_chunks[0].page_start == 1 and "Intro" in mixed_chunks[0].section_path
-    assert mixed_chunks[1].text == "Divider Slide" and mixed_chunks[1].page_start == 2
-    assert mixed_chunks[2].page_start == 3 and "Conclusion" in mixed_chunks[2].section_path
-    assert mixed_chunks[3].text == "Appendix Cover" and mixed_chunks[3].page_start == 4
+    assert mixed_chunks[0].page_start == 1
+    assert "Intro" in mixed_chunks[0].section_path
+    assert mixed_chunks[1].text == "Divider Slide"
+    assert mixed_chunks[1].page_start == 2
+    assert mixed_chunks[2].page_start == 3
+    assert "Conclusion" in mixed_chunks[2].section_path
+    assert mixed_chunks[3].text == "Appendix Cover"
+    assert mixed_chunks[3].page_start == 4

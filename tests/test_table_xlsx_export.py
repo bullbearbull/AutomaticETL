@@ -309,8 +309,9 @@ def test_xlsx_writer_keeps_the_previous_file_when_writing_fails(
         raise OSError("disk full")
 
     monkeypatch.setattr("autoetl.parser.xlsx_writer._SharedStrings.to_xml", _fail)
+    replacement = XlsxSheet("s", [[XlsxText("새 값")]])
     with pytest.raises(OSError, match="disk full"):
-        write_xlsx_workbook(out, [XlsxSheet("s", [[XlsxText("새 값")]])])
+        write_xlsx_workbook(out, [replacement])
 
     assert out.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir()] == ["book.xlsx"]
@@ -332,8 +333,9 @@ def test_xlsx_writer_leaves_an_unrelated_tmp_file_alone(
         raise OSError("disk full")
 
     monkeypatch.setattr("autoetl.parser.xlsx_writer._SharedStrings.to_xml", _fail)
+    replacement = XlsxSheet("s", [[XlsxText("새 값")]])
     with pytest.raises(OSError, match="disk full"):
-        write_xlsx_workbook(out, [XlsxSheet("s", [[XlsxText("새 값")]])])
+        write_xlsx_workbook(out, [replacement])
     assert bystander.read_bytes() == b"not ours"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["book.xlsx", "book.xlsx.tmp"]
 

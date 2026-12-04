@@ -435,3 +435,27 @@ def test_two_value_two_digit_slot_not_misnamed_month_and_phones_not_decomposed()
         cls_by = {c.column: c for c in bundle.classifications}
         assert cls_by["kr_phone"].string_pattern is None
         assert cls_by["us_phone"].string_pattern is None
+
+
+def test_phone_classification_keeps_optional_parts_and_requires_final_digits() -> None:
+    table = NamedTableInput(
+        name="observations",
+        headers=("accepted", "rejected"),
+        rows=(
+            ("+1 (206) 555-0182", "+1 (206) 555-018"),
+            (
+                "\uff10\uff11\uff10-\uff11\uff12\uff13\uff14-\uff15\uff16\uff17\uff18",
+                "010-1234-5678x",
+            ),
+            ("31.206.555.0123", "31.206.555.01234"),
+            ("(206555\t0123", "(2065550123"),
+            ("020) 5899-7451", "020) 5899-745"),
+        ),
+    )
+    with MultiTableContext(extra_tables=[table]) as context:
+        classifications = profile_all_tables(context)[0].classifications
+        columns = {column.column: column for column in classifications}
+
+    assert columns["accepted"].category is ColumnRoleCategory.CODE_IDENTIFIER
+    assert any(reason.startswith("전화번호 형식") for reason in columns["accepted"].reasons)
+    assert columns["rejected"].category is ColumnRoleCategory.FREE_TEXT

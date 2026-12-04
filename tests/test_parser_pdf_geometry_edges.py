@@ -162,7 +162,8 @@ def test_page_coord_transform_rotations(
     corner_tr: tuple[float, float],
 ) -> None:
     t = PageCoordTransform(10.0, 20.0, 110.0, 220.0, rotation=rotation)
-    assert (t.page_w, t.page_h) == expected_size
+    actual_size = (t.page_w, t.page_h)
+    assert actual_size == expected_size
     # PDF 좌하단(10,20)과 우상단(110,220) 코너의 정규화 위치.
     assert t.point(10.0, 20.0) == corner_bl
     assert t.point(110.0, 220.0) == corner_tr

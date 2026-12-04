@@ -1932,7 +1932,6 @@ def _walk_sp_tree(
                         preview_image=extracted_preview,
                     )
                 )
-                continue
 
 
 def extract_slide_data(

@@ -261,7 +261,8 @@ def test_constructor_clamps_option_ranges(
         session=object(),
         tokenizer=object(),
     )
-    assert (rr._max_length, rr._batch_size, rr._max_windows) == expected
+    actual = (rr._max_length, rr._batch_size, rr._max_windows)
+    assert actual == expected
 
 
 def test_available_false_without_optional_dependencies(

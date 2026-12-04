@@ -940,10 +940,14 @@ def test_build_vision_prompts_clipping_and_empty_hints() -> None:
         ocr_hint="x" * 1500,
         language="ko",
     )
-    assert "h39" in user and "h40" not in user
-    assert "x" * 1200 in user and "x" * 1201 not in user
-    assert "y" * 240 in user and "y" * 241 not in user
-    assert "z" * 240 in user and "z" * 241 not in user
+    assert "h39" in user
+    assert "h40" not in user
+    assert "x" * 1200 in user
+    assert "x" * 1201 not in user
+    assert "y" * 240 in user
+    assert "y" * 241 not in user
+    assert "z" * 240 in user
+    assert "z" * 241 not in user
 
     _, user2 = build_vision_prompts(_request(hints=("  ", "")), language="ko")
     assert "힌트" not in user2

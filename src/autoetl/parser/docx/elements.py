@@ -39,6 +39,7 @@ from autoetl.parser.docx.ooxml import (
     DocxPackage,
     NumberingCatalog,
     Relationship,
+    ResolvedParagraphStyle,
     StyleCatalog,
     clamp,
     emu_to_pt,
@@ -182,6 +183,15 @@ class _PptxBridgeAdapter:
         return self._pkg.has_part(part_path)
 
 
+def _format_math_script(marker: str, value: str) -> str:
+    """Render a nonempty Office Math subscript or superscript."""
+    if not value:
+        return ""
+    if len(value) == 1:
+        return f"{marker}{value}"
+    return f"{marker}{{{value}}}"
+
+
 def _format_omath_node(elem: ET.Element | None) -> str:
     """Office Math(`<m:oMath>`, `<m:oMathPara>`) 트리를 읽기 쉬운 수식 문자열로 변환한다."""
     if elem is None:
@@ -232,8 +242,8 @@ def _format_omath_node(elem: ET.Element | None) -> str:
         base = _format_omath_node(elem.find(qn(NS_M, "e")))
         sub = _format_omath_node(elem.find(qn(NS_M, "sub")))
         sup = _format_omath_node(elem.find(qn(NS_M, "sup")))
-        sub_s = f"_{sub if len(sub) == 1 else f'{{{sub}}}'}" if sub else ""
-        sup_s = f"^{sup if len(sup) == 1 else f'{{{sup}}}'}" if sup else ""
+        sub_s = _format_math_script("_", sub)
+        sup_s = _format_math_script("^", sup)
         return f"{base}{sub_s}{sup_s}"
 
     if tag == "rad":  # 근호 sqrt
@@ -942,6 +952,19 @@ def _extract_items_from_paragraph(
     return flat, pb_before, sect_spec
 
 
+def _resolve_paragraph_emphasis(
+    override: bool | None, style: ResolvedParagraphStyle | None, *, italic: bool = False
+) -> bool:
+    """Resolve paragraph emphasis, giving explicit formatting precedence over the style."""
+    if override is not None:
+        return bool(override)
+    if style is None:
+        return False
+    if italic:
+        return bool(style.is_italic)
+    return bool(style.is_bold)
+
+
 def _extract_segmented_paragraph(
     p_el: ET.Element,
     *,
@@ -1123,16 +1146,8 @@ def _extract_segmented_paragraph(
                 is_b = (bold_chars / prose_chars) >= 0.65
                 is_i = (italic_chars / prose_chars) >= 0.65
             else:
-                is_b = bool(
-                    p_bold
-                    if p_bold is not None
-                    else (resolved_style.is_bold if resolved_style is not None else False)
-                )
-                is_i = bool(
-                    p_italic
-                    if p_italic is not None
-                    else (resolved_style.is_italic if resolved_style is not None else False)
-                )
+                is_b = _resolve_paragraph_emphasis(p_bold, resolved_style)
+                is_i = _resolve_paragraph_emphasis(p_italic, resolved_style, italic=True)
 
             is_code = bool(resolved_style is not None and resolved_style.is_code_style)
             if not is_code and p_font_family and p_font_family.lower() in _MONOSPACE_FONTS:
@@ -2018,9 +2033,9 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
     comments_map = _load_comments_map(pkg)
 
     # 1. 섹션 정의(<w:sectPr>)를 먼저 스캔해 각 본문 요소에 적용될 섹션 규격을 매핑
-    body_Sect_el = body.find(qn(NS_W, "sectPr"))
+    body_sect_el = body.find(qn(NS_W, "sectPr"))
     default_sect = (
-        _parse_section_pr(body_Sect_el) if body_Sect_el is not None else DocxSectionSpec()
+        _parse_section_pr(body_sect_el) if body_sect_el is not None else DocxSectionSpec()
     )
 
     # (item_list, page_break_before, section_break_after_spec, unit_warnings)
@@ -2105,8 +2120,8 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
 
     # 각 unit이 속한 섹션 규격 역방향/정방향 연결
     final_sect = (
-        _parse_section_pr(body_Sect_el, prev_sect_spec)
-        if body_Sect_el is not None
+        _parse_section_pr(body_sect_el, prev_sect_spec)
+        if body_sect_el is not None
         else (prev_sect_spec or default_sect)
     )
     unit_sections: list[DocxSectionSpec] = [final_sect] * len(staged_units)
