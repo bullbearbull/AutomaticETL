@@ -148,6 +148,37 @@ def test_parse_rejects_malformed_read_text(app: InProcessUiApp, options: dict[st
     assert "vision_" in json.loads(res.body)["error"]
 
 
+def test_parse_that_replaces_an_earlier_result_frees_its_bundle(app: InProcessUiApp) -> None:
+    """`replaces_bundle_id`를 주면 새 묶음을 만든 뒤 앞 결과의 묶음을 지운다(보관함 칸 아끼기)."""
+    first = _parse_scan(app, {})
+    assert first.status == 200, first.body
+    earlier = json.loads(first.body)["bundle_id"]
+
+    second = _parse_scan(
+        app, {"vision_texts": {"p001_v01": "읽은 글자"}, "replaces_bundle_id": earlier}
+    )
+    assert second.status == 200, second.body
+    later = json.loads(second.body)["bundle_id"]
+    assert later != earlier
+    assert app.handle("GET", f"/api/download/{earlier}").status == 404
+    assert app.handle("GET", f"/api/download/{later}").status == 200
+
+
+def test_parse_ignores_a_replaced_bundle_it_does_not_hold(app: InProcessUiApp) -> None:
+    """이미 없는 묶음 ID는 지울 것이 없을 뿐, 결과는 그대로 나온다."""
+    res = _parse_scan(app, {"replaces_bundle_id": "0" * 24})
+    assert res.status == 200, res.body
+    assert app.handle("GET", f"/api/download/{json.loads(res.body)['bundle_id']}").status == 200
+
+
+@pytest.mark.parametrize("bundle_id", [7, "abc", "G" * 24, "0" * 25, "../" + "0" * 21])
+def test_parse_rejects_a_malformed_replaced_bundle(app: InProcessUiApp, bundle_id: object) -> None:
+    """`replaces_bundle_id`가 앞 결과의 `bundle_id` 모양(16진수 24자)이 아니면 422."""
+    res = _parse_scan(app, {"replaces_bundle_id": bundle_id})
+    assert res.status == 422
+    assert "replaces_bundle_id" in json.loads(res.body)["error"]
+
+
 def test_tables_analyze_load_sqlite_and_download(app: InProcessUiApp, tmp_path: Path) -> None:
     """CSV 표 분석 → SQLite 적재 → DB 파일 내려받기가 실행기 안에서 끝난다."""
     customers = "customer_id,customer_name\n1,김철수\n2,이영희\n".encode()

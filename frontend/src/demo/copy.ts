@@ -40,6 +40,7 @@ export const demoCopy = {
     failed: '스캔 쪽 글자를 읽지 못해 글자 없이 보여 드려요. 새로고침한 뒤 다시 해 보세요.',
     tooMany: (read: number, left: number) =>
       `체험판은 스캔한 곳을 앞에서부터 ${read}곳까지만 읽어요. 나머지 ${left}곳은 글자 없이 보여 드려요.`,
+    unread: (count: number) => `스캔한 곳 중 ${count}곳은 체험판에서 그림을 열지 못해 글자 없이 보여 드려요.`,
   },
 
   engineUnavailable: (detail: string) => `체험판 엔진이 답하지 못했어요: ${detail}`,

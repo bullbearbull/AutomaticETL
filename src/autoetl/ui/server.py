@@ -344,6 +344,9 @@ _MAX_VISION_TEXT_CHARS = 100_000
 _DEFAULT_VISION_SOURCE = "provided_text"
 _VISION_REGION_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 _VISION_SOURCE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# `options.replaces_bundle_id`: 같은 파일을 다시 읽어 앞 결과를 대신할 때(체험판은 OCR 글자를 넣어
+# 한 번 더 묻는다), 쓰이지 않게 된 앞 결과의 묶음을 지워 다운로드 보관함 칸을 아낀다.
+_BUNDLE_ID_RE = re.compile(r"[0-9a-f]{24}")
 
 
 def _provided_vision_from_options(opts_in: Mapping[str, Any]) -> ProvidedTextVisionAdapter | None:
@@ -371,6 +374,19 @@ def _provided_vision_from_options(opts_in: Mapping[str, Any]) -> ProvidedTextVis
     if not isinstance(source, str) or not _VISION_SOURCE_RE.fullmatch(source):
         raise ParserInputError("`vision_source`는 영문·숫자·`._-`로 된 64자 이하 이름이어야 한다.")
     return ProvidedTextVisionAdapter(texts, name=source)
+
+
+def _replaced_bundle_from_options(opts_in: Mapping[str, Any]) -> str | None:
+    """`options.replaces_bundle_id`: 이 결과가 대신하는 앞 결과의 `bundle_id`. 없으면 None.
+
+    모양이 맞지 않으면 `ParserInputError`.
+    """
+    raw = opts_in.get("replaces_bundle_id")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not _BUNDLE_ID_RE.fullmatch(raw):
+        raise ParserInputError("`replaces_bundle_id`는 앞 결과의 `bundle_id`(16진수 24자)여야 한다")
+    return raw
 
 
 def _load_ui_html() -> bytes:
@@ -451,6 +467,13 @@ class _BundleStore:
                 return None
             self._items.move_to_end(token)
             return file_path, dl_name, content_type
+
+    def discard(self, token: str) -> None:
+        """`token`의 파일을 보관함에서 지운다. 없는 토큰이면 아무것도 하지 않는다."""
+        with self._lock:
+            entry = self._items.pop(token, None)
+        if entry is not None:
+            entry[0].unlink(missing_ok=True)
 
     def close(self) -> None:
         shutil.rmtree(self._dir, ignore_errors=True)
@@ -2123,6 +2146,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                 create_layout_detector("heuristic") if layout_kind == "heuristic" else None
             )
             provided_vision = _provided_vision_from_options(opts_in)
+            replaced_bundle_id = _replaced_bundle_from_options(opts_in)
 
             parse_opts = ParseOptions(
                 pages=pages,
@@ -2235,6 +2259,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     "warnings": list(doc.warnings),
                 }
 
+            if replaced_bundle_id is not None:
+                self.server.bundle_store.discard(replaced_bundle_id)
             self._send_json(HTTPStatus.OK, response_payload)
         except ParserInputError as exc:
             self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})

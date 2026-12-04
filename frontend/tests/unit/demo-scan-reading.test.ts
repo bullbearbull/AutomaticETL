@@ -63,6 +63,7 @@ test('scanTargets picks scanned pages and OCR images, with where to find each', 
   );
   assert.equal(plan.isPdf, true);
   assert.equal(plan.skipped, 0);
+  assert.equal(plan.unreadable, 1, 'p004_v01 needs reading but has nothing to read from');
   assert.deepEqual(plan.targets, [
     // A scanned page without a routing box is the whole page.
     { regionId: 'p001_v01', page: 1, box: { x0: 0, top: 0, x1: 1, bottom: 1 }, imageDataUrl: null },
@@ -90,6 +91,8 @@ test('scanTargets needs the cut-out image outside PDFs and skips odd entries', (
     plan.targets.map((target) => target.regionId),
     ['img_1'],
   );
+  // img_2 came without an image (the engine leaves out large ones) and img_6 is not an image.
+  assert.equal(plan.unreadable, 2);
 });
 
 test('scanTargets reads at most MAX_SCAN_REGIONS areas and counts the rest', () => {
@@ -99,7 +102,8 @@ test('scanTargets reads at most MAX_SCAN_REGIONS areas and counts the rest', () 
   const plan = scanTargets(parseResult('pdf', many));
   assert.equal(plan.targets.length, MAX_SCAN_REGIONS);
   assert.equal(plan.skipped, 3);
-  assert.deepEqual(scanTargets(null), { targets: [], skipped: 0, isPdf: false });
+  assert.equal(plan.unreadable, 0);
+  assert.deepEqual(scanTargets(null), { targets: [], skipped: 0, unreadable: 0, isPdf: false });
   assert.deepEqual(scanTargets({ visuals: 'x', routing_plan: { pages: [null, { regions: [null] }] } }).targets, []);
 });
 
@@ -327,7 +331,8 @@ function scriptedEngine(...answers: EngineResponse[]) {
 
 test('withScanReading reads the scanned areas and asks the engine again with their text', async () => {
   const second = answer(200, { ...SCAN_RESULT, markdown: '스캔 글자' });
-  const { engine, asked } = scriptedEngine(answer(200, SCAN_RESULT), second);
+  const bundleId = 'ab'.repeat(12);
+  const { engine, asked } = scriptedEngine(answer(200, { ...SCAN_RESULT, bundle_id: bundleId }), second);
   const seen: { targets: readonly ScanTarget[]; bytes: number[]; isPdf: boolean }[] = [];
   const readScans: ScanReader = async (targets, file) => {
     seen.push({ targets, bytes: [...file.bytes], isPdf: file.isPdf });
@@ -348,10 +353,12 @@ test('withScanReading reads the scanned areas and asks the engine again with the
   assert.equal(asked.length, 2);
   assert.equal(asked[1]?.signal, signal);
   const again = decode(asked[1]?.request.body ?? new Uint8Array());
+  // The second answer replaces the first, so the engine may drop the first one's ZIP.
   assert.deepEqual(again.options, {
     pages: null,
     vision_texts: { p001_v01: '읽은 글자' },
     vision_source: SCAN_TEXT_SOURCE,
+    replaces_bundle_id: bundleId,
   });
   assert.equal(again.filename, '스캔.pdf');
 });
@@ -378,6 +385,7 @@ test('withScanReading answers once when there is nothing to read', async () => {
   const first = await withScanReading(engine, async () => ({}))(parseRequest());
   assert.equal(asked.length, 1, 'no text read, so no second request');
   assert.equal(first.status, 200);
+  assert.deepEqual(decode(first.body).warnings, ['원래 경고', demoCopy.ocr.unread(1)]);
 });
 
 test('withScanReading shows the first answer with a note when reading fails', async () => {
@@ -419,10 +427,32 @@ test('withScanReading notes how many areas were left unread', async () => {
   const { engine } = scriptedEngine(answer(200, parseResult('pdf', many)), answer(200, { markdown: '글자' }));
   const result = await withScanReading(engine, async (targets) => {
     assert.equal(targets.length, MAX_SCAN_REGIONS);
-    return { p001_v01: '글자' };
+    return Object.fromEntries(targets.map((target) => [target.regionId, '글자']));
   })(parseRequest());
   assert.deepEqual(decode(result.body), {
     markdown: '글자',
     warnings: [demoCopy.ocr.tooMany(MAX_SCAN_REGIONS, 2)],
   });
+});
+
+test('withScanReading notes the areas whose image could not be had or opened', async () => {
+  const docx = parseResult('docx', [
+    visual('img_1', 1, 'figure_image', 'embedded_image_ocr', PNG_URL),
+    visual('img_2', 1, 'figure_image', 'embedded_image_ocr', PNG_URL),
+    visual('img_3', 1, 'figure_image', 'embedded_image_ocr'),
+  ]);
+  const { engine, asked } = scriptedEngine(answer(200, docx), answer(200, { markdown: '글자' }));
+  // img_2's image does not open in this browser; img_3 came without one.
+  const result = await withScanReading(engine, async () => ({ img_1: '글자' }))(parseRequest());
+  assert.equal(asked.length, 2);
+  assert.deepEqual(decode(result.body), { markdown: '글자', warnings: [demoCopy.ocr.unread(2)] });
+
+  const onlyMissing = parseResult('docx', [visual('img_3', 1, 'figure_image', 'embedded_image_ocr')]);
+  const { engine: once, asked: askedOnce } = scriptedEngine(answer(200, onlyMissing));
+  const notRead: ScanReader = async () => {
+    throw new Error('must not read');
+  };
+  const plain = await withScanReading(once, notRead)(parseRequest());
+  assert.equal(askedOnce.length, 1);
+  assert.deepEqual(decode(plain.body).warnings, ['원래 경고', demoCopy.ocr.unread(1)]);
 });
