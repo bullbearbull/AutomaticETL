@@ -148,11 +148,7 @@ def test_corrupt_relationship_member_does_not_abort_processing(
     """슬라이드/본문이 아닌 관계 파트의 deflate 손상으로 내부 오류가 나지 않는다."""
     source = _FORMAT_BUILDERS[extension](tmp_path / f"source{extension}")
     corrupted = _corrupt_member_payload(source, tmp_path / f"rels{extension}", member_name)
-    try:
-        doc = parse_document(corrupted, options=ParseOptions(extract_crops=False))
-    except ParserInputError:
-        # 부속 파트 손상을 치명적으로 다루는 구현도 허용된다(내부 오류는 불가).
-        return
+    doc = parse_document(corrupted, options=ParseOptions(extract_crops=False))
     assert doc.pages
 
 
@@ -177,4 +173,4 @@ def test_corrupt_core_member_is_contained(
             data = package.read_bytes(member_name)
     except ParserInputError:
         return
-    assert data is None or data != source.read_bytes()[:0] + b""
+    assert data is None

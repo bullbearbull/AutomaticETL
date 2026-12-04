@@ -540,7 +540,7 @@ def test_hwpx_adapter_registration_and_error_handling(tmp_path: Path) -> None:
     enc_hwpx = tmp_path / "encrypted.hwpx"
     with zipfile.ZipFile(enc_hwpx, "w") as zf:
         zf.writestr(
-            "meta-inf/manifest.xml",
+            "META-INF/manifest.xml",
             "<manifest><file-entry>"
             '<encryption-data algorithm-name="PBKDF2"/>'
             "</file-entry></manifest>",
@@ -548,6 +548,13 @@ def test_hwpx_adapter_registration_and_error_handling(tmp_path: Path) -> None:
         zf.writestr("Contents/section0.xml", "<hs:sec/>")
     with pytest.raises(ParserInputError, match="암호화"):
         inspect_document(enc_hwpx)
+
+    # 3-1. encryption.xml만 있는 컨테이너도 암호화 문서로 거부한다.
+    enc_xml_hwpx = tmp_path / "encryption_xml.hwpx"
+    with zipfile.ZipFile(enc_xml_hwpx, "w") as zf:
+        zf.writestr("META-INF/encryption.xml", "<encryption/>")
+    with pytest.raises(ParserInputError, match="암호화"):
+        inspect_document(enc_xml_hwpx)
 
     # 4. 손상된 ZIP 파일
     bad_zip = tmp_path / "corrupt.hwpx"

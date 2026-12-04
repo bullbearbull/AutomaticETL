@@ -65,12 +65,18 @@ def has_zip_sentinel(path: Path) -> bool:
 def open_zip(
     path: Path,
     error_factory: Callable[[], ParserInputError],
+    *,
+    oserror_factory: Callable[[], ParserInputError] | None = None,
 ) -> zipfile.ZipFile:
-    """ZIP 아카이브를 열고, 손상·미지원 예외를 `error_factory()`가 만든 입력 오류로 변환한다.
+    """ZIP 아카이브를 열고, 손상·미지원 예외를 `ParserInputError`로 변환한다.
 
     호출자는 포맷별 메시지(내용·파일명)를 그대로 유지하기 위해 예외를 함수로 넘긴다.
+    `OSError`(읽기 실패 등)는 `oserror_factory`가 주어지면 그 메시지를 쓰고,
+    없으면 `error_factory()`를 그대로 쓴다.
     """
     try:
         return zipfile.ZipFile(path, "r")
+    except OSError as exc:
+        raise (oserror_factory or error_factory)() from exc
     except ZIP_OPEN_ERRORS as exc:
         raise error_factory() from exc

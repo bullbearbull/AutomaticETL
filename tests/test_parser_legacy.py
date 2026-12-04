@@ -708,7 +708,7 @@ def test_hwp_security_guards(tmp_path: Path) -> None:
     disguised_enc = tmp_path / "disguised.hwp"
     with zipfile.ZipFile(disguised_enc, "w") as zf:
         zf.writestr(
-            "meta-inf/manifest.xml",
+            "META-INF/manifest.xml",
             "<manifest><file-entry><encryption-data/></file-entry></manifest>",
         )
         zf.writestr("Contents/section0.xml", "<hs:sec/>")

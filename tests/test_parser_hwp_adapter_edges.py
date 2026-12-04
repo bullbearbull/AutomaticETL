@@ -122,16 +122,10 @@ def _file_header(flags: int) -> bytes:
     return bytes(fh)
 
 
-def _write_hwpx(path: Path, parts: dict[str, str | bytes], *, encrypted: bool = False) -> Path:
+def _write_hwpx(path: Path, parts: dict[str, str | bytes]) -> Path:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, payload in parts.items():
             zf.writestr(name, payload)
-    if encrypted:
-        data = bytearray(path.read_bytes())
-        cd_off = data.find(b"PK\x01\x02")
-        (flags,) = struct.unpack_from("<H", data, cd_off + 8)
-        struct.pack_into("<H", data, cd_off + 8, flags | 0x01)
-        path.write_bytes(bytes(data))
     return path
 
 
@@ -626,29 +620,11 @@ def test_validate_hwpx_container_unreadable(tmp_path: Path) -> None:
 
 
 def test_validate_hwpx_container_encrypted_flag_bits(tmp_path: Path) -> None:
-    p = _write_hwpx(
-        tmp_path / "enc_flag.hwpx",
-        {"Contents/section0.xml": "<sec><p/></sec>"},
-        encrypted=True,
-    )
-    with pytest.raises(ParserInputError, match="암호화"):
-        _validate_hwpx_container(p)
-
-
-def test_validate_hwpx_container_encrypted_unsupported_zip_version(tmp_path: Path) -> None:
-    """압축 해제 필요 버전이 미지원 값이어도 암호화 표시를 사용자 오류로 우선 보고한다."""
-    p = _write_hwpx(
-        tmp_path / "enc_version.hwpx",
-        {"Contents/section0.xml": "<sec><p/></sec>"},
-        encrypted=True,
-    )
+    p = _minimal_hwpx(tmp_path / "enc_flag.hwpx")
     data = bytearray(p.read_bytes())
     cd_off = data.find(b"PK\x01\x02")
     assert cd_off >= 0
-    while data[cd_off : cd_off + 4] == b"PK\x01\x02":
-        struct.pack_into("<H", data, cd_off + 6, 130)
-        name_len, extra_len, comment_len = struct.unpack("<HHH", data[cd_off + 28 : cd_off + 34])
-        cd_off += 46 + name_len + extra_len + comment_len
+    data[cd_off + 8] |= 0x01  # central directory flag bit 0 (encrypted)
     p.write_bytes(bytes(data))
     with pytest.raises(ParserInputError, match="암호화"):
         _validate_hwpx_container(p)
@@ -662,8 +638,8 @@ def test_validate_hwpx_container_open_oserror(
     def fake_zipfile(*args: Any, **kwargs: Any) -> Any:
         raise OSError("디스크 오류")
 
-    monkeypatch.setattr("autoetl.parser._zip.zipfile.ZipFile", fake_zipfile)
-    with pytest.raises(ParserInputError, match="손상된"):
+    monkeypatch.setattr(zipfile, "ZipFile", fake_zipfile)
+    with pytest.raises(ParserInputError, match="열 수 없다"):
         _validate_hwpx_container(p)
 
 

@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from autoetl.parser._zip import ZIP_MEMBER_ERRORS, has_zip_sentinel, open_zip
+from autoetl.parser._zip import ZIP_MEMBER_ERRORS, open_zip
 from autoetl.parser.adapters import ParserInputError
 from autoetl.parser.contracts import BBox, DocumentMetadata, SourceFormat
 
@@ -454,11 +454,12 @@ class PptxPackage:
         self._file_size = source_path.stat().st_size
         self._sha256 = self._compute_sha256(source_path)
 
-        if not has_zip_sentinel(source_path):
-            raise ParserInputError(f"유효한 PPTX(OOXML ZIP) 파일이 아니다: {source_path.name}")
         self._zf = open_zip(
             source_path,
             lambda: ParserInputError(f"유효한 PPTX(OOXML ZIP) 파일이 아니다: {source_path.name}"),
+            oserror_factory=lambda: ParserInputError(
+                f"PPTX 아카이브를 열 수 없다: {source_path.name}"
+            ),
         )
 
         self._names = set(self._zf.namelist())
