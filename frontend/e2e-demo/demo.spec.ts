@@ -48,8 +48,9 @@ test('starts the engine under a strict page policy', async () => {
   await expect(page.getByRole('region', { name: demoCopy.regionLabel })).toContainText(demoCopy.lead);
   await expect(page.getByRole('heading', { level: 1, name: appCopy.name })).toBeVisible();
   const policy = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
-  expect(policy).toContain("script-src 'self'");
-  expect(policy).not.toContain('unsafe-eval');
+  // WebAssembly may compile, but no JavaScript eval.
+  expect(policy).toContain("script-src 'self' 'wasm-unsafe-eval';");
+  expect(policy).not.toContain("'unsafe-eval'");
   expect(problems).toEqual([]);
 });
 
@@ -128,4 +129,23 @@ test('sends no file anywhere: no POST, and nothing outside this site', async () 
   // Pyodide came from the site too, from its own folder.
   expect(requests.some((request) => request.url() === `${DEMO_ORIGIN}/py/pyodide/pyodide.asm.wasm`)).toBe(true);
   expect(problems).toEqual([]);
+});
+
+test('keeps the engine worker under the page policy, so it cannot reach another site', async () => {
+  // Last on purpose: the blocked attempt shows up as a request and a console error.
+  const [engineWorker] = page.workers();
+  expect(engineWorker.url()).toMatch(/^blob:/);
+  const outcome = await engineWorker.evaluate(async () => {
+    const blocked = new Promise<string>((resolve) => {
+      self.addEventListener('securitypolicyviolation', (event) => resolve(event.effectiveDirective), { once: true });
+    });
+    const settled = fetch('https://example.com/', { method: 'POST', body: 'x' }).then(
+      () => 'sent',
+      () => 'failed without a policy violation',
+    );
+    // A blocked fetch also fails; give the violation event a moment to win.
+    const late = settled.then((result) => new Promise<string>((resolve) => setTimeout(() => resolve(result), 1_000)));
+    return Promise.race([blocked, late]);
+  });
+  expect(outcome).toBe('connect-src');
 });

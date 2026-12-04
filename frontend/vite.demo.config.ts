@@ -18,18 +18,19 @@ const WHEEL_MANIFEST = path.join(here, 'demo-public', 'py', 'manifest.json');
 
 /**
  * Like the server's header for `/next/` (src/autoetl/ui/static_files.py),
- * plus `worker-src` for the engine worker. Only the built page gets it: the
- * dev server needs an inline script. The worker is a file of its own, so it
- * does not get this policy; Pyodide needs `eval`, which this page does not
- * allow.
+ * plus what the engine worker needs. Only the built page gets it: the dev
+ * server needs an inline script. The worker starts from a blob (see
+ * src/demo/main.tsx), so it runs under this policy too and `connect-src`
+ * keeps it on this site. `'wasm-unsafe-eval'` lets Pyodide compile its
+ * WebAssembly; JavaScript `eval` stays off. `blob:` is for that worker only.
  */
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "connect-src 'self'",
-  "worker-src 'self'",
+  "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",

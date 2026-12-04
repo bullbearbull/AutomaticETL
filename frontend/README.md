@@ -83,7 +83,7 @@ frontend/
 `demo.html`은 설치 없이 브라우저에서 써 보는 체험판이다. 화면은 `/next/`와 같은 `App`이고, 화면이 보내는 `/api/*` 요청을 서버 대신 브라우저 안의 파이썬(Pyodide)이 받는다. 그래서 넣은 파일은 브라우저 밖으로 나가지 않는다.
 
 - `src/demo/bridge.ts`: `fetch`를 감싸 `/api/*`만 엔진으로 보낸다. 탭 코드는 그대로다.
-- `src/demo/worker.ts`·`workerCore.ts`: Web Worker에서 Pyodide를 불러 `autoetl.ui.inprocess.InProcessUiApp`(로컬 서버와 같은 요청 처리기)으로 요청을 하나씩 처리한다. Pyodide는 `eval`이 필요해서, 작업자는 페이지의 CSP를 물려받지 않도록 따로 된 파일로 둔다. 페이지 CSP는 `'self'`만 허용한다(`vite.demo.config.ts`).
+- `src/demo/worker.ts`·`workerCore.ts`: Web Worker에서 Pyodide를 불러 `autoetl.ui.inprocess.InProcessUiApp`(로컬 서버와 같은 요청 처리기)으로 요청을 하나씩 처리한다. 작업자는 blob으로 띄워 페이지의 CSP를 물려받는다. 그래서 엔진도 이 사이트 밖으로는 접속하지 못한다(`connect-src 'self'`). 페이지 CSP는 `'self'`에 더해 Pyodide가 WebAssembly를 컴파일할 `'wasm-unsafe-eval'`만 허용하고, 자바스크립트 `eval`은 막는다(`vite.demo.config.ts`).
 - 엔진 파일은 모두 체험판 사이트에서 받는다. 방문자의 브라우저는 다른 곳에 접속하지 않는다. `tools/build_demo_wheels.py`가 빌드할 때 모아 `demo-public/py/`에 둔다.
   - Pyodide 본체(`py/pyodide/`)는 그 파일에 고정한 sha256으로, Pyodide 패키지(duckdb·pydantic·pyyaml·charset-normalizer와 그 의존성)는 Pyodide 잠금 파일의 sha256으로 확인한다. 라이선스 안내는 `py/pyodide/NOTICE.md`에 쓴다.
   - autoetl 휠은 이 체크아웃에서 만들고, pypdf·sqlglot 휠은 `uv.lock`의 sha256으로 확인한다.

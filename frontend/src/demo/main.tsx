@@ -14,9 +14,14 @@ import { demoCopy } from './copy.ts';
 import { DemoBanner } from './DemoBanner.tsx';
 import { createEngineClient, type EngineClient } from './engineClient.ts';
 import { readManifest } from './manifest.ts';
+import workerUrl from './worker.ts?worker&url';
 
 const realFetch = globalThis.fetch.bind(globalThis);
-const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'autoetl-engine' });
+// A worker started from a blob takes the page's Content-Security-Policy (a worker
+// started from its own file would not), so the engine cannot connect to another site.
+const workerScript = new URL(workerUrl, document.baseURI).href;
+const workerBlob = new Blob([`import ${JSON.stringify(workerScript)};`], { type: 'text/javascript' });
+const worker = new Worker(URL.createObjectURL(workerBlob), { type: 'module', name: 'autoetl-engine' });
 const engine = createEngineClient(worker);
 globalThis.fetch = createDemoFetch(engine.request, realFetch, window.location.origin);
 
