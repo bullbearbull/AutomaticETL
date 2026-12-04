@@ -51,7 +51,7 @@ ul.confusions{columns:2;padding-left:18px;font-size:14px}
 <body>
 <main class="band">
   <h1>브라우저 안 한국어 OCR 시험판</h1>
-  <p>PDF(스캔본이든 일반 PDF든)나 그림 파일 한 쪽을 이 브라우저 안에서 읽어 속도와 정확도를 잽니다. 파일은 어디로도 보내지 않아요.</p>
+  <p>PDF(스캔본이든 일반 PDF든)나 그림 파일 한 쪽을 이 브라우저 안에서 읽어 속도와 정확도를 측정해요. 파일은 어디로도 보내지 않아요.</p>
   <p class="muted">모델: PP-OCRv5 글자 위치 찾기(mobile) + 한국어 글자 읽기(mobile), 실행기: ONNX Runtime Web 1.31.1, PDF 그리기: pdf.js 6.5. 처음 한 번 약 64MB를 내려받아요. PDF는 고른 쪽을 200dpi 그림으로 그려서 읽어요.</p>
   <p class="muted" id="env">브라우저 확인 중…</p>
 
@@ -79,8 +79,8 @@ ul.confusions{columns:2;padding-left:18px;font-size:14px}
     <label>쪽
       <input id="pageNumber" type="number" min="1" value="1">
     </label>
-    <button class="primary" type="submit" id="run">재기</button>
-    <button type="button" id="runAll">모두 재기</button>
+    <button class="primary" type="submit" id="run">측정</button>
+    <button type="button" id="runAll">전체 측정</button>
     <button type="button" id="copy" disabled>결과 복사</button>
   </form>
   <p id="status" role="status" aria-live="polite"></p>

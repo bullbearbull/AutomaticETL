@@ -14,7 +14,7 @@ const SAMPLE = {
   name: '예시 스캔 PDF (연습 보고서 1쪽, 200dpi)',
 };
 
-/** What "모두 재기" measures: each backend at the model's size and at 1600px. */
+/** What "전체 측정" measures: each backend at the model's size and at 1600px. */
 const MATRIX = [
   ['webgpu', 960],
   ['webgpu', 1600],
@@ -217,7 +217,7 @@ function render(report) {
 function renderMatrix() {
   fillTable(
     $('matrix'),
-    ['모두 재기', '해상도', '첫 회', '2회째부터', 'CER', '상자'],
+    ['전체 측정', '해상도', '첫 회', '2회째부터', 'CER', '상자'],
     reports.map((r) =>
       r.error
         ? [BACKENDS[r.backend].label, String(r.detLongSide || '원본'), '건너뜀', '–', '–', r.error.length > 30 ? `${r.error.slice(0, 30)}…` : r.error]
@@ -279,7 +279,7 @@ $('runAll').addEventListener('click', () => {
       }
       renderMatrix();
     }
-    setStatus('모두 재기 끝. "결과 복사"로 결과를 옮길 수 있어요.');
+    setStatus('전체 측정 끝. "결과 복사"로 결과를 옮길 수 있어요.');
   });
 });
 
@@ -293,7 +293,7 @@ $('copy').addEventListener('click', () => {
 
 globalThis.ocrBench = {
   environment,
-  /** As "재기"; `file` may be { name, base64 } for a file sent from outside the page. */
+  /** As "측정"; `file` may be { name, base64 } for a file sent from outside the page. */
   async measure(settings) {
     const file = settings.file?.base64
       ? new File([Uint8Array.from(atob(settings.file.base64), (c) => c.charCodeAt(0))], settings.file.name)
@@ -307,6 +307,6 @@ globalThis.ocrBench = {
 gpu = await webgpuStatus();
 $('env').textContent = gpu.available
   ? `WebGPU 쓸 수 있음 (${[gpu.vendor, gpu.architecture, gpu.description].filter(Boolean).join(' / ') || '장치 정보 없음'}). 스레드 ${globalThis.crossOriginIsolated ? '여러 개' : '1개'}.`
-  : `WebGPU 없음: ${gpu.reason}. CPU로 잴 수 있어요.`;
+  : `WebGPU 없음: ${gpu.reason}. CPU로 측정할 수 있어요.`;
 if (!gpu.available) $('backend').value = 'cpu';
 document.documentElement.dataset.ready = 'true';
