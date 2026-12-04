@@ -5,7 +5,6 @@ export const demoCopy = {
   lead: '설치 없이 브라우저에서 써 보는 체험판이에요. 넣은 파일은 이 브라우저 안에서만 처리하고 어디에도 보내지 않아요.',
   limits: '한글(HWP·HWPX) 파일은 설치판에서만 읽을 수 있어요. 새로고침하거나 창을 닫으면 결과가 사라져요.',
   install: '내 PC에 설치하기',
-  installHint: '(새 창)',
 
   loading: {
     start: '엔진을 불러오는 중이에요 · 처음 한 번 30MB쯤 내려받아요',
@@ -27,7 +26,7 @@ export const demoCopy = {
 
   /** The detail behind the screen's "이 파일을 읽지 못했어요" for HWP and HWPX. */
   hwpUnsupported:
-    '체험판은 브라우저 안에서 돌아서 한글(HWP·HWPX) 파일을 읽지 못해요. 내 PC에 설치한 AutoETL에서는 읽을 수 있어요.',
+    '체험판은 브라우저 안에서 돌아서 한글(HWP·HWPX) 파일을 읽지 못해요. 내 PC에 설치한 AutoETL에서는 읽을 수 있어요. 설치 방법은 맨 위 "내 PC에 설치하기"에 있어요.',
   engineUnavailable: (detail: string) => `체험판 엔진이 답하지 못했어요: ${detail}`,
   manifestFailed: (status: number) => `엔진 파일 목록을 받지 못했어요 (HTTP ${status})`,
 } as const;
