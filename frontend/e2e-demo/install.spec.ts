@@ -57,3 +57,16 @@ test('the install page explains installing, copies the command and leads to and 
   await expect(page).toHaveURL(`${DEMO_ORIGIN}/install.html`);
   await context.close();
 });
+
+test('the copy buttons say how to copy by hand when the browser gives no clipboard', async ({ page }) => {
+  // On a plain-HTTP page that is not localhost, browsers leave out navigator.clipboard.
+  const problems: string[] = [];
+  page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'clipboard', { configurable: true, get: () => undefined });
+  });
+  await page.goto('/install.html');
+  await page.getByRole('button', { name: `${installCopy.now.install}: ${installCopy.now.copy}` }).click();
+  await expect(page.getByText(installCopy.now.copyFailed)).toBeVisible();
+  expect(problems).toEqual([]);
+});
