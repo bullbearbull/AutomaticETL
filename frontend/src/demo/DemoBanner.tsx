@@ -101,10 +101,10 @@ export function DemoBanner({ engine }: Readonly<{ engine: EngineClient }>) {
       </div>
       <div className={styles.actions}>
         <div className={styles.statusRow}>
-          <p className={styles.status} data-tone={tone} role="status">
+          <output className={styles.status} data-tone={tone}>
             <Icon name={toneIcon[tone]} />
             <span>{statusText(status)}</span>
-          </p>
+          </output>
           {status.state === 'failed' ? (
             <Button onPress={() => window.location.reload()}>{demoCopy.reload}</Button>
           ) : null}

@@ -2,7 +2,7 @@
 
 표준 라이브러리와 `uv`만 쓴다.
 
-    uv run --frozen python tools/build_demo_wheels.py frontend/demo-public/py
+    uv run --frozen python tools/build_demo_wheels.py
 
 - `autoetl`: 이 체크아웃에서 `uv build --wheel`로 만든다.
 - `pypdf`·`sqlglot`: Pyodide가 갖고 있지 않은 순수 파이썬 의존성이다. `uv.lock`에 고정한 판의
@@ -11,7 +11,8 @@
   않는다(체험판 작업자가 Pyodide에서 바로 불러온다). `rhwp-python`은 브라우저용 휠이 없어
   체험판은 HWP·HWPX를 읽지 못한다.
 
-출력 폴더에는 휠과 `manifest.json`(`{"wheels": [파일 이름, ...]}`)만 남긴다.
+출력 폴더는 `frontend/demo-public/py`로 정해져 있다(먼저 비우므로 명령줄로 바꾸지 않는다).
+이 폴더에는 휠과 `manifest.json`(`{"wheels": [파일 이름, ...]}`)만 남긴다.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LOCKFILE = ROOT / "uv.lock"
+DEFAULT_OUT_DIR = ROOT / "frontend" / "demo-public" / "py"
 
 # Pyodide 배포본에 없어 PyPI 휠을 함께 올리는 런타임 의존성.
 EXTRA_PACKAGES = ("pypdf", "sqlglot")
@@ -142,22 +144,28 @@ def collect(
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="체험판이 설치할 파이썬 휠을 모은다.")
-    parser.add_argument("out_dir", type=Path, help="휠과 manifest.json을 쓸 폴더(먼저 비운다)")
-    parser.add_argument("--lockfile", type=Path, default=DEFAULT_LOCKFILE)
+    parser = argparse.ArgumentParser(
+        description=(
+            "체험판이 설치할 파이썬 휠을 모은다. "
+            f"출력 폴더({DEFAULT_OUT_DIR.relative_to(ROOT).as_posix()})를 먼저 비운다."
+        )
+    )
     return parser.parse_args(argv)
 
 
 def main(
     argv: Sequence[str] | None = None,
     *,
+    out_dir: Path = DEFAULT_OUT_DIR,
+    lockfile: Path = DEFAULT_LOCKFILE,
     opener: Opener = _download,
     runner: Runner = _run,
 ) -> int:
-    """휠을 모으고 결과를 출력한다. 0이 성공이다."""
-    args = _parse_args(argv)
-    lockfile: Path = args.lockfile
-    out_dir: Path = args.out_dir
+    """휠을 모으고 결과를 출력한다. 0이 성공이다.
+
+    명령줄은 인자를 받지 않는다(`--help`만). `out_dir`·`lockfile`은 테스트용이다.
+    """
+    _parse_args(argv)
     try:
         lock = load_lock(lockfile.read_text(encoding="utf-8"))
         names = collect(out_dir, lock, opener=opener, runner=runner)

@@ -71,11 +71,14 @@ def test_locked_wheel_picks_pure_python_wheel() -> None:
     assert wheel.sha256 == hashlib.sha256(_SQLGLOT).hexdigest()
 
 
-def test_locked_wheel_rejects_missing_package_or_wheel() -> None:
-    with pytest.raises(build_demo_wheels.DemoWheelError, match="없는 패키지"):
-        build_demo_wheels.locked_wheel(_lock(), "no-such-package")
-    with pytest.raises(build_demo_wheels.DemoWheelError, match="py3-none-any 휠이 없다"):
-        build_demo_wheels.locked_wheel(_lock(), "autoetl")
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [("no-such-package", "없는 패키지"), ("autoetl", "py3-none-any 휠이 없다")],
+)
+def test_locked_wheel_rejects_missing_package_or_wheel(name: str, message: str) -> None:
+    lock = _lock()
+    with pytest.raises(build_demo_wheels.DemoWheelError, match=message):
+        build_demo_wheels.locked_wheel(lock, name)
 
 
 def test_fetch_verified_refuses_hash_mismatch(tmp_path: Path) -> None:
@@ -118,8 +121,20 @@ def test_main_reports_failure_without_traceback(
 ) -> None:
     lockfile = tmp_path / "uv.lock"
     lockfile.write_text("not = [valid", encoding="utf-8")
-    assert build_demo_wheels.main([str(tmp_path / "py"), "--lockfile", str(lockfile)]) == 1
+    assert build_demo_wheels.main([], out_dir=tmp_path / "py", lockfile=lockfile) == 1
     assert "체험판 휠을 모으지 못했다" in capsys.readouterr().err
+
+
+def test_main_takes_no_output_folder_from_the_command_line(tmp_path: Path) -> None:
+    """출력 폴더를 먼저 비우므로 명령줄로 다른 폴더를 줄 수 없다."""
+    keep = tmp_path / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        build_demo_wheels.main([str(tmp_path)])
+    assert exc.value.code == 2
+    assert keep.read_text(encoding="utf-8") == "keep"
+    root = Path(__file__).resolve().parents[1]
+    assert root / "frontend" / "demo-public" / "py" == build_demo_wheels.DEFAULT_OUT_DIR
 
 
 def _lock_toml() -> str:
@@ -140,7 +155,7 @@ def test_main_collects_from_lockfile(tmp_path: Path, capsys: pytest.CaptureFixtu
     out_dir = tmp_path / "py"
 
     code = build_demo_wheels.main(
-        [str(out_dir), "--lockfile", str(lockfile)], opener=_fake_opener, runner=_fake_runner
+        [], out_dir=out_dir, lockfile=lockfile, opener=_fake_opener, runner=_fake_runner
     )
 
     assert code == 0

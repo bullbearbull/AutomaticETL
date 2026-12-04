@@ -62,6 +62,11 @@ class _MemorySocket:
         self.sent = bytearray()
 
     def makefile(self, mode: str, buffering: int = -1) -> io.BytesIO:
+        """요청 바이트를 읽는 메모리 파일을 돌려준다.
+
+        `socket.makefile`과 같은 모양으로 불리므로 buffering 인자를 받지만,
+        메모리 파일이라 쓰지 않는다.
+        """
         if "r" not in mode:
             raise ValueError("메모리 소켓은 읽기 파일만 만든다.")
         return io.BytesIO(self._request)

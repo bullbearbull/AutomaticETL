@@ -34,8 +34,6 @@ async function startEngine(client: EngineClient) {
   }
 }
 
-void startEngine(engine);
-
 const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(
@@ -45,3 +43,5 @@ if (root) {
     </StrictMode>,
   );
 }
+
+await startEngine(engine);

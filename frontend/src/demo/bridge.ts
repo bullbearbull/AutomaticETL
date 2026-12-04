@@ -10,7 +10,7 @@ import type { EngineRequest, EngineResponse } from './protocol.ts';
 export type Engine = (request: EngineRequest) => Promise<EngineResponse>;
 
 /** A placeholder origin for building `Request` objects from `/api/...` paths. */
-const ENGINE_ORIGIN = 'http://engine.invalid';
+const ENGINE_ORIGIN = 'https://engine.invalid';
 
 const JSON_TYPE = 'application/json; charset=utf-8';
 
@@ -65,7 +65,7 @@ export function createDemoFetch(engine: Engine, realFetch: typeof fetch, pageOri
 export function adjustForDemo(answer: EngineResponse): EngineResponse {
   if (answer.status < 400) return answer;
   const message = errorMessageOf(answer.body);
-  if (message === null || !message.includes('rhwp')) return answer;
+  if (!message?.includes('rhwp')) return answer;
   return {
     status: answer.status,
     headers: [['Content-Type', JSON_TYPE]],
