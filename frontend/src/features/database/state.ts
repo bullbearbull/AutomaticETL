@@ -90,6 +90,12 @@ export interface DatabaseState {
   } | null;
   /** Non-blocking alert banner shown while keeping an existing analysis on screen. */
   noticeError: AppError | null;
+  /**
+   * True when `noticeError` is the notice that this PC cannot keep history.
+   * It is about the files, not the analysis, so a successful analysis keeps it
+   * on screen until the user dismisses it.
+   */
+  noticeSticky: boolean;
   /** Non-blocking alert for skipped files out of a mixed upload; persists across analyze. */
   skippedFilesNotice: AppError | null;
   /** True when live revalidation on the current file set failed. */
@@ -120,6 +126,7 @@ export const initialDatabaseState: DatabaseState = {
   error: null,
   errorBeforeValidation: null,
   noticeError: null,
+  noticeSticky: false,
   skippedFilesNotice: null,
   revalidationFailed: false,
   savingDb: false,
@@ -136,7 +143,7 @@ export type DatabaseAction =
   | { type: 'restoreHistory'; items: DatabaseFileItemWithHistory[] }
   | {
       type: 'markFilesSaved';
-      mappings: ReadonlyArray<{ name: string; insertedAt: number; versionId: string }>;
+      mappings: ReadonlyArray<{ id: string; insertDateMs: number; versionId: string }>;
     }
   | { type: 'dropFailedFiles'; fileNames: readonly string[]; notice: AppError }
   | { type: 'removeFile'; id: string }
@@ -339,7 +346,7 @@ export function shouldRevalidateAfterRejectedHandoff(
 
 function applyDbValidationError(state: DatabaseState, error: AppError): DatabaseState {
   if (state.analysis) {
-    return { ...state, noticeError: error, endedAt: Date.now() };
+    return { ...state, noticeError: error, noticeSticky: false, endedAt: Date.now() };
   }
   return {
     ...state,
@@ -385,6 +392,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         error: null,
         errorBeforeValidation: null,
         noticeError: null,
+        noticeSticky: false,
         skippedFilesNotice: action.skippedNotice ?? null,
         revalidationFailed: false,
         loadOutcome: null,
@@ -401,15 +409,22 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return { ...state, files, fileRevision: state.fileRevision + 1 };
     }
     case 'markFilesSaved': {
-      const mappings = action.mappings;
+      // Pair by the file's own id: two files of one name added together share a
+      // name and often a millisecond, and each must keep its own version.
+      const byId = new Map(action.mappings.map((entry) => [entry.id, entry]));
       let changed = false;
       const files = state.files.map((file): DatabaseFileViewItem => {
-        const mapping = mappings.find(
-          (entry) => entry.name === file.name && entry.insertedAt === file.insertedAt,
-        );
+        const mapping = byId.get(file.id);
         if (mapping === undefined) return file;
         changed = true;
-        return { ...file, source: 'server', serverVersionId: mapping.versionId };
+        // The server keeps the insert time it reports, and `/api/history/get`
+        // finds a version only by that exact time.
+        return {
+          ...file,
+          insertedAt: mapping.insertDateMs,
+          source: 'server',
+          serverVersionId: mapping.versionId,
+        };
       });
       return changed ? { ...state, files } : state;
     }
@@ -421,6 +436,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         files: remaining,
         skippedFilesNotice: action.notice,
         noticeError: null,
+        noticeSticky: false,
       };
     }
     case 'removeFile': {
@@ -448,6 +464,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         error: null,
         errorBeforeValidation: null,
         noticeError: null,
+        noticeSticky: false,
         skippedFilesNotice: null,
         revalidationFailed: false,
         loadOutcome: null,
@@ -469,9 +486,9 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
     case 'dismissValidationError':
       return dismissDbValidationError(state);
     case 'dismissNoticeError':
-      return { ...state, noticeError: null };
+      return { ...state, noticeError: null, noticeSticky: false };
     case 'updateNoticeError':
-      return { ...state, noticeError: action.error };
+      return { ...state, noticeError: action.error, noticeSticky: true };
     case 'dismissSkippedNotice':
       return { ...state, skippedFilesNotice: null };
     case 'setSettings': {
@@ -494,6 +511,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         noticeError: null,
+        noticeSticky: false,
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
@@ -509,6 +527,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
         noticeError: null,
+        noticeSticky: false,
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
@@ -523,7 +542,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         phase: action.mode === 'revalidate' && state.analysis ? 'revalidating' : 'analyzing',
         error: null,
         errorBeforeValidation: null,
-        noticeError: action.preserveNoticeError ? state.noticeError : null,
+        noticeError: action.preserveNoticeError || state.noticeSticky ? state.noticeError : null,
+        noticeSticky: action.preserveNoticeError || state.noticeSticky ? state.noticeSticky : false,
         revalidationFailed: false,
         bundleExpired: false,
         startedAt: action.now,
@@ -543,7 +563,10 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         phase: 'ready',
         error: null,
         errorBeforeValidation: null,
-        noticeError: action.preserveNoticeError ? state.noticeError : null,
+        // A notice the user has not dismissed stays: a successful analysis
+        // must not hide that this screen could not keep the files on this PC.
+        noticeError: action.preserveNoticeError || state.noticeSticky ? state.noticeError : null,
+        noticeSticky: action.preserveNoticeError || state.noticeSticky ? state.noticeSticky : false,
         revalidationFailed: false,
         bundleExpired: false,
         endedAt: action.now,
@@ -557,6 +580,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
           errorBeforeValidation: null,
           revalidationFailed: !isAnalysisStale(state),
           noticeError: action.error,
+          noticeSticky: false,
           endedAt: action.now,
         };
       }
@@ -572,6 +596,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         savingDb: true,
         noticeError: null,
+        noticeSticky: false,
         startedAt: action.now,
         endedAt: null,
       };
@@ -597,6 +622,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         savingDb: false,
         noticeError: action.error,
+        noticeSticky: false,
         endedAt: action.now,
       };
     case 'cancelSaveDb':

@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 import { ORIGIN, PORT } from './e2e/support/server.ts';
 
@@ -19,11 +22,24 @@ import { ORIGIN, PORT } from './e2e/support/server.ts';
 // later loads reuse it: workers inherit the main process's environment, and
 // `webServer.env` is built from the same value in the process that starts the
 // server.
-//
-// When an already running server is reused, adopt its token: pass the server's
-// AUTOETL_UI_TOKEN so the browser sends a value the server accepts.
 process.env.AUTOETL_E2E_TOKEN ??= process.env.AUTOETL_UI_TOKEN ?? randomUUID();
 const ACCESS_TOKEN = process.env.AUTOETL_E2E_TOKEN;
+
+// The server keeps the DB tab's file history under the user's real history
+// folder by default, so files one test stores would show up in the next one.
+// Point the server at a fresh folder for this run instead; fixtures.ts empties
+// it before every test through the history API.
+//
+// The folder is created once, like the token: the main process builds the
+// server environment and the workers inherit it from `process.env`.
+function historyFolder(): string {
+  if (process.env.AUTOETL_HISTORY_DIR) return process.env.AUTOETL_HISTORY_DIR;
+  const folder = join(tmpdir(), `autoetl-e2e-history-${randomUUID()}`);
+  mkdirSync(folder, { recursive: true });
+  process.env.AUTOETL_HISTORY_DIR = folder;
+  return folder;
+}
+const HISTORY_DIR = historyFolder();
 
 export default defineConfig({
   testDir: './e2e',
@@ -49,7 +65,10 @@ export default defineConfig({
     command: `uv run --frozen autoetl ui --port ${PORT} --no-browser`,
     cwd: '..',
     url: `${ORIGIN}/next/`,
-    reuseExistingServer: !process.env.CI,
+    // Always start a server with the fresh history folder above. A server left
+    // running on this port would keep the user's real history, and the history
+    // reset before each test would empty it; Playwright refuses instead.
+    reuseExistingServer: false,
     timeout: 180_000,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -58,6 +77,7 @@ export default defineConfig({
       LANG: 'C.UTF-8',
       PYTHONIOENCODING: 'utf-8',
       AUTOETL_UI_TOKEN: ACCESS_TOKEN,
+      AUTOETL_HISTORY_DIR: HISTORY_DIR,
     },
   },
 });

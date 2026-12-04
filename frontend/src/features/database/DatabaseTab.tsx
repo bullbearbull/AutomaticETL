@@ -46,7 +46,14 @@ import {
   type MaskingKeyStatus,
   type MaskingPolicy,
 } from './api.ts';
-import { exportCopy, maskingKeyCopy, piiDialogCopy, startCopy, validationCopy } from './copy.ts';
+import {
+  databaseErrorCopy,
+  exportCopy,
+  maskingKeyCopy,
+  piiDialogCopy,
+  startCopy,
+  validationCopy,
+} from './copy.ts';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
 import { buildRejectedFilesError, checkDatabaseFile } from './formats.ts';
@@ -322,7 +329,10 @@ export default function DatabaseTab({
           if (pushSeq !== historyPushSeq.current) return;
           dispatchSynced({
             type: 'markFilesSaved',
-            mappings: [{ name: item.name, insertedAt: item.insertedAt, versionId: stored.versionId }],
+            // The server's own insert time replaces the one this screen picked,
+            // so a later read finds exactly this version. Pair by the file's id:
+            // two files of one name keep separate versions.
+            mappings: [{ id: item.id, insertDateMs: stored.insertDateMs, versionId: stored.versionId }],
           });
         } catch (error) {
           if (!isHistoryUnavailable(error) || firstStatus !== null) continue;
@@ -396,7 +406,12 @@ export default function DatabaseTab({
     analyzeController.current = controller;
     const seq = ++analyzeSeq.current;
 
-    dispatchSynced({ type: 'startAnalyze', mode, now: Date.now(), preserveNoticeError });
+    dispatchSynced({
+      type: 'startAnalyze',
+      mode,
+      now: Date.now(),
+      preserveNoticeError,
+    });
     try {
       const collected = await collectRequestFiles(
         items,
@@ -412,8 +427,33 @@ export default function DatabaseTab({
         setHistoryUnavailableNotice(collected.status);
       } else {
         activeItems = collected.files;
+        // A version the server could not read is named in the same skipped
+        // notice a rejected upload uses, and leaves the list.
+        if (collected.unreadable.length > 0) {
+          skippedInRun = [
+            ...skippedInRun,
+            ...collected.unreadable.map((name) => ({
+              name,
+              error: new AppError({ kind: 'unreadable', ...databaseErrorCopy.historyFilesUnreadable([name]) }),
+            })),
+          ];
+          dispatchSynced({
+            type: 'dropFailedFiles',
+            fileNames: collected.unreadable,
+            notice: buildRejectedFilesError(skippedInRun, activeItems.length),
+          });
+        }
       }
       if (controller.signal.aborted) return false;
+      // Nothing left to read: fail here instead of showing "analyzing" forever.
+      if (activeItems.length === 0) {
+        throw new AppError({
+          kind: 'unreadable',
+          ...(skippedInRun.length > 0
+            ? databaseErrorCopy.historyFilesUnreadable(skippedInRun.map((entry) => entry.name))
+            : databaseErrorCopy.noTablesFound),
+        });
+      }
       const spec = buildSchemaOverrideSpec(overrides, settings, previousAnalysis);
 
       while (activeItems.length > 0) {
