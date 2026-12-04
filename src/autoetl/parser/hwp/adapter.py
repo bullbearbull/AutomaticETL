@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+from autoetl.parser._zip import ZIP_MEMBER_ERRORS, open_zip
 from autoetl.parser.adapters import (
     LayoutDetectionInput,
     NoopLayoutDetector,
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
 
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ZIP_LOCAL_MAGIC = b"PK\x03\x04"
+_HWPX_MANIFEST = "meta-inf/manifest.xml"
 _A4_WIDTH_PT = 595.28
 _A4_HEIGHT_PT = 841.89
 _RASTER_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
@@ -293,6 +295,74 @@ def _scan_hwp_section_records(
     return cur_page
 
 
+def _validate_hwpx_container(source_path: Path) -> _ContainerMetadata:
+    """HWPX(ZIP OWPML) 컨테이너의 암호화·손상·구형 HWP 혼용 검증 및 메타·레이아웃 추출."""
+    try:
+        with source_path.open("rb") as f:
+            magic = f.read(8)
+    except OSError as exc:
+        raise ParserInputError(f"HWPX 파일을 읽을 수 없다: {source_path.name}") from exc
+
+    if magic == _OLE2_MAGIC:
+        raise ParserInputError(
+            f"암호화된 문서이거나 구형 바이너리 한글(.hwp, OLE2) 형식이다: {source_path.name}"
+        )
+
+    zf = open_zip(
+        source_path,
+        lambda: ParserInputError(f"손상된 HWPX(ZIP) 파일이다: {source_path.name}"),
+        oserror_factory=lambda: ParserInputError(f"HWPX 파일을 열 수 없다: {source_path.name}"),
+    )
+    with zf:
+        infos = zf.infolist()
+        lower_names = {info.filename.lower(): info for info in infos}
+        if any(info.flag_bits & 0x1 for info in infos) or "meta-inf/encryption.xml" in lower_names:
+            raise ParserInputError(f"암호화된 HWPX 문서는 지원하지 않는다: {source_path.name}")
+        manifest_info = lower_names.get(_HWPX_MANIFEST)
+        if manifest_info is not None:
+            manifest_raw = _read_hwpx_member(zf, manifest_info)
+            if manifest_raw is None:
+                raise ParserInputError(f"손상된 HWPX(ZIP) 파일이다: {source_path.name}")
+            manifest_text = manifest_raw.decode("utf-8", errors="ignore").lower()
+            if "encryption-data" in manifest_text:
+                raise ParserInputError(f"암호화된 HWPX 문서는 지원하지 않는다: {source_path.name}")
+        return _read_hwpx_container(zf, source_path, lower_names)
+
+
+def _read_hwpx_container(
+    zf: zipfile.ZipFile,
+    source_path: Path,
+    lower_names: dict[str, zipfile.ZipInfo],
+) -> _ContainerMetadata:
+    """열린 HWPX 아카이브에서 필수 섹션 검증과 메타·레이아웃 추출을 수행한다."""
+    section_infos = sorted(
+        (
+            info
+            for name, info in lower_names.items()
+            if name.startswith("contents/section") and name.endswith(".xml")
+        ),
+        key=lambda info: _section_sort_key(info.filename),
+    )
+    if not section_infos:
+        raise ParserInputError(
+            f"본문 섹션(Contents/section*.xml)이 없는 HWPX 문서다: {source_path.name}"
+        )
+    title, author = _extract_hwpx_opf_metadata(zf, lower_names)
+    p2p, sec_start, p2s, p_sizes, p_cols, tot_pages = _scan_hwpx_sections(
+        zf, section_infos, source_path
+    )
+    return _ContainerMetadata(
+        title=title,
+        author=author,
+        para_to_page=p2p,
+        section_start_page=sec_start,
+        page_to_section=p2s,
+        page_size_pt=p_sizes,
+        page_columns=p_cols,
+        total_pages=tot_pages,
+    )
+
+
 def _validate_hwp_container(source_path: Path) -> _ContainerMetadata:
     """HWP 파일의 암호화·DRM·배포용(ViewText) 차단 및 OLE/섹션 메타데이터 추출."""
     try:
@@ -378,6 +448,14 @@ def _validate_hwp_container(source_path: Path) -> _ContainerMetadata:
         )
 
 
+def _read_hwpx_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes | None:
+    """부속 파트 원본을 읽는다. 손상·미지원 스트림은 `None`으로 낮춘다."""
+    try:
+        return zf.read(info)
+    except ZIP_MEMBER_ERRORS:
+        return None
+
+
 def _extract_hwpx_opf_metadata(
     zf: zipfile.ZipFile, lower_names: dict[str, zipfile.ZipInfo]
 ) -> tuple[str | None, str | None]:
@@ -386,8 +464,11 @@ def _extract_hwpx_opf_metadata(
     if hpf_info is None:
         return None, None
     try:
-        root = ET.fromstring(zf.read(hpf_info))
-    except (ET.ParseError, OSError, KeyError):
+        raw = _read_hwpx_member(zf, hpf_info)
+        if raw is None:
+            return None, None
+        root = ET.fromstring(raw)
+    except (ET.ParseError, KeyError):
         return None, None
 
     title: str | None = None
@@ -417,6 +498,7 @@ def _extract_hwpx_opf_metadata(
 def _scan_hwpx_sections(
     zf: zipfile.ZipFile,
     section_infos: list[zipfile.ZipInfo],
+    source_path: Path,
 ) -> tuple[
     dict[tuple[int, int], int],
     dict[int, int],
@@ -441,8 +523,11 @@ def _scan_hwpx_sections(
         sec_default_cols = 1
         page_size_pt.setdefault(cur_page, sec_default_size)
         try:
-            root = ET.fromstring(zf.read(sec_info))
-        except (ET.ParseError, OSError, KeyError):
+            sec_raw = _read_hwpx_member(zf, sec_info)
+            if sec_raw is None:
+                raise ParserInputError(f"손상된 HWPX(ZIP) 파일이다: {source_path.name}")
+            root = ET.fromstring(sec_raw)
+        except (ET.ParseError, KeyError):
             continue
 
         para_idx = 0
@@ -495,65 +580,6 @@ def _scan_hwpx_sections(
         page_columns,
         max(1, cur_page),
     )
-
-
-def _validate_hwpx_container(source_path: Path) -> _ContainerMetadata:
-    """HWPX(ZIP OWPML) 컨테이너의 암호화·손상·구형 HWP 혼용 검증 및 메타·레이아웃 추출."""
-    try:
-        with source_path.open("rb") as f:
-            magic = f.read(8)
-    except OSError as exc:
-        raise ParserInputError(f"HWPX 파일을 읽을 수 없다: {source_path.name}") from exc
-
-    if magic == _OLE2_MAGIC:
-        raise ParserInputError(
-            f"암호화된 문서이거나 구형 바이너리 한글(.hwp, OLE2) 형식이다: {source_path.name}"
-        )
-
-    try:
-        with zipfile.ZipFile(source_path, "r") as zf:
-            infos = zf.infolist()
-            lower_names = {info.filename.lower(): info for info in infos}
-            if (
-                any(info.flag_bits & 0x1 for info in infos)
-                or "meta-inf/encryption.xml" in lower_names
-            ):
-                raise ParserInputError(f"암호화된 HWPX 문서는 지원하지 않는다: {source_path.name}")
-            manifest_info = lower_names.get("meta-inf/manifest.xml")
-            if manifest_info is not None:
-                manifest_text = zf.read(manifest_info).decode("utf-8", errors="ignore").lower()
-                if "encryption-data" in manifest_text:
-                    raise ParserInputError(
-                        f"암호화된 HWPX 문서는 지원하지 않는다: {source_path.name}"
-                    )
-            section_infos = sorted(
-                (
-                    info
-                    for name, info in lower_names.items()
-                    if name.startswith("contents/section") and name.endswith(".xml")
-                ),
-                key=lambda info: _section_sort_key(info.filename),
-            )
-            if not section_infos:
-                raise ParserInputError(
-                    f"본문 섹션(Contents/section*.xml)이 없는 HWPX 문서다: {source_path.name}"
-                )
-            title, author = _extract_hwpx_opf_metadata(zf, lower_names)
-            p2p, sec_start, p2s, p_sizes, p_cols, tot_pages = _scan_hwpx_sections(zf, section_infos)
-            return _ContainerMetadata(
-                title=title,
-                author=author,
-                para_to_page=p2p,
-                section_start_page=sec_start,
-                page_to_section=p2s,
-                page_size_pt=p_sizes,
-                page_columns=p_cols,
-                total_pages=tot_pages,
-            )
-    except zipfile.BadZipFile as exc:
-        raise ParserInputError(f"손상된 HWPX(ZIP) 파일이다: {source_path.name}") from exc
-    except OSError as exc:
-        raise ParserInputError(f"HWPX 파일을 열 수 없다: {source_path.name}") from exc
 
 
 def _resolve_prov_page(

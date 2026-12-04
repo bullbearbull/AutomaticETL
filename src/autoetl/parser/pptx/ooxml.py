@@ -11,11 +11,11 @@ import hashlib
 import posixpath
 import struct
 import xml.etree.ElementTree as ET
-import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from autoetl.parser._zip import ZIP_MEMBER_ERRORS, open_zip
 from autoetl.parser.adapters import ParserInputError
 from autoetl.parser.contracts import BBox, DocumentMetadata, SourceFormat
 
@@ -454,14 +454,13 @@ class PptxPackage:
         self._file_size = source_path.stat().st_size
         self._sha256 = self._compute_sha256(source_path)
 
-        try:
-            self._zf = zipfile.ZipFile(source_path, "r")
-        except zipfile.BadZipFile as exc:
-            raise ParserInputError(
-                f"유효한 PPTX(OOXML ZIP) 파일이 아니다: {source_path.name}"
-            ) from exc
-        except OSError as exc:
-            raise ParserInputError(f"PPTX 아카이브를 열 수 없다: {source_path.name}") from exc
+        self._zf = open_zip(
+            source_path,
+            lambda: ParserInputError(f"유효한 PPTX(OOXML ZIP) 파일이 아니다: {source_path.name}"),
+            oserror_factory=lambda: ParserInputError(
+                f"PPTX 아카이브를 열 수 없다: {source_path.name}"
+            ),
+        )
 
         self._names = set(self._zf.namelist())
         self._rels_cache: dict[str, dict[str, Relationship]] = {}
@@ -495,7 +494,7 @@ class PptxPackage:
             return None
         try:
             data = self._zf.read(info)
-        except (zipfile.BadZipFile, RuntimeError, OSError):
+        except ZIP_MEMBER_ERRORS:
             return None
         if len(data) > max_bytes:
             return None

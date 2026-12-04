@@ -679,14 +679,14 @@ def test_extract_hwpx_opf_metadata_creator_and_lastsaveby(tmp_path: Path) -> Non
         assert _extract_hwpx_opf_metadata(zf, lower) == (None, "최종저자")
 
 
-def test_scan_hwpx_sections_invalid_xml_and_non_p_children(tmp_path: Path) -> None:
+def test_scan_hwpx_sections_unparsable_xml_and_non_p_children(tmp_path: Path) -> None:
     p = _write_hwpx(
         tmp_path / "scan.hwpx",
-        {"Contents/section0.xml": "<sec><broken>", "Contents/section1.xml": "<sec><notP/></sec>"},
+        {"Contents/section0.xml": "", "Contents/section1.xml": "<sec><notP/></sec>"},
     )
     with zipfile.ZipFile(p) as zf:
         infos = sorted(zf.infolist(), key=lambda i: _section_sort_key(i.filename))
-        p2p, sec_start, _p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos)
+        p2p, sec_start, _p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos, p)
     assert total == 2
     assert p2p == {}
     assert sec_start == {0: 1, 1: 2}
@@ -705,7 +705,7 @@ def test_scan_hwpx_sections_page_break_sizes_columns(tmp_path: Path) -> None:
     p = _write_hwpx(tmp_path / "scan2.hwpx", {"Contents/section0.xml": sec})
     with zipfile.ZipFile(p) as zf:
         infos = list(zf.infolist())
-        p2p, _sec_start, p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos)
+        p2p, _sec_start, p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos, p)
     assert total == 2
     assert p2p == {(0, 0): 1, (0, 1): 2}
     assert p2s == {1: 0, 2: 0}
@@ -723,7 +723,7 @@ def test_scan_hwpx_sections_colcount_one_clears_inherited_columns(tmp_path: Path
     sec = '<sec><p><colPr colCount="2"/></p><p pageBreak="true"><colPr colCount="1"/></p></sec>'
     p = _write_hwpx(tmp_path / "scan_cols.hwpx", {"Contents/section0.xml": sec})
     with zipfile.ZipFile(p) as zf:
-        p2p, _sec_start, _p2s, _sizes, cols, total = _scan_hwpx_sections(zf, list(zf.infolist()))
+        p2p, _sec_start, _p2s, _sizes, cols, total = _scan_hwpx_sections(zf, list(zf.infolist()), p)
     assert total == 2
     assert p2p == {(0, 0): 1, (0, 1): 2}
     # colCount=1은 상속된 2쪽 다단 정보를 제거한다
@@ -735,7 +735,7 @@ def test_scan_hwpx_sections_landscape_keyword(tmp_path: Path) -> None:
     sec = '<sec><p><pagePr width="59528" height="84188" landscape="LANDSCAPE"/></p></sec>'
     p = _write_hwpx(tmp_path / "scan3.hwpx", {"Contents/section0.xml": sec})
     with zipfile.ZipFile(p) as zf:
-        _p2p, _s, _p2s, sizes, _c, _t = _scan_hwpx_sections(zf, list(zf.infolist()))
+        _p2p, _s, _p2s, sizes, _c, _t = _scan_hwpx_sections(zf, list(zf.infolist()), p)
     assert sizes[1] == (841.88, 595.28)
 
 
@@ -1063,8 +1063,9 @@ def test_adapter_extensions_and_format() -> None:
 
 
 def test_parse_missing_file_raises(tmp_path: Path) -> None:
+    adapter = HwpxDocumentAdapter()
     with pytest.raises(ParserInputError, match="존재하지 않는다"):
-        HwpxDocumentAdapter().parse(tmp_path / "missing.hwpx", options=ParseOptions())
+        adapter.parse(tmp_path / "missing.hwpx", options=ParseOptions())
 
 
 def test_parse_ir_page_ranges_and_creator_metadata(
@@ -1257,8 +1258,9 @@ def test_open_rhwp_document_load_failure(tmp_path: Path, monkeypatch: pytest.Mon
         raise ImportError("libfreetype 없음")
 
     monkeypatch.setattr(hwp_adapter, "load_rhwp", fail_load)
+    adapter = HwpxDocumentAdapter()
     with pytest.raises(ParserInputError, match="런타임을 로드할 수 없다"):
-        HwpxDocumentAdapter().parse(p, options=ParseOptions())
+        adapter.parse(p, options=ParseOptions())
 
 
 def test_parse_invalid_page_selection_raises(
@@ -1266,8 +1268,9 @@ def test_parse_invalid_page_selection_raises(
 ) -> None:
     p = _minimal_hwpx(tmp_path / "sel.hwpx")
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(_empty_ir())))
+    adapter = HwpxDocumentAdapter()
     with pytest.raises(ParserInputError, match="범위"):
-        HwpxDocumentAdapter().parse(p, options=ParseOptions(pages=(99,)))
+        adapter.parse(p, options=ParseOptions(pages=(99,)))
 
 
 def test_inspect_returns_plan_without_crops(
