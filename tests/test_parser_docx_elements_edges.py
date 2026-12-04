@@ -1162,6 +1162,32 @@ def test_table_expansion_path_respects_cell_cap(tmp_path: Path) -> None:
     assert not any(f"상한({_MAX_TABLE_COLS}열)" in w for w in warnings)
 
 
+def test_table_expansion_accounts_for_remaining_rows(tmp_path: Path) -> None:
+    """분할 행 뒤에 남은 원래 행까지 더한 최종 셀 수가 상한을 넘으면 분할하지 않는다."""
+    # 99,999행 x 10열(=999,990셀) 표에서 둘째 행이 20줄로 분할되면 최종 100,018행 x 10열
+    # (=1,000,180셀)이 된다. 남은 99,997행을 무시한 이전 검사는 분할을 허용해 상한을 넘겼다.
+    rows = 99_999
+    cols = 10
+    k_lines = 20
+
+    def simple_row() -> str:
+        return "<w:tr>" + "<w:tc><w:p><w:r><w:t>r</w:t></w:r></w:p></w:tc>" * cols + "</w:tr>"
+
+    many_p = "".join(f"<w:p><w:r><w:t>l{i}</w:t></w:r></w:p>" for i in range(k_lines))
+    second_row = "<w:tr>" + f"<w:tc>{many_p}</w:tc>" * cols + "</w:tr>"
+    rest_rows = simple_row() * (rows - 2)
+    tbl = ET.fromstring(f"<w:tbl {_NS}>{simple_row()}{second_row}{rest_rows}</w:tbl>")
+    item, warnings = _extract_table_from_element(tmp_path, tbl)
+
+    assert item is not None
+    table = item.table
+    # 분할을 건너뛰므로 최종 행 수는 원래 99,999행 그대로이고 상한을 넘지 않는다.
+    assert table.col_count == cols
+    assert table.row_count == rows
+    assert table.row_count * table.col_count <= _MAX_TABLE_CELLS
+    assert any("문단 분할" in w and f"({_MAX_TABLE_CELLS}셀)" in w for w in warnings)
+
+
 def test_table_expansion_within_budget_still_expands(tmp_path: Path) -> None:
     """상한 안쪽의 행 분할은 출력이 이전과 동일하게 유지된다."""
     pkg = _make_pkg(

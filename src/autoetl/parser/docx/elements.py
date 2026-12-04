@@ -1803,9 +1803,11 @@ def _extract_docx_table(
             if r_idx >= 1 and non_empty_cnt >= 2 and len(non_empty_lengths) == 1:
                 k_lines = next(iter(non_empty_lengths))
                 if k_lines >= 3:
-                    # 행 분할로 늘어나는 셀이 1,000,000셀 상한을 넘으면 이 행은 분할하지 않는다.
-                    remaining_cells = _MAX_TABLE_CELLS - len(expanded_grid) * n_cols
-                    if (k_lines - 1) * n_cols <= remaining_cells:
+                    # 분할 후 최종 행 수(이미 쌓은 행 + 이 행의 분할 행 + 남은 원래 행)가
+                    # 1,000,000셀 상한을 넘으면 이 행은 분할하지 않고 원래 행으로 유지한다.
+                    pending_rows = n_rows - r_idx - 1
+                    final_rows = len(expanded_grid) + k_lines + pending_rows
+                    if final_rows * n_cols <= _MAX_TABLE_CELLS:
                         did_expand = True
                         for line_i in range(k_lines):
                             expanded_grid.append(
