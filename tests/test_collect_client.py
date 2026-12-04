@@ -47,6 +47,10 @@ ROWS_CSV = "rows.csv"
 SHORT_BODY = b"abc"
 EXACT_BODY = b"abcd"
 LONG_BODY = b"abcdefghij"
+#: 5,000자리 정수가 든 JSON — 파이썬 정수 자릿수 제한(기본 4,300자리)이 켜져 있어야 풀린다.
+HUGE_INT_JSON_BODY = b'{"a": ' + b"1" * 5_000 + b"}"
+#: `_Boom`이 글로 바뀌지 못할 때 내는 오류의 글.
+BOOM_MESSAGE = "칸 값을 글로 바꾸지 못했습니다."
 
 
 class _FakeResponse:
@@ -367,7 +371,7 @@ class _Boom:
     """`str()`을 부르면 실패하는 값 — 쓰다 실패하는 상황을 만든다."""
 
     def __str__(self) -> str:
-        raise RuntimeError("칸 값을 글로 바꾸지 못했습니다.")
+        raise RuntimeError(BOOM_MESSAGE)
 
 
 class _RecordingStream:
@@ -391,6 +395,16 @@ class _RecordingStream:
         return data
 
 
+class _GreedyStream:
+    """요청한 크기보다 늘 5바이트 더 돌려주는 스트림 — 마지막 자르기를 본다."""
+
+    def read(self, size: int = -1) -> bytes:
+        """요청한 크기를 넘긴 바이트를 돌려준다."""
+        if size < 0:
+            return b"x" * 10
+        return b"x" * (size + 5)
+
+
 def _written_rows(path: Path) -> list[list[str]]:
     """저장한 CSV를 행별 칸 목록으로 읽는다."""
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -408,8 +422,9 @@ def test_write_rows_csv_keeps_the_old_file_when_a_later_row_fails(tmp_path: Path
     path = write_rows_csv([{"a": "처음"}], tmp_path / ROWS_CSV)
     before = path.read_bytes()
     rows: list[Mapping[str, Any]] = [{"a": "둘째"}, {"a": _Boom()}]
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match=BOOM_MESSAGE) as info:
         write_rows_csv(rows, path)
+    assert str(info.value) == BOOM_MESSAGE
     assert path.read_bytes() == before
     assert [entry.name for entry in tmp_path.iterdir()] == [ROWS_CSV]
 
@@ -440,8 +455,9 @@ def test_write_rows_csv_rejects_a_bad_column_limit(tmp_path: Path, limit: object
         write_rows_csv([{"a": 1}], tmp_path / ROWS_CSV, max_columns=limit)  # type: ignore[arg-type]
 
 
-def test_write_rows_csv_replaces_a_lone_surrogate_in_a_cell(tmp_path: Path) -> None:
-    path = write_rows_csv([{"a": "\ud800"}], tmp_path / ROWS_CSV)
+@pytest.mark.parametrize("value", ["\ud800", "\udc00", "\udfff"])
+def test_write_rows_csv_replaces_a_lone_surrogate_in_a_cell(tmp_path: Path, value: str) -> None:
+    path = write_rows_csv([{"a": value}], tmp_path / ROWS_CSV)
     assert _written_rows(path)[1] == ["\ufffd"]
 
 
@@ -485,6 +501,10 @@ def test_read_capped_reads_a_body_exactly_at_the_limit() -> None:
     assert read_capped(_RecordingStream(EXACT_BODY), 4) == EXACT_BODY
 
 
+def test_read_capped_trims_a_stream_that_returns_more_than_asked() -> None:
+    assert read_capped(_GreedyStream(), 4) == b"xxxx"
+
+
 def test_read_capped_reads_nothing_for_a_zero_limit() -> None:
     stream = _RecordingStream(SHORT_BODY)
     assert read_capped(stream, 0) == b""
@@ -498,8 +518,9 @@ def test_read_capped_does_not_touch_the_stream_for_a_zero_limit() -> None:
 
 @pytest.mark.parametrize("limit", [True, -1, 1.5])
 def test_read_capped_rejects_a_bad_limit(limit: object) -> None:
+    stream = _RecordingStream(SHORT_BODY)
     with pytest.raises(ValueError):
-        read_capped(_RecordingStream(SHORT_BODY), limit)  # type: ignore[arg-type]
+        read_capped(stream, limit)  # type: ignore[arg-type]
 
 
 def test_urllib_transport_caps_a_large_error_body(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -528,13 +549,17 @@ def test_urllib_transport_caps_an_error_body_to_the_smaller_limit(
     [
         b"[" * 100_000,
         b'{"a":' * 100_000,
-        b'{"a": ' + b"1" * 5_000 + b"}",
         b"\xff\xfe\x00",
         b"not json",
     ],
 )
 def test_decode_json_returns_none_for_an_unreadable_body(body: bytes) -> None:
     assert decode_json(body) is None
+
+
+@pytest.mark.usefixtures("int_digit_limit")
+def test_decode_json_returns_none_for_a_number_over_the_digit_limit() -> None:
+    assert decode_json(HUGE_INT_JSON_BODY) is None
 
 
 def test_decode_json_reads_an_object() -> None:
@@ -584,6 +609,14 @@ def test_mask_secret_in_error_keeps_the_type_service_and_status() -> None:
     assert isinstance(masked, ApiError)
     assert masked.service == "ecos"
     assert masked.status == 429
+
+
+def test_mask_secret_in_error_replaces_the_longer_encoded_form_first() -> None:
+    secret = "%25"
+    encoded = urllib.parse.quote(secret, safe="")
+    message = f"키 {encoded} 가 만료되었습니다."
+    masked = mask_secret_in_error(ApiConnectionError(message), secret)
+    assert str(masked) == "키 **** 가 만료되었습니다."
 
 
 def test_mask_secret_in_error_masks_a_plain_collect_error() -> None:

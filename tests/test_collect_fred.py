@@ -779,17 +779,34 @@ def test_collect_fred_search_honours_max_rows(tmp_path: Path) -> None:
     assert _offsets(transport) == ["0"]
 
 
-BAD_JSON_BODIES = (b"[" * 100_000, b'{"a": ' + b"1" * 5_000 + b"}")
+#: 잘린 JSON 본문 — 같은 오류가 나는지 견주는 기준.
+TRUNCATED_JSON_BODY = b'{"a":'
+#: 깊게 겹친 JSON — 해석기가 재귀 한도에서 멈춘다.
+DEEP_JSON_BODY = b"[" * 100_000
+#: 5,000자리 정수 — 파이썬 정수 자릿수 제한(기본 4,300자리)이 켜져 있어야 풀리지 않는다.
+HUGE_INT_JSON_BODY = b'{"a": ' + b"1" * 5_000 + b"}"
 
 
-@pytest.mark.parametrize("body", BAD_JSON_BODIES)
-def test_a_deep_or_huge_json_body_gives_the_same_error_as_a_truncated_one(body: bytes) -> None:
-    truncated = FakeTransport([(200, b'{"a":')])
-    with pytest.raises(ApiError) as expected:
-        _client(truncated).observations(SERIES)
-    broken = FakeTransport([(200, body)])
-    with pytest.raises(ApiError) as caught:
-        _client(broken).observations(SERIES)
-    assert type(caught.value) is type(expected.value)
-    assert caught.value.code == expected.value.code
-    assert caught.value.message == expected.value.message
+def _json_error_for(body: bytes) -> ApiError:
+    """정해진 본문을 받은 수집기가 낸 `ApiError`를 돌려준다."""
+    client = _client(FakeTransport([(200, body)]))
+    with pytest.raises(ApiError) as info:
+        client.observations(SERIES)
+    return info.value
+
+
+def test_a_deep_json_body_gives_the_same_error_as_a_truncated_one() -> None:
+    expected = _json_error_for(TRUNCATED_JSON_BODY)
+    caught = _json_error_for(DEEP_JSON_BODY)
+    assert type(caught) is type(expected)
+    assert caught.code == expected.code
+    assert caught.message == expected.message
+
+
+@pytest.mark.usefixtures("int_digit_limit")
+def test_a_huge_int_json_body_gives_the_same_error_as_a_truncated_one() -> None:
+    expected = _json_error_for(TRUNCATED_JSON_BODY)
+    caught = _json_error_for(HUGE_INT_JSON_BODY)
+    assert type(caught) is type(expected)
+    assert caught.code == expected.code
+    assert caught.message == expected.message
