@@ -9,13 +9,17 @@ PDF는 기존 PDF 테스트 빌더(`test_parser_pdf._build_pdf_bytes`)로 그 �
 
 from __future__ import annotations
 
+import io
+import json
 import re
 from pathlib import Path
 
 import pytest
 
 from autoetl.cli import main as cli_main
+from autoetl.docindex.store import build_document_index
 from autoetl.parser import ParseOptions, ParserInputError, parse_document
+from autoetl.parser.pdf.extractor import skipped_page_warnings
 
 from .test_parser_pdf import _build_pdf_bytes, _PdfPageSpec
 
@@ -89,8 +93,6 @@ def test_all_corrupt_pages_raise_input_error_and_cli_exits_one(tmp_path: Path) -
 
 def test_page_parser_input_error_is_not_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     """페이지 추출 중 입력 오류는 경고로 건너뛰지 않고 그대로 전파한다."""
-    import io
-
     import pypdf
 
     from autoetl.parser.pdf import extractor
@@ -103,3 +105,86 @@ def test_page_parser_input_error_is_not_skipped(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(ParserInputError, match="페이지 입력 오류"):
         extractor._extract_pages_tolerating_errors(reader, [1, 2])
+
+
+def _write_broken_pdf(path: Path) -> Path:
+    """두 번째 페이지만 깨진 PDF(`partial.pdf`)를 쓰고 경로를 돌려준다."""
+    page_texts = ["FirstPageContent", "SecondPageContent"]
+    pdf_path = path / "partial.pdf"
+    pdf_path.write_bytes(
+        _corrupt_page_stream(_build_multipage_pdf(page_texts), page_text=page_texts[1])
+    )
+    return pdf_path
+
+
+_BROKEN_PAGE_WARNING = "경고: 2쪽 내용을 읽지 못해 건너뜀"
+
+
+def test_skipped_page_warnings_filters_only_skip_warnings() -> None:
+    warnings = [
+        "2쪽 내용을 읽지 못해 건너뜀",
+        "p.1: 표 머리글이 없다",
+        "3쪽 내용을 읽지 못해 건너뜀",
+        "12쪽 내용을 읽지 못해 건너뜀 (일부만)",
+        " 4쪽 내용을 읽지 못해 건너뜀",
+    ]
+
+    assert skipped_page_warnings(warnings) == [
+        "2쪽 내용을 읽지 못해 건너뜀",
+        "3쪽 내용을 읽지 못해 건너뜀",
+    ]
+    assert skipped_page_warnings([]) == []
+
+
+def test_cli_chunks_prints_skip_warning_to_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """chunks 형식은 stdout이 JSONL만 유지되고, 건너뛴 페이지 경고는 stderr로 나간다."""
+    pdf_path = _write_broken_pdf(tmp_path)
+
+    code = cli_main(["parse", str(pdf_path), "--format", "chunks"])
+    out, err = capsys.readouterr()
+
+    assert code == 0
+    lines = [line for line in out.splitlines() if line.strip()]
+    assert all(isinstance(json.loads(line), dict) for line in lines)
+    assert any("FirstPageContent" in line for line in lines)
+    assert err == f"{_BROKEN_PAGE_WARNING}\n"
+
+
+def test_cli_out_bundle_prints_skip_warning_to_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdf_path = _write_broken_pdf(tmp_path)
+    out_dir = tmp_path / "bundle"
+
+    code = cli_main(["parse", str(pdf_path), "--out", str(out_dir)])
+    err = capsys.readouterr().err
+
+    assert code == 0
+    assert (out_dir / "parsed.json").exists()
+    assert _BROKEN_PAGE_WARNING in err.splitlines()
+
+
+def test_cli_normal_pdf_has_no_skip_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pdf_path = tmp_path / "normal.pdf"
+    pdf_path.write_bytes(_build_multipage_pdf(["FirstPageContent", "SecondPageContent"]))
+
+    code = cli_main(["parse", str(pdf_path), "--format", "chunks"])
+    err = capsys.readouterr().err
+
+    assert code == 0
+    assert "건너뜀" not in err
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_index_records_skip_warning_and_indexes_document(tmp_path: Path, replace: bool) -> None:
+    pdf_path = _write_broken_pdf(tmp_path)
+
+    summary = build_document_index(pdf_path, tmp_path / "index.sqlite", replace=replace)
+
+    assert summary.documents_indexed == 1
+    assert summary.documents_skipped == 0
+    assert summary.warnings == ["partial.pdf: 2쪽 내용을 읽지 못해 건너뜀"]
