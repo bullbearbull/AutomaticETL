@@ -7,9 +7,9 @@ import appConfig from './vite.config.ts';
 /**
  * The in-browser demo (`npm run build:demo`): the same screen as `/next/`,
  * built from demo.html into dist-demo/ for a static host such as GitHub
- * Pages. Run `npm run demo:wheels` first; it puts the engine files (Pyodide
- * and the Python wheels) into demo-public/py/, so the built demo needs no
- * other site.
+ * Pages, with the site's install page (install.html) beside it. Run
+ * `npm run demo:wheels` first; it puts the engine files (Pyodide and the
+ * Python wheels) into demo-public/py/, so the built demo needs no other site.
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -52,14 +52,14 @@ function requireWheels(): Plugin {
   };
 }
 
-/** Adds the policy and a no-referrer rule to the built page, and names it index.html. */
+/** Adds the policy and a no-referrer rule to the built pages, and names the demo index.html. */
 function demoPage(): Plugin {
   const charset = '<meta charset="UTF-8" />';
   return {
     name: 'demo-page',
     apply: 'build',
     transformIndexHtml(html) {
-      if (!html.includes(charset)) throw new Error(`demo.html must start its head with ${charset}`);
+      if (!html.includes(charset)) throw new Error(`demo.html and install.html must start their head with ${charset}`);
       // Right after the charset, so the policy covers every script and stylesheet below it.
       return html.replace(
         charset,
@@ -86,7 +86,7 @@ export default mergeConfig(
     build: {
       outDir: OUT_DIR,
       emptyOutDir: true,
-      rolldownOptions: { input: path.join(here, 'demo.html') },
+      rolldownOptions: { input: [path.join(here, 'demo.html'), path.join(here, 'install.html')] },
     },
   }),
 );

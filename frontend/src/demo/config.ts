@@ -14,3 +14,6 @@ export const SAMPLES_PATH = 'samples/';
 
 /** The project page for the installed version. */
 export const PROJECT_URL = 'https://github.com/bullbearbull/AutomaticETL';
+
+/** The site's install page (install.html), relative to demo.html. */
+export const INSTALL_PAGE = './install.html';

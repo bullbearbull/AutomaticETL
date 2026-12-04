@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { tabLabels } from '../copy/common.ts';
 import { hashForTab } from '../app/tabAddress.ts';
-import { Button, Icon, VisuallyHidden, type IconName } from '../components/index.ts';
-import { PROJECT_URL } from './config.ts';
+import { Button, Icon, type IconName } from '../components/index.ts';
+import { INSTALL_PAGE } from './config.ts';
 import { demoCopy } from './copy.ts';
 import type { EngineClient, EngineStatus } from './engineClient.ts';
 import { loadSampleFiles, samplesByTab, sampleTabs, type SampleTabId } from './samples.ts';
@@ -95,10 +95,8 @@ export function DemoBanner({ engine }: Readonly<{ engine: EngineClient }>) {
         </p>
         <p className={styles.limits}>
           {demoCopy.limits}{' '}
-          <a className={styles.link} href={PROJECT_URL} target="_blank" rel="noopener noreferrer">
+          <a className={styles.link} href={INSTALL_PAGE}>
             {demoCopy.install}
-            <Icon name="external" />
-            <VisuallyHidden>{demoCopy.installHint}</VisuallyHidden>
           </a>
         </p>
       </div>
