@@ -7,8 +7,9 @@ import appConfig from './vite.config.ts';
 /**
  * The in-browser demo (`npm run build:demo`): the same screen as `/next/`,
  * built from demo.html into dist-demo/ for a static host such as GitHub
- * Pages. Run `npm run demo:wheels` first; it puts the Python wheels the
- * engine installs into demo-public/py/.
+ * Pages. Run `npm run demo:wheels` first; it puts the engine files (Pyodide
+ * and the Python wheels) into demo-public/py/, so the built demo needs no
+ * other site.
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -34,7 +35,7 @@ const CONTENT_SECURITY_POLICY = [
   "form-action 'self'",
 ].join('; ');
 
-/** Stops the build at once when the wheels are missing, instead of shipping a demo that cannot start. */
+/** Stops the build at once when the engine files are missing, instead of shipping a demo that cannot start. */
 function requireWheels(): Plugin {
   return {
     name: 'demo-require-wheels',

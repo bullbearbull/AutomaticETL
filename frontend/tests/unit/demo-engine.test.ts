@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createEngineClient, type EngineStatus, type WorkerLike } from '../../src/demo/engineClient.ts';
-import { wheelUrlsFrom } from '../../src/demo/manifest.ts';
+import { readManifest } from '../../src/demo/manifest.ts';
 import type { FromWorkerMessage, InitMessage, ToWorkerMessage } from '../../src/demo/protocol.ts';
 import { loadSampleFiles, samplesByTab, sampleTabs } from '../../src/demo/samples.ts';
 
@@ -35,7 +35,7 @@ class FakeWorker implements WorkerLike {
 
 const INIT: InitMessage = {
   type: 'init',
-  indexUrl: 'https://cdn.example/pyodide/',
+  indexUrl: 'https://site.example/py/pyodide/',
   packages: ['duckdb'],
   wheelUrls: ['https://site.example/py/autoetl.whl'],
 };
@@ -112,21 +112,36 @@ test('a worker error and an early fail() both mark the engine failed, once', () 
   assert.deepEqual(other.status(), { state: 'failed', message: 'manifest missing' });
 });
 
-test('wheelUrlsFrom resolves plain wheel names next to the manifest', () => {
-  const urls = wheelUrlsFrom(
-    { wheels: ['autoetl-0.2.0-py3-none-any.whl', 'pypdf-7.1.1-py3-none-any.whl'] },
+test('readManifest resolves the wheels and Pyodide next to the manifest', () => {
+  const files = readManifest(
+    {
+      wheels: ['autoetl-0.2.0-py3-none-any.whl', 'pypdf-7.1.1-py3-none-any.whl'],
+      packages: ['duckdb', 'charset-normalizer'],
+    },
     'https://example.github.io/AutomaticETL/py/manifest.json',
   );
-  assert.deepEqual(urls, [
-    'https://example.github.io/AutomaticETL/py/autoetl-0.2.0-py3-none-any.whl',
-    'https://example.github.io/AutomaticETL/py/pypdf-7.1.1-py3-none-any.whl',
-  ]);
+  assert.deepEqual(files, {
+    indexUrl: 'https://example.github.io/AutomaticETL/py/pyodide/',
+    packages: ['duckdb', 'charset-normalizer'],
+    wheelUrls: [
+      'https://example.github.io/AutomaticETL/py/autoetl-0.2.0-py3-none-any.whl',
+      'https://example.github.io/AutomaticETL/py/pypdf-7.1.1-py3-none-any.whl',
+    ],
+  });
+});
+
+test('readManifest refuses missing lists and names that are not plain', () => {
   const base = 'https://example.github.io/py/manifest.json';
-  assert.throws(() => wheelUrlsFrom({ wheels: [] }, base), /no wheel list/);
-  assert.throws(() => wheelUrlsFrom(null, base), /no wheel list/);
-  assert.throws(() => wheelUrlsFrom({ wheels: ['../evil.whl'] }, base), /bad wheel name/);
-  assert.throws(() => wheelUrlsFrom({ wheels: ['https://evil.example/x.whl'] }, base), /bad wheel name/);
-  assert.throws(() => wheelUrlsFrom({ wheels: [3] }, base), /bad wheel name/);
+  const packages = ['duckdb'];
+  const wheels = ['a-1-py3-none-any.whl'];
+  assert.throws(() => readManifest({ wheels: [], packages }, base), /no wheel list/);
+  assert.throws(() => readManifest(null, base), /no package list/);
+  assert.throws(() => readManifest({ wheels }, base), /no package list/);
+  assert.throws(() => readManifest({ wheels: ['../evil.whl'], packages }, base), /bad wheel name/);
+  assert.throws(() => readManifest({ wheels: ['https://evil.example/x.whl'], packages }, base), /bad wheel name/);
+  assert.throws(() => readManifest({ wheels: [3], packages }, base), /bad wheel name/);
+  assert.throws(() => readManifest({ wheels, packages: ['https://evil.example/x'] }, base), /bad package name/);
+  assert.throws(() => readManifest({ wheels, packages: ['-x'] }, base), /bad package name/);
 });
 
 test('every sample tab has files, and loadSampleFiles names them for the tab', async () => {

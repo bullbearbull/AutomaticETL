@@ -1,8 +1,9 @@
 /**
- * The demo's engine worker. It loads Pyodide from its CDN folder and hands
- * every message to workerCore.ts. It is a file of its own (not a blob), so it
- * runs without the page's Content-Security-Policy: Pyodide needs `eval`,
- * which the page does not allow.
+ * The demo's engine worker. It loads Pyodide from the demo site's own
+ * py/pyodide/ folder (see manifest.ts) and hands every message to
+ * workerCore.ts. It is a file of its own (not a blob), so it runs without the
+ * page's Content-Security-Policy: Pyodide needs `eval`, which the page does
+ * not allow.
  */
 import type { FromWorkerMessage, ToWorkerMessage } from './protocol.ts';
 import { createWorkerCore, type PyodideLike } from './workerCore.ts';

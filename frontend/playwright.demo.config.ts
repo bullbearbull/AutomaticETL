@@ -3,16 +3,12 @@ import { defineConfig, devices } from '@playwright/test';
 /**
  * Browser tests for the in-browser demo. They open the built demo
  * (dist-demo/, from `npm run demo:wheels` and `npm run build:demo`) through
- * `vite preview`. The engine worker downloads Pyodide from its CDN, so these
- * tests need the internet.
+ * `vite preview`. Everything the demo loads, Pyodide included, comes from
+ * that server, so the browser needs no internet and no proxy.
  */
 
 export const DEMO_PORT = 4180;
 export const DEMO_ORIGIN = `http://127.0.0.1:${DEMO_PORT}`;
-
-// Chromium does not read HTTPS_PROXY. Behind a proxy, pass it on for the CDN
-// and keep the preview server direct.
-const proxyServer = process.env.HTTPS_PROXY ?? process.env.https_proxy;
 
 export default defineConfig({
   testDir: './e2e-demo',
@@ -20,7 +16,7 @@ export default defineConfig({
   fullyParallel: false,
   retries: 0,
   forbidOnly: !!process.env.CI,
-  // The first test waits for the engine to download and start.
+  // The first test waits for the engine to load and start.
   timeout: 240_000,
   reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
   use: {
@@ -28,7 +24,6 @@ export default defineConfig({
     trace: 'off',
     locale: 'ko-KR',
     acceptDownloads: true,
-    ...(proxyServer ? { proxy: { server: proxyServer, bypass: '127.0.0.1,localhost' } } : {}),
     // See playwright.config.ts: Korean download names need a UTF-8 locale on Linux.
     ...(process.platform === 'linux' ? { launchOptions: { env: { ...process.env, LC_CTYPE: 'C.UTF-8' } } } : {}),
   },

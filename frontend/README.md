@@ -23,7 +23,7 @@ npm ci
 | `npm run test:unit` | `tests/unit/*.test.ts`를 `node --test`로 돌린다. Node의 타입 제거 기능을 써서 따로 설치할 것이 없다. |
 | `npm run build` | `../src/autoetl/ui/static/`을 비우고 새로 빌드한다. |
 | `npm run test:e2e` | Playwright로 화면 조작 테스트와 axe 접근성 검사를 돌린다. |
-| `npm run demo:wheels` | 체험판 엔진이 설치할 파이썬 휠을 `demo-public/py/`에 모은다(아래 [체험판](#체험판)). |
+| `npm run demo:wheels` | 체험판 엔진 파일(Pyodide와 파이썬 휠)을 확인해 `demo-public/py/`에 모은다(아래 [체험판](#체험판)). |
 | `npm run build:demo` | 체험판을 `dist-demo/`에 빌드한다. |
 | `npm run test:e2e:demo` | 빌드한 체험판을 Chromium으로 조작한다. 인터넷이 필요하다. |
 
@@ -55,7 +55,7 @@ frontend/
       settings/           설정 탭 (SettingsTab.tsx)
     demo/                 브라우저 안 체험판의 입구·엔진 연결(아래 체험판)
   demo.html               체험판 페이지, vite.demo.config.ts로 빌드
-  demo-public/            체험판에만 복사되는 파일(예시 파일, 모은 휠)
+  demo-public/            체험판에만 복사되는 파일(예시 파일, 모은 엔진 파일)
   tests/unit/             공유 lib·api의 단위 테스트
   e2e/                    Playwright 테스트
   e2e-demo/               체험판 Playwright 테스트(playwright.demo.config.ts)
@@ -84,7 +84,10 @@ frontend/
 
 - `src/demo/bridge.ts`: `fetch`를 감싸 `/api/*`만 엔진으로 보낸다. 탭 코드는 그대로다.
 - `src/demo/worker.ts`·`workerCore.ts`: Web Worker에서 Pyodide를 불러 `autoetl.ui.inprocess.InProcessUiApp`(로컬 서버와 같은 요청 처리기)으로 요청을 하나씩 처리한다. Pyodide는 `eval`이 필요해서, 작업자는 페이지의 CSP를 물려받지 않도록 따로 된 파일로 둔다. 페이지 CSP는 `'self'`만 허용한다(`vite.demo.config.ts`).
-- Pyodide 본체와 Pyodide가 가진 패키지(duckdb·pydantic·pyyaml·charset-normalizer)는 jsDelivr에서, 나머지(autoetl·pypdf·sqlglot 휠)는 체험판과 같은 곳에서 받는다. 휠은 `tools/build_demo_wheels.py`가 `uv.lock`의 sha256으로 확인해 모은다.
+- 엔진 파일은 모두 체험판 사이트에서 받는다. 방문자의 브라우저는 다른 곳에 접속하지 않는다. `tools/build_demo_wheels.py`가 빌드할 때 모아 `demo-public/py/`에 둔다.
+  - Pyodide 본체(`py/pyodide/`)는 그 파일에 고정한 sha256으로, Pyodide 패키지(duckdb·pydantic·pyyaml·charset-normalizer와 그 의존성)는 Pyodide 잠금 파일의 sha256으로 확인한다. 라이선스 안내는 `py/pyodide/NOTICE.md`에 쓴다.
+  - autoetl 휠은 이 체크아웃에서 만들고, pypdf·sqlglot 휠은 `uv.lock`의 sha256으로 확인한다.
+  - 받는 양은 첫 방문에 약 26MB다. 그 뒤로는 브라우저 캐시를 쓴다.
 - 한글(HWP·HWPX)은 `rhwp-python`의 브라우저용 빌드가 없어 읽지 못한다. 그 오류는 체험판 안내 문구로 바꿔 보여 준다.
 - `demo-public/samples/`의 예시 파일은 모두 연습용으로 지어낸 내용이다. 전화번호는 `010-0000-xxxx`, 이메일은 `example.com`이다.
 

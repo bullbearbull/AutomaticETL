@@ -13,7 +13,7 @@ import {
 
 const INIT: InitMessage = {
   type: 'init',
-  indexUrl: 'https://cdn.example/pyodide/',
+  indexUrl: 'https://site.example/py/pyodide/',
   packages: ['duckdb', 'pydantic'],
   wheelUrls: ['https://site.example/py/autoetl.whl'],
 };

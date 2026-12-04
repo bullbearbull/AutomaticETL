@@ -9,11 +9,11 @@ import '../styles/tokens.css';
 import '../styles/base.css';
 import { App } from '../app/App.tsx';
 import { createDemoFetch } from './bridge.ts';
-import { PYODIDE_INDEX_URL, PYODIDE_PACKAGES, WHEEL_MANIFEST_PATH } from './config.ts';
+import { WHEEL_MANIFEST_PATH } from './config.ts';
 import { demoCopy } from './copy.ts';
 import { DemoBanner } from './DemoBanner.tsx';
 import { createEngineClient, type EngineClient } from './engineClient.ts';
-import { wheelUrlsFrom } from './manifest.ts';
+import { readManifest } from './manifest.ts';
 
 const realFetch = globalThis.fetch.bind(globalThis);
 const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'autoetl-engine' });
@@ -27,8 +27,8 @@ async function startEngine(client: EngineClient) {
       client.fail(demoCopy.manifestFailed(response.status));
       return;
     }
-    const wheelUrls = wheelUrlsFrom(await response.json(), new URL(WHEEL_MANIFEST_PATH, document.baseURI).href);
-    client.start({ type: 'init', indexUrl: PYODIDE_INDEX_URL, packages: PYODIDE_PACKAGES, wheelUrls });
+    const files = readManifest(await response.json(), new URL(WHEEL_MANIFEST_PATH, document.baseURI).href);
+    client.start({ type: 'init', ...files });
   } catch (error) {
     client.fail(error instanceof Error ? error.message : String(error));
   }

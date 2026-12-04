@@ -7,7 +7,6 @@ import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { appCopy, errorTemplateCopy, tabLabels, workspaceCopy } from '../src/copy/common.ts';
 import { demoCopy } from '../src/demo/copy.ts';
-import { PYODIDE_INDEX_URL } from '../src/demo/config.ts';
 import { exportCopy as databaseExportCopy, piiDialogCopy } from '../src/features/database/copy.ts';
 import { exportCopy as extractExportCopy, statusText } from '../src/features/extract/copy.ts';
 import { resultCopy as searchResultCopy } from '../src/features/search/copy.ts';
@@ -120,13 +119,13 @@ test('explains that HWP files need the installed version', async () => {
   await expect(notice.getByText(demoCopy.hwpUnsupported)).toBeVisible();
 });
 
-test('sends no file anywhere: no POST, and only this site and the Pyodide CDN', async () => {
+test('sends no file anywhere: no POST, and nothing outside this site', async () => {
   expect(requests.filter((request) => request.method() !== 'GET').map((r) => r.url())).toEqual([]);
-  const cdn = new URL(PYODIDE_INDEX_URL);
   const outside = requests
     .map((request) => request.url())
-    .filter((url) => !url.startsWith(`${DEMO_ORIGIN}/`) && !url.startsWith('data:') && !url.startsWith('blob:'))
-    .filter((url) => !url.startsWith(cdn.href));
+    .filter((url) => !url.startsWith(`${DEMO_ORIGIN}/`) && !url.startsWith('data:') && !url.startsWith('blob:'));
   expect(outside).toEqual([]);
+  // Pyodide came from the site too, from its own folder.
+  expect(requests.some((request) => request.url() === `${DEMO_ORIGIN}/py/pyodide/pyodide.asm.wasm`)).toBe(true);
   expect(problems).toEqual([]);
 });
