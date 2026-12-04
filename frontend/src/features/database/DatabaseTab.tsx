@@ -11,6 +11,12 @@ import {
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
+import {
+  addHistoryFile,
+  fetchHistoryFile,
+  fetchHistoryListing,
+  isHistoryUnavailable,
+} from './api.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
   checkCombinedSizeWithReservedHandoff,
@@ -61,6 +67,15 @@ import {
 } from './pii.ts';
 import { PurposeSelector } from './PurposeSelector.tsx';
 import {
+  collectRequestFiles,
+  fallbackToMemoryFiles,
+  historyUnavailableNotice,
+  initialHistoryState,
+  pinsFromListing,
+  restoredFiles,
+  type HistoryState,
+} from './history.ts';
+import {
   ResultPanel,
   type DbDownloadState,
   type FocusColumnRequest,
@@ -83,7 +98,7 @@ import {
   statusFor,
   stepFor,
   type DatabaseAction,
-  type DatabaseFileItem,
+  type DatabaseFileItemWithHistory,
   type DatabaseSettings,
   type DatabaseState,
 } from './state.ts';
@@ -170,6 +185,9 @@ export default function DatabaseTab({
   const downloadSeq = useRef(0);
   const downloadBusyRef = useRef(false);
   const pendingNameEditRef = useRef(false);
+  const historyRef = useRef<HistoryState>(initialHistoryState);
+  const historyUnavailableRef = useRef<number | null>(null);
+  const historyPushSeq = useRef(0);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
@@ -273,13 +291,94 @@ export default function DatabaseTab({
 
   useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
+  /**
+   * Records that the server cannot keep history here (403/409) and shows the
+   * short notice once; analysis continues with the files on screen.
+   */
+  const setHistoryUnavailableNotice = (status: number | null) => {
+    if (historyUnavailableRef.current !== null) return;
+    historyUnavailableRef.current = status;
+
+    const notice = historyUnavailableNotice(status);
+    dispatchSynced({ type: 'updateNoticeError', error: notice });
+  };
+
+
+  /**
+   * Stores each added file as a new version on this PC. Same-name files add a
+   * version instead of replacing one. A 403/409 switches the tab to
+   * screen-only files with one short notice; other failures keep the file on
+   * screen and leave the next add to retry.
+   */
+  const pushHistoryFiles = (items: readonly DatabaseFileItemWithHistory[]) => {
+    if (items.length === 0) return;
+    const pushSeq = ++historyPushSeq.current;
+    void (async () => {
+      let firstStatus: number | null = null;
+      for (const item of items) {
+        try {
+          const contentBase64 = await readFileAsBase64(item.file);
+          const stored = await addHistoryFile({ filename: item.name, contentBase64 });
+          if (pushSeq !== historyPushSeq.current) return;
+          dispatchSynced({
+            type: 'markFilesSaved',
+            mappings: [{ name: item.name, insertedAt: item.insertedAt, versionId: stored.versionId }],
+          });
+        } catch (error) {
+          if (!isHistoryUnavailable(error) || firstStatus !== null) continue;
+          firstStatus = isAppError(error) ? error.status ?? null : null;
+        }
+      }
+      if (pushSeq === historyPushSeq.current && firstStatus !== null) {
+        setHistoryUnavailableNotice(firstStatus);
+      }
+    })();
+  };
+
+  /** Lists the stored history on first open and shows its versions again. */
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchHistoryListing({ signal: controller.signal })
+      .then((listing) => {
+        historyRef.current = {
+          ...historyRef.current,
+          pins: pinsFromListing(listing),
+          policy: listing.policy,
+        };
+        const restored = restoredFiles(listing);
+        if (restored.length === 0 || controller.signal.aborted) return;
+        // A file picked while the list was loading keeps its own analysis
+        // running; the stored versions join this screen when it is idle.
+        if (stateRef.current.savingDb || stateRef.current.files.length > 0) return;
+        dispatchSynced({ type: 'restoreHistory', items: restored });
+        // The restored files are stored already, so their content is read back
+        // only for the analyze request that follows.
+        const restoredState = stateRef.current;
+        void runUploadAnalyze(
+          restoredState.files,
+          restoredState.settings,
+          restoredState.overrides,
+          'initial',
+          restoredState.fileRevision,
+          null,
+          [],
+          restoredState.analysisRevision,
+        ).catch(() => undefined);
+      })
+      .catch(() => {
+        // A failed list only means there is nothing to restore; the first add
+        // or analyze that hits the same failure shows the short notice.
+      });
+    return () => controller.abort();
+  }, []);
+
   const pushFeedback = (text: string, ok: boolean) => {
     feedbackSeq.current += 1;
     setDbFeedback({ text, ok, seq: feedbackSeq.current });
   };
 
   const runUploadAnalyze = async (
-    items: readonly DatabaseFileItem[],
+    items: readonly DatabaseFileItemWithHistory[],
     settings: DatabaseSettings,
     overrides: Readonly<Record<string, ColumnOverrideDraft>>,
     mode: 'initial' | 'revalidate',
@@ -299,9 +398,23 @@ export default function DatabaseTab({
 
     dispatchSynced({ type: 'startAnalyze', mode, now: Date.now(), preserveNoticeError });
     try {
-      let activeItems = [...items];
+      const collected = await collectRequestFiles(
+        items,
+        historyRef.current,
+        (version) => fetchHistoryFile(version, { signal: controller.signal }),
+      );
+      let skippedInRun: Array<{ name: string; error: AppError }> = [...initialSkipped];
+      let activeItems: readonly DatabaseFileItemWithHistory[];
+      if (collected.type === 'unavailable') {
+        // The server can't keep history here: analyze the files this screen holds.
+        activeItems = fallbackToMemoryFiles(items);
+        skippedInRun = [];
+        setHistoryUnavailableNotice(collected.status);
+      } else {
+        activeItems = collected.files;
+      }
+      if (controller.signal.aborted) return false;
       const spec = buildSchemaOverrideSpec(overrides, settings, previousAnalysis);
-      const skippedInRun: Array<{ name: string; error: AppError }> = [...initialSkipped];
 
       while (activeItems.length > 0) {
         const encodedFiles = await Promise.all(
@@ -550,9 +663,16 @@ export default function DatabaseTab({
       hasActiveResult: Boolean(stateRef.current.analysis),
       fromHandoff: Boolean(options?.fromHandoff),
       validateFile: checkDatabaseFile,
-      createItem: (file): DatabaseFileItem => {
+      createItem: (file): DatabaseFileItemWithHistory => {
         nextId.current += 1;
-        return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
+        return {
+          id: `dbfile-${nextId.current}`,
+          file,
+          name: file.name,
+          size: file.size,
+          insertedAt: Date.now(),
+          source: 'memory',
+        };
       },
       buildRejectedError: buildRejectedFilesError,
       checkCombinedSize: (files) =>
@@ -578,9 +698,12 @@ export default function DatabaseTab({
     setRedownloadingDb(false);
     setDownloadState({ status: 'idle', filename: null, editRevision: null });
     dispatchSynced({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
+    // Keep each new file on this PC as its own version; a failure leaves this
+    // browser copy in place and shows the notice once.
+    pushHistoryFiles(batch.newItems);
     if (activeTab === 'saved') setActiveTab('schema');
     runUploadAnalyze(
-      batch.combined,
+      stateRef.current.files,
       stateRef.current.settings,
       stateRef.current.overrides,
       'initial',

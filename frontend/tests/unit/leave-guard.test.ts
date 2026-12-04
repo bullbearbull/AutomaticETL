@@ -36,7 +36,7 @@ test('a database tab holds nothing until a file or an analysis is there', () => 
   assert.equal(databaseHolds(initialDatabaseState), false);
   const withFile: DatabaseState = {
     ...initialDatabaseState,
-    files: [{ id: 'f1', file: new File(['x'], 'x.csv'), name: 'x.csv', size: 1 }],
+    files: [{ id: 'f1', file: new File(['x'], 'x.csv'), name: 'x.csv', size: 1, insertedAt: 1000, source: 'memory' }],
   };
   assert.equal(databaseHolds(withFile), true);
 });

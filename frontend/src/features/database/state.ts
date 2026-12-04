@@ -16,12 +16,29 @@ export type TabActivity = 'idle' | 'busy' | 'done' | 'error';
 export type DownloadActivityStatus = 'idle' | 'downloading' | 'downloaded' | 'missing' | 'failed';
 export type StepNumber = 1 | 2 | 3;
 
-export interface DatabaseFileItem {
+export interface DatabaseFileItemBase {
   id: string;
   file: File;
   name: string;
   size: number;
 }
+
+/**
+ * A file the tab holds. It is also a version in the file history: `insertedAt`
+ * (milliseconds) identifies the version, and `serverVersionId` is set once the
+ * server kept a copy, so a reload can show it again.
+ */
+export interface DatabaseFileItem extends DatabaseFileItemBase {
+  insertedAt: number;
+  source: DatabaseFileSource;
+  serverVersionId?: string;
+}
+
+/** Where a file on screen comes from. */
+export type DatabaseFileSource = 'memory' | 'server';
+
+export type DatabaseFileItemWithHistory = DatabaseFileItem;
+export type DatabaseFileViewItem = DatabaseFileItem;
 
 export interface DatabaseSettings {
   purpose: Purpose;
@@ -46,7 +63,7 @@ export const DEFAULT_DATABASE_SETTINGS: DatabaseSettings = {
 export type AnalyzePhase = 'idle' | 'analyzing' | 'revalidating' | 'ready' | 'error';
 
 export interface DatabaseState {
-  files: DatabaseFileItem[];
+  files: DatabaseFileItemWithHistory[];
   settings: DatabaseSettings;
   overrides: Record<string, ColumnOverrideDraft>;
   analysis: AnalyzeResult | null;
@@ -115,13 +132,19 @@ export const initialDatabaseState: DatabaseState = {
 };
 
 export type DatabaseAction =
-  | { type: 'mergeFiles'; items: DatabaseFileItem[]; skippedNotice?: AppError | null }
+  | { type: 'mergeFiles'; items: DatabaseFileItemWithHistory[]; skippedNotice?: AppError | null }
+  | { type: 'restoreHistory'; items: DatabaseFileItemWithHistory[] }
+  | {
+      type: 'markFilesSaved';
+      mappings: ReadonlyArray<{ name: string; insertedAt: number; versionId: string }>;
+    }
   | { type: 'dropFailedFiles'; fileNames: readonly string[]; notice: AppError }
   | { type: 'removeFile'; id: string }
   | { type: 'clearAll' }
   | { type: 'setValidationError'; error: AppError }
   | { type: 'dismissValidationError' }
   | { type: 'dismissNoticeError' }
+  | { type: 'updateNoticeError'; error: AppError }
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<DatabaseSettings> }
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
@@ -158,16 +181,12 @@ export type DatabaseAction =
   | { type: 'markBundleExpired' };
 
 function mergeFileLists(
-  existing: readonly DatabaseFileItem[],
-  added: readonly DatabaseFileItem[],
-): DatabaseFileItem[] {
-  const next = [...existing];
-  for (const item of added) {
-    const idx = next.findIndex((cur) => cur.name === item.name);
-    if (idx >= 0) next[idx] = item;
-    else next.push(item);
-  }
-  return next;
+  existing: readonly DatabaseFileItemWithHistory[],
+  added: readonly DatabaseFileItemWithHistory[],
+): DatabaseFileItemWithHistory[] {
+  // Same-name files are separate versions: keep the earlier one and append
+  // the new one, so the list shows every insertion.
+  return [...existing, ...added];
 }
 
 function resolveSelectedTable(previous: string | null, analysis: AnalyzeResult): string | null {
@@ -373,6 +392,27 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         exported: false,
         bundleExpired: false,
       };
+    case 'restoreHistory': {
+      // Files picked while the list was loading stay; stored versions join them.
+      const known = new Set(state.files.map((file) => `${file.name}\u0000${file.insertedAt}`));
+      const added = action.items.filter((item) => !known.has(`${item.name}\u0000${item.insertedAt}`));
+      if (added.length === 0) return state;
+      const files = [...state.files, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
+      return { ...state, files, fileRevision: state.fileRevision + 1 };
+    }
+    case 'markFilesSaved': {
+      const mappings = action.mappings;
+      let changed = false;
+      const files = state.files.map((file): DatabaseFileViewItem => {
+        const mapping = mappings.find(
+          (entry) => entry.name === file.name && entry.insertedAt === file.insertedAt,
+        );
+        if (mapping === undefined) return file;
+        changed = true;
+        return { ...file, source: 'server', serverVersionId: mapping.versionId };
+      });
+      return changed ? { ...state, files } : state;
+    }
     case 'dropFailedFiles': {
       const dropSet = new Set(action.fileNames);
       const remaining = state.files.filter((f) => !dropSet.has(f.name));
@@ -430,6 +470,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return dismissDbValidationError(state);
     case 'dismissNoticeError':
       return { ...state, noticeError: null };
+    case 'updateNoticeError':
+      return { ...state, noticeError: action.error };
     case 'dismissSkippedNotice':
       return { ...state, skippedFilesNotice: null };
     case 'setSettings': {
