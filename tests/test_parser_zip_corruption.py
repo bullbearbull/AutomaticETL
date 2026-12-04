@@ -112,8 +112,9 @@ def _build_mutated(extension: str, tmp_path: Path) -> Path:
 def test_unsupported_zip_version_raises_parser_input_error(extension: str, tmp_path: Path) -> None:
     """version-needed >= 130 ZIP은 패키지 개방 단계에서 ParserInputError가 된다."""
     mutated = _build_mutated(extension, tmp_path)
+    opener = _package_opener(extension)
     with pytest.raises(ParserInputError):
-        _package_opener(extension)(mutated)
+        opener(mutated)
 
 
 @pytest.mark.parametrize("extension", sorted(_FORMAT_BUILDERS))

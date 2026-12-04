@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 import zipfile
 from pathlib import Path
 
@@ -573,6 +574,35 @@ def test_hwpx_adapter_registration_and_error_handling(tmp_path: Path) -> None:
     valid_hwpx = _build_rich_sample_hwpx(tmp_path / "sample.hwpx")
     with pytest.raises(ParserInputError, match="범위"):
         inspect_document(valid_hwpx, options=ParseOptions(pages=(99,)))
+
+
+_LOCAL_HEADER_SIGNATURE = b"PK\x03\x04"
+_LOCAL_HEADER_SIZE = 30
+
+
+def _corrupt_deflate_payload(source: Path, target: Path, member_name: str) -> Path:
+    """멤버의 deflate 스트림을 반전시켜 CRC·압축 스트림을 깨뜨린다."""
+    data = bytearray(source.read_bytes())
+    with zipfile.ZipFile(source) as zf:
+        info = zf.getinfo(member_name)
+    header = info.header_offset
+    assert data[header : header + 4] == _LOCAL_HEADER_SIGNATURE
+    name_len, extra_len = struct.unpack("<HH", data[header + 26 : header + 30])
+    start = header + _LOCAL_HEADER_SIZE + name_len + extra_len
+    for index in range(start, start + info.compress_size):
+        data[index] ^= 0xFF
+    target.write_bytes(bytes(data))
+    return target
+
+
+def test_hwpx_corrupt_body_section_is_rejected(tmp_path: Path) -> None:
+    """본문 섹션의 deflate 데이터가 깨지면 사용자 입력 오류로 거부한다."""
+    source = _build_rich_sample_hwpx(tmp_path / "source.hwpx")
+    corrupted = _corrupt_deflate_payload(
+        source, tmp_path / "corrupt_section.hwpx", "Contents/section0.xml"
+    )
+    with pytest.raises(ParserInputError, match="손상된"):
+        inspect_document(corrupted)
 
 
 def test_hwpx_rich_document_inspection_and_parsing(tmp_path: Path) -> None:

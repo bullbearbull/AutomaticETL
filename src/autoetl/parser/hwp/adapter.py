@@ -348,7 +348,9 @@ def _read_hwpx_container(
             f"본문 섹션(Contents/section*.xml)이 없는 HWPX 문서다: {source_path.name}"
         )
     title, author = _extract_hwpx_opf_metadata(zf, lower_names)
-    p2p, sec_start, p2s, p_sizes, p_cols, tot_pages = _scan_hwpx_sections(zf, section_infos)
+    p2p, sec_start, p2s, p_sizes, p_cols, tot_pages = _scan_hwpx_sections(
+        zf, section_infos, source_path
+    )
     return _ContainerMetadata(
         title=title,
         author=author,
@@ -496,6 +498,7 @@ def _extract_hwpx_opf_metadata(
 def _scan_hwpx_sections(
     zf: zipfile.ZipFile,
     section_infos: list[zipfile.ZipInfo],
+    source_path: Path,
 ) -> tuple[
     dict[tuple[int, int], int],
     dict[int, int],
@@ -522,7 +525,7 @@ def _scan_hwpx_sections(
         try:
             sec_raw = _read_hwpx_member(zf, sec_info)
             if sec_raw is None:
-                continue
+                raise ParserInputError(f"손상된 HWPX(ZIP) 파일이다: {source_path.name}")
             root = ET.fromstring(sec_raw)
         except (ET.ParseError, KeyError):
             continue

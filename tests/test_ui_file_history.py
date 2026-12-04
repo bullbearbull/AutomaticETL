@@ -758,8 +758,9 @@ def test_delete_rollback_keeps_name_order(
     # Deleting the only version of a name and restoring it keeps the order too.
     assert store.delete(target["version_id"]) is True
     monkeypatch.setattr(store, "_save", failing_save)
+    version_id = store.list()["names"][0]["versions"][0]["version_id"]
     with pytest.raises(OSError):
-        store.delete(store.list()["names"][0]["versions"][0]["version_id"])
+        store.delete(version_id)
     monkeypatch.undo()
     assert [group["name"] for group in store.list()["names"]] == ["a.txt", "b.txt"]
 
