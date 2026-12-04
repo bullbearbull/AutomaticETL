@@ -373,7 +373,7 @@ def test_rollback_recovers_a_hot_journal_left_by_a_crashed_process(tmp_path: Pat
     read_only = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
     try:
         with pytest.raises(sqlite3.DatabaseError):
-            read_only.execute("SELECT COUNT(*) FROM items").fetchone()
+            read_only.execute("SELECT COUNT(*) FROM items")
     finally:
         read_only.close()
 
@@ -415,8 +415,9 @@ def test_duckdb_guard_keeps_exception_when_header_unreadable(
 @pytest.mark.parametrize("exc_type", [sqlite3.IntegrityError, sqlite3.ProgrammingError])
 def test_sqlite_translation_reraises_subclasses_unchanged(exc_type: type[Exception]) -> None:
     """``DatabaseError`` 하위 클래스(무결성·프로그래밍 오류)는 손상 오류로 바꾸지 않는다."""
+    error = exc_type("original detail")
     with pytest.raises(exc_type, match="original detail"):
-        _raise_via_translation("ignored.db", exc_type("original detail"))
+        _raise_via_translation("ignored.db", error)
 
 
 def _raise_via_translation(db_path: str, exc: Exception) -> None:
