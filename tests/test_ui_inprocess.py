@@ -124,7 +124,9 @@ def test_parse_puts_text_read_outside_into_the_scanned_page(app: InProcessUiApp)
     dl = app.handle("GET", f"/api/download/{parsed['bundle_id']}")
     assert dl.status == 200
     with zipfile.ZipFile(io.BytesIO(dl.body)) as zf:
-        assert text in zf.read("document.md").decode("utf-8")
+        # The bundle is written as text, so on Windows its lines end in CRLF.
+        saved = zf.read("document.md").decode("utf-8").replace("\r\n", "\n")
+    assert text in saved
 
 
 @pytest.mark.parametrize(
