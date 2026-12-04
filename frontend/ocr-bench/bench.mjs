@@ -110,7 +110,25 @@ async function measure({ backend = 'webgpu', detLongSide = 960, batchSize, repea
     };
   } catch (error) {
     page.bitmap.close();
-    throw error;
+    // Marks a failure of the runtime or models, as opposed to the file, for measureAuto.
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { duringRun: true });
+  }
+}
+
+/**
+ * What "측정" runs: WebGPU when this browser has it, and the CPU when it has
+ * not or when the WebGPU run fails. The report says why the CPU was used.
+ */
+async function measureAuto(settings) {
+  if (!gpu.available) return { ...(await measure({ ...settings, backend: 'cpu' })), fallbackReason: gpu.reason };
+  try {
+    return { ...(await measure({ ...settings, backend: 'webgpu' })), fallbackReason: null };
+  } catch (error) {
+    // A file that cannot be read fails on the CPU too, so only a failed run falls back.
+    if (!error?.duringRun) throw error;
+    const reason = String(error?.message ?? error);
+    settings.onStep?.(`WebGPU로 못 돌아서 CPU로 다시 해요 (${reason})`);
+    return { ...(await measure({ ...settings, backend: 'cpu' })), fallbackReason: reason };
   }
 }
 
@@ -210,8 +228,14 @@ function render(report) {
   $('ocrText').textContent = report.text;
   $('refLabel').textContent = REFERENCE_LABEL[report.referenceSource];
   $('refText').textContent = report.reference ?? '(이 파일에는 비교할 글자가 없어서 오류율을 세지 않았어요)';
-  $('pageInfo').textContent = `${report.file}: ${report.page.count}쪽 중 ${report.page.number}쪽, ${report.page.width}×${report.page.height}px, 쪽 그림 준비 ${ms(report.page.renderMs)}ms`;
+  $('pageInfo').textContent = `${report.file}: ${report.page.count}쪽 중 ${report.page.number}쪽, ${report.page.width}×${report.page.height}px, 쪽 그림 준비 ${ms(report.page.renderMs)}ms. 실행: ${backendText(report)}`;
   drawPreview(report);
+}
+
+/** Which backend ran, and why the CPU when "측정" fell back to it. */
+function backendText(report) {
+  const label = BACKENDS[report.backend].label;
+  return report.fallbackReason ? `${label} (WebGPU를 쓸 수 없어서: ${report.fallbackReason})` : label;
 }
 
 function renderMatrix() {
@@ -228,7 +252,6 @@ function renderMatrix() {
 
 function options() {
   return {
-    backend: $('backend').value,
     detLongSide: Number($('detLongSide').value),
     repeat: Math.min(10, Math.max(1, Number($('repeat').value) || 3)),
     file: $('file').files?.[0] ?? null,
@@ -260,9 +283,10 @@ $('controls').addEventListener('submit', (event) => {
   void busy(async () => {
     reports = [];
     $('matrix').hidden = true;
-    const report = await measure({ ...options(), onStep: setStatus });
+    const report = await measureAuto({ ...options(), onStep: setStatus });
     keep(report);
-    setStatus(`끝: ${BACKENDS[report.backend].label}, 첫 회 ${seconds(report.firstMs)}, 2회째부터 ${seconds(report.warmMs)}`);
+    const ran = report.fallbackReason ? `${BACKENDS[report.backend].label} (WebGPU 대신)` : BACKENDS[report.backend].label;
+    setStatus(`끝: ${ran}, 첫 회 ${seconds(report.firstMs)}, 2회째부터 ${seconds(report.warmMs)}`);
   });
 });
 
@@ -293,12 +317,16 @@ $('copy').addEventListener('click', () => {
 
 globalThis.ocrBench = {
   environment,
-  /** As "측정"; `file` may be { name, base64 } for a file sent from outside the page. */
+  /**
+   * As "측정" when `backend` is 'auto' or left out, else that backend only;
+   * `file` may be { name, base64 } for a file sent from outside the page.
+   */
   async measure(settings) {
     const file = settings.file?.base64
       ? new File([Uint8Array.from(atob(settings.file.base64), (c) => c.charCodeAt(0))], settings.file.name)
       : null;
-    const report = await measure({ ...settings, file });
+    const auto = settings.backend === undefined || settings.backend === 'auto';
+    const report = auto ? await measureAuto({ ...settings, file }) : await measure({ ...settings, file });
     report.preview.bitmap.close();
     return plain(report);
   },
@@ -307,6 +335,5 @@ globalThis.ocrBench = {
 gpu = await webgpuStatus();
 $('env').textContent = gpu.available
   ? `WebGPU 쓸 수 있음 (${[gpu.vendor, gpu.architecture, gpu.description].filter(Boolean).join(' / ') || '장치 정보 없음'}). 스레드 ${globalThis.crossOriginIsolated ? '여러 개' : '1개'}.`
-  : `WebGPU 없음: ${gpu.reason}. CPU로 측정할 수 있어요.`;
-if (!gpu.available) $('backend').value = 'cpu';
+  : `WebGPU 없음: ${gpu.reason}. "측정"은 CPU로 돌아요.`;
 document.documentElement.dataset.ready = 'true';

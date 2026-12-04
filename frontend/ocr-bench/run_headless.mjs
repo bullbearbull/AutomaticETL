@@ -7,8 +7,10 @@
  *                                            [--file=scan.pdf] [--page=1]
  *                                            [--isolated] [--swiftshader] [--out=result.json]
  *
- * Without --file it reads the sample scan; with it, page --page of that PDF
- * (or that image), compared with the PDF's own text layer when it has one.
+ * --backend=auto does what the page's "측정" button does: WebGPU, and the CPU
+ * when WebGPU is missing or fails. Without --file it reads the sample scan;
+ * with it, page --page of that PDF (or that image), compared with the PDF's
+ * own text layer when it has one.
  *
  * --swiftshader turns on Chromium's software WebGPU, which checks that the
  * WebGPU path reads the same text; its speed says nothing about a real GPU.
