@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -16,12 +17,15 @@ import pytest
 from autoetl.parser.adapters import ParserInputError
 from autoetl.parser.contracts import ExtractedTable, ParseStrategy
 from autoetl.parser.docx.elements import (
+    _MAX_TABLE_CELLS,
+    _MAX_TABLE_COLS,
     DocxSectionSpec,
     RawDocxParagraph,
     RawDocxTableItem,
     RawDocxVectorDiagram,
     _detect_docx_table_strategy,
     _estimate_item_height_pt,
+    _extract_docx_table,
     _extract_ffdata_checkbox,
     _extract_plain_text_from_container,
     _extract_sdt_checkbox,
@@ -33,7 +37,14 @@ from autoetl.parser.docx.elements import (
     _resolve_blip_embed_id,
     extract_docx_pages,
 )
-from autoetl.parser.docx.ooxml import NS_W, DocxPackage, make_bbox, qn
+from autoetl.parser.docx.ooxml import (
+    NS_W,
+    DocxPackage,
+    NumberingCatalog,
+    StyleCatalog,
+    make_bbox,
+    qn,
+)
 from autoetl.parser.image_io import encode_png
 from autoetl.parser.pptx.elements import (
     RawPptxChart,
@@ -926,6 +937,128 @@ def test_table_nested_and_single_row_header_fallback(tmp_path: Path) -> None:
     assert single.header_row_count == 0
     assert single.headers == ["col_1", "col_2"]
     assert single.rows == [["가", "나"]]
+
+
+def _grid_before_table_element(*, rows: int, cols: int) -> ET.Element:
+    """`gridBefore=cols-1` + 텍스트 1칸으로 `cols`열을 차지하는 아주 작은 `<w:tbl>` 원소.
+
+    열마다 셀을 두면 XML이 수십 MB가 되어 안전 상한에 걸리므로, `gridBefore`로 열 폭을
+    선언해 줄당 수십 바이트로 유지한다. 표 격자 할당·절단 경로는 실제 추출과 동일하다.
+    """
+    tr = (
+        f'<w:tr><w:trPr><w:gridBefore w:val="{cols - 1}"/></w:trPr>'
+        "<w:tc><w:p><w:r><w:t>가</w:t></w:r></w:p></w:tc></w:tr>"
+    )
+    return ET.fromstring(f"<w:tbl {_NS}>{tr * rows}</w:tbl>")
+
+
+def _max_table_cols(items: list[RawDocxTableItem]) -> int:
+    return max((it.table.col_count for it in items), default=0)
+
+
+def _cap_table_markup(attr: str, value: str) -> str:
+    if attr == "gridSpan":
+        return (
+            f'<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="{value}"/></w:tcPr>'
+            "<w:p><w:r><w:t>가</w:t></w:r></w:p></w:tc></w:tr>"
+            "<w:tr><w:tc><w:p><w:r><w:t>나</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+        )
+    return (
+        f'<w:tbl><w:tr><w:trPr><w:gridBefore w:val="{value}"/></w:trPr>'
+        "<w:tc><w:p><w:r><w:t>가</w:t></w:r></w:p></w:tc></w:tr>"
+        "<w:tr><w:tc><w:p><w:r><w:t>나</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("attr", "value"),
+    [
+        ("gridSpan", "99999999999999999999"),
+        ("gridSpan", "30000000"),
+        ("gridSpan", "1025"),
+        ("gridSpan", "-1"),
+        ("gridBefore", "99999999999999999999"),
+        ("gridBefore", "30000000"),
+        ("gridBefore", "1025"),
+        ("gridBefore", "-1"),
+    ],
+)
+def test_table_grid_span_and_grid_before_are_capped(tmp_path: Path, attr: str, value: str) -> None:
+    """거대·음수 gridSpan/gridBefore 값도 예외 없이 열 수 상한 안에서 처리된다."""
+    start = time.monotonic()
+    pages = extract_docx_pages(_make_pkg(tmp_path, _cap_table_markup(attr, value)))
+    tables = _tables([it for page in pages for it in page.items])
+    elapsed = time.monotonic() - start
+
+    assert tables
+    assert _max_table_cols(tables) <= _MAX_TABLE_COLS
+    assert any("상한" in w for page in pages for w in page.warnings)
+    assert elapsed < 20.0
+
+
+def test_table_grid_span_non_numeric_does_not_warn(tmp_path: Path) -> None:
+    pkg = _make_pkg(
+        tmp_path,
+        '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="abc"/></w:tcPr>'
+        "<w:p><w:r><w:t>가</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+    )
+    pages = extract_docx_pages(pkg)
+    assert _max_table_cols(_tables(_items(pkg))) == 1
+    assert not any("상한" in w for page in pages for w in page.warnings)
+
+
+def _extract_table_from_element(tmp_path: Path, tbl_el: ET.Element) -> tuple[Any, list[str]]:
+    """빈 DOCX 패키지를 붙여 `_extract_docx_table`을 직접 호출한다(중첩 표·미디어 없음)."""
+    item, _side, warnings = _extract_docx_table(
+        tbl_el,
+        pkg=_make_pkg(tmp_path, ""),
+        part_rels={},
+        styles=StyleCatalog({}),
+        numbering=NumberingCatalog({}),
+        footnotes_map={},
+        endnotes_map={},
+        seq_counter=[0],
+        page_w=612.0,
+        page_h=792.0,
+    )
+    return item, warnings
+
+
+def test_table_total_cells_capped_to_976_rows(tmp_path: Path) -> None:
+    """10,000행 x 1024열 표는 1,000,000셀 상한에 맞춰 976행으로 절단된다."""
+    start = time.monotonic()
+    item, warnings = _extract_table_from_element(
+        tmp_path, _grid_before_table_element(rows=10_000, cols=_MAX_TABLE_COLS)
+    )
+    elapsed = time.monotonic() - start
+
+    assert item is not None
+    table = item.table
+    expected_rows = _MAX_TABLE_CELLS // _MAX_TABLE_COLS  # 976
+    assert expected_rows == 976
+    # 표 격자 구조가 1,000,000셀 상한에 맞춰 976행까지만 유지된다.
+    assert table.row_count == expected_rows
+    assert len(table.rows) == expected_rows - 1
+    assert len(table.cells) == expected_rows
+    # 경고에는 절단 전 원래 크기(10000x1024)와 절단된 행 수가 드러난다.
+    assert any("10000x1024" in w and "절단" in w for w in warnings)
+    assert elapsed < 120.0
+
+
+def test_table_exactly_max_cells_is_not_truncated(tmp_path: Path) -> None:
+    """정확히 1,000,000셀(1000행 x 1000열)은 절단하지 않고 경고도 남기지 않는다."""
+    rows = 1000
+    cols = 1000
+    item, warnings = _extract_table_from_element(
+        tmp_path, _grid_before_table_element(rows=rows, cols=cols)
+    )
+
+    assert item is not None
+    table = item.table
+    # 1,000,000셀은 상한과 같은 값이라 절단·경고가 없어야 한다.
+    assert table.row_count == rows
+    assert len(table.cells) == rows
+    assert not any("상한" in w or "절단" in w for w in warnings)
 
 
 def test_table_trailing_empty_rows_trimmed_to_two(tmp_path: Path) -> None:

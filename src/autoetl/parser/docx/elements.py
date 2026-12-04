@@ -1491,6 +1491,28 @@ def _detect_docx_table_strategy(tbl_el: ET.Element, tr_list: list[ET.Element]) -
     return ParseStrategy.RULED_TABLE
 
 
+# 손상되거나 악의적인 DOCX의 `gridSpan`/`gridBefore` 값 하나로 표 격자 할당이
+# 폭주하지 않도록 두는 안전 상한(열 수, 표 전체 셀 수).
+_MAX_TABLE_COLS = 1024
+_MAX_TABLE_CELLS = 1_000_000
+
+
+def _bounded_grid_count(raw: str | None, minimum: int, maximum: int) -> tuple[int, bool]:
+    """`w:gridSpan`/`w:gridBefore` 같은 정수 속성 값을 안전 범위로 제한한다.
+
+    `(범위로 제한한 값, 제한이 실제로 적용되었는지)`를 돌려준다.
+    속성이 없거나 숫자가 아니면 `minimum`을 쓰고 제한이 적용되지 않은 것으로 본다.
+    """
+    if raw is None:
+        return minimum, False
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return minimum, False
+    clamped = max(minimum, min(maximum, value))
+    return clamped, clamped != value
+
+
 def _extract_docx_table(
     tbl_el: ET.Element,
     *,
@@ -1503,11 +1525,14 @@ def _extract_docx_table(
     seq_counter: list[int],
     page_w: float,
     page_h: float,
-) -> tuple[RawDocxTableItem | None, list[RawDocxBodyItem]]:
-    """WordprocessingML `<w:tbl>`에서 가로·세로 병합 셀과 테두리 전략을 보존해 표를 추출한다."""
+) -> tuple[RawDocxTableItem | None, list[RawDocxBodyItem], list[str]]:
+    """WordprocessingML `<w:tbl>`에서 가로·세로 병합 셀과 테두리 전략을 보존해 표를 추출한다.
+
+    반환값의 세 번째 원소는 열 수/셀 수 안전 상한에 걸려 표를 절단했을 때의 경고 목록이다.
+    """
     tr_list = _iter_unwrapped_children(tbl_el, {"tr"})
     if not tr_list:
-        return None, []
+        return None, [], []
 
     tbl_grid = tbl_el.find(qn(NS_W, "tblGrid"))
     col_widths = [
@@ -1517,7 +1542,9 @@ def _extract_docx_table(
 
     # 각 행의 셀과 gridSpan/gridBefore를 먼저 스캔하여 전체 열 수 산출
     parsed_rows: list[tuple[bool, int, list[tuple[ET.Element, int, str | None, str | None]]]] = []
-    max_cols = len(col_widths)
+    max_cols = min(len(col_widths), _MAX_TABLE_COLS)
+    table_warnings: list[str] = []
+    span_clamped = False
 
     for tr in tr_list:
         tr_pr = tr.find(qn(NS_W, "trPr"))
@@ -1529,9 +1556,9 @@ def _extract_docx_table(
             gb_el = tr_pr.find(qn(NS_W, "gridBefore"))
             if gb_el is not None:
                 raw_gb = gb_el.attrib.get(qn(NS_W, "val")) or gb_el.attrib.get("val")
-                if raw_gb is not None:
-                    with contextlib.suppress(ValueError):
-                        grid_before = max(0, int(raw_gb))
+                grid_before, gb_clamped = _bounded_grid_count(raw_gb, 0, _MAX_TABLE_COLS)
+                if gb_clamped:
+                    span_clamped = True
 
         tcs = _iter_unwrapped_children(tr, {"tc"})
         row_tcs: list[tuple[ET.Element, int, str | None, str | None]] = []
@@ -1545,9 +1572,9 @@ def _extract_docx_table(
                 gs_el = tc_pr.find(qn(NS_W, "gridSpan"))
                 if gs_el is not None:
                     raw_gs = gs_el.attrib.get(qn(NS_W, "val")) or gs_el.attrib.get("val")
-                    if raw_gs is not None:
-                        with contextlib.suppress(ValueError):
-                            span = max(1, int(raw_gs))
+                    span, gs_clamped = _bounded_grid_count(raw_gs, 1, _MAX_TABLE_COLS)
+                    if gs_clamped:
+                        span_clamped = True
                 vm_el = tc_pr.find(qn(NS_W, "vMerge"))
                 if vm_el is not None:
                     vm_val = (
@@ -1569,10 +1596,29 @@ def _extract_docx_table(
         max_cols = max(max_cols, col_cursor)
         parsed_rows.append((is_hdr_tr, grid_before, row_tcs))
 
+    n_cols = min(max_cols, _MAX_TABLE_COLS)
+    if n_cols < max_cols:
+        span_clamped = True
+    if span_clamped:
+        table_warnings.append(
+            f"표의 gridSpan/gridBefore 값이 안전 상한({_MAX_TABLE_COLS}열)을 넘어 열을 "
+            f"{max_cols}열에서 {_MAX_TABLE_COLS}열로 제한했다."
+        )
+
+    # 행x열 격자 구조(grid_text/grid_line_lists) 할당 상한: 초과분은 아래쪽 행부터 잘라낸다.
+    total_rows = len(parsed_rows)
+    max_rows = _MAX_TABLE_CELLS // n_cols
+    if total_rows > max_rows:
+        dropped_rows = total_rows - max_rows
+        parsed_rows = parsed_rows[:max_rows]
+        table_warnings.append(
+            f"표의 셀 수({total_rows}x{n_cols})가 안전 상한"
+            f"({_MAX_TABLE_CELLS}셀)을 넘어 아래쪽 {dropped_rows}행을 절단했다."
+        )
+
     n_rows = len(parsed_rows)
-    n_cols = max_cols
     if n_rows == 0 or n_cols == 0:
-        return None, []
+        return None, [], table_warnings
 
     if len(col_widths) < n_cols:
         avg_w = (sum(col_widths) / len(col_widths)) if col_widths else 80.0
@@ -1675,7 +1721,7 @@ def _extract_docx_table(
                     if not had_p_text:
                         raw_aligned_lines.append("")
                 elif ctag == "tbl":
-                    nested_item, nested_vis = _extract_docx_table(
+                    nested_item, nested_vis, nested_warnings = _extract_docx_table(
                         ch,
                         pkg=pkg,
                         part_rels=part_rels,
@@ -1688,6 +1734,7 @@ def _extract_docx_table(
                         page_h=page_h,
                     )
                     side_visuals.extend(nested_vis)
+                    table_warnings.extend(nested_warnings)
                     if nested_item is not None:
                         nested_rows = [
                             " | ".join(r)
@@ -1729,7 +1776,7 @@ def _extract_docx_table(
             c_idx += col_span
 
     if not any(c.text.strip() for c in raw_cells):
-        return None, side_visuals
+        return None, side_visuals, table_warnings
 
     # 병합 없는 표에서 단일 <w:tr>의 비어 있지 않은 열들이 동일 줄 수(K>=3)를 담고 있으면 행 분할
     if not has_merged and not any(row_has_merges):
@@ -1878,6 +1925,7 @@ def _extract_docx_table(
             comment_ids=tuple(dict.fromkeys(cm_ids)),
         ),
         side_visuals,
+        table_warnings,
     )
 
 
@@ -1950,8 +1998,8 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
         _parse_section_pr(body_Sect_el) if body_Sect_el is not None else DocxSectionSpec()
     )
 
-    # (item_list, page_break_before, section_break_after_spec)
-    staged_units: list[tuple[list[RawDocxBodyItem], bool, DocxSectionSpec | None]] = []
+    # (item_list, page_break_before, section_break_after_spec, unit_warnings)
+    staged_units: list[tuple[list[RawDocxBodyItem], bool, DocxSectionSpec | None, list[str]]] = []
     list_counters: dict[tuple[str, int], int] = {}
     seq_counter = [0]
     has_explicit_page_breaks = False
@@ -1997,19 +2045,19 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
 
                 if not segments:
                     if pb_before or p_sect is not None:
-                        staged_units.append(([], pb_before, p_sect))
+                        staged_units.append(([], pb_before, p_sect, []))
                     continue
 
                 for seg_idx, seg_items in enumerate(segments):
                     seg_pb = pb_before if seg_idx == 0 else True
                     seg_sect = p_sect if seg_idx == len(segments) - 1 else None
-                    staged_units.append((seg_items, seg_pb, seg_sect))
+                    staged_units.append((seg_items, seg_pb, seg_sect, []))
                 continue
 
             if tag == "tbl":
                 cur_w = prev_sect_spec.width_pt if prev_sect_spec else default_sect.width_pt
                 cur_h = prev_sect_spec.height_pt if prev_sect_spec else default_sect.height_pt
-                tbl_item, side_vis = _extract_docx_table(
+                tbl_item, side_vis, tbl_warnings = _extract_docx_table(
                     elem,
                     pkg=pkg,
                     part_rels=doc_rels,
@@ -2025,8 +2073,8 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
                 if tbl_item is not None:
                     unit_items.append(tbl_item)
                 unit_items.extend(side_vis)
-                if unit_items:
-                    staged_units.append((unit_items, False, None))
+                if unit_items or tbl_warnings:
+                    staged_units.append((unit_items, False, None, tbl_warnings))
 
     _walk_body_container(body)
 
@@ -2039,7 +2087,7 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
     unit_sections: list[DocxSectionSpec] = [final_sect] * len(staged_units)
     active_sect = final_sect
     for idx in range(len(staged_units) - 1, -1, -1):
-        _, _, s_after = staged_units[idx]
+        _, _, s_after, _ = staged_units[idx]
         if s_after is not None:
             active_sect = s_after
         unit_sections[idx] = active_sect
@@ -2071,7 +2119,7 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
     cur_page = _new_page(unit_sections[0] if unit_sections else final_sect)
     cur_y_pt = 0.0
 
-    for idx, (unit_items, pb_before, sect_after) in enumerate(staged_units):
+    for idx, (unit_items, pb_before, sect_after, unit_warnings) in enumerate(staged_units):
         spec = unit_sections[idx]
         usable_w = max(120.0, spec.width_pt - spec.margin_left_pt - spec.margin_right_pt)
         usable_h = max(200.0, spec.height_pt - spec.margin_top_pt - spec.margin_bottom_pt)
@@ -2079,6 +2127,9 @@ def extract_docx_pages(pkg: DocxPackage) -> list[RawDocxPage]:
         if pb_before and cur_page.items:
             cur_page = _new_page(spec)
             cur_y_pt = 0.0
+
+        if unit_warnings:
+            cur_page.warnings.extend(w for w in unit_warnings if w not in cur_page.warnings)
 
         for it in unit_items:
             est_h = _estimate_item_height_pt(it, usable_w)
