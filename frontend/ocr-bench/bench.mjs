@@ -82,7 +82,7 @@ async function measure({ backend = 'webgpu', detLongSide = 960, batchSize, repea
       downloadedBytes: engine.downloaded - before,
       runs,
       firstMs: runs[0].totalMs,
-      warmMs: runs.length > 1 ? median(runs.slice(1).map((run) => run.totalMs)) : null,
+      warmMs: runs.length > 1 ? Math.round(median(runs.slice(1).map((run) => run.totalMs)) * 10) / 10 : null,
       cer: errors?.cer ?? null,
       cerWithSpaces: errors?.cerWithSpaces ?? null,
       errors,
