@@ -1,5 +1,10 @@
 import { withParticle } from '../../lib/korean.ts';
-import type { RerankerKind } from './api.ts';
+import type {
+  DocumentTypeDetectionInfo,
+  DocumentTypeSelection,
+  IndexedDocumentInfo,
+  RerankerKind,
+} from './api.ts';
 import type { HitMatchInfo } from './highlight.ts';
 
 /**
@@ -19,6 +24,16 @@ export const startCopy = {
 
 export const settingsCopy = {
   heading: '세부 설정',
+  docType: {
+    label: '문서 유형',
+    description:
+      '자동으로 두면 조문 머리와 부칙·시행일 문구를 살펴 유형을 판별해요. 문서를 넣은 뒤 바꾸면 바뀐 유형으로 다시 준비해요.',
+    options: [
+      { value: 'auto' as DocumentTypeSelection, label: '자동 (기본)' },
+      { value: 'general' as DocumentTypeSelection, label: '일반 문서' },
+      { value: 'provision' as DocumentTypeSelection, label: '조항별 시행 문서' },
+    ],
+  },
   topK: {
     label: '최대 몇 건까지 볼까요?',
     description: '1건부터 20건까지 고를 수 있어요.',
@@ -62,7 +77,117 @@ export const listCopy = {
       : `${pagesText} · 목차 ${sectionsCount}개`,
   documentOption: (name: string, meta: string) => `${name}, ${meta}`,
   unsupportedFormatsHeading: '넣을 수 있는 문서 형식',
+  docAnalysis: {
+    typeNames: {
+      general: '일반 문서',
+      provision: '조항별 시행 문서',
+    },
+    modeAuto: '자동 판별',
+    modeManual: '직접 선택',
+    startDateLabel: '시행 시작일',
+    endDateLabel: '시행 종료일',
+    dateMissing: '찾지 못했어요',
+    badgeAuto: '자동',
+    badgeReview: '확인 필요',
+  },
 } as const;
+
+export type DateBadgeKind = 'auto' | 'review' | null;
+
+export interface DocumentDateDisplay {
+  label: string;
+  value: string;
+  badge: DateBadgeKind;
+  badgeText: string | null;
+}
+
+export interface DocumentAnalysisDisplay {
+  typeLabel: string;
+  evidenceLine: string | null;
+  startDate: DocumentDateDisplay;
+  endDate: DocumentDateDisplay;
+}
+
+/** Summarizes server document-type detection metrics into one short Korean phrase. */
+export function formatDetectionEvidence(detection: DocumentTypeDetectionInfo): string {
+  const parts: string[] = [
+    detection.articleCount > 0 ? `조문 머리 ${detection.articleCount}개` : '조문 머리 없음',
+  ];
+  if (detection.hasSupplement) parts.push('부칙 있음');
+  if (detection.hasEnforcementCue) parts.push('시행일 문구 있음');
+  if (detection.articleCount > 0 && !detection.hasSupplement && !detection.hasEnforcementCue) {
+    parts.push('부칙·시행일 문구 없음');
+  }
+  return parts.join(', ');
+}
+
+function formatDateLine(
+  label: string,
+  dateValue: string | null,
+  needsReview: boolean,
+): DocumentDateDisplay {
+  let badge: DateBadgeKind = null;
+  let badgeText: string | null = null;
+  if (needsReview) {
+    badge = 'review';
+    badgeText = listCopy.docAnalysis.badgeReview;
+  } else if (dateValue !== null) {
+    badge = 'auto';
+    badgeText = listCopy.docAnalysis.badgeAuto;
+  }
+  return {
+    label,
+    value: dateValue ?? listCopy.docAnalysis.dateMissing,
+    badge,
+    badgeText,
+  };
+}
+
+/** Formats document type, detection evidence, and read-only effective dates for the document list. */
+export function formatDocumentAnalysis(
+  doc: IndexedDocumentInfo,
+  selectedDocType: DocumentTypeSelection | null = 'auto',
+): DocumentAnalysisDisplay | null {
+  if (
+    doc.docType === null &&
+    doc.detection === null &&
+    doc.detectedStartDate === null &&
+    doc.detectedEndDate === null &&
+    !doc.needsReview
+  ) {
+    return null;
+  }
+  const effectiveType = doc.docType ?? doc.detection?.docType ?? 'general';
+  const typeName = listCopy.docAnalysis.typeNames[effectiveType];
+  const isAuto = selectedDocType === null || selectedDocType === 'auto';
+  const modeLabel = isAuto ? listCopy.docAnalysis.modeAuto : listCopy.docAnalysis.modeManual;
+
+  let evidenceLine: string | null = null;
+  if (doc.detection !== null) {
+    const rawEvidence = formatDetectionEvidence(doc.detection);
+    if (!isAuto && doc.detection.docType !== effectiveType) {
+      const detectedName = listCopy.docAnalysis.typeNames[doc.detection.docType];
+      evidenceLine = `${listCopy.docAnalysis.modeAuto}: ${detectedName} (${rawEvidence})`;
+    } else {
+      evidenceLine = rawEvidence;
+    }
+  }
+
+  return {
+    typeLabel: `${typeName} (${modeLabel})`,
+    evidenceLine,
+    startDate: formatDateLine(
+      listCopy.docAnalysis.startDateLabel,
+      doc.detectedStartDate,
+      doc.needsReview,
+    ),
+    endDate: formatDateLine(
+      listCopy.docAnalysis.endDateLabel,
+      doc.detectedEndDate,
+      doc.needsReview,
+    ),
+  };
+}
 
 export const resultCopy = {
   preparingTitle: '문서 검색을 준비하는 중이에요',
@@ -75,7 +200,7 @@ export const resultCopy = {
     tableCount > 0
       ? `문서 ${docCount}개 · 목차 ${sectionCount}개 · 표 ${tableCount}개`
       : `문서 ${docCount}개 · 목차 ${sectionCount}개`,
-  staleNotice: '넣은 문서가 바뀌어서 검색 준비를 다시 해야 해요.',
+  staleNotice: '넣은 문서나 유형이 바뀌어서 검색 준비를 다시 해야 해요.',
   partialWarningsTitle: (count: number) => `문서 ${count}개는 읽지 못해 검색 대상에서 빠졌어요.`,
   formatBuildWarning: (raw: string) =>
     raw.replace(/인덱싱\s*건너뜀/g, '읽지 못해 건너뜀').replaceAll('인덱싱', '검색 준비'),

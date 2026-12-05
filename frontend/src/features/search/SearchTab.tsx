@@ -24,6 +24,7 @@ import {
   type DocIndexBuildResult,
   type DocSectionContent,
   type DocTableQueryResult,
+  type DocumentTypeSelection,
 } from './api.ts';
 import { searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
 import { DocumentList } from './DocumentList.tsx';
@@ -47,6 +48,7 @@ import {
   statusFor,
   stepFor,
   type ExpiredRebuild,
+  type SearchAction,
   type SearchFileItem,
   type SearchSettings,
   type SearchState,
@@ -212,7 +214,11 @@ export default function SearchTab({
   const buildIndexForFiles = async (
     items: readonly SearchFileItem[],
     fileRevision: number,
-    options: { abortInFlightSubRequests?: boolean; preferredDocFilterId?: string } = {},
+    options: {
+      abortInFlightSubRequests?: boolean;
+      preferredDocFilterId?: string;
+      docType?: DocumentTypeSelection;
+    } = {},
   ): Promise<DocIndexBuildResult | null> => {
     if (items.length === 0) return null;
     buildController.current?.abort();
@@ -225,6 +231,7 @@ export default function SearchTab({
     buildController.current = controller;
     const seq = ++buildSeq.current;
     const buildStartFilterSeq = docFilterSeq.current;
+    const effectiveDocType = options.docType ?? stateRef.current.docType;
 
     dispatch({ type: 'startBuild', now: Date.now() });
     try {
@@ -234,7 +241,10 @@ export default function SearchTab({
           content_base64: await readFileAsBase64(item.file, { signal: controller.signal }),
         })),
       );
-      const built = await buildDocIndex({ files: encoded }, { signal: controller.signal });
+      const built = await buildDocIndex(
+        { files: encoded, doc_type: effectiveDocType },
+        { signal: controller.signal },
+      );
       if (seq !== buildSeq.current || stateRef.current.fileRevision !== fileRevision) return null;
       if (built.summary.documentsIndexed === 0 && built.documents.length === 0) {
         dispatch({
@@ -249,7 +259,13 @@ export default function SearchTab({
         });
         return null;
       }
-      dispatch({ type: 'buildSucceeded', result: built, fileRevision, now: Date.now() });
+      dispatch({
+        type: 'buildSucceeded',
+        result: built,
+        fileRevision,
+        docType: effectiveDocType,
+        now: Date.now(),
+      });
       const filterChangedDuringBuild = docFilterSeq.current !== buildStartFilterSeq;
       const candidateFilter = filterChangedDuringBuild
         ? stateRef.current.docFilterId
@@ -753,10 +769,31 @@ export default function SearchTab({
     dispatch({ type: 'setSettings', patch });
   };
 
+  const handleDocTypeChange = (docType: DocumentTypeSelection) => {
+    const cur = stateRef.current;
+    if (docType === cur.docType) return;
+    const action: SearchAction = { type: 'setDocType', docType };
+    stateRef.current = searchReducer(cur, action);
+    dispatch(action);
+    if (cur.files.length === 0) return;
+
+    const nextFileRevision = stateRef.current.fileRevision;
+    const prevDocFilterId = cur.docFilterId;
+    expiredRebuildRef.current = null;
+    resetSubViews();
+    setActiveTab('results');
+    void buildIndexForFiles(cur.files, nextFileRevision, {
+      preferredDocFilterId: prevDocFilterId,
+      docType,
+    });
+  };
+
   const settingsPanel = (
     <SettingsPanel
       settings={state.settings}
       onChange={updateSearchSettings}
+      docType={state.docType}
+      onDocTypeChange={handleDocTypeChange}
       isExpanded={settingsOpen}
       onExpandedChange={setSettingsOpen}
       disabled={state.buildPhase === 'building'}
@@ -826,6 +863,7 @@ export default function SearchTab({
               index={state.index}
               docFilterId={state.docFilterId}
               onDocFilterChange={handleDocFilterChange}
+              selectedDocType={state.indexedDocType ?? state.docType}
               settings={settingsPanel}
               disabled={state.buildPhase === 'building'}
             />

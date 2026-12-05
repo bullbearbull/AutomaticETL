@@ -1,6 +1,13 @@
 import type { Locator, Page } from '@playwright/test';
 import { appCopy, buttonCopy, errorCopy, tabLabels, workspaceCopy } from '../src/copy/common.ts';
-import { evidenceCopy, resultCopy, searchErrorCopy, settingsCopy, startCopy } from '../src/features/search/copy.ts';
+import {
+  evidenceCopy,
+  listCopy,
+  resultCopy,
+  searchErrorCopy,
+  settingsCopy,
+  startCopy,
+} from '../src/features/search/copy.ts';
 import { openApp } from './support/app.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { expect, test } from './support/fixtures.ts';
@@ -32,6 +39,10 @@ function buildDocxPayload(
   const xmlParts = sections
     .map((sec) => paragraph(sec.heading, true) + paragraph(sec.body) + (sec.table ? docxTable(sec.table) : ''))
     .join('');
+  return packDocxXml(name, xmlParts);
+}
+
+function packDocxXml(name: string, xmlParts: string) {
   const xml =
     '<?xml version="1.0" encoding="UTF-8"?>' +
     `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${xmlParts}</w:body></w:document>`;
@@ -40,6 +51,10 @@ function buildDocxPayload(
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: storeZip([{ name: 'word/document.xml', data: xml }]),
   };
+}
+
+function buildLinesDocxPayload(name: string, lines: readonly string[]) {
+  return packDocxXml(name, lines.map((line) => paragraph(line)).join(''));
 }
 
 const EDUCATION_DOC = buildDocxPayload('인사_및_교육규정.docx', [
@@ -611,4 +626,84 @@ test('deduplicates document scope/outline labels, prompts re-search on settings 
   await expect(reSearchBtn).toBeVisible();
   await reSearchBtn.click();
   await expect(panel.getByText(settingsCopy.changedNotice)).toHaveCount(0);
+});
+
+test('selects document type, displays detection evidence and effective dates, rebuilds on override, and does not persist docType', async ({
+  page,
+}) => {
+  const datedProvisionDoc = buildLinesDocxPayload('사내_도서대여_내규.docx', [
+    '사내 도서 대여 내규',
+    '제1조(목적) 이 내규는 도서 대여 절차를 정한다.',
+    '제2조(대상) 임직원 누구나 도서를 빌릴 수 있다.',
+    '제3조(기간) 대여 기간은 14일로 한다.',
+    '제4조(반납) 반납 기한을 지키지 않으면 대여를 제한한다.',
+    '부칙',
+    '이 규정은 2041년 3월 1일부터 시행한다.',
+    '이 규정은 2043년 2월 28일까지 효력을 가진다.',
+  ]);
+  const reviewNeededDoc = buildLinesDocxPayload('임시_회의실_내규.docx', [
+    '임시 회의실 내규',
+    '제1조(목적) 이 내규는 회의실 예약 기준을 정한다.',
+    '제2조(예약) 사용 하루 전까지 예약한다.',
+    '제3조(정리) 사용 후 책상을 정리한다.',
+    '부칙',
+    '이 규정은 공포한 날부터 시행한다.',
+  ]);
+
+  const seenDocTypes: Array<string | undefined> = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/docindex/build') && req.method() === 'POST') {
+      const payload = req.postDataJSON() as { doc_type?: string } | null;
+      seenDocTypes.push(payload?.doc_type);
+    }
+  });
+
+  const panel = await openSearchTab(page);
+  const autoBuild = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/build') && res.request().method() === 'POST',
+  );
+  await pickSearchFiles(panel, page, [datedProvisionDoc, reviewNeededDoc]);
+  await autoBuild;
+
+  const listRegion = panel.getByRole('region', { name: workspaceCopy.list, exact: true });
+  const datedOption = listRegion.getByRole('option', { name: /사내_도서대여_내규\.docx/ });
+  const reviewOption = listRegion.getByRole('option', { name: /임시_회의실_내규\.docx/ });
+
+  await expect(datedOption).toContainText('조항별 시행 문서 (자동 판별)');
+  await expect(datedOption).toContainText('조문 머리 4개, 부칙 있음, 시행일 문구 있음');
+  await expect(datedOption).toContainText('2041-03-01');
+  await expect(datedOption).toContainText('2043-02-28');
+  await expect(datedOption).toContainText(listCopy.docAnalysis.badgeAuto);
+
+  await expect(reviewOption).toContainText('조항별 시행 문서 (자동 판별)');
+  await expect(reviewOption).toContainText('조문 머리 3개, 부칙 있음, 시행일 문구 있음');
+  await expect(reviewOption).toContainText(listCopy.docAnalysis.dateMissing);
+  await expect(reviewOption).toContainText(listCopy.docAnalysis.badgeReview);
+
+  expect(seenDocTypes).toEqual(['auto']);
+  await expectNoAxeViolations(page);
+
+  // Changing docType in 세부 설정 triggers a rebuild with the new doc_type and keeps evidence visible.
+  await panel.getByRole('button', { name: settingsCopy.heading }).click();
+  const docTypeSelect = panel.getByLabel(settingsCopy.docType.label);
+  await expect(docTypeSelect).toHaveValue('auto');
+
+  const manualBuild = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/build') && res.request().method() === 'POST',
+  );
+  await docTypeSelect.selectOption('general');
+  await manualBuild;
+
+  await expect(datedOption).toContainText('일반 문서 (직접 선택)');
+  await expect(datedOption).toContainText('자동 판별: 조항별 시행 문서 (조문 머리 4개, 부칙 있음, 시행일 문구 있음)');
+  expect(seenDocTypes).toEqual(['auto', 'general']);
+  await expectNoAxeViolations(page);
+
+  // docType is not persisted in tab memory across reloads.
+  await page.reload();
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await tabList.getByRole('tab', { name: tabLabels.search }).click();
+  const reloadedPanel = page.getByRole('tabpanel', { name: tabLabels.search, exact: true });
+  await reloadedPanel.getByRole('button', { name: settingsCopy.heading }).click();
+  await expect(reloadedPanel.getByLabel(settingsCopy.docType.label)).toHaveValue('auto');
 });
