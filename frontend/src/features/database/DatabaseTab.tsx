@@ -1162,10 +1162,16 @@ export default function DatabaseTab({
    * the server answers, so a refused request (403/409/500/network) puts the
    * box back by leaving `historyRef` as it was and shows one short notice.
    * A name may have only one Set: pressing another version replaces it.
+   *
+   * Set and a DB save never overlap: a press is refused while the DB saves,
+   * and a save does not start while a press waits (see `executeSaveDb`).
+   * The answer is applied to the history as it is at answer time, so a pin
+   * another action changed meanwhile (its version left the list) stands.
    */
   const handleToggleSet = (press: { name: string; versionId: string; next: boolean }) => {
-    // Another name is waiting; the box goes back to what it showed.
-    if (setBusyNameRef.current !== null) {
+    // The DB is saving, or another name is waiting; the box goes back to what
+    // it showed.
+    if (setBusyNameRef.current !== null || stateRef.current.savingDb) {
       setPressSeq((value) => value + 1);
       return;
     }
@@ -1178,20 +1184,30 @@ export default function DatabaseTab({
       setPressSeq((value) => value + 1);
       return;
     }
+    // The baseline the press replaces, taken when the user clicked.
     const before = historyRef.current;
     setBusyNameRef.current = press.name;
     setSetBusyName(press.name);
     void pinHistoryVersion({ name: press.name, versionId: decision.versionId })
       .then((answer) => {
         if (closedRef.current) return;
-        historyRef.current = applyServerPin(before, press.name, answer.pinned);
+        // Applied to the history as it is now, not to the snapshot: a pin for
+        // another name removed while the press waited is not put back.
+        const current = historyRef.current;
+        const next = applyServerPin(current, press.name, answer.pinned);
+        historyRef.current = next;
         setPinsRevision((value) => value + 1);
         setSetBusyName(null);
         setPressSeq((value) => value + 1);
         setLiveMessage(
           announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }),
         );
-        if (!baselineIdsChanged(stateRef.current.files, before, historyRef.current)) return;
+        if (!baselineIdsChanged(stateRef.current.files, before, next)) return;
+        // The baseline is another file now: move the file revision on and drop
+        // the old analysis, save result and export state, so a settings change
+        // while the new analysis runs cannot reuse the old session. The new
+        // analysis then starts from the result of that action.
+        dispatchSynced({ type: 'invalidateForBaseline', now: Date.now() });
         const cur = stateRef.current;
         void runUploadAnalyze(
           cur.files,
@@ -1493,7 +1509,10 @@ export default function DatabaseTab({
       !cur.analysis ||
       isAnalysisStale(cur) ||
       (!shouldReanalyzeAfter && isAnalysisOutOfSync(cur)) ||
-      cur.savingDb
+      cur.savingDb ||
+      // A Set press waits for the server: the save it would start describes the
+      // baseline from before that answer.
+      setBusyNameRef.current !== null
     ) {
       return;
     }

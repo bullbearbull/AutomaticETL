@@ -189,6 +189,45 @@ describe('the Set box pins one version per name', () => {
     assert.deepEqual(pinnedStateFor(pins, nfd, null).pins, {});
   });
 
+  test('a pin on a decomposed (NFD) name picks the same row baseline and sent version', () => {
+    // macOS sends Korean file names decomposed; the server keeps the spelling
+    // it was given. Setting a version and reading it back must stay one pin.
+    const nfd = '보고서.csv'.normalize('NFD');
+    const nfc = '보고서.csv'.normalize('NFC');
+    assert.notEqual(nfd, nfc);
+    const files = [
+      file('a', nfd, 100, { serverId: 'srv-a' }),
+      file('b', nfd, 300, { serverId: 'srv-b' }),
+    ];
+
+    // Setting: the pin is stored under the NFC key.
+    const pinned = decidePin(state(), { name: nfd, serverId: 'srv-a', next: true });
+    assert.equal(pinned.type, 'pin');
+    const afterPin = pinned.type === 'pin' ? pinned.nextState : state();
+    assert.deepEqual(afterPin.pins, { [nfc]: 'srv-a' });
+
+    // Reading back: the row, the Set box and the total agree with analyze,
+    // which normalizes the same pins (`historyFromFiles`).
+    const rows = fileHistoryRows(files, afterPin, NO_LISTING, null, 0);
+    assert.equal(rows[0]?.versions.find((version) => version.isBaseline)?.id, 'srv-a');
+    assert.equal(rows[0]?.versions.find((version) => version.isSet)?.id, 'srv-a');
+    assert.deepEqual(
+      pickBaseline(files, afterPin).map((entry) => entry.id),
+      ['a'],
+    );
+    assert.equal(baselineTotalBytes(files, afterPin), files[0]?.size);
+
+    // A pin the listing reports under the decomposed spelling finds the row too.
+    const fromListing = state({ [nfd]: 'srv-a' });
+    assert.equal(
+      fileHistoryRows(files, fromListing, NO_LISTING, null, 0)[0]?.versions.find(
+        (version) => version.isBaseline,
+      )?.id,
+      'srv-a',
+    );
+    assert.equal(pinnedIdOf(fromListing, nfc), 'srv-a');
+  });
+
   test('a failed press leaves the pins as they were, so the box goes back', () => {
     // The tab only updates its pins from the server answer; a refusal keeps
     // this state, and the row still shows the old baseline.
@@ -310,6 +349,21 @@ describe('the server answer and the spoken text', () => {
     // Another name's pin is untouched.
     const two = state({ 'a.csv': 'v1', 'b.csv': 'v2' });
     assert.deepEqual(applyServerPin(two, 'b.csv', null).pins, { 'a.csv': 'v1' });
+  });
+
+  test('applyServerPin keeps a change another action made while the press waited', () => {
+    // The press for report.csv started with only that pin. While it waited,
+    // a version of orders.csv left the list and its pin was cleared.
+    const before = state({ 'report.csv': 'srv-a', 'orders.csv': 'srv-o' });
+    const atAnswer = pinnedStateFor(before, 'orders.csv', null);
+    assert.deepEqual(applyServerPin(atAnswer, 'report.csv', 'srv-b').pins, {
+      'report.csv': 'srv-b',
+    });
+    // Applying to the snapshot would have put the removed pin back.
+    assert.deepEqual(applyServerPin(before, 'report.csv', 'srv-b').pins, {
+      'orders.csv': 'srv-o',
+      'report.csv': 'srv-b',
+    });
   });
 
   test('announceFor names the latest version and the pinned baseline', () => {

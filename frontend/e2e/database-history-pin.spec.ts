@@ -131,6 +131,41 @@ test('turning Set off again unpins the name and sends the newest version', async
   await expect(earlierSet).not.toBeChecked();
 });
 
+test('a name with one version keeps its Set box so a pin can be set and cleared', async ({ page }) => {
+  const panel = await openDatabaseTab(page);
+  const stored = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/history/add',
+  );
+  await pickFiles(panel, page, [EARLIER], buttonCopy.pickFiles);
+  expect((await stored).ok()).toBe(true);
+  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+
+  const row = nameRow(panel);
+  await expect(row).toHaveCount(1);
+  // One version: no chevron to expand, but the version still shows its Set box.
+  await expect(row.getByRole('button', { name: fileHistoryCopy.expandLabel('report.csv', 2) })).toHaveCount(0);
+  const singleSet = row.getByRole('checkbox');
+  await expect(singleSet).toBeVisible();
+  await expectNoAxeViolations(page);
+
+  const pins: PinRequest[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname !== '/api/history/pin') return;
+    pins.push(JSON.parse(request.postData() ?? '{}') as PinRequest);
+  });
+
+  await singleSet.check();
+  await expect(singleSet).toBeChecked();
+  await expect.poll(() => pins.map((body) => body.version_id).length).toBe(1);
+  expect(typeof pins[0]?.version_id).toBe('string');
+
+  // The pin can be cleared without adding or removing a version.
+  await singleSet.uncheck();
+  await expect.poll(() => pins.map((body) => body.version_id)).toEqual([pins[0]?.version_id, null]);
+  await expect(singleSet).not.toBeChecked();
+  await expectNoAxeViolations(page);
+});
+
 test('a refused Set puts the box back and shows a short notice', async ({ page }) => {
   const panel = await openDatabaseTab(page);
   await addTwoVersions(panel, page);

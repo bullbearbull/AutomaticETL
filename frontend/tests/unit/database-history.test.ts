@@ -1339,6 +1339,62 @@ describe('DB tab history baseline change', () => {
   });
 });
 
+describe('DB tab Set press and DB save do not overlap', () => {
+  const source = readFileSync(
+    new URL('../../src/features/database/DatabaseTab.tsx', import.meta.url),
+    'utf8',
+  );
+
+  /** The body of one function declared with `const <name> = ...`. */
+  function functionBody(name: string, next: string): string {
+    const start = source.indexOf(`const ${name} = `);
+    const end = source.indexOf(next, start);
+    assert.ok(start !== -1 && end > start, `${name} is still declared before ${next}`);
+    return source.slice(start, end);
+  }
+
+  test('a save does not start while a Set press waits for the server', () => {
+    // The analysis stays `ready` during a Set press, so the save guard passed:
+    // the save went out with the baseline from before the answer, and the Set
+    // answer then re-analyzed a baseline the saved file did not use.
+    assert.match(
+      functionBody('executeSaveDb', 'const handleRequestSaveDb'),
+      /setBusyNameRef\.current !== null/,
+    );
+  });
+
+  test('a Set press is refused while the DB saves, and the box goes back', () => {
+    const body = functionBody('handleToggleSet', 'const revalidateForSettings');
+    assert.match(body, /setBusyNameRef\.current !== null \|\| stateRef\.current\.savingDb/);
+    // The refused press settles the box, so it does not stay in the asked state.
+    const guard = body.slice(0, body.indexOf('const decision = decidePin'));
+    assert.match(guard, /setPressSeq\(\(value\) => value \+ 1\);/);
+  });
+
+  test('the Set answer is applied to the history at answer time, not to the clicked snapshot', () => {
+    const body = functionBody('handleToggleSet', 'const revalidateForSettings');
+    // `before` is the state the press replaced; the answer is applied to the
+    // current history, so a pin another action cleared meanwhile stays cleared.
+    assert.match(body, /const before = historyRef\.current;/);
+    assert.match(body, /const current = historyRef\.current;/);
+    assert.match(body, /applyServerPin\(current, press\.name, answer\.pinned\)/);
+    assert.doesNotMatch(body, /applyServerPin\(before,/);
+    // The baseline change is measured against that same applied state.
+    assert.match(body, /baselineIdsChanged\(stateRef\.current\.files, before, next\)/);
+  });
+
+  test('a changed baseline moves the file revision on before the new analysis starts', () => {
+    const body = functionBody('handleToggleSet', 'const revalidateForSettings');
+    const changedAt = body.indexOf('if (!baselineIdsChanged(');
+    assert.ok(changedAt !== -1, 'the baseline check is still there');
+    const afterChange = body.slice(changedAt);
+    const invalidateAt = afterChange.indexOf("type: 'invalidateForBaseline'");
+    const analyzeAt = afterChange.indexOf('runUploadAnalyze(');
+    // The stale analysis is invalidated first; the new one reads the result.
+    assert.ok(invalidateAt !== -1 && analyzeAt > invalidateAt, 'invalidate before analyze');
+  });
+});
+
 describe('DB tab history revalidation after a pending restore', () => {
   const source = readFileSync(
     new URL('../../src/features/database/DatabaseTab.tsx', import.meta.url),
