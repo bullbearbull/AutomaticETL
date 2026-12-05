@@ -506,7 +506,7 @@ test('setDocType preserves selection cleanly and marks built results stale until
   assert.equal(state.searchResult, null);
   assert.ok(resultCopy.staleNotice.includes('유형'));
 
-  // Failed rebuild resets indexedDocType to null alongside indexedFileRevision.
+  // Failed rebuild preserves indexedDocType for the retained index while clearing indexedFileRevision.
   state = searchReducer(state, { type: 'startBuild', now: 50 });
   state = searchReducer(state, {
     type: 'buildFailed',
@@ -514,7 +514,8 @@ test('setDocType preserves selection cleanly and marks built results stale until
     fileRevision: state.fileRevision,
     now: 60,
   });
-  assert.equal(state.indexedDocType, null);
+  assert.equal(state.indexedDocType, 'provision');
+  assert.equal(isIndexStale(state), true);
 
   // Removing the last file or clearing resets indexedDocType while keeping chosen docType.
   const cleared = searchReducer(state, { type: 'clearAll' });

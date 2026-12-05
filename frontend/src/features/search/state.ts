@@ -354,7 +354,6 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
           buildPhase: 'error',
           errorBeforeValidation: null,
           indexedFileRevision: null,
-          indexedDocType: null,
           noticeError: action.error,
           endedAt: action.now,
         };

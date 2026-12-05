@@ -863,7 +863,7 @@ export default function SearchTab({
               index={state.index}
               docFilterId={state.docFilterId}
               onDocFilterChange={handleDocFilterChange}
-              selectedDocType={state.indexedDocType ?? state.docType}
+              selectedDocType={state.indexedDocType}
               settings={settingsPanel}
               disabled={state.buildPhase === 'building'}
             />
