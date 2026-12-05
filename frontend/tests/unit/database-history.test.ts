@@ -24,8 +24,12 @@ import { databaseReducer, initialDatabaseState, type DatabaseFileItemWithHistory
 import { normalizeAnalyzeResponse } from '../../src/features/database/api.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { resolveVersion, setPinned } from '../../src/lib/fileHistory.ts';
-import { MAX_TOTAL_UPLOAD_BYTES } from '../../src/features/database/formats.ts';
-import { checkTotalUploadBytes } from '../../src/lib/tabFormats.ts';
+import {
+  MAX_TOTAL_UPLOAD_BYTES,
+  buildRejectedFilesError,
+  checkDatabaseFile,
+} from '../../src/features/database/formats.ts';
+import { checkTotalUploadBytes, prepareTabUploadBatch } from '../../src/lib/tabFormats.ts';
 
 function csv(name: string, rows: string): File {
   return new File([`id,name\n${rows}`], name, { type: 'text/csv' });
@@ -816,6 +820,55 @@ describe('DB tab history restore while a list is loading', () => {
   });
 });
 
+describe('DB tab history shows one row per stored version', () => {
+  test('the list returning the saved version after a save keeps one row', () => {
+    let state = databaseReducer(initialDatabaseState, {
+      type: 'mergeFiles',
+      items: [item('f1', 'report.csv', 1_500)],
+    });
+    state = databaseReducer(state, {
+      type: 'markFilesSaved',
+      mappings: [{ id: 'f1', insertDateMs: 9_000, versionId: 'v9' }],
+    });
+    const listing = listingOf([
+      { name: 'report.csv', versions: [{ versionId: 'v9', name: 'report.csv', insertDateMs: 9_000 }] },
+    ]);
+
+    const merged = mergeRestoredFiles(state.files, listing);
+
+    assert.deepEqual(
+      merged.map((file) => file.id),
+      ['f1'],
+    );
+  });
+
+  test('a placeholder that arrives before the save leaves one row with content', () => {
+    let state = databaseReducer(initialDatabaseState, {
+      type: 'mergeFiles',
+      items: [item('f1', 'report.csv', 1_500)],
+    });
+    const listing = listingOf([
+      { name: 'report.csv', versions: [{ versionId: 'v9', name: 'report.csv', insertDateMs: 9_000 }] },
+    ]);
+    // The list is applied first, so its placeholder is on screen too.
+    state = databaseReducer(state, { type: 'restoreHistory', items: mergeRestoredFiles(state.files, listing) });
+    assert.equal(state.files.length, 2);
+
+    state = databaseReducer(state, {
+      type: 'markFilesSaved',
+      mappings: [{ id: 'f1', insertDateMs: 9_000, versionId: 'v9' }],
+    });
+
+    assert.deepEqual(
+      state.files.map((file) => file.id),
+      ['f1'],
+    );
+    const [kept] = state.files;
+    assert.ok(kept && kept.file.size > 0);
+    assert.equal(kept?.serverVersionId, 'v9');
+  });
+});
+
 describe('DB tab history saves', () => {
   /** The file each `read` call was handed, in the order the run processed them. */
   function saveDeps(overrides: Partial<Parameters<typeof saveHistoryFiles>[1]> = {}) {
@@ -903,6 +956,29 @@ describe('DB tab history saves', () => {
     assert.deepEqual(unavailable, [403]);
     assert.deepEqual(saved, []);
   });
+
+  test('a server failure is named once at the end, without blocking the rest', async () => {
+    const failed: string[][] = [];
+    const { deps, saved } = saveDeps({
+      failed: (names) => failed.push([...names]),
+      add: async (request) => {
+        if (request.contentBase64 === 'content:a.csv') {
+          throw new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 500 });
+        }
+        return { insertDateMs: 9_000, versionId: `v-${request.contentBase64}` };
+      },
+    });
+
+    await saveHistoryFiles([item('a1', 'a.csv', 1_000), item('b1', 'b.csv', 1_100)], deps);
+
+    // Only the file that failed is named, in one notice; the next file is stored.
+    assert.deepEqual(failed, [['a.csv']]);
+    assert.deepEqual(
+      saved.map((entry) => entry.id),
+      ['b1'],
+    );
+    assert.equal(saved[0]?.versionId, 'v-content:b.csv');
+  });
 });
 
 /*
@@ -950,8 +1026,12 @@ describe('DB tab upload size check', () => {
   test('the size check measures the request the add would send', () => {
     assert.match(
       source,
-      /requestFilesAfterAdd\(stateRef\.current\.files, incoming, historyRef\.current, createItem\)/,
+      /requestFilesAfterAdd\(\s*stateRef\.current\.files,\s*newItems as readonly DatabaseFileItemWithHistory\[\],\s*historyRef\.current,\s*\)/,
     );
+    // The check must never see the whole `incoming` batch, which includes the
+    // files validation turned down.
+    assert.doesNotMatch(source, /requestFilesAfterAdd\(\s*stateRef\.current\.files,\s*incoming/);
+    assert.match(source, /checkCombinedSize: \(newItems\) =>/);
     assert.match(source, /prepareTabUploadBatch\(incoming, \[\],/);
   });
 
@@ -1008,7 +1088,8 @@ describe('DB tab upload size check', () => {
     // `oldest` and a pin on the older version keep it, so the new file is not
     // sent and the request stays within the limit.
     const oldest: HistoryState = { ...initialHistoryState, policy: 'oldest' };
-    const sentOldest = requestFilesAfterAdd([existing, other], [incomingFile], oldest, createItem);
+    const newest = createItem(incomingFile);
+    const sentOldest = requestFilesAfterAdd([existing, other], [newest], oldest);
     assert.deepEqual(
       sentOldest.map((file) => file.id),
       ['a1', 'b1'],
@@ -1016,18 +1097,13 @@ describe('DB tab upload size check', () => {
     assert.equal(checkTotalUploadBytes(sentOldest, limit), null);
     const pinned: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'a1' } };
     assert.deepEqual(
-      requestFilesAfterAdd([existing], [incomingFile], pinned, createItem).map((file) => file.id),
+      requestFilesAfterAdd([existing], [newest], pinned).map((file) => file.id),
       ['a1'],
     );
 
     // `latest` sends the new same-name version instead: with the older version
     // still counted, the same add would have been rejected.
-    const sentLatest = requestFilesAfterAdd(
-      [existing, other],
-      [incomingFile],
-      initialHistoryState,
-      createItem,
-    );
+    const sentLatest = requestFilesAfterAdd([existing, other], [newest], initialHistoryState);
     assert.deepEqual(
       sentLatest.map((file) => file.id),
       [incomingId, 'b1'],
@@ -1036,10 +1112,51 @@ describe('DB tab upload size check', () => {
     // The old behaviour counted every version on screen plus every new file:
     // that sum exceeds the limit even though the request never sends it. The
     // request the fix builds stays within the limit.
-    const overcounted = [existing, other, createItem(incomingFile)];
+    const overcounted = [existing, other, newest];
     assert.equal(overcounted.reduce((sum, file) => sum + file.size, 0), part * 3);
     assert.ok(checkTotalUploadBytes(overcounted, limit) !== null);
     assert.equal(checkTotalUploadBytes(sentLatest, limit), null);
+  });
+
+  test('a rejected same-batch file does not make the accepted files too large', () => {
+    // The size check receives the accepted items only (`newItems`), so a file
+    // that is too large on its own is skipped instead of rejecting a.csv.
+    const small = new File([new Uint8Array(1_000)], 'a.csv');
+    const tooBig = new File([new Uint8Array(MAX_TOTAL_UPLOAD_BYTES + 1)], 'big.csv');
+    // What the check received, to show it saw the accepted file only.
+    let checkedNames: string[] = [];
+    const batch = prepareTabUploadBatch([small, tooBig], [], {
+      currentTab: 'database',
+      hasActiveResult: false,
+      fromHandoff: false,
+      validateFile: checkDatabaseFile,
+      createItem: (file: File): DatabaseFileItemWithHistory => ({
+        id: `new-${file.name}`,
+        file,
+        name: file.name,
+        size: file.size,
+        insertedAt: 1_000,
+        source: 'memory',
+      }),
+      buildRejectedError: buildRejectedFilesError,
+      checkCombinedSize: (files) => {
+        checkedNames = files.map((file) => String('name' in file ? file.name : ''));
+        return null;
+      },
+    });
+
+    assert.deepEqual(checkedNames, ['a.csv']);
+
+    assert.equal(batch.kind, 'accepted');
+    if (batch.kind !== 'accepted') return;
+    assert.deepEqual(
+      batch.newItems.map((file) => file.name),
+      ['a.csv'],
+    );
+    assert.deepEqual(
+      batch.rejected.map((entry) => entry.name),
+      ['big.csv'],
+    );
   });
 });
 

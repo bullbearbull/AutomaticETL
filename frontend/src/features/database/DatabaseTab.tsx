@@ -78,6 +78,7 @@ import {
   historyUnavailableNotice,
   initialHistoryState,
   mergeRestoredFiles,
+  historySaveFailedNotice,
   pinsFromListing,
   planHistoryRestore,
   requestFilesAfterAdd,
@@ -175,6 +176,10 @@ export default function DatabaseTab({
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
   const [piiDialogOpen, setPiiDialogOpen] = useState(false);
   const [autoDownloadingDb, setAutoDownloadingDb] = useState(false);
+  // Read by callbacks created earlier (e.g. an analysis success), which would
+  // otherwise see the value from the render that created them.
+  const autoDownloadingRef = useRef(autoDownloadingDb);
+  autoDownloadingRef.current = autoDownloadingDb;
   const [redownloadingDb, setRedownloadingDb] = useState(false);
   const [zipDownloading, setZipDownloading] = useState(false);
   const zipDownloadingRef = useRef(false);
@@ -351,6 +356,8 @@ export default function DatabaseTab({
           mappings: [mapping],
         }),
       unavailable: (status) => setHistoryUnavailableNotice(status),
+      failed: (names) =>
+        dispatchSynced({ type: 'updateNoticeError', error: historySaveFailedNotice(names) }),
     });
   };
 
@@ -392,7 +399,7 @@ export default function DatabaseTab({
     const ready = restoreReady({
       savingDb: cur.savingDb,
       phase: cur.phase,
-      autoDownloading: autoDownloadingDb,
+      autoDownloading: autoDownloadingRef.current,
     });
     if (!ready) return false;
     pendingRestoreRef.current = null;
@@ -471,7 +478,7 @@ export default function DatabaseTab({
     const ready = restoreReady({
       savingDb: state.savingDb,
       phase: state.phase,
-      autoDownloading: autoDownloadingDb,
+      autoDownloading: autoDownloadingRef.current,
     });
     if (!ready) return;
     takePendingRestore();
@@ -851,6 +858,8 @@ export default function DatabaseTab({
     // The size check measures what a request would actually send: the baseline
     // version per name after the new files join (`requestFilesAfterAdd`). Under
     // `oldest` or a pin, a same-name new file is not sent, so it is not counted.
+    // Only the files that passed validation (`newItems`) are counted, so one
+    // rejected file does not make the whole batch too large.
     const createItem = (file: File): DatabaseFileItemWithHistory => {
       nextId.current += 1;
       return {
@@ -869,9 +878,13 @@ export default function DatabaseTab({
       validateFile: checkDatabaseFile,
       createItem,
       buildRejectedError: buildRejectedFilesError,
-      checkCombinedSize: () =>
+      checkCombinedSize: (newItems) =>
         checkCombinedSizeWithReservedHandoff(
-          requestFilesAfterAdd(stateRef.current.files, incoming, historyRef.current, createItem),
+          requestFilesAfterAdd(
+            stateRef.current.files,
+            newItems as readonly DatabaseFileItemWithHistory[],
+            historyRef.current,
+          ),
           pendingHandoffFiles,
           'database',
         ),

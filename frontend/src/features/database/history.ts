@@ -424,6 +424,14 @@ export function historyUnavailableNotice(status: number | null): AppError {
   });
 }
 
+/**
+ * Short, non-sticky notice for files a save could not store (500, network):
+ * the screen keeps them and analysis continues with them.
+ */
+export function historySaveFailedNotice(names: readonly string[]): AppError {
+  return new AppError({ kind: 'request', ...databaseErrorCopy.historySaveFailed(names) });
+}
+
 /** Error for stored versions the server could not return, naming each one. */
 export function unreadableVersionError(names: readonly string[]): AppError {
   return new AppError({ kind: 'unreadable', ...databaseErrorCopy.historyFilesUnreadable(names) });
@@ -460,17 +468,23 @@ export function historyRetryFailure(
 
 /**
  * The listing's versions plus the files already on screen, without a file that
- * appears twice. A stored version is left out when a file with the same name
- * was inserted at the same millisecond, so saving-then-reloading, or a list
- * that arrives twice, does not double an entry.
+ * appears twice. A stored version is left out when the screen already shows a
+ * file with the same name at the same millisecond, or the same server version
+ * id (a saved file next to the listing's placeholder), so saving-then-reloading,
+ * or a list that arrives twice, does not double an entry.
  */
 export function mergeRestoredFiles(
   existing: readonly DatabaseFileViewItem[],
   listing: HistoryListing,
 ): DatabaseFileViewItem[] {
-  const known = new Set(existing.map((file) => `${file.name}\u0000${file.insertedAt}`));
+  const known = new Set(existing.map((file) => `${nameKey(file.name)}\u0000${file.insertedAt}`));
+  const knownVersions = new Set(
+    existing.flatMap((file) => (file.serverVersionId === undefined ? [] : [file.serverVersionId])),
+  );
   const added = restoredFiles(listing).filter(
-    (file) => !known.has(`${file.name}\u0000${file.insertedAt}`),
+    (file) =>
+      !known.has(`${nameKey(file.name)}\u0000${file.insertedAt}`) &&
+      (file.serverVersionId === undefined || !knownVersions.has(file.serverVersionId)),
   );
   return [...existing, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
 }
@@ -537,14 +551,12 @@ export function baselineIdsChanged(
   return prev.length !== next.length || prev.some((id, index) => id !== next[index]);
 }
 
-/** The files a request would send for the files on screen plus `incoming` new ones. */
+/** The files a request would send for the files on screen plus `newItems`. */
 export function requestFilesAfterAdd<T extends DatabaseFileViewItem>(
   files: readonly T[],
-  incoming: readonly File[],
+  newItems: readonly T[],
   state: HistoryState,
-  createItem: (file: File) => T,
 ): DatabaseFileViewItem[] {
-  const newItems = incoming.map(createItem);
   return pickHistoryVersion([...files, ...newItems], state);
 }
 
@@ -563,15 +575,22 @@ export interface HistorySaveDeps {
   saved: (mapping: { id: string; insertDateMs: number; versionId: string }) => void;
   /** A 403/409: the server cannot keep history for this client. */
   unavailable: (status: number | null) => void;
+  /**
+   * Files this run could not store for any other reason (500, network). The
+   * run ends with one short notice; files stored later in the same save are
+   * still reported through `saved`.
+   */
+  failed?: (names: readonly string[]) => void;
 }
 
 /** What saving one file does next: keep going, or end the run. */
-type SaveStep = 'next' | 'stop';
+type SaveStep = { step: 'next' | 'stop'; failed: boolean };
 
 /**
  * Reads and stores one file. Returns `'stop'` when the tab closed or the
  * server cannot keep history here (403/409 ends the run after one notice);
- * every other failure leaves the screen's copy for the next run to retry.
+ * every other failure leaves the screen's copy in place and is named once at
+ * the end of the run, without retrying.
  */
 async function saveOneHistoryFile(
   item: DatabaseFileViewItem,
@@ -581,20 +600,21 @@ async function saveOneHistoryFile(
   try {
     contentBase64 = await deps.read(item.file);
   } catch {
-    return 'next';
+    return { step: 'next', failed: true };
   }
-  if (deps.isClosed()) return 'stop';
+  if (deps.isClosed()) return { step: 'stop', failed: false };
   try {
     const stored = await deps.add({ filename: item.name, contentBase64 });
-    if (deps.isClosed()) return 'stop';
+    if (deps.isClosed()) return { step: 'stop', failed: false };
     deps.saved({ id: item.id, insertDateMs: stored.insertDateMs, versionId: stored.versionId });
   } catch (error) {
     if (isHistoryUnavailable(error)) {
       deps.unavailable(isAppError(error) ? error.status ?? null : null);
-      return 'stop';
+      return { step: 'stop', failed: false };
     }
+    return { step: 'next', failed: true };
   }
-  return 'next';
+  return { step: 'next', failed: false };
 }
 
 /**
@@ -603,7 +623,8 @@ async function saveOneHistoryFile(
  *
  * A run is never cancelled by a later add: files accepted on screen must reach
  * the server, so only closing the tab stops the run (between two files).
- * Another failure leaves the screen's copy in place for the next add to retry.
+ * Another failure leaves the screen's copy in place and is reported once, with
+ * every failed name, when the run ends; it is not retried here.
  * A 403/409 means no further file can be stored here, so the run ends after
  * reporting it once.
  */
@@ -611,9 +632,12 @@ export async function saveHistoryFiles(
   items: readonly DatabaseFileViewItem[],
   deps: HistorySaveDeps,
 ): Promise<void> {
+  const failed: string[] = [];
   for (const item of items) {
-    if (deps.isClosed()) return;
-    const step = await saveOneHistoryFile(item, deps);
-    if (step === 'stop') return;
+    if (deps.isClosed()) break;
+    const outcome = await saveOneHistoryFile(item, deps);
+    if (outcome.failed) failed.push(item.name);
+    if (outcome.step === 'stop') break;
   }
+  if (failed.length > 0) deps.failed?.(failed);
 }

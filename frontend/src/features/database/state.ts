@@ -430,7 +430,17 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
           serverVersionId: mapping.versionId,
         };
       });
-      return changed ? { ...state, files } : state;
+      if (!changed) return state;
+      // A placeholder of the same stored version is now the same row as the
+      // saved file: keep the saved one and drop the empty placeholder.
+      const savedVersionIds = new Set(action.mappings.map((entry) => entry.versionId));
+      const kept = files.filter(
+        (file) =>
+          byId.has(file.id) ||
+          file.serverVersionId === undefined ||
+          !savedVersionIds.has(file.serverVersionId),
+      );
+      return { ...state, files: kept };
     }
     case 'dropFailedFiles': {
       const dropSet = new Set(action.ids);

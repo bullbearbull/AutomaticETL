@@ -397,6 +397,14 @@ export const databaseErrorCopy = {
     why: '파일 이력 폴더를 읽거나 쓸 수 없어요. 이 화면에서 이 PC에 파일을 남기는 기능이 꺼진 모드일 수도 있어요.',
     how: '이번 화면에서는 그대로 살펴보고 저장할 수 있어요. 새로고침하면 넣은 파일 목록이 사라지니 필요하면 지금 저장해 주세요.',
   },
+  historySaveFailed: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 파일은 이 PC 이력에 남기지 못했어요`
+        : `파일 ${names.length}개는 이 PC 이력에 남기지 못했어요`,
+    why: '이 PC에 기록을 남기는 중에 문제가 생겼어요.',
+    how: '화면의 파일로는 계속 쓸 수 있어요.',
+  }),
   historyFilesUnreadable: (names: readonly string[]) => ({
     what:
       names.length === 1
