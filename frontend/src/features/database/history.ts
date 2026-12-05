@@ -357,12 +357,16 @@ export async function collectRequestFiles(
   const failed: DatabaseFileViewItem[] = [];
   // Names whose version failed: each is picked again among the versions left.
   const retryNames = new Set<string>();
+  // Names already settled (sent or read): a later failure of another name must
+  // not pick them again, or one name would be sent twice in the same request.
+  const settled = new Set<string>();
   let recheckState = state;
   let picked = pickHistoryVersion(files, state);
   while (picked.length > 0) {
     const pass = await readCandidates(picked, fetchContent);
     ready.push(...pass.ready);
     failed.push(...pass.failed);
+    for (const file of pass.ready) settled.add(nameKey(file.name));
     if (pass.unavailableStatus !== null) {
       return {
         type: 'ready',
@@ -373,8 +377,9 @@ export async function collectRequestFiles(
     }
     for (const file of pass.failed) retryNames.add(nameKey(file.name));
     recheckState = withoutPins(recheckState, retryNames);
-    const recheck = repickAfterFailures(files, failed, retryNames, recheckState);
+    const recheck = repickAfterFailures(files, failed, retryNames, recheckState, settled);
     ready.push(...recheck.send);
+    for (const file of recheck.send) settled.add(nameKey(file.name));
     picked = recheck.read;
   }
   if (ready.length === 0 && failed.length > 0) {
@@ -385,19 +390,22 @@ export async function collectRequestFiles(
 
 /**
  * What a failed name's re-picked baseline does next: send it when the screen
- * holds its content, read it when it is another placeholder.
+ * holds its content, read it when it is another placeholder. A name in
+ * `settled` was already sent or read for this request and is left alone.
  */
 function repickAfterFailures(
   files: readonly DatabaseFileViewItem[],
   failed: readonly DatabaseFileViewItem[],
   retryNames: ReadonlySet<string>,
   state: HistoryState,
+  settled: ReadonlySet<string>,
 ): { read: DatabaseFileViewItem[]; send: DatabaseFileViewItem[] } {
   const failedIds = new Set(failed.map((file) => file.id));
   const remaining = files.filter((file) => !failedIds.has(file.id));
   const read: DatabaseFileViewItem[] = [];
   const send: DatabaseFileViewItem[] = [];
   for (const name of retryNames) {
+    if (settled.has(name)) continue;
     const baseline = repickBaseline(remaining, name, state);
     if (baseline === null) continue;
     if (hasContent(baseline)) send.push(baseline);

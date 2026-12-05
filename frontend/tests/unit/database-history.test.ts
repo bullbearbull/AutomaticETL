@@ -465,6 +465,32 @@ describe('DB tab history', () => {
     );
   });
 
+  test('a name already sent is not sent again when another name fails later', async () => {
+    // a.csv's newest version fails, so its older copy on screen is sent. Then
+    // b.csv's placeholder fails too: a.csv must not be picked a second time.
+    const files = [
+      item('a1', 'a.csv', 1_000),
+      item('a2', 'a.csv', 2_000, '', 'server'),
+      item('b1', 'b.csv', 3_000, '', 'server'),
+      item('b2', 'b.csv', 4_000, '', 'server'),
+    ];
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+
+    const collected = await collectRequestFiles(files, initialHistoryState, () => Promise.reject(missing));
+
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    // One baseline version per name: the request never carries a.csv twice.
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['a1'],
+    );
+    assert.deepEqual(
+      collected.failed.map((version) => version.id),
+      ['a2', 'b2', 'b1'],
+    );
+  });
+
   test('the notice that this PC cannot keep history survives a successful analysis', () => {
     const notice = historyUnavailableNotice(403);
     let state = databaseReducer(initialDatabaseState, {
