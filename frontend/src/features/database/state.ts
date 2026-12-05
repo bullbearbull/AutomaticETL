@@ -512,8 +512,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       };
     }
     case 'setOverrides':
-      // Edits to columns or settings must not hide the notice that this PC
-      // cannot keep the tab's history; only a file-list change clears it.
+      // An edit clears a plain notice; the notice that this PC cannot keep
+      // the tab's history stays until the user dismisses it.
       return {
         ...state,
         overrides: action.overrides,
@@ -523,6 +523,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         loadOutcome: null,
         savedUnmaskedCount: 0,
         exported: false,
+        noticeError: state.noticeSticky ? state.noticeError : null,
+        noticeSticky: state.noticeSticky,
       };
     case 'resetOverrides': {
       const nextOverrides = action.tableName
@@ -537,6 +539,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         loadOutcome: null,
         savedUnmaskedCount: 0,
         exported: false,
+        noticeError: state.noticeSticky ? state.noticeError : null,
+        noticeSticky: state.noticeSticky,
       };
     }
     case 'selectTable':
@@ -602,6 +606,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         savingDb: true,
         startedAt: action.now,
         endedAt: null,
+        noticeError: state.noticeSticky ? state.noticeError : null,
+        noticeSticky: state.noticeSticky,
       };
     case 'saveDbSucceeded':
       if (action.fileRevision !== state.fileRevision || action.editRevision !== state.editRevision) {

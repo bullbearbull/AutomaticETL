@@ -314,17 +314,19 @@ describe('DB tab history', () => {
     );
   });
 
-  test('a failed read drops only that version, not an earlier version of the name', async () => {
+  test('a failed read sends the older version the screen holds and drops only the failed one', async () => {
     // The screen holds an older version; the newest placeholder cannot be read.
-    const files = [item('a1', 'customers.csv', 1_000, '1,old', 'server'), item('a2', 'customers.csv', 2_000, '', 'server')];
+    const files = [item('a1', 'customers.csv', 1_000), item('a2', 'customers.csv', 2_000, '', 'server')];
     const error = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 500 });
 
     const collected = await collectRequestFiles(files, initialHistoryState, () => Promise.reject(error));
 
-    assert.equal(collected.type, 'empty');
-    if (collected.type !== 'empty') return;
+    // The older version's own content is sent; the failed version is named.
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
     assert.deepEqual(collected.unreadable, ['customers.csv']);
     assert.deepEqual(collected.failed, [{ name: 'customers.csv', id: 'a2' }]);
+    assert.equal(await collected.files[0]?.file.text(), 'id,name\na1');
 
     let state = databaseReducer(initialDatabaseState, { type: 'mergeFiles', items: files });
     state = databaseReducer(state, {
@@ -347,6 +349,120 @@ describe('DB tab history', () => {
     assert.equal(collected.type, 'empty');
     if (collected.type !== 'empty') return;
     assert.deepEqual(collected.unreadable, ['customers.csv']);
+  });
+
+  test('a newest placeholder that fails falls back to the older version the screen holds', async () => {
+    // The newest version is gone from the server (404); an older version of
+    // the same name is still on screen with its content.
+    const files = [
+      item('old', 'customers.csv', 1_000, '1,old'),
+      item('new', 'customers.csv', 2_000, '', 'server'),
+    ];
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+    const asked: string[] = [];
+
+    const collected = await collectRequestFiles(files, initialHistoryState, (version) => {
+      asked.push(version.versionId);
+      return Promise.reject(missing);
+    });
+
+    // Only the newest was read; the older version's own content is sent.
+    assert.deepEqual(asked, ['v-new']);
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['old'],
+    );
+    assert.deepEqual(collected.unreadable, ['customers.csv']);
+    assert.deepEqual(collected.failed, [{ name: 'customers.csv', id: 'new' }]);
+  });
+
+  test('a version read before a 409 is kept, only the names not read fall back', async () => {
+    // The pin makes the newest b.csv placeholder its baseline, so it is read
+    // after a.csv and answers 409; a.csv's version was read first and stays.
+    const files = [
+      item('a1', 'a.csv', 1_000, '', 'server'),
+      item('b1', 'b.csv', 2_000, '1,old'),
+      item('b2', 'b.csv', 3_000, '', 'server'),
+    ];
+    const state: HistoryState = { ...initialHistoryState, pins: { 'b.csv': 'v-b2' } };
+    const conflict = new AppError({ kind: 'request', what: 'a', why: 'b', how: 'c', status: 409 });
+
+    const collected = await collectRequestFiles(files, state, (version) => {
+      if (version.name === 'a.csv') return Promise.resolve(csv('a.csv', '1,a'));
+      return Promise.reject(conflict);
+    });
+
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    assert.equal(collected.unavailableStatus, 409);
+    // a.csv was read from the server and stays; b.csv falls back to the
+    // version the screen holds instead of the placeholder that failed.
+    assert.deepEqual(
+      collected.files.map((file) => `${file.id}:${file.file.size > 0 ? 'content' : 'empty'}`),
+      ['a1:content', 'b1:content'],
+    );
+  });
+
+  test('a version that failed before a 409 is still named in the notice', async () => {
+    const files = [
+      item('a1', 'a.csv', 1_000, '', 'server'),
+      item('b1', 'b.csv', 2_000, '1,old'),
+      item('b2', 'b.csv', 3_000, '', 'server'),
+    ];
+    const state: HistoryState = { ...initialHistoryState, pins: { 'b.csv': 'v-b2' } };
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+    const conflict = new AppError({ kind: 'request', what: 'a', why: 'b', how: 'c', status: 409 });
+
+    const collected = await collectRequestFiles(files, state, (version) => {
+      if (version.name === 'a.csv') return Promise.reject(missing);
+      return Promise.reject(conflict);
+    });
+
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    // a.csv had no other version, so it stays in the notice; b.csv keeps the
+    // copy on screen.
+    assert.deepEqual(collected.unreadable, ['a.csv']);
+    assert.deepEqual(collected.failed, [{ name: 'a.csv', id: 'a1' }]);
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['b1'],
+    );
+  });
+
+  test('a name whose versions all fail leaves the list', async () => {
+    const files = [
+      item('a1', 'a.csv', 1_000),
+      item('b1', 'b.csv', 2_000, '', 'server'),
+      item('b2', 'b.csv', 3_000, '', 'server'),
+    ];
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+
+    const collected = await collectRequestFiles(files, initialHistoryState, () => Promise.reject(missing));
+
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['a1'],
+    );
+    // Both versions of b.csv were tried and both are named and dropped.
+    assert.deepEqual(collected.failed, [
+      { name: 'b.csv', id: 'b2' },
+      { name: 'b.csv', id: 'b1' },
+    ]);
+    let state = databaseReducer(initialDatabaseState, { type: 'mergeFiles', items: files });
+    state = databaseReducer(state, {
+      type: 'dropFailedFiles',
+      ids: collected.failed.map((version) => version.id),
+      notice: unreadableVersionError(collected.unreadable),
+    });
+    assert.deepEqual(
+      state.files.map((file) => file.id),
+      ['a1'],
+    );
   });
 
   test('the notice that this PC cannot keep history survives a successful analysis', () => {
@@ -410,10 +526,10 @@ describe('DB tab history fallback when history is unavailable', () => {
   }
 
   for (const status of [403, 409]) {
-    test(`a ${status} fallback sends one baseline version per name`, async () => {
+    test(`a ${status} fallback sends one version per name, keeping what was already read`, async () => {
       // Two versions of one name are on screen and a third version is a
-      // placeholder that triggers the 403/409: the fallback sends the tab
-      // default of the first name once, plus the other name as it is.
+      // placeholder that triggers the 403/409: the fallback sends the newest
+      // version the screen holds of the first name once, plus the other name.
       const files = [
         item('a1', 'customers.csv', 1_000),
         item('b1', 'orders.csv', 1_500),
@@ -476,6 +592,22 @@ describe('DB tab history fallback when history is unavailable', () => {
     assert.equal(collected.type, 'ready');
     if (collected.type !== 'ready') return;
     assert.equal(collected.files.length, 0);
+  });
+
+  test('a name the screen holds is one group even when its spelling differs', () => {
+    // The same Korean name, once composed (NFC) and once decomposed (NFD).
+    const composed = '한글.csv'.normalize('NFC');
+    const decomposed = '한글.csv'.normalize('NFD');
+    // The newest version is the decomposed placeholder whose content cannot
+    // be read; the screen holds only the older composed version.
+    const files = [item('n1', composed, 1_000), item('n2', decomposed, 2_000, '', 'server')];
+
+    // Both spellings are one name, so the version the screen holds is sent
+    // instead of the name dropping out.
+    assert.deepEqual(
+      fallbackFiles(files, initialHistoryState).map((file) => file.id),
+      ['n1'],
+    );
   });
 });
 

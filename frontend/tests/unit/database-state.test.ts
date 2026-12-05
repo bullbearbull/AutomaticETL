@@ -1046,3 +1046,54 @@ test('sticky history notice survives override, settings, and save changes', () =
   const removed = databaseReducer(state, { type: 'removeFile', id: 'f1' });
   assert.equal(removed.noticeError, null);
 });
+
+test('a plain notice is cleared by override edits, a reset, and the start of a save', () => {
+  const notice = new AppError({ kind: 'server', what: '잠깐 문제가 있었어요', why: 'why', how: 'how', status: 500 });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = { ...state, noticeError: notice, noticeSticky: false };
+
+  for (const action of [
+    { type: 'setOverrides', overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }) },
+    { type: 'resetOverrides' },
+    { type: 'startSaveDb', now: 10 },
+  ] satisfies Array<Parameters<typeof databaseReducer>[1]>) {
+    const next = databaseReducer(state, action);
+    assert.notEqual(next, state, `${action.type} is applied`);
+    assert.equal(next.noticeError, null, `${action.type} clears the plain notice`);
+    assert.equal(next.noticeSticky, false, `${action.type} leaves the notice not sticky`);
+  }
+});
+
+test('the history notice stays through override edits, a reset, and the start of a save, and a successful save clears it', () => {
+  const notice = new AppError({ kind: 'forbidden', what: '기록 없음', why: 'why', how: 'how', status: 403 });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'updateNoticeError', error: notice });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 10,
+  });
+
+  for (const action of [
+    { type: 'setOverrides', overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }) },
+    { type: 'resetOverrides' },
+    { type: 'startSaveDb', now: 20 },
+  ] satisfies Array<Parameters<typeof databaseReducer>[1]>) {
+    const next = databaseReducer(state, action);
+    assert.equal(next.noticeError, notice, `${action.type} keeps the sticky notice`);
+    assert.equal(next.noticeSticky, true, `${action.type} keeps the notice sticky`);
+  }
+
+  // The save that follows succeeds: its result is not hidden by the notice.
+  const started = databaseReducer(state, { type: 'startSaveDb', now: 20 });
+  const saved = databaseReducer(started, { type: 'dismissNoticeError' });
+  assert.equal(saved.noticeError, null);
+  assert.equal(saved.noticeSticky, false);
+});

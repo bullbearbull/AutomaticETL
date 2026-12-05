@@ -1,4 +1,10 @@
-import { applyPinByName, historyFromVersions, resolveVersion, type FileHistory } from '../../lib/fileHistory.ts';
+import {
+  applyPinByName,
+  historyFromVersions,
+  nameKey,
+  resolveVersion,
+  type FileHistory,
+} from '../../lib/fileHistory.ts';
 import { databaseErrorCopy } from './copy.ts';
 import { AppError, isAppError } from '../../lib/errors.ts';
 import { isHistoryUnavailable, type HistoryListing } from './api.ts';
@@ -158,27 +164,108 @@ export type CollectedFiles =
     };
 
 /**
- * The files to send when history is unavailable: one per name, keeping the
- * pinned version or the tab default (`pickHistoryVersion`) and only versions
- * whose content this screen holds. When that chosen version is a placeholder
- * whose original cannot be read, an older version of the same name that the
- * screen does hold is sent instead, so a name never silently drops out.
- * A name the screen holds no usable version of is left out.
+ * The files to send when history is unavailable: only versions whose content
+ * this screen holds, one per name.
+ *
+ * - A name whose version (`pickHistoryVersion`) has content is sent as it is.
+ * - A name whose version is a placeholder gets the newest version of the same
+ *   name that this screen holds, so a name never silently drops out.
+ * - A name the screen holds no usable version of is left out.
+ *
+ * Versions are matched by the shared model's name key (`nameKey`), so two
+ * spellings of one name (NFC/NFD) count as one name.
  */
 export function fallbackFiles(
   files: readonly DatabaseFileViewItem[],
   state: HistoryState,
 ): DatabaseFileViewItem[] {
-  const picked = pickHistoryVersion(files, state);
-  const fallback = picked.map((file): DatabaseFileViewItem | null => {
-    if (hasContent(file)) return file;
-    const sameName = files.filter((other) => other.name === file.name);
-    const older = [...sameName]
-      .filter(hasContent)
-      .sort((a, b) => b.insertedAt - a.insertedAt || b.id.localeCompare(a.id));
-    return older[0] ?? null;
-  });
-  return fallback.filter((file): file is DatabaseFileViewItem => file !== null);
+  const result: DatabaseFileViewItem[] = [];
+  for (const file of pickHistoryVersion(files, state)) {
+    const chosen = hasContent(file) ? file : latestHeldOfName(files, nameKey(file.name));
+    if (chosen !== null) result.push(chosen);
+  }
+  return result;
+}
+
+/** The newest version of `key` that this screen holds, or `null`. */
+function latestHeldOfName(
+  files: readonly DatabaseFileViewItem[],
+  key: string,
+): DatabaseFileViewItem | null {
+  const held = files
+    .filter((file) => nameKey(file.name) === key && hasContent(file))
+    .sort((a, b) => b.insertedAt - a.insertedAt || b.id.localeCompare(a.id));
+  return held[0] ?? null;
+}
+
+/**
+ * The baseline version of `name` among `files` (pin first, then the tab
+ * default), or `null` when no version of the name is left.
+ */
+function repickBaseline(
+  files: readonly DatabaseFileViewItem[],
+  name: string,
+  state: HistoryState,
+): DatabaseFileViewItem | null {
+  const key = nameKey(name);
+  const sameName = files.filter((file) => nameKey(file.name) === key);
+  if (sameName.length === 0) return null;
+  return pickHistoryVersion(sameName, state)[0] ?? null;
+}
+
+/** The request one `fetchContent` call describes. */
+function fetchOf(file: DatabaseFileViewItem): HistoryFetch {
+  return { name: file.name, insertDateMs: file.insertedAt, versionId: file.serverVersionId ?? file.id };
+}
+
+/**
+ * The files of a 403/409 fallback: versions already read are kept as they are
+ * and every name not read yet is replaced by its on-screen version.
+ */
+function fallbackAfterUnavailable(
+  ready: readonly DatabaseFileViewItem[],
+  files: readonly DatabaseFileViewItem[],
+  state: HistoryState,
+): DatabaseFileViewItem[] {
+  const result = [...ready];
+  for (const file of fallbackFiles(files, state)) {
+    const key = nameKey(file.name);
+    if (result.some((entry) => nameKey(entry.name) === key)) continue;
+    result.push(file);
+  }
+  return result;
+}
+
+type ReadOutcome =
+  | { kind: 'content'; file: DatabaseFileViewItem }
+  | { kind: 'failed'; file: DatabaseFileViewItem }
+  | { kind: 'unavailable'; status: number };
+
+/** Reads one placeholder's content; failures are reported, not thrown (abort is). */
+async function readPlaceholder(
+  file: DatabaseFileViewItem,
+  fetchContent: (version: HistoryFetch) => Promise<File>,
+): Promise<ReadOutcome> {
+  try {
+    const content = await fetchContent(fetchOf(file));
+    return { kind: 'content', file: { ...file, file: content, size: content.size } };
+  } catch (error) {
+    if (isAppError(error) && error.kind === 'aborted') throw error;
+    if (isAppError(error) && (error.status === 403 || error.status === 409)) {
+      return { kind: 'unavailable', status: error.status };
+    }
+    return { kind: 'failed', file };
+  }
+}
+
+/** Names and ids of the versions that could not be read. */
+type FailedLists = Pick<Extract<CollectedFiles, { type: 'ready' }>, 'unreadable' | 'failed'>;
+
+function failedLists(failed: readonly DatabaseFileViewItem[]): FailedLists {
+  return {
+    unreadable: failed.map((file) => file.name),
+    failed: failed.map((file) => ({ name: file.name, id: file.id })),
+  };
 }
 
 /**
@@ -186,12 +273,76 @@ export function fallbackFiles(
  * held only on the server is read back through `fetchContent` first; a file
  * whose content this screen already holds is sent as it is.
  *
- * A 403/409 means the server cannot keep or serve history here. The result
- * then holds the versions this screen can still send (`fallbackFiles`), or
- * none at all, together with `unavailableStatus`. Any other failure (404 for a
- * version the server no longer has, 500, a dropped connection) skips that one
- * version and names it in `unreadable`, so the caller reports it rather than
- * silently sending fewer files.
+ * When a version's content cannot be read (anything except 403/409/cancel),
+ * that version is named in `unreadable` and leaves the candidates, and the
+ * name's baseline is picked again among the versions that remain: content the
+ * screen holds is sent, another placeholder is read back. The name is only
+ * dropped when no version of it is left.
+ *
+ * A 403/409 means the server cannot keep or serve history here. Versions
+ * already read are kept and every name not read yet is replaced by its
+ * on-screen version (`fallbackFiles`), together with `unavailableStatus`.
+ * Versions that failed before stay in `unreadable`, so the caller shows them.
+ *
+ * A cancelled read (a newer analysis replaced this one) is not a failure of
+ * the stored version: it is rethrown as it is, so the caller keeps the file
+ * list untouched.
+ */
+/** What one read pass collected: versions to send, failures, and the stop status. */
+interface ReadPass {
+  ready: DatabaseFileViewItem[];
+  failed: DatabaseFileViewItem[];
+  unavailableStatus: number | null;
+}
+
+/**
+ * Reads every placeholder of one candidate list and sorts the files into what
+ * to send and what failed. Returns the 403/409 status as `unavailableStatus`
+ * and stops at that version, keeping the files read so far.
+ */
+async function readCandidates(
+  picked: readonly DatabaseFileViewItem[],
+  fetchContent: (version: HistoryFetch) => Promise<File>,
+): Promise<ReadPass> {
+  const pass: ReadPass = { ready: [], failed: [], unavailableStatus: null };
+  for (const file of picked) {
+    if (hasContent(file)) {
+      pass.ready.push(file);
+      continue;
+    }
+    const outcome = await readPlaceholder(file, fetchContent);
+    if (outcome.kind === 'unavailable') {
+      pass.unavailableStatus = outcome.status;
+      return pass;
+    }
+    if (outcome.kind === 'failed') pass.failed.push(outcome.file);
+    else pass.ready.push(outcome.file);
+  }
+  return pass;
+}
+
+/** The state with the failed names' pins removed, so each re-pick uses the tab default. */
+function withoutPins(state: HistoryState, names: Iterable<string>): HistoryState {
+  const pins = { ...state.pins };
+  for (const name of names) delete pins[name];
+  return { ...state, pins };
+}
+
+/**
+ * The files one analyze/save request should send. A placeholder for a version
+ * held only on the server is read back through `fetchContent` first; a file
+ * whose content this screen already holds is sent as it is.
+ *
+ * When a version's content cannot be read (anything except 403/409/cancel),
+ * that version is named in `unreadable` and leaves the candidates, and the
+ * name's baseline is picked again among the versions that remain: content the
+ * screen holds is sent, another placeholder is read back. The name is only
+ * dropped when no version of it is left.
+ *
+ * A 403/409 means the server cannot keep or serve history here. Versions
+ * already read are kept and every name not read yet is replaced by its
+ * on-screen version (`fallbackFiles`), together with `unavailableStatus`.
+ * Versions that failed before stay in `unreadable`, so the caller shows them.
  *
  * A cancelled read (a newer analysis replaced this one) is not a failure of
  * the stored version: it is rethrown as it is, so the caller keeps the file
@@ -202,43 +353,57 @@ export async function collectRequestFiles(
   state: HistoryState,
   fetchContent: (version: HistoryFetch) => Promise<File>,
 ): Promise<CollectedFiles> {
-  const picked = pickHistoryVersion(files, state);
   const ready: DatabaseFileViewItem[] = [];
-  const failed: UnreadableVersion[] = [];
-  const unreadable: string[] = [];
-  for (const file of picked) {
-    if (hasContent(file)) {
-      ready.push(file);
-      continue;
+  const failed: DatabaseFileViewItem[] = [];
+  // Names whose version failed: each is picked again among the versions left.
+  const retryNames = new Set<string>();
+  let recheckState = state;
+  let picked = pickHistoryVersion(files, state);
+  while (picked.length > 0) {
+    const pass = await readCandidates(picked, fetchContent);
+    ready.push(...pass.ready);
+    failed.push(...pass.failed);
+    if (pass.unavailableStatus !== null) {
+      return {
+        type: 'ready',
+        files: fallbackAfterUnavailable(ready, files, state),
+        ...failedLists(failed),
+        unavailableStatus: pass.unavailableStatus,
+      };
     }
-    let content: File;
-    try {
-      content = await fetchContent({
-        name: file.name,
-        insertDateMs: file.insertedAt,
-        versionId: file.serverVersionId ?? file.id,
-      });
-    } catch (error) {
-      if (isAppError(error) && error.kind === 'aborted') {
-        throw error;
-      }
-      if (isAppError(error) && (error.status === 403 || error.status === 409)) {
-        return {
-          type: 'ready',
-          files: fallbackFiles(files, state),
-          unreadable,
-          failed,
-          unavailableStatus: error.status,
-        };
-      }
-      unreadable.push(file.name);
-      failed.push({ name: file.name, id: file.id });
-      continue;
-    }
-    ready.push({ ...file, file: content, size: content.size });
+    for (const file of pass.failed) retryNames.add(nameKey(file.name));
+    recheckState = withoutPins(recheckState, retryNames);
+    const recheck = repickAfterFailures(files, failed, retryNames, recheckState);
+    ready.push(...recheck.send);
+    picked = recheck.read;
   }
-  if (ready.length === 0 && unreadable.length > 0) return { type: 'empty', unreadable, failed };
-  return { type: 'ready', files: ready, unreadable, failed, unavailableStatus: null };
+  if (ready.length === 0 && failed.length > 0) {
+    return { type: 'empty', ...failedLists(failed) };
+  }
+  return { type: 'ready', files: ready, ...failedLists(failed), unavailableStatus: null };
+}
+
+/**
+ * What a failed name's re-picked baseline does next: send it when the screen
+ * holds its content, read it when it is another placeholder.
+ */
+function repickAfterFailures(
+  files: readonly DatabaseFileViewItem[],
+  failed: readonly DatabaseFileViewItem[],
+  retryNames: ReadonlySet<string>,
+  state: HistoryState,
+): { read: DatabaseFileViewItem[]; send: DatabaseFileViewItem[] } {
+  const failedIds = new Set(failed.map((file) => file.id));
+  const remaining = files.filter((file) => !failedIds.has(file.id));
+  const read: DatabaseFileViewItem[] = [];
+  const send: DatabaseFileViewItem[] = [];
+  for (const name of retryNames) {
+    const baseline = repickBaseline(remaining, name, state);
+    if (baseline === null) continue;
+    if (hasContent(baseline)) send.push(baseline);
+    else read.push(baseline);
+  }
+  return { read, send };
 }
 
 /** Files the server can no longer serve (403/409) go back to the copies held in this screen. */
@@ -349,6 +514,38 @@ export interface HistorySaveDeps {
   unavailable: (status: number | null) => void;
 }
 
+/** What saving one file does next: keep going, or end the run. */
+type SaveStep = 'next' | 'stop';
+
+/**
+ * Reads and stores one file. Returns `'stop'` when the tab closed or the
+ * server cannot keep history here (403/409 ends the run after one notice);
+ * every other failure leaves the screen's copy for the next run to retry.
+ */
+async function saveOneHistoryFile(
+  item: DatabaseFileViewItem,
+  deps: HistorySaveDeps,
+): Promise<SaveStep> {
+  let contentBase64: string;
+  try {
+    contentBase64 = await deps.read(item.file);
+  } catch {
+    return 'next';
+  }
+  if (deps.isClosed()) return 'stop';
+  try {
+    const stored = await deps.add({ filename: item.name, contentBase64 });
+    if (deps.isClosed()) return 'stop';
+    deps.saved({ id: item.id, insertDateMs: stored.insertDateMs, versionId: stored.versionId });
+  } catch (error) {
+    if (isHistoryUnavailable(error)) {
+      deps.unavailable(isAppError(error) ? error.status ?? null : null);
+      return 'stop';
+    }
+  }
+  return 'next';
+}
+
 /**
  * Saves every file into the history, one after another, and reports each one
  * as soon as the server answers.
@@ -365,22 +562,7 @@ export async function saveHistoryFiles(
 ): Promise<void> {
   for (const item of items) {
     if (deps.isClosed()) return;
-    let contentBase64: string;
-    try {
-      contentBase64 = await deps.read(item.file);
-      if (deps.isClosed()) return;
-    } catch {
-      continue;
-    }
-    try {
-      const stored = await deps.add({ filename: item.name, contentBase64 });
-      if (deps.isClosed()) return;
-      deps.saved({ id: item.id, insertDateMs: stored.insertDateMs, versionId: stored.versionId });
-    } catch (error) {
-      if (isHistoryUnavailable(error)) {
-        deps.unavailable(isAppError(error) ? error.status ?? null : null);
-        return;
-      }
-    }
+    const step = await saveOneHistoryFile(item, deps);
+    if (step === 'stop') return;
   }
 }

@@ -13,9 +13,21 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import {
   addHistoryFile,
+  analyzeTables,
+  buildDbDownloadFilename,
+  exportMaskingKeyFile,
+  extractEmptyDataFileName,
+  fetchDownloadFile,
   fetchHistoryFile,
   fetchHistoryListing,
+  fetchMaskingKeyStatus,
+  loadDatabase,
+  saveBlobAsFile,
+  type AnalyzeResult,
   type HistoryListing,
+  type LoadDbResult,
+  type MaskingKeyStatus,
+  type MaskingPolicy,
 } from './api.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
@@ -32,20 +44,6 @@ import {
   loadRememberedDatabaseSettings,
   saveRememberedDatabaseSettings,
 } from '../../lib/tabMemory.ts';
-import {
-  analyzeTables,
-  buildDbDownloadFilename,
-  exportMaskingKeyFile,
-  extractEmptyDataFileName,
-  fetchDownloadFile,
-  fetchMaskingKeyStatus,
-  loadDatabase,
-  saveBlobAsFile,
-  type AnalyzeResult,
-  type LoadDbResult,
-  type MaskingKeyStatus,
-  type MaskingPolicy,
-} from './api.ts';
 import {
   databaseErrorCopy,
   exportCopy,
@@ -469,6 +467,18 @@ export default function DatabaseTab({
       fetchHistoryFile(version, { signal }),
     );
     if (collected.type === 'empty') {
+      // Only the versions that could not be read leave the list; another
+      // version of the same name stays.
+      if (collected.unreadable.length > 0) {
+        dispatchSynced({
+          type: 'dropFailedFiles',
+          ids: collected.failed.map((version) => version.id),
+          notice: buildRejectedFilesError(
+            collected.unreadable.map((name) => ({ name, error: unreadableVersionError([name]) })),
+            0,
+          ),
+        });
+      }
       return {
         files: [],
         unreadable: collected.unreadable,
@@ -477,11 +487,13 @@ export default function DatabaseTab({
       };
     }
     if (collected.unavailableStatus !== null) {
+      // Files already read stay; versions that failed before are still named,
+      // so the notice lists them while analysis runs with the files on screen.
       setHistoryUnavailableNotice(collected.unavailableStatus);
       return {
         files: collected.files,
-        unreadable: [],
-        failed: [],
+        unreadable: collected.unreadable,
+        failed: collected.failed,
         unavailableStatus: collected.unavailableStatus,
       };
     }
@@ -1164,6 +1176,7 @@ export default function DatabaseTab({
         editRevision: startEditRev,
       });
       dispatch({ type: 'markExported', fileRevision: startFileRev, editRevision: startEditRev });
+      dispatch({ type: 'dismissNoticeError' });
       pushFeedback(exportCopy.savedDb(downloadName), true);
     } else if (dl.type === 'missing') {
       setDownloadState({
@@ -1393,6 +1406,7 @@ export default function DatabaseTab({
             fileRevision: startFileRev,
             editRevision: expectedEditRevision,
           });
+          dispatch({ type: 'dismissNoticeError' });
           pushFeedback(exportCopy.savedDb(downloadName), true);
         } else if (dl.type === 'missing') {
           setDownloadState({
