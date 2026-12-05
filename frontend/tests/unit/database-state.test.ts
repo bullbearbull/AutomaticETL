@@ -1187,3 +1187,4 @@ test('the history notice stays through override edits, a reset, and the start of
   assert.equal(saved.noticeError, null);
   assert.equal(saved.noticeSticky, false);
 });
+

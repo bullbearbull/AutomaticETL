@@ -47,10 +47,6 @@ export interface FileHistoryListProps {
  * - the name's versions folded under it, newest first, each with a Set box,
  * - a note for a version that is only on screen and cannot be set yet.
  *
- * A name with only one version still shows that version's Set box, so a pin
- * left on the last version can be cleared and a single stored version can be
- * set before the next one arrives.
- *
  * Everything is a native button or checkbox, so Enter/Space expand and set,
  * and screen readers hear the name, the insert time and the checked state.
  */
@@ -116,31 +112,30 @@ function NameRow({ row, isExpanded, actions, copy }: Readonly<{
   actions: RowActions;
   copy: FileHistoryListCopy;
 }>) {
-  const baseline = row.versions.find((version) => version.isBaseline);
-  // A name with more than one version folds them under the name.
-  const hasVersions = row.versions.length > 1;
+  const liveBaseline = row.versions.find((version) => version.isBaseline);
   return (
     <li className={styles.row} data-file-history-row>
       <div className={styles.header}>
         <NameButton row={row} isExpanded={isExpanded} actions={actions} copy={copy} />
         {row.baselineIsLatest ? <span className={styles.latest}>{copy.latestTag}</span> : null}
+        {liveBaseline && row.versions.length === 1 ? (
+          // One version: its Set box stays here, so the name can still be
+          // unpinned after the other versions were taken out.
+          <>
+            {liveBaseline.isSet ? <span className={styles.baseline}>{copy.baselineTag}</span> : null}
+            {liveBaseline.serverId === null ? (
+              <span className={styles.unavailable}>{copy.setUnavailableText}</span>
+            ) : (
+              <SetCheckbox row={row} version={liveBaseline} actions={actions} copy={copy} />
+            )}
+            <RemoveButton version={liveBaseline} actions={actions} />
+          </>
+        ) : null}
       </div>
       <p className={`${styles.insertDate} tabular-nums`}>{copy.insertDate(row.baselineDateText)}</p>
       <p className={styles.period}>{row.baselinePeriodText}</p>
-      {hasVersions ? (
-        isExpanded ? (
-          <VersionList row={row} actions={actions} copy={copy} />
-        ) : null
-      ) : baseline ? (
-        // The only version still shows its Set box: a pin left on it after the
-        // other versions left can be cleared, and a single stored version can
-        // be set before the next one arrives.
-        <ul className={styles.versionList}>
-          <li className={styles.version} data-file-history-version>
-            <SetControl row={row} version={baseline} actions={actions} copy={copy} />
-            <RemoveButton version={baseline} actions={actions} />
-          </li>
-        </ul>
+      {isExpanded && row.versions.length > 1 ? (
+        <VersionList row={row} actions={actions} copy={copy} />
       ) : null}
     </li>
   );
@@ -204,30 +199,17 @@ function VersionList({ row, actions, copy }: Readonly<{
             </span>
             <span className={styles.versionPeriod}>{version.periodText}</span>
             {version.isSet ? <span className={styles.baseline}>{copy.baselineTag}</span> : null}
-            <SetControl row={row} version={version} actions={actions} copy={copy} />
+            {version.serverId === null ? (
+              <span className={styles.unavailable}>{copy.setUnavailableText}</span>
+            ) : (
+              <SetCheckbox row={row} version={version} actions={actions} copy={copy} />
+            )}
             <RemoveButton version={version} actions={actions} />
           </li>
         ))}
       </ul>
     </div>
   );
-}
-
-/**
- * The Set control of one version: its checkbox, or the note that it cannot be
- * set yet. A version with no server id is only on screen, so it has nothing
- * to pin.
- */
-function SetControl({ row, version, actions, copy }: Readonly<{
-  row: HistoryRow;
-  version: HistoryRowVersion;
-  actions: Pick<RowActions, 'onToggleSet' | 'disabled'>;
-  copy: Pick<FileHistoryListCopy, 'setLabel' | 'setButton' | 'unsetButton' | 'setUnavailableText'>;
-}>) {
-  if (version.serverId === null) {
-    return <span className={styles.unavailable}>{copy.setUnavailableText}</span>;
-  }
-  return <SetCheckbox row={row} version={version} actions={actions} copy={copy} />;
 }
 
 /**

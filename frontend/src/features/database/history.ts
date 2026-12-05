@@ -26,7 +26,7 @@ import type { DatabaseFileViewItem } from './state.ts';
 export interface HistoryState {
   /** Tab default when no version of the name is pinned. */
   policy: 'latest' | 'oldest';
-  /** Name → pinned version id, as `GET /api/history` reports it. */
+  /** `nameKey` → pinned version id, as `GET /api/history` reports it. */
   pins: Readonly<Record<string, string>>;
 }
 
@@ -87,11 +87,15 @@ export function pickHistoryVersion(
   return result;
 }
 
-/** The server's pinned version ids, keyed by name. */
+/**
+ * The server's pinned version ids, keyed by `nameKey`. The listing reports the
+ * name as it was stored, which may be spelled differently (NFC/NFD) from the
+ * file on screen, so both sides of a pin are keyed the same way.
+ */
 export function pinsFromListing(listing: HistoryListing): Readonly<Record<string, string>> {
   const pins: Record<string, string> = {};
   for (const group of listing.names) {
-    if (group.pinned !== null) pins[group.name] = group.pinned;
+    if (group.pinned !== null) pins[nameKey(group.name)] = group.pinned;
   }
   return pins;
 }
