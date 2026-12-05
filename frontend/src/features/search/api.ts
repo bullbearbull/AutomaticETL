@@ -12,6 +12,16 @@ import { displayText } from '../../lib/strings.ts';
 import { searchErrorCopy } from './copy.ts';
 
 export type RerankerKind = 'none' | 'onnx';
+export type DocumentType = 'general' | 'provision';
+export type DocumentTypeSelection = 'auto' | DocumentType;
+
+export interface DocumentTypeDetectionInfo {
+  docType: DocumentType;
+  articleCount: number;
+  hasSupplement: boolean;
+  hasEnforcementCue: boolean;
+  articleRatio: number;
+}
 
 export interface IndexedDocumentInfo {
   docId: string;
@@ -22,6 +32,11 @@ export interface IndexedDocumentInfo {
   pageCount: number;
   sectionCount: number;
   tableCount: number;
+  docType: DocumentType | null;
+  detection: DocumentTypeDetectionInfo | null;
+  detectedStartDate: string | null;
+  detectedEndDate: string | null;
+  needsReview: boolean;
 }
 
 export interface SectionNodeInfo {
@@ -117,6 +132,7 @@ export interface DocTableQueryResult {
 
 export interface DocIndexBuildRequest {
   files: Array<{ filename: string; content_base64: string }>;
+  doc_type?: DocumentTypeSelection;
 }
 
 export interface DocIndexQueryRequest {
@@ -180,8 +196,27 @@ function rawStrList(value: unknown): string[] {
   return asArray(value).map((item) => str(item));
 }
 
+function parseDocumentType(value: unknown): DocumentType | null {
+  return value === 'general' || value === 'provision' ? value : null;
+}
+
+function normalizeDetection(raw: unknown): DocumentTypeDetectionInfo | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const r = raw as RawRecord;
+  const docType = parseDocumentType(r.doc_type);
+  if (!docType) return null;
+  return {
+    docType,
+    articleCount: Math.max(0, Math.trunc(num(r.article_count, 0))),
+    hasSupplement: r.has_supplement === true,
+    hasEnforcementCue: r.has_enforcement_cue === true,
+    articleRatio: Math.max(0, Math.min(1, num(r.article_ratio, 0))),
+  };
+}
+
 function normalizeDocument(raw: unknown): IndexedDocumentInfo {
   const r = asRecord(raw);
+  const detection = normalizeDetection(r.detection);
   return {
     docId: str(r.doc_id),
     sourcePath: str(r.source_path),
@@ -191,6 +226,11 @@ function normalizeDocument(raw: unknown): IndexedDocumentInfo {
     pageCount: Math.max(1, num(r.page_count, 1)),
     sectionCount: Math.max(0, num(r.section_count, 0)),
     tableCount: Math.max(0, num(r.table_count, 0)),
+    docType: parseDocumentType(r.doc_type) ?? detection?.docType ?? null,
+    detection,
+    detectedStartDate: optStr(r.detected_start_date),
+    detectedEndDate: optStr(r.detected_end_date),
+    needsReview: r.needs_review === true,
   };
 }
 

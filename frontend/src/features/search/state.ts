@@ -1,6 +1,7 @@
 import type { AppError } from '../../lib/errors.ts';
 import type {
   DocIndexBuildResult,
+  DocumentTypeSelection,
   EvidenceHitInfo,
   RerankerKind,
   SearchEvidencePack,
@@ -32,11 +33,15 @@ export const DEFAULT_SEARCH_SETTINGS: SearchSettings = {
   rerankerModel: '',
 };
 
+export const DEFAULT_DOCUMENT_TYPE: DocumentTypeSelection = 'auto';
+
 export type BuildPhase = 'idle' | 'building' | 'ready' | 'error';
 
 export interface SearchState {
   files: SearchFileItem[];
   settings: SearchSettings;
+  docType: DocumentTypeSelection;
+  indexedDocType: DocumentTypeSelection | null;
   index: DocIndexBuildResult | null;
   buildPhase: BuildPhase;
   /** Monotonic revision bumped whenever `files` change. */
@@ -74,6 +79,8 @@ export interface SearchState {
 export const initialSearchState: SearchState = {
   files: [],
   settings: DEFAULT_SEARCH_SETTINGS,
+  docType: DEFAULT_DOCUMENT_TYPE,
+  indexedDocType: null,
   index: null,
   buildPhase: 'idle',
   fileRevision: 0,
@@ -104,11 +111,18 @@ export type SearchAction =
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSkippedNotice'; notice: AppError | null }
   | { type: 'setSettings'; patch: Partial<SearchSettings> }
+  | { type: 'setDocType'; docType: DocumentTypeSelection }
   | { type: 'setDocFilter'; docId: string }
   | { type: 'setQuery'; query: string }
   | { type: 'setNoticeError'; error: AppError; fileRevision: number; now: number }
   | { type: 'startBuild'; now: number }
-  | { type: 'buildSucceeded'; result: DocIndexBuildResult; fileRevision: number; now: number }
+  | {
+      type: 'buildSucceeded';
+      result: DocIndexBuildResult;
+      fileRevision: number;
+      docType?: DocumentTypeSelection;
+      now: number;
+    }
   | { type: 'buildFailed'; error: AppError; fileRevision: number; now: number }
   | { type: 'startSearch'; query: string; now: number }
   | { type: 'searchSucceeded'; result: SearchEvidencePack; fileRevision: number; now: number }
@@ -221,6 +235,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         return {
           ...initialSearchState,
           settings: state.settings,
+          docType: state.docType,
           query: state.query,
           fileRevision: state.fileRevision + 1,
         };
@@ -246,6 +261,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
       return {
         ...initialSearchState,
         settings: state.settings,
+        docType: state.docType,
         fileRevision: state.fileRevision + 1,
       };
     case 'setValidationError':
@@ -262,6 +278,25 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
       return {
         ...state,
         settings: { ...state.settings, ...action.patch },
+      };
+    case 'setDocType':
+      if (action.docType === state.docType) return state;
+      if (state.files.length === 0) {
+        return { ...state, docType: action.docType };
+      }
+      return {
+        ...state,
+        docType: action.docType,
+        fileRevision: state.fileRevision + 1,
+        error: null,
+        errorBeforeValidation: null,
+        noticeError: null,
+        lastSearchFailed: false,
+        searching: false,
+        searchResult: null,
+        partitionedHits: null,
+        selectedHitId: null,
+        copied: false,
       };
     case 'setDocFilter':
       if (action.docId === state.docFilterId) return state;
@@ -301,6 +336,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         ...state,
         index: action.result,
         indexedFileRevision: action.fileRevision,
+        indexedDocType: action.docType ?? state.docType,
         buildPhase: 'ready',
         error: null,
         errorBeforeValidation: null,

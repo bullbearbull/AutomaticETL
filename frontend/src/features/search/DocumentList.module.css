@@ -139,6 +139,79 @@
   line-height: var(--line-height-tiny);
 }
 
+.docAnalysis {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  margin-top: var(--space-1);
+  padding-top: var(--space-1);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.docType {
+  color: var(--color-text);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+  font-weight: var(--font-weight-strong);
+}
+
+.docEvidence {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+  overflow-wrap: anywhere;
+}
+
+.docDates {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.docDateRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+}
+
+.docDateLabel {
+  color: var(--color-text-secondary);
+}
+
+.docDateValue {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.badgeAuto,
+.badgeReview {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+}
+
+.badgeAuto {
+  color: var(--color-text-secondary);
+  background: var(--color-bg);
+  border: var(--border-width) solid var(--color-divider);
+}
+
+.badgeReview {
+  color: var(--color-status-warning);
+  background: var(--color-status-warning-bg);
+  border: var(--border-width) solid var(--color-status-warning);
+  font-weight: var(--font-weight-strong);
+}
+
 .settings {
   min-width: 0;
 }

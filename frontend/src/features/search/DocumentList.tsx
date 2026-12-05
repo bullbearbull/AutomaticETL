@@ -3,8 +3,8 @@ import { ListBox, ListBoxItem, useDrop } from 'react-aria-components';
 import { Button, FileDropZone } from '../../components/index.ts';
 import { filesFromItems } from '../../lib/dropFiles.ts';
 import { formatBytes } from '../../lib/files.ts';
-import type { DocIndexBuildResult } from './api.ts';
-import { listCopy } from './copy.ts';
+import type { DocIndexBuildResult, DocumentTypeSelection } from './api.ts';
+import { formatDocumentAnalysis, listCopy, type DocumentDateDisplay } from './copy.ts';
 import { baseFileName, isApproxPageFormat, pageUnitFor } from './formats.ts';
 import type { SearchFileItem } from './state.ts';
 import styles from './DocumentList.module.css';
@@ -16,16 +16,31 @@ export interface DocumentListProps {
   index: DocIndexBuildResult | null;
   docFilterId: string;
   onDocFilterChange: (docId: string) => void;
+  selectedDocType?: DocumentTypeSelection | null;
   settings: ReactNode;
   disabled?: boolean;
 }
 
 const ALL_DOCS_KEY = '__all__';
 
+function DateRow({ date }: Readonly<{ date: DocumentDateDisplay }>) {
+  return (
+    <span className={styles.docDateRow}>
+      <span className={styles.docDateLabel}>{date.label}:</span>
+      <span className={`${styles.docDateValue} tabular-nums`}>{date.value}</span>
+      {date.badgeText ? (
+        <span className={date.badge === 'review' ? styles.badgeReview : styles.badgeAuto}>
+          {date.badgeText}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 /**
  * Left column (`목록`) for the search tab:
  * - Uploaded documents with remove buttons and drop target
- * - Search scope filter (`전체 문서` or one specific document)
+ * - Search scope filter (`전체 문서` or one specific document) with read-only type/date metadata
  * - Folded 세부 설정
  */
 export function DocumentList({
@@ -35,6 +50,7 @@ export function DocumentList({
   index,
   docFilterId,
   onDocFilterChange,
+  selectedDocType = 'auto',
   settings,
   disabled = false,
 }: Readonly<DocumentListProps>) {
@@ -60,6 +76,7 @@ export function DocumentList({
           id: ALL_DOCS_KEY,
           name: listCopy.allDocumentsLabel(index.documents.length),
           meta: listCopy.allDocumentsOption(index.sections.length),
+          analysis: null,
         },
         ...index.documents.map((doc) => {
           const name = baseFileName(doc.sourcePath) || doc.title || doc.docId;
@@ -71,6 +88,7 @@ export function DocumentList({
             id: doc.docId,
             name,
             meta: listCopy.documentMeta(pageLabel, doc.sectionCount, doc.tableCount),
+            analysis: formatDocumentAnalysis(doc, selectedDocType),
           };
         }),
       ]
@@ -145,11 +163,23 @@ export function DocumentList({
             {(item) => (
               <ListBoxItem
                 id={item.id}
-                textValue={`${item.name}, ${item.meta}`}
+                textValue={listCopy.documentOption(item.name, item.meta)}
                 className={styles.docItem}
               >
                 <span className={styles.docName}>{item.name}</span>{' '}
                 <span className={`${styles.docMeta} tabular-nums`}>{item.meta}</span>
+                {item.analysis ? (
+                  <span className={styles.docAnalysis}>
+                    <span className={styles.docType}>{item.analysis.typeLabel}</span>
+                    {item.analysis.evidenceLine ? (
+                      <span className={styles.docEvidence}>{item.analysis.evidenceLine}</span>
+                    ) : null}
+                    <span className={styles.docDates}>
+                      <DateRow date={item.analysis.startDate} />
+                      <DateRow date={item.analysis.endDate} />
+                    </span>
+                  </span>
+                ) : null}
               </ListBoxItem>
             )}
           </ListBox>
