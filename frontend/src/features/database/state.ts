@@ -9,6 +9,7 @@ import {
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import { unmaskedPiiColumns } from './pii.ts';
+import { storedKey } from './history.ts';
 
 /** Matches StatusBar `tone` and StepIndicator `current` without pulling JSX into unit tests. */
 export type StatusTone = 'idle' | 'busy' | 'done' | 'warning' | 'error';
@@ -384,6 +385,17 @@ function dismissDbValidationError(state: DatabaseState): DatabaseState {
   };
 }
 
+/** The reducer drops a second copy of one stored server version, whatever its name or time. */
+function sameStoredVersion(
+  kept: readonly DatabaseFileItem[],
+  item: DatabaseFileItem,
+): boolean {
+  if (item.serverVersionId !== undefined) {
+    return kept.some((file) => file.serverVersionId === item.serverVersionId);
+  }
+  return kept.some((file) => file.serverVersionId === undefined && storedKey(file) === storedKey(item));
+}
+
 export function databaseReducer(state: DatabaseState, action: DatabaseAction): DatabaseState {
   switch (action.type) {
     case 'mergeFiles':
@@ -405,9 +417,16 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         bundleExpired: false,
       };
     case 'restoreHistory': {
-      // Files picked while the list was loading stay; stored versions join them.
-      const known = new Set(state.files.map((file) => `${file.name}\u0000${file.insertedAt}`));
-      const added = action.items.filter((item) => !known.has(`${item.name}\u0000${item.insertedAt}`));
+      // Files picked while the list was loading stay; stored versions join
+      // them. Two items of one name are the same version when both carry a
+      // server version id; only a picked file without one is matched by name
+      // and insert time.
+      const added: DatabaseFileItem[] = [];
+      for (const item of action.items) {
+        if (state.files.some((file) => sameStoredVersion([file], item))) continue;
+        if (added.some((file) => sameStoredVersion([file], item))) continue;
+        added.push(item);
+      }
       if (added.length === 0) return state;
       const files = [...state.files, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
       return { ...state, files, fileRevision: state.fileRevision + 1 };

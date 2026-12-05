@@ -467,25 +467,33 @@ export function historyRetryFailure(
 }
 
 /**
+ * The name and insert time that identify a file without a server version id,
+ * shared with the reducer's `restoreHistory`.
+ */
+export function storedKey(file: Pick<DatabaseFileViewItem, 'name' | 'insertedAt'>): string {
+  return `${nameKey(file.name)}\u0000${file.insertedAt}`;
+}
+
+/**
  * The listing's versions plus the files already on screen, without a file that
  * appears twice. A stored version is left out when the screen already shows a
- * file with the same name at the same millisecond, or the same server version
- * id (a saved file next to the listing's placeholder), so saving-then-reloading,
- * or a list that arrives twice, does not double an entry.
+ * file with the same server version id (a saved file next to the listing's
+ * placeholder), or - only for a file without a version id - the same name at
+ * the same millisecond, so saving-then-reloading, or a list that arrives
+ * twice, does not double an entry.
  */
 export function mergeRestoredFiles(
   existing: readonly DatabaseFileViewItem[],
   listing: HistoryListing,
 ): DatabaseFileViewItem[] {
-  const known = new Set(existing.map((file) => `${nameKey(file.name)}\u0000${file.insertedAt}`));
+  const known = new Set(existing.map(storedKey));
   const knownVersions = new Set(
     existing.flatMap((file) => (file.serverVersionId === undefined ? [] : [file.serverVersionId])),
   );
-  const added = restoredFiles(listing).filter(
-    (file) =>
-      !known.has(`${nameKey(file.name)}\u0000${file.insertedAt}`) &&
-      (file.serverVersionId === undefined || !knownVersions.has(file.serverVersionId)),
-  );
+  const added = restoredFiles(listing).filter((file) => {
+    if (file.serverVersionId !== undefined) return !knownVersions.has(file.serverVersionId);
+    return !known.has(storedKey(file));
+  });
   return [...existing, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
 }
 

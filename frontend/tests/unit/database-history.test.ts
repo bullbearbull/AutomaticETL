@@ -803,7 +803,8 @@ describe('DB tab history restore while a list is loading', () => {
   });
 
   test('the same version is not listed twice', () => {
-    const saved = item('f1', 'report.csv', 1_000, '1,a');
+    // The saved file keeps the version id the server reported, as `markFilesSaved` sets it.
+    const saved = { ...item('f1', 'report.csv', 1_000, '1,a'), serverVersionId: 'v1' };
     const listing = listingOf([
       { name: 'report.csv', versions: [{ versionId: 'v1', name: 'report.csv', insertDateMs: 1_000 }] },
     ]);
@@ -866,6 +867,84 @@ describe('DB tab history shows one row per stored version', () => {
     const [kept] = state.files;
     assert.ok(kept && kept.file.size > 0);
     assert.equal(kept?.serverVersionId, 'v9');
+  });
+});
+
+describe('DB tab history duplicate detection by server version', () => {
+  function unsaved(name: string, rows: string) {
+    return item(`unsaved-${name}`, name, 1_000, rows);
+  }
+
+  function listingAt(name: string, versionId: string) {
+    return listingOf([{ name, versions: [{ versionId, name, insertDateMs: 1_000 }] }]);
+  }
+
+  test('an unsaved file and a stored version at the same time are both kept when merging', () => {
+    const unsavedFile = unsaved('a.csv', '1,one');
+    const merged = mergeRestoredFiles([unsavedFile], listingAt('a.csv', 'v-x'));
+
+    assert.equal(merged.length, 2);
+    assert.deepEqual(merged.map((file) => file.id).sort(), [`history-v-x`, unsavedFile.id].sort());
+  });
+
+  test('two files with the same server version id keep only one when merging', () => {
+    const stored = {
+      ...item('s1', 'a.csv', 2_000),
+      serverVersionId: 'v-x',
+    };
+    const merged = mergeRestoredFiles([stored], listingAt('a.csv', 'v-x'));
+
+    assert.deepEqual(
+      merged.map((file) => file.id),
+      ['s1'],
+    );
+  });
+
+  test('an unsaved file and a stored version at the same time are both kept when restoring', () => {
+    const unsavedFile = unsaved('a.csv', '1,one');
+    const stored = {
+      id: 'history-v-x',
+      file: new File([], 'a.csv', { type: 'text/csv' }),
+      name: 'a.csv',
+      size: 10,
+      insertedAt: 1_000,
+      source: 'server' as const,
+      serverVersionId: 'v-x',
+    };
+    let state = databaseReducer(initialDatabaseState, {
+      type: 'mergeFiles',
+      items: [unsavedFile],
+    });
+    state = databaseReducer(state, { type: 'restoreHistory', items: [stored] });
+
+    assert.equal(state.files.length, 2);
+    assert.deepEqual(
+      state.files.map((file) => file.id).sort(),
+      [stored.id, unsavedFile.id].sort(),
+    );
+  });
+
+  test('two files with the same server version id keep only one when restoring', () => {
+    const first = {
+      id: 'history-v-x',
+      file: new File([], 'a.csv', { type: 'text/csv' }),
+      name: 'a.csv',
+      size: 10,
+      insertedAt: 1_000,
+      source: 'server' as const,
+      serverVersionId: 'v-x',
+    };
+    const second = { ...first, id: 'history-v-x-copy', insertedAt: 3_000 };
+    let state = databaseReducer(initialDatabaseState, {
+      type: 'mergeFiles',
+      items: [item('f1', 'b.csv', 500)],
+    });
+    state = databaseReducer(state, { type: 'restoreHistory', items: [first, second] });
+
+    assert.deepEqual(
+      state.files.map((file) => file.id),
+      ['f1', 'history-v-x'],
+    );
   });
 });
 

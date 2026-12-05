@@ -339,8 +339,9 @@ export default function DatabaseTab({
    * version instead of replacing one. Every accepted file is saved to
    * completion, even when more files arrive meanwhile; the save indicator is
    * recorded per file as each one finishes. A 403/409 switches the tab to
-   * screen-only files with one short notice; other failures keep the file on
-   * screen and leave the next add to retry.
+   * screen-only files with one short notice; any other failure keeps the file
+   * on screen, retries nothing, and names every failed file in one notice when
+   * the run ends.
    */
   const pushHistoryFiles = (items: readonly DatabaseFileItemWithHistory[]) => {
     void saveHistoryFiles(items, {
@@ -462,7 +463,10 @@ export default function DatabaseTab({
           restoreThenAnalyze(restored);
           return;
         }
-        takePendingRestore(historyBefore);
+        // The deferred merge is measured against the history from before the
+        // listing arrived, even when it has to start right away.
+        pendingHistoryBeforeRef.current = historyBefore;
+        if (takePendingRestore(historyBefore)) pendingHistoryBeforeRef.current = null;
       })
       .catch(() => {
         // A failed list only means there is nothing to restore; the first add
@@ -903,6 +907,8 @@ export default function DatabaseTab({
     setHandoffState(batch.handoffState);
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
+    // Recorded at once so a callback reading the ref sees the end of the download.
+    autoDownloadingRef.current = false;
     setAutoDownloadingDb(false);
     redownloadController.current?.abort();
     redownloadController.current = null;
@@ -967,6 +973,8 @@ export default function DatabaseTab({
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
+    // Recorded at once so a callback reading the ref sees the end of the download.
+    autoDownloadingRef.current = false;
     setAutoDownloadingDb(false);
     redownloadController.current?.abort();
     redownloadController.current = null;
@@ -1297,6 +1305,8 @@ export default function DatabaseTab({
     window.clearTimeout(debounceTimer.current);
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
+    // Recorded at once so a callback reading the ref sees the end of the download.
+    autoDownloadingRef.current = false;
     setAutoDownloadingDb(false);
     saveController.current?.abort();
     redownloadController.current?.abort();
@@ -1381,6 +1391,7 @@ export default function DatabaseTab({
         resolvedOutcome.loadResult.status !== 'failed' && Boolean(resolvedOutcome.downloadToken);
       if (willAutoDownload) {
         downloadBusyRef.current = true;
+        autoDownloadingRef.current = true;
         setAutoDownloadingDb(true);
       }
       dispatchSynced({
@@ -1425,6 +1436,7 @@ export default function DatabaseTab({
         } finally {
           if (myDlSeq === downloadSeq.current) {
             downloadBusyRef.current = false;
+            autoDownloadingRef.current = false;
             setAutoDownloadingDb(false);
           }
         }
