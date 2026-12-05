@@ -7,6 +7,9 @@
  *   (`data:` and `blob:` URLs are allowed).
  *
  * Tests read `requests` to check which URLs the page asked for.
+ *
+ * Each test also starts with an empty history folder, so a file an earlier
+ * test stored never shows up in this one.
  */
 import { test as base, expect } from '@playwright/test';
 import type { Dialog } from '@playwright/test';
@@ -30,7 +33,14 @@ function isLocal(url: string): boolean {
 
 export const test = base.extend<{ pageLog: PageLog }>({
   pageLog: [
-    async ({ page }, use) => {
+    async ({ page, request }, use) => {
+      // The `request` context sends the same token header as the page; the
+      // server refuses a call without it, so a non-2xx here fails the test.
+      const response = await request.post('/api/history/delete-all', { data: {} });
+      if (!response.ok()) {
+        throw new Error(`history delete-all failed: ${response.status()} ${await response.text()}`);
+      }
+
       const log: PageLog = { requests: [], cspViolations: [] };
       page.on('request', (request) => log.requests.push(request.url()));
       // The screen asks before it leaves while it holds a result, and a

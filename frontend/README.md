@@ -31,7 +31,7 @@ npm ci
 
 빌드 결과를 실제 서버로 확인하려면 `npm run build` 뒤에 `uv run autoetl ui`를 실행하고 `http://127.0.0.1:8765/next/`를 연다.
 
-`test:e2e`는 저장소 루트에서 `uv run --frozen autoetl ui --port 8799 --no-browser`로 실제 서버를 띄우고, 그 서버가 주는 빌드 결과(`/next/`)를 Chromium으로 조작한다. 그래서 먼저 저장소 루트에서 `uv sync --frozen`을, 이 폴더에서 `npm run build`를 실행해 둔다. 로컬에서는 8799 포트에 이미 떠 있는 서버를 그대로 쓴다(직접 띄운 서버를 쓰려면 서버와 테스트에 같은 `AUTOETL_UI_TOKEN`을 준다). Playwright 브라우저는 처음 한 번 `npx playwright install chromium`으로 설치한다. 실패하면 `playwright-report/`에 보고서가 남는다(`npx playwright show-report`). `@playwright/test`와 `playwright-core`는 같은 버전으로 함께 올린다(`@axe-core/playwright`가 `playwright-core`의 타입을 쓰기 때문이다).
+`test:e2e`는 저장소 루트에서 `uv run --frozen autoetl ui --port 8799 --no-browser`로 실제 서버를 띄우고, 그 서버가 주는 빌드 결과(`/next/`)를 Chromium으로 조작한다. 그래서 먼저 저장소 루트에서 `uv sync --frozen`을, 이 폴더에서 `npm run build`를 실행해 둔다. 테스트는 사용자의 실제 파일 이력을 건드리지 않도록 매번 새 임시 폴더를 이력 위치로 준 서버를 띄우고, 각 테스트 전에 그 폴더를 비운다. 그래서 8799 포트에 서버가 이미 떠 있으면 먼저 종료한다(Playwright가 새로 띄우지 못하고 멈춘다). Playwright 브라우저는 처음 한 번 `npx playwright install chromium`으로 설치한다. 실패하면 `playwright-report/`에 보고서가 남는다(`npx playwright show-report`). `@playwright/test`와 `playwright-core`는 같은 버전으로 함께 올린다(`@axe-core/playwright`가 `playwright-core`의 타입을 쓰기 때문이다).
 
 ## 폴더 구성
 

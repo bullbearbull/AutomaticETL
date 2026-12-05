@@ -312,6 +312,135 @@ export async function fetchMaskingKeyStatus(options: RequestOptions = {}): Promi
   };
 }
 
+/** One version as `GET /api/history` reports it (no original content). */
+export interface HistoryVersionInfo {
+  versionId: string;
+  name: string;
+  insertDateMs: number;
+  size: number;
+  effectiveStartDate?: string;
+  effectiveEndDate?: string;
+}
+
+export interface HistoryListing {
+  /** Versions of each name, newest first, in the order the server stores them. */
+  names: Array<{ name: string; versions: HistoryVersionInfo[]; pinned: string | null }>;
+  policy: 'latest' | 'oldest';
+}
+
+/**
+ * True when the server cannot keep history at all for this client: remote
+ * access is not allowed (403) or the history folder can't be read or written
+ * (409). The screen then keeps files in memory only.
+ */
+export function isHistoryUnavailable(error: unknown): boolean {
+  return error instanceof AppError && (error.status === 403 || error.status === 409);
+}
+
+function normalizeHistoryVersion(raw: unknown): HistoryVersionInfo | null {
+  const body = rec(raw);
+  const versionId = optStr(body.version_id);
+  const name = optStr(body.name);
+  const insertDateMs = typeof body.insert_date_ms === 'number' ? body.insert_date_ms : Number.NaN;
+  if (!versionId || !name || !Number.isFinite(insertDateMs)) return null;
+  const size = typeof body.size === 'number' ? body.size : 0;
+  const start = optStr(body.effective_start_date);
+  const end = optStr(body.effective_end_date);
+  return {
+    versionId,
+    name,
+    insertDateMs,
+    size,
+    ...(start ? { effectiveStartDate: start } : {}),
+    ...(end ? { effectiveEndDate: end } : {}),
+  };
+}
+
+/** Parses `GET /api/history` defensively; versions without an id or name are dropped. */
+export function normalizeHistoryListing(raw: unknown): HistoryListing {
+  const body = rec(raw);
+  const names = Array.isArray(body.names) ? body.names : [];
+  return {
+    names: names.map((entry) => {
+      const group = rec(entry);
+      const versions = Array.isArray(group.versions) ? group.versions : [];
+      return {
+        name: optStr(group.name) ?? '',
+        pinned: optStr(group.pinned),
+        versions: versions
+          .map(normalizeHistoryVersion)
+          .filter((version): version is HistoryVersionInfo => version !== null),
+      };
+    }),
+    policy: body.policy === 'oldest' ? 'oldest' : 'latest',
+  };
+}
+
+/** GET the stored history (names, versions, pins, policy). */
+export async function fetchHistoryListing(options: RequestOptions = {}): Promise<HistoryListing> {
+  return normalizeHistoryListing(await getJson<unknown>('/api/history', options));
+}
+
+/** Keeps a copy of an uploaded file as a new version and returns the stored version. */
+export async function addHistoryFile(
+  file: { filename: string; contentBase64: string },
+  options: RequestOptions = {},
+): Promise<HistoryVersionInfo> {
+  const raw = await postJson<unknown>(
+    '/api/history/add',
+    { filename: file.filename, content_base64: file.contentBase64 },
+    options,
+  );
+  const version = normalizeHistoryVersion(rec(raw).version);
+  if (version === null) {
+    throw new AppError({
+      kind: 'server',
+      ...errorCopy.server,
+      detail: '파일 이력 응답에 버전 정보가 없다.',
+    });
+  }
+  return version;
+}
+
+/** The original content of one stored version, as a `File` with the stored name. */
+export async function fetchHistoryFile(
+  request: { name: string; insertDateMs: number },
+  options: RequestOptions = {},
+): Promise<File> {
+  const raw = await postJson<unknown>(
+    '/api/history/get',
+    { name: request.name, insert_date_ms: request.insertDateMs },
+    options,
+  );
+  const body = rec(raw);
+  const content = optStr(body.content_base64);
+  const version = normalizeHistoryVersion(body.version);
+  if (content === null || version === null) {
+    throw new AppError({
+      kind: 'server',
+      ...errorCopy.server,
+      detail: '파일 이력 응답에 원본 내용이 없다.',
+    });
+  }
+  return new File([base64ToBytes(content)], version.name, { type: historyFileType(version.name) });
+}
+
+/** MIME type for a rebuilt file; the server does not store the upload's type. */
+function historyFileType(name: string): string {
+  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+  if (ext === 'csv') return 'text/csv';
+  if (ext === 'tsv') return 'text/tab-separated-values';
+  return 'application/octet-stream';
+}
+
+function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  // `atob` only produces ASCII, whose code point and code unit are the same.
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.codePointAt(i) ?? 0;
+  return bytes;
+}
+
 export async function exportMaskingKeyFile(
   signal: AbortSignal,
   deps: DownloadDeps = browserDownloadDeps,

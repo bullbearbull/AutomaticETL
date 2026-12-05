@@ -174,6 +174,40 @@ export function resolveVersion(
 }
 
 /**
+ * The versions of `files` as a history with no pins. Insert times are kept, so
+ * `resolveVersion` can apply the tab default and `setPinned` can add the pins
+ * the server reports. Ids are the ones the caller assigned (see `FileVersion`).
+ */
+export function historyFromVersions(
+  files: readonly FileVersion[],
+  pinned: Readonly<Record<string, string>> = {},
+): FileHistory {
+  return addVersions({ versions: [], pinned }, files);
+}
+
+/**
+ * Pins the remote version with `versionId` for the name, when that version is
+ * one of `files` (ids in `FileVersion`). A pin for a version the screen does
+ * not show is ignored. Returns `history` itself when nothing changed.
+ */
+export function applyPinByName(
+  history: FileHistory,
+  name: string,
+  versionId: string | null,
+): FileHistory {
+  const key = nameKey(name);
+  if (versionId === null) {
+    if (!(key in history.pinned)) return history;
+    const pinned = { ...history.pinned };
+    delete pinned[key];
+    return { versions: history.versions, pinned };
+  }
+  const version = history.versions.find((entry) => entry.id === versionId && nameKey(entry.name) === key);
+  if (version === undefined || history.pinned[key] === versionId) return history;
+  return { versions: history.versions, pinned: { ...history.pinned, [key]: versionId } };
+}
+
+/**
  * One version per name, in the order the names were first inserted. This is
  * the list to hand to analyze/save.
  */
