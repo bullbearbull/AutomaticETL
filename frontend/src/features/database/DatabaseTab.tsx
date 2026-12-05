@@ -1218,7 +1218,7 @@ export default function DatabaseTab({
           cur.overrides,
           cur.analysis ? 'revalidate' : 'initial',
           cur.fileRevision,
-          cur.analysis,
+          null,
           [],
           cur.analysisRevision,
         ).catch(() => undefined);

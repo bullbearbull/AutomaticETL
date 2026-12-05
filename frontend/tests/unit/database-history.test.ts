@@ -1393,6 +1393,27 @@ describe('DB tab Set press and DB save do not overlap', () => {
     // The stale analysis is invalidated first; the new one reads the result.
     assert.ok(invalidateAt !== -1 && analyzeAt > invalidateAt, 'invalidate before analyze');
   });
+
+  test('a changed baseline analyzes again with no previous analysis to filter against', () => {
+    // The columns of the new baseline are only known after its analysis, so
+    // filtering with the old analysis drops a rename whose column that
+    // analysis lacks: the same `null` the stored-version restore passes.
+    const body = functionBody('handleToggleSet', 'const revalidateForSettings');
+    const changedAt = body.indexOf('if (!baselineIdsChanged(');
+    assert.ok(changedAt !== -1, 'the baseline check is still there');
+    const afterChange = body.slice(changedAt);
+    const analyzeAt = afterChange.indexOf('runUploadAnalyze(');
+    assert.ok(analyzeAt !== -1, 'the new analysis starts after the baseline change');
+    const args = afterChange.slice(analyzeAt + 'runUploadAnalyze('.length);
+    const closeAt = args.indexOf(')');
+    assert.ok(closeAt !== -1, 'the new analysis call closes');
+    const passed = args
+      .slice(0, closeAt)
+      .split(',')
+      .map((arg) => arg.trim())
+      .filter((arg) => arg.length > 0);
+    assert.equal(passed[5], 'null');
+  });
 });
 
 describe('DB tab history revalidation after a pending restore', () => {
