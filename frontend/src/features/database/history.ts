@@ -268,26 +268,6 @@ function failedLists(failed: readonly DatabaseFileViewItem[]): FailedLists {
   };
 }
 
-/**
- * The files one analyze/save request should send. A placeholder for a version
- * held only on the server is read back through `fetchContent` first; a file
- * whose content this screen already holds is sent as it is.
- *
- * When a version's content cannot be read (anything except 403/409/cancel),
- * that version is named in `unreadable` and leaves the candidates, and the
- * name's baseline is picked again among the versions that remain: content the
- * screen holds is sent, another placeholder is read back. The name is only
- * dropped when no version of it is left.
- *
- * A 403/409 means the server cannot keep or serve history here. Versions
- * already read are kept and every name not read yet is replaced by its
- * on-screen version (`fallbackFiles`), together with `unavailableStatus`.
- * Versions that failed before stay in `unreadable`, so the caller shows them.
- *
- * A cancelled read (a newer analysis replaced this one) is not a failure of
- * the stored version: it is rethrown as it is, so the caller keeps the file
- * list untouched.
- */
 /** What one read pass collected: versions to send, failures, and the stop status. */
 interface ReadPass {
   ready: DatabaseFileViewItem[];
@@ -321,10 +301,18 @@ async function readCandidates(
   return pass;
 }
 
-/** The state with the failed names' pins removed, so each re-pick uses the tab default. */
+/**
+ * The state with the failed names' pins removed, so each re-pick uses the tab
+ * default. Pins are stored under the name the listing reported, which may be
+ * spelled differently (NFC/NFD) from the failed name, so keys are matched by
+ * the shared name key.
+ */
 function withoutPins(state: HistoryState, names: Iterable<string>): HistoryState {
-  const pins = { ...state.pins };
-  for (const name of names) delete pins[name];
+  const keys = new Set(names);
+  const pins: Record<string, string> = {};
+  for (const [name, versionId] of Object.entries(state.pins)) {
+    if (!keys.has(nameKey(name))) pins[name] = versionId;
+  }
   return { ...state, pins };
 }
 
@@ -355,8 +343,6 @@ export async function collectRequestFiles(
 ): Promise<CollectedFiles> {
   const ready: DatabaseFileViewItem[] = [];
   const failed: DatabaseFileViewItem[] = [];
-  // Names whose version failed: each is picked again among the versions left.
-  const retryNames = new Set<string>();
   let recheckState = state;
   let picked = pickHistoryVersion(files, state);
   while (picked.length > 0) {
@@ -371,11 +357,16 @@ export async function collectRequestFiles(
         unavailableStatus: pass.unavailableStatus,
       };
     }
-    for (const file of pass.failed) retryNames.add(nameKey(file.name));
+    // Only the names that failed in this pass are picked again.
+    const retryNames = new Set(pass.failed.map((file) => nameKey(file.name)));
     recheckState = withoutPins(recheckState, retryNames);
     const recheck = repickAfterFailures(files, failed, retryNames, recheckState);
-    ready.push(...recheck.send);
     picked = recheck.read;
+    // A re-picked version is sent once per name, even when the name is picked
+    // again in a later pass.
+    for (const file of recheck.send) {
+      if (!ready.some((entry) => nameKey(entry.name) === nameKey(file.name))) ready.push(file);
+    }
   }
   if (ready.length === 0 && failed.length > 0) {
     return { type: 'empty', ...failedLists(failed) };
@@ -384,8 +375,9 @@ export async function collectRequestFiles(
 }
 
 /**
- * What a failed name's re-picked baseline does next: send it when the screen
- * holds its content, read it when it is another placeholder.
+ * What each name that failed in the current pass does next: send its re-picked
+ * baseline when the screen holds the content, read it when it is another
+ * placeholder, or drop the name when no version of it is left.
  */
 function repickAfterFailures(
   files: readonly DatabaseFileViewItem[],
@@ -401,7 +393,7 @@ function repickAfterFailures(
     const baseline = repickBaseline(remaining, name, state);
     if (baseline === null) continue;
     if (hasContent(baseline)) send.push(baseline);
-    else read.push(baseline);
+    else if (!read.some((entry) => entry.id === baseline.id)) read.push(baseline);
   }
   return { read, send };
 }

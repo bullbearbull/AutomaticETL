@@ -465,6 +465,90 @@ describe('DB tab history', () => {
     );
   });
 
+  test('a name whose newest version fails reads the older version once and stops', async () => {
+    // Both versions of a.csv are placeholders: a2 (newest) and a1 (older).
+    // a2 answers 404, so the name is picked again and a1 is read once.
+    const files = [item('a1', 'a.csv', 1_000, '', 'server'), item('a2', 'a.csv', 2_000, '', 'server')];
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+    const asked: string[] = [];
+    const fetchContent = (version: { versionId: string }) => {
+      asked.push(version.versionId);
+      if (asked.length > 10) return Promise.reject(new Error('read loop'));
+      return version.versionId === 'v-a1'
+        ? Promise.resolve(csv('a.csv', '1,a1'))
+        : Promise.reject(missing);
+    };
+
+    const collected = await collectRequestFiles(files, initialHistoryState, fetchContent);
+
+    assert.deepEqual(asked, ['v-a2', 'v-a1']);
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    // Only a1 is named: a2's version was decided when the name was re-picked.
+    assert.deepEqual(collected.unreadable, ['a.csv']);
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['a1'],
+    );
+    assert.equal(await collected.files[0]?.file.text(), 'id,name\n1,a1');
+  });
+
+  test('content the screen holds is sent once per name while every version fails', async () => {
+    // a0 is held in memory while a2 is a placeholder of the same name; b1 and
+    // b2 are placeholders. Every read answers 404.
+    const files = [
+      item('a0', 'a.csv', 1_000, '1,a0'),
+      item('a2', 'a.csv', 2_000, '', 'server'),
+      item('b1', 'b.csv', 3_000, '', 'server'),
+      item('b2', 'b.csv', 4_000, '', 'server'),
+    ];
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+    let reads = 0;
+
+    const collected = await collectRequestFiles(files, initialHistoryState, () => {
+      reads += 1;
+      if (reads > 10) return Promise.reject(new Error('read loop'));
+      return Promise.reject(missing);
+    });
+
+    assert.ok(reads <= 4);
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    const names = collected.files.map((file) => file.name);
+    assert.deepEqual(names, ['a.csv']);
+    assert.equal(new Set(names).size, names.length);
+    // a0 was sent as the re-picked version of a.csv; a2, b2 and b1 failed.
+    assert.deepEqual(collected.unreadable, ['a.csv', 'b.csv', 'b.csv']);
+  });
+
+  test('an NFD pin is cleared when its version fails, so the tab default picks again', async () => {
+    // The server lists the name composed (NFC); the screen shows it decomposed
+    // (NFD). The pin is stored under the listing's spelling.
+    const name = 'caf\u00e9.csv'.normalize('NFD');
+    const files = [item('a1', name, 1_000), item('a2', name, 2_000, '', 'server')];
+    const state: HistoryState = { ...initialHistoryState, pins: { 'caf\u00e9.csv': 'v-a2' } };
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+    const asked: string[] = [];
+
+    const collected = await collectRequestFiles(files, state, (version) => {
+      asked.push(version.versionId);
+      return version.versionId === 'v-a1'
+        ? Promise.resolve(csv(name, '1,a1'))
+        : Promise.reject(missing);
+    });
+
+    // The pinned newest version fails; the pin is cleared by name key even
+    // though its key is spelled NFC, so the tab default picks the older
+    // version. Were the pin left, the re-pick would resolve to the failed
+    // version under its NFC key and fail again on every pass.
+    assert.deepEqual(asked, ['v-a2']);
+    assert.equal(collected.type, 'ready');
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['a1'],
+    );
+  });
+
   test('the notice that this PC cannot keep history survives a successful analysis', () => {
     const notice = historyUnavailableNotice(403);
     let state = databaseReducer(initialDatabaseState, {

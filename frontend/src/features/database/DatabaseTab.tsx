@@ -1176,7 +1176,6 @@ export default function DatabaseTab({
         editRevision: startEditRev,
       });
       dispatch({ type: 'markExported', fileRevision: startFileRev, editRevision: startEditRev });
-      dispatch({ type: 'dismissNoticeError' });
       pushFeedback(exportCopy.savedDb(downloadName), true);
     } else if (dl.type === 'missing') {
       setDownloadState({
@@ -1406,7 +1405,6 @@ export default function DatabaseTab({
             fileRevision: startFileRev,
             editRevision: expectedEditRevision,
           });
-          dispatch({ type: 'dismissNoticeError' });
           pushFeedback(exportCopy.savedDb(downloadName), true);
         } else if (dl.type === 'missing') {
           setDownloadState({
