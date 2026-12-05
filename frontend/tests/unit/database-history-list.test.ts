@@ -176,6 +176,16 @@ describe('the Set box pins one version per name', () => {
     assert.equal(press.type === 'inert' ? press.versionId : 'x', null);
   });
 
+  test('an unsaved row pressed while a name is pinned keeps the pin', () => {
+    // The unsaved row has no server id, so the press can only be inert: it
+    // must not fall through to the unpin path and clear the v1 pin.
+    const pinned = state({ 'report.csv': 'srv-v1' });
+    const press = decidePin(pinned, { name: 'report.csv', serverId: null, next: false });
+    assert.equal(press.type, 'inert');
+    assert.equal(press.type === 'inert' ? press.versionId : null, null);
+    assert.equal(pinnedIdOf(pinned, 'report.csv'), 'srv-v1');
+  });
+
   test('a press whose state the server already holds changes nothing', () => {
     const current = state({ 'report.csv': 'srv-a' });
     assert.equal(decidePin(current, { name: 'report.csv', serverId: 'srv-a', next: true }).type, 'inert');

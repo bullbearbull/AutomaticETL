@@ -278,6 +278,8 @@ export default function DatabaseTab({
   /** The history state from before the pending listing was recorded. */
   const pendingHistoryBeforeRef = useRef<HistoryState | null>(null);
   const closedRef = useRef(false);
+  /** The latest periods read; an older answer is dropped. */
+  const historyPeriodsSeq = useRef(0);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
@@ -448,9 +450,13 @@ export default function DatabaseTab({
    * server's dates for the versions already on screen.
    */
   const refreshHistoryPeriods = () => {
+    // An older answer read before a newer request must not overwrite it.
+    const seq = historyPeriodsSeq.current + 1;
+    historyPeriodsSeq.current = seq;
     void fetchHistoryListing()
       .then((listing) => {
         if (closedRef.current) return;
+        if (seq !== historyPeriodsSeq.current) return;
         setHistoryListing(flattenListing(listing));
       })
       .catch(() => {
@@ -1184,8 +1190,6 @@ export default function DatabaseTab({
       setPressSeq((value) => value + 1);
       return;
     }
-    // The baseline the press replaces, taken when the user clicked.
-    const before = historyRef.current;
     setBusyNameRef.current = press.name;
     setSetBusyName(press.name);
     void pinHistoryVersion({ name: press.name, versionId: decision.versionId })
@@ -1202,7 +1206,7 @@ export default function DatabaseTab({
         setLiveMessage(
           announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }),
         );
-        if (!baselineIdsChanged(stateRef.current.files, before, next)) return;
+        if (!baselineIdsChanged(stateRef.current.files, current, next)) return;
         // The baseline is another file now: move the file revision on and drop
         // the old analysis, save result and export state, so a settings change
         // while the new analysis runs cannot reuse the old session. The new

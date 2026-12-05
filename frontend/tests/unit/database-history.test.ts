@@ -1373,14 +1373,14 @@ describe('DB tab Set press and DB save do not overlap', () => {
 
   test('the Set answer is applied to the history at answer time, not to the clicked snapshot', () => {
     const body = functionBody('handleToggleSet', 'const revalidateForSettings');
-    // `before` is the state the press replaced; the answer is applied to the
-    // current history, so a pin another action cleared meanwhile stays cleared.
-    assert.match(body, /const before = historyRef\.current;/);
+    // The answer is applied to the current history, not a snapshot taken when
+    // the user clicked, so a pin another action cleared meanwhile stays cleared.
     assert.match(body, /const current = historyRef\.current;/);
     assert.match(body, /applyServerPin\(current, press\.name, answer\.pinned\)/);
     assert.doesNotMatch(body, /applyServerPin\(before,/);
     // The baseline change is measured against that same applied state.
-    assert.match(body, /baselineIdsChanged\(stateRef\.current\.files, before, next\)/);
+    assert.match(body, /baselineIdsChanged\(stateRef\.current\.files, current, next\)/);
+    assert.doesNotMatch(body, /const before = historyRef\.current;/);
   });
 
   test('a changed baseline moves the file revision on before the new analysis starts', () => {

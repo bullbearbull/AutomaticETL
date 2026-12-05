@@ -117,8 +117,6 @@ function NameRow({ row, isExpanded, actions, copy }: Readonly<{
   copy: FileHistoryListCopy;
 }>) {
   const baseline = row.versions.find((version) => version.isBaseline);
-  // A name with more than one version folds them under the name.
-  const hasVersions = row.versions.length > 1;
   return (
     <li className={styles.row} data-file-history-row>
       <div className={styles.header}>
@@ -127,22 +125,34 @@ function NameRow({ row, isExpanded, actions, copy }: Readonly<{
       </div>
       <p className={`${styles.insertDate} tabular-nums`}>{copy.insertDate(row.baselineDateText)}</p>
       <p className={styles.period}>{row.baselinePeriodText}</p>
-      {hasVersions ? (
-        isExpanded ? (
-          <VersionList row={row} actions={actions} copy={copy} />
-        ) : null
-      ) : baseline ? (
-        // The only version still shows its Set box: a pin left on it after the
-        // other versions left can be cleared, and a single stored version can
-        // be set before the next one arrives.
-        <ul className={styles.versionList}>
-          <li className={styles.version} data-file-history-version>
-            <SetControl row={row} version={baseline} actions={actions} copy={copy} />
-            <RemoveButton version={baseline} actions={actions} />
-          </li>
-        </ul>
-      ) : null}
+      <RowVersions row={row} baseline={baseline} isExpanded={isExpanded} actions={actions} copy={copy} />
     </li>
+  );
+}
+
+/** The row's versions: the open list, or the one version's own Set box. */
+function RowVersions({ row, baseline, isExpanded, actions, copy }: Readonly<{
+  row: HistoryRow;
+  baseline: HistoryRowVersion | undefined;
+  isExpanded: boolean;
+  actions: RowActions;
+  copy: FileHistoryListCopy;
+}>) {
+  if (row.versions.length > 1) {
+    if (!isExpanded) return null;
+    return <VersionList row={row} actions={actions} copy={copy} />;
+  }
+  if (!baseline) return null;
+  // The only version still shows its Set box: a pin left on it after the
+  // other versions left can be cleared, and a single stored version can
+  // be set before the next one arrives.
+  return (
+    <ul className={styles.versionList}>
+      <li className={styles.version} data-file-history-version>
+        <SetControl row={row} version={baseline} actions={actions} copy={copy} />
+        <RemoveButton version={baseline} actions={actions} />
+      </li>
+    </ul>
   );
 }
 
