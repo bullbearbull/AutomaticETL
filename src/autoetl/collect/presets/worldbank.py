@@ -16,6 +16,11 @@ from autoetl.collect.client import (
     ApiLimitExceeded,
     RateLimiter,
     Transport,
+    ascii_int,
+    check_page_echo,
+    check_page_limit,
+    pages_for,
+    read_int,
     urllib_transport,
     write_rows_csv,
 )
@@ -87,10 +92,11 @@ class _DataQuery:
 
 @dataclass(frozen=True)
 class _Page:
-    """응답 한 쪽에서 읽은 행과 전체 쪽 수."""
+    """응답 한 쪽에서 읽은 행과 전체 쪽 수, 되돌려받은 쪽 번호(`None`이면 모름)."""
 
     rows: list[dict[str, Any]]
     pages: int
+    page: int | None = None
 
 
 class WorldBankClient:
@@ -368,17 +374,27 @@ def _countries_url(page: int) -> str:
 
 
 def _pages(fetch: Callable[[int], _Page], max_rows: int | None) -> list[dict[str, Any]]:
-    """쪽 1부터 받아 이어 붙이고, 다 받거나 `max_rows`에 닿으면 멈춘다."""
+    """쪽 1부터 받아 이어 붙이고, 다 받거나 `max_rows`에 닿으면 멈춘다.
+
+    받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가
+    요청한 값과 다르면 `ApiError`를 낸다.
+    """
     rows: list[dict[str, Any]] = []
     page = 1
     while True:
         current = fetch(page)
+        check_page_echo(SERVICE, "page", page, current.page, has_rows=bool(current.rows))
         rows.extend(current.rows)
         if max_rows is not None and len(rows) >= max_rows:
             return rows[:max_rows]
         if not current.rows or page >= current.pages:
             return rows
-        page += 1
+        next_page = page + 1
+        last_page = current.pages
+        if max_rows is not None:
+            last_page = min(last_page, pages_for(max_rows, PER_PAGE))
+        check_page_limit(SERVICE, next_page, last_page)
+        page = next_page
 
 
 def _page_from_body(body: bytes, status: int) -> _Page:
@@ -401,23 +417,26 @@ def _page(payload: object, status: int) -> _Page:
     if not isinstance(meta, dict):
         raise _invalid(_BAD_FIRST, status)
     pages = _page_count(meta.get(PAGES_KEY), status)
+    page = read_int(meta.get(PAGE_PARAM))
     if rows is None:
-        return _Page(rows=[], pages=pages)
+        return _Page(rows=[], pages=pages, page=page)
     if not isinstance(rows, list):
         raise _invalid(_BAD_ROWS, status)
-    return _Page(rows=[_row(item, status) for item in rows], pages=pages)
+    return _Page(rows=[_row(item, status) for item in rows], pages=pages, page=page)
 
 
 def _page_count(value: object, status: int) -> int:
-    """`pages`를 읽는다(0 이상 정수 또는 ASCII 숫자 글자만 받는다)."""
+    """`pages`를 읽는다(0 이상 정수 또는 짧은 ASCII 숫자 글자만 받는다)."""
     if isinstance(value, bool):
         raise _invalid(_BAD_PAGES, status)
     if isinstance(value, int):
         if value < 0:
             raise _invalid(_BAD_PAGES, status)
         return value
-    if isinstance(value, str) and value.isascii() and value.isdigit():
-        return int(value)
+    if isinstance(value, str):
+        number = ascii_int(value)
+        if number is not None:
+            return number
     raise _invalid(_BAD_PAGES, status)
 
 

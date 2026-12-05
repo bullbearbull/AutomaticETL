@@ -15,7 +15,12 @@ from autoetl.collect.client import (
     DtdDeclarationError,
     RateLimiter,
     Transport,
+    ascii_int,
+    check_page_echo,
+    check_page_limit,
     decode_json,
+    pages_for,
+    read_int,
     reject_dtd_declarations,
     resolve_api_key,
     urllib_transport,
@@ -72,10 +77,11 @@ def normalize_api_key(value: str) -> str:
 
 @dataclass(frozen=True)
 class _Page:
-    """응답 한 쪽에서 읽은 결과와 전체 건수."""
+    """응답 한 쪽에서 읽은 결과와 전체 건수, 그리고 응답이 되돌려준 쪽 번호."""
 
     items: list[dict[str, Any]]
     total_count: int | None
+    page_no: int | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,7 @@ class _Envelope:
     message: str
     items: list[dict[str, Any]]
     total_count: int | None
+    page_no: int | None = None
 
 
 class DataGoKrClient:
@@ -128,6 +135,8 @@ class DataGoKrClient:
 
         `max_pages`를 주면 그 수만큼만 받고, 데이터 없음(03)은 빈 목록으로 본다.
         `totalCount`가 남았더라도 정상 응답의 빈 쪽이 오면 거기서 멈춘다.
+        받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가
+        요청한 값과 다르면 `ApiError`를 낸다.
         """
         if num_of_rows < 1:
             raise ValueError("num_of_rows는 1 이상이어야 합니다.")
@@ -143,6 +152,7 @@ class DataGoKrClient:
                 num_of_rows=num_of_rows,
                 page_no=page_no,
             )
+            check_page_echo(SERVICE, "pageNo", page_no, page.page_no, has_rows=bool(page.items))
             rows.extend(page.items)
             if not page.items:
                 break
@@ -150,7 +160,12 @@ class DataGoKrClient:
                 break
             if page.total_count is None or page_no * num_of_rows >= page.total_count:
                 break
-            page_no += 1
+            next_page = page_no + 1
+            last_page = pages_for(page.total_count, num_of_rows)
+            if max_pages is not None:
+                last_page = min(last_page, max_pages)
+            check_page_limit(SERVICE, next_page, last_page)
+            page_no = next_page
         return rows
 
     def _fetch_page(
@@ -188,7 +203,9 @@ def _parse_page(body: bytes, status: int) -> _Page:
     if envelope.code in (RESULT_OK, RESULT_OK_LONG):
         if status != HTTP_OK:
             raise ApiError(SERVICE, envelope.code, envelope.message, status=status)
-        return _Page(items=envelope.items, total_count=envelope.total_count)
+        return _Page(
+            items=envelope.items, total_count=envelope.total_count, page_no=envelope.page_no
+        )
     if envelope.code == RESULT_NO_DATA:
         if status != HTTP_OK:
             raise ApiError(SERVICE, envelope.code, envelope.message, status=status)
@@ -223,11 +240,13 @@ def _json_envelope(body: bytes) -> _Envelope | None:
     if not response:
         return None
     header = _mapping(response.get("header"))
+    body_map = _mapping(response.get("body"))
     return _Envelope(
         code=_text(header.get("resultCode")),
         message=_text(header.get("resultMsg")),
-        items=_json_items(_mapping(response.get("body"))),
-        total_count=_int_field(_mapping(response.get("body")), "totalCount"),
+        items=_json_items(body_map),
+        total_count=_int_field(body_map, "totalCount"),
+        page_no=read_int(body_map.get("pageNo")),
     )
 
 
@@ -259,6 +278,7 @@ def _xml_envelope(body: bytes, status: int) -> _Envelope | None:
         message=_element_text(header, "resultMsg"),
         items=_xml_items(body_node),
         total_count=_element_int(body_node, "totalCount"),
+        page_no=_element_int(body_node, "pageNo"),
     )
 
 
@@ -333,15 +353,8 @@ def _text(value: object) -> str:
 
 
 def _int_field(payload: Mapping[str, Any], name: str) -> int | None:
-    """JSON 값에서 0 이상의 정수를 꺼낸다. 정수나 ASCII 숫자 문자열이 아니면 `None`."""
-    value = payload.get(name)
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        return _ascii_int(value.strip())
-    return None
+    """JSON 값에서 정수를 꺼낸다. 정수나 짧은 ASCII 숫자 문자열이 아니면 `None`."""
+    return read_int(payload.get(name))
 
 
 def _element_text(node: ElementTree.Element | None, name: str) -> str:
@@ -352,12 +365,5 @@ def _element_text(node: ElementTree.Element | None, name: str) -> str:
 
 
 def _element_int(node: ElementTree.Element | None, name: str) -> int | None:
-    """XML 요소의 자식 글자를 정수로 꺼낸다. ASCII 숫자가 아니면 `None`."""
-    return _ascii_int(_element_text(node, name))
-
-
-def _ascii_int(token: str) -> int | None:
-    """ASCII 숫자로만 된 문자열을 정수로 바꾼다. 아니면 `None`(`"²"` 같은 글자 방지)."""
-    if not token.isascii() or not token.isdigit():
-        return None
-    return int(token)
+    """XML 요소의 자식 글자를 정수로 꺼낸다. 짧은 ASCII 숫자가 아니면 `None`."""
+    return ascii_int(_element_text(node, name))
