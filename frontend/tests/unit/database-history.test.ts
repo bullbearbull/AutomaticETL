@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import {
+  baselineIdsChanged,
   collectRequestFiles,
   fallbackFiles,
   fallbackToMemoryFiles,
@@ -13,6 +14,8 @@ import {
   pickHistoryVersion,
   pinsFromListing,
   planHistoryRestore,
+  requestFilesAfterAdd,
+  restoreReady,
   saveHistoryFiles,
   unreadableVersionError,
   type HistoryState,
@@ -935,8 +938,8 @@ describe('DB tab history wiring', () => {
 /*
  * The upload size check runs inside `addFiles` in the tab component, so the
  * rule is checked as source text, as the wiring rules above are: the check is
- * fed `pickHistoryVersion(files)`, one baseline version per name, instead of
- * every version on screen.
+ * fed `requestFilesAfterAdd(files, incoming)`, one baseline version per name
+ * after the new files join, instead of every version on screen.
  */
 describe('DB tab upload size check', () => {
   const source = readFileSync(
@@ -944,12 +947,12 @@ describe('DB tab upload size check', () => {
     'utf8',
   );
 
-  test('the size check measures one baseline version per name', () => {
+  test('the size check measures the request the add would send', () => {
     assert.match(
       source,
-      /const baselineFiles = pickHistoryVersion\(stateRef\.current\.files, historyRef\.current\);/,
+      /requestFilesAfterAdd\(stateRef\.current\.files, incoming, historyRef\.current, createItem\)/,
     );
-    assert.match(source, /prepareTabUploadBatch\(incoming, baselineFiles,/);
+    assert.match(source, /prepareTabUploadBatch\(incoming, \[\],/);
   });
 
   test('one baseline per name fits while every version of the name would not', () => {
@@ -968,5 +971,146 @@ describe('DB tab upload size check', () => {
     );
     assert.equal(checkTotalUploadBytes(baseline, limit), null);
     assert.ok(checkTotalUploadBytes([older, newer], limit) !== null);
+  });
+
+  test('a same-name new file under `oldest` is not counted, but is under `latest`', () => {
+    const limit = MAX_TOTAL_UPLOAD_BYTES;
+    // Every version is 0.35 of the limit: the request sends two of them, while
+    // every version on screen plus every new file sums to three.
+    const part = Math.floor(limit * 0.35);
+    const incomingId = 'new-1';
+    const createItem = (file: File): DatabaseFileItemWithHistory => ({
+      id: incomingId,
+      file,
+      name: file.name,
+      size: file.size,
+      insertedAt: 3_000,
+      source: 'memory',
+    });
+    const existing: DatabaseFileItemWithHistory = {
+      id: 'a1',
+      file: new File([new Uint8Array(part)], 'customers.csv'),
+      name: 'customers.csv',
+      size: part,
+      insertedAt: 1_000,
+      source: 'memory',
+    };
+    const other: DatabaseFileItemWithHistory = {
+      id: 'b1',
+      file: new File([new Uint8Array(1)], 'orders.csv'),
+      name: 'orders.csv',
+      size: part,
+      insertedAt: 2_000,
+      source: 'memory',
+    };
+    const incomingFile = new File([new Uint8Array(part)], 'customers.csv');
+
+    // `oldest` and a pin on the older version keep it, so the new file is not
+    // sent and the request stays within the limit.
+    const oldest: HistoryState = { ...initialHistoryState, policy: 'oldest' };
+    const sentOldest = requestFilesAfterAdd([existing, other], [incomingFile], oldest, createItem);
+    assert.deepEqual(
+      sentOldest.map((file) => file.id),
+      ['a1', 'b1'],
+    );
+    assert.equal(checkTotalUploadBytes(sentOldest, limit), null);
+    const pinned: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'a1' } };
+    assert.deepEqual(
+      requestFilesAfterAdd([existing], [incomingFile], pinned, createItem).map((file) => file.id),
+      ['a1'],
+    );
+
+    // `latest` sends the new same-name version instead: with the older version
+    // still counted, the same add would have been rejected.
+    const sentLatest = requestFilesAfterAdd(
+      [existing, other],
+      [incomingFile],
+      initialHistoryState,
+      createItem,
+    );
+    assert.deepEqual(
+      sentLatest.map((file) => file.id),
+      [incomingId, 'b1'],
+    );
+    assert.equal(sentLatest[0]?.size, part);
+    // The old behaviour counted every version on screen plus every new file:
+    // that sum exceeds the limit even though the request never sends it. The
+    // request the fix builds stays within the limit.
+    const overcounted = [existing, other, createItem(incomingFile)];
+    assert.equal(overcounted.reduce((sum, file) => sum + file.size, 0), part * 3);
+    assert.ok(checkTotalUploadBytes(overcounted, limit) !== null);
+    assert.equal(checkTotalUploadBytes(sentLatest, limit), null);
+  });
+});
+
+describe('DB tab history restore readiness', () => {
+  test('a save, an analysis, a revalidation, or a download holds the merge', () => {
+    assert.equal(restoreReady({ savingDb: true, phase: 'ready', autoDownloading: false }), false);
+    assert.equal(restoreReady({ savingDb: false, phase: 'analyzing', autoDownloading: false }), false);
+    assert.equal(restoreReady({ savingDb: false, phase: 'revalidating', autoDownloading: false }), false);
+    assert.equal(restoreReady({ savingDb: false, phase: 'ready', autoDownloading: true }), false);
+  });
+
+  test('an idle screen merges right away', () => {
+    assert.equal(restoreReady({ savingDb: false, phase: 'ready', autoDownloading: false }), true);
+    assert.equal(restoreReady({ savingDb: false, phase: 'idle', autoDownloading: false }), true);
+    assert.equal(restoreReady({ savingDb: false, phase: 'error', autoDownloading: false }), true);
+  });
+});
+
+describe('DB tab history baseline change', () => {
+  const files = [item('a1', 'customers.csv', 1_000), item('a2', 'customers.csv', 2_000)];
+
+  test('a new policy that changes the picked version is a change', () => {
+    assert.equal(baselineIdsChanged(files, initialHistoryState, initialHistoryState), false);
+    const oldest: HistoryState = { ...initialHistoryState, policy: 'oldest' };
+    assert.equal(baselineIdsChanged(files, initialHistoryState, oldest), true);
+    assert.equal(baselineIdsChanged(files, oldest, initialHistoryState), true);
+    assert.equal(baselineIdsChanged(files, oldest, oldest), false);
+  });
+
+  test('a new pin on a present version is a change, a pin on a missing one is not', () => {
+    const pinned: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'a1' } };
+    assert.equal(baselineIdsChanged(files, initialHistoryState, pinned), true);
+    const missing: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'zzz' } };
+    // A pin that is not on screen leaves the baseline as it is.
+    assert.equal(baselineIdsChanged(files, initialHistoryState, missing), false);
+  });
+});
+
+describe('DB tab history revalidation after a pending restore', () => {
+  const source = readFileSync(
+    new URL('../../src/features/database/DatabaseTab.tsx', import.meta.url),
+    'utf8',
+  );
+
+  test('a restore that starts no analysis falls through to the revalidation', () => {
+    // `takePendingRestore` reports whether it started an analysis, and the
+    // caller returns early only in that case, so a restore with no file to add
+    // still revalidates the analysis that just succeeded.
+    assert.match(source, /const takePendingRestore = \([^)]*\): boolean =>/);
+    // The early return and the revalidation are two sibling statements of the
+    // same block: the revalidation is not inside the restore branch.
+    assert.match(
+      source,
+      /if \(pendingRestoreRef\.current !== null && takePendingRestore\(\)\) return false;\s*const latest = stateRef\.current;\s*if \(/,
+    );
+    // The restore branch is not followed by an unconditional return.
+    assert.doesNotMatch(
+      source,
+      /if \(pendingRestoreRef\.current !== null\) \{\s*takePendingRestore\(\);\s*return false;\s*\}/,
+    );
+  });
+
+  test('a listing that changes the baseline is analyzed again with no file to add', () => {
+    // The listing keeps the history state from before it arrived, and the
+    // merge compares the baseline against it, so a new pin or policy starts an
+    // analysis even when the listing adds no file to the screen.
+    assert.match(source, /const pendingHistoryBeforeRef = useRef<HistoryState \| null>\(null\);/);
+    assert.match(source, /pendingHistoryBeforeRef\.current = historyBefore;/);
+    assert.match(
+      source,
+      /if \(added\.length === 0 && !baselineIdsChanged\(cur\.files, historyBefore, historyRef\.current\)\) \{\s*return false;\s*\}/,
+    );
   });
 });

@@ -18,8 +18,9 @@ import type { DatabaseFileViewItem } from './state.ts';
  * - a file the server kept is read back only when a request needs it.
  *
  * `historyFromFiles`, `restoredFiles`, `pickHistoryVersion`, `fallbackFiles`,
- * `mergeRestoredFiles`, `planHistoryRestore` and `saveHistoryFiles` (with its
- * dependencies injected) run in a unit test without a DOM.
+ * `mergeRestoredFiles`, `planHistoryRestore`, `restoreReady`,
+ * `baselineIdsChanged`, `requestFilesAfterAdd` and `saveHistoryFiles` (with
+ * its dependencies injected) run in a unit test without a DOM.
  */
 
 export interface HistoryState {
@@ -496,6 +497,55 @@ export function planHistoryRestore(input: {
   if (input.savingDb) return 'defer';
   if (input.fileCount === 0) return 'restore';
   return 'reanalyze';
+}
+
+/**
+ * Whether a stored list that arrived earlier can be merged into the screen
+ * now. A save, a running analysis or revalidation, or the DB auto-download
+ * would otherwise be replaced by the merged list's analysis, so the merge waits
+ * for the screen to settle.
+ */
+export function restoreReady(input: {
+  savingDb: boolean;
+  phase: string;
+  autoDownloading: boolean;
+}): boolean {
+  if (input.savingDb || input.autoDownloading) return false;
+  return input.phase !== 'analyzing' && input.phase !== 'revalidating';
+}
+
+/**
+ * The file ids one analyze request sends for `files` under `state`, one
+ * baseline version per name (`pickHistoryVersion`).
+ */
+function baselineIds(files: readonly DatabaseFileViewItem[], state: HistoryState): string[] {
+  return pickHistoryVersion(files, state).map((file) => file.id);
+}
+
+/**
+ * True when the baseline `pickHistoryVersion` picks changed between two
+ * history states, so a listing's new pins or policy must start a new analysis
+ * even when it adds no file to the screen.
+ */
+export function baselineIdsChanged(
+  files: readonly DatabaseFileViewItem[],
+  before: HistoryState,
+  after: HistoryState,
+): boolean {
+  const prev = baselineIds(files, before);
+  const next = baselineIds(files, after);
+  return prev.length !== next.length || prev.some((id, index) => id !== next[index]);
+}
+
+/** The files a request would send for the files on screen plus `incoming` new ones. */
+export function requestFilesAfterAdd<T extends DatabaseFileViewItem>(
+  files: readonly T[],
+  incoming: readonly File[],
+  state: HistoryState,
+  createItem: (file: File) => T,
+): DatabaseFileViewItem[] {
+  const newItems = incoming.map(createItem);
+  return pickHistoryVersion([...files, ...newItems], state);
 }
 
 /** What a save run needs from the screen; everything else is pure. */

@@ -72,14 +72,16 @@ import {
 } from './pii.ts';
 import { PurposeSelector } from './PurposeSelector.tsx';
 import {
+  baselineIdsChanged,
   collectRequestFiles,
   historyRetryFailure,
   historyUnavailableNotice,
   initialHistoryState,
   mergeRestoredFiles,
-  pickHistoryVersion,
   pinsFromListing,
   planHistoryRestore,
+  requestFilesAfterAdd,
+  restoreReady,
   restoredFiles,
   saveHistoryFiles,
   unreadableVersionError,
@@ -207,6 +209,8 @@ export default function DatabaseTab({
   const historyRef = useRef<HistoryState>(initialHistoryState);
   const historyUnavailableRef = useRef<number | null>(null);
   const pendingRestoreRef = useRef<HistoryListing | null>(null);
+  /** The history state from before the pending listing was recorded. */
+  const pendingHistoryBeforeRef = useRef<HistoryState | null>(null);
   const closedRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -371,20 +375,37 @@ export default function DatabaseTab({
 
   /**
    * Puts a pending stored list on screen: right away when nothing runs, or
-   * after the running analysis / save settles so its result is not thrown away.
-   * The merged list is analyzed again, replacing the analysis of the files that
-   * were picked before the list arrived.
+   * after the running analysis / save / auto-download settles so its result is
+   * not thrown away. The merged list is analyzed again, replacing the analysis
+   * of the files that were picked before the list arrived. Returns true when a
+   * new analysis was started, so the caller must not start another one.
+   *
+   * `historyBefore` is the history state from before the pending list was
+   * recorded; it is what a baseline change is measured against.
    */
-  const takePendingRestore = () => {
+  const takePendingRestore = (
+    historyBefore: HistoryState = pendingHistoryBeforeRef.current ?? historyRef.current,
+  ): boolean => {
     const pending = pendingRestoreRef.current;
-    if (pending === null) return;
+    if (pending === null) return false;
     const cur = stateRef.current;
-    if (cur.savingDb || cur.phase === 'analyzing') return;
+    const ready = restoreReady({
+      savingDb: cur.savingDb,
+      phase: cur.phase,
+      autoDownloading: autoDownloadingDb,
+    });
+    if (!ready) return false;
     pendingRestoreRef.current = null;
+    pendingHistoryBeforeRef.current = null;
     const added = mergeRestoredFiles(cur.files, pending).filter((file) => !cur.files.includes(file));
-    if (added.length === 0) return;
-    dispatchSynced({ type: 'restoreHistory', items: added });
+    // A listing whose pins or policy change the baseline must be analyzed
+    // again even when it adds no file to the screen.
+    if (added.length === 0 && !baselineIdsChanged(cur.files, historyBefore, historyRef.current)) {
+      return false;
+    }
+    if (added.length > 0) dispatchSynced({ type: 'restoreHistory', items: added });
     const merged = stateRef.current;
+    if (merged.files.length === 0) return false;
     void runUploadAnalyze(
       merged.files,
       merged.settings,
@@ -395,6 +416,7 @@ export default function DatabaseTab({
       [],
       merged.analysisRevision,
     ).catch(() => undefined);
+    return true;
   };
 
   /** Lists the stored history on first open and shows its versions again. */
@@ -402,8 +424,9 @@ export default function DatabaseTab({
     const controller = new AbortController();
     void fetchHistoryListing({ signal: controller.signal })
       .then((listing) => {
+        const historyBefore = historyRef.current;
         historyRef.current = {
-          ...historyRef.current,
+          ...historyBefore,
           pins: pinsFromListing(listing),
           policy: listing.policy,
         };
@@ -416,6 +439,10 @@ export default function DatabaseTab({
         if (plan === 'none' || controller.signal.aborted) return;
         if (plan === 'defer') {
           // The running save finishes first; `takePendingRestore` merges after it.
+          // The history it compares a baseline change against is kept so a
+          // listing that changes the baseline is analyzed again even when it
+          // adds no file.
+          pendingHistoryBeforeRef.current = historyBefore;
           pendingRestoreRef.current = listing;
           return;
         }
@@ -424,10 +451,11 @@ export default function DatabaseTab({
         pendingRestoreRef.current = listing;
         if (plan === 'restore') {
           pendingRestoreRef.current = null;
+          pendingHistoryBeforeRef.current = null;
           restoreThenAnalyze(restored);
           return;
         }
-        takePendingRestore();
+        takePendingRestore(historyBefore);
       })
       .catch(() => {
         // A failed list only means there is nothing to restore; the first add
@@ -436,12 +464,18 @@ export default function DatabaseTab({
     return () => controller.abort();
   }, []);
 
-  // A stored list that arrived during an analysis or a save is merged as soon
-  // as the tab is idle again, so no file the screen already accepted is lost.
+  // A stored list that arrived during an analysis, a save, or the DB
+  // auto-download is merged as soon as the tab is idle again, so no file the
+  // screen already accepted is lost.
   useEffect(() => {
-    if (state.savingDb || state.phase === 'analyzing') return;
+    const ready = restoreReady({
+      savingDb: state.savingDb,
+      phase: state.phase,
+      autoDownloading: autoDownloadingDb,
+    });
+    if (!ready) return;
     takePendingRestore();
-  }, [state.savingDb, state.phase]);
+  }, [state.savingDb, state.phase, autoDownloadingDb]);
 
   const pushFeedback = (text: string, ok: boolean) => {
     feedbackSeq.current += 1;
@@ -602,11 +636,9 @@ export default function DatabaseTab({
           });
           // A stored list that arrived during this analysis adds its versions
           // now, with a fresh analysis of the merged list; that replaces the
-          // analysis above, so no session revalidation is started here.
-          if (pendingRestoreRef.current !== null) {
-            takePendingRestore();
-            return false;
-          }
+          // analysis above, so no session revalidation is started here. A list
+          // that starts no new analysis falls through to the revalidation.
+          if (pendingRestoreRef.current !== null && takePendingRestore()) return false;
           const latest = stateRef.current;
           if (
             latest.fileRevision === fileRevision &&
@@ -816,29 +848,33 @@ export default function DatabaseTab({
         ? incomingHandoff.files
         : [];
 
-    // The size check measures what a request would actually send: one baseline
-    // version per name (`pickHistoryVersion`), so adding the same name again
-    // measures only that version and placeholders use the server's size.
-    const baselineFiles = pickHistoryVersion(stateRef.current.files, historyRef.current);
-    const batch = prepareTabUploadBatch(incoming, baselineFiles, {
+    // The size check measures what a request would actually send: the baseline
+    // version per name after the new files join (`requestFilesAfterAdd`). Under
+    // `oldest` or a pin, a same-name new file is not sent, so it is not counted.
+    const createItem = (file: File): DatabaseFileItemWithHistory => {
+      nextId.current += 1;
+      return {
+        id: `dbfile-${nextId.current}`,
+        file,
+        name: file.name,
+        size: file.size,
+        insertedAt: Date.now(),
+        source: 'memory',
+      };
+    };
+    const batch = prepareTabUploadBatch(incoming, [], {
       currentTab: 'database',
       hasActiveResult: Boolean(stateRef.current.analysis),
       fromHandoff: Boolean(options?.fromHandoff),
       validateFile: checkDatabaseFile,
-      createItem: (file): DatabaseFileItemWithHistory => {
-        nextId.current += 1;
-        return {
-          id: `dbfile-${nextId.current}`,
-          file,
-          name: file.name,
-          size: file.size,
-          insertedAt: Date.now(),
-          source: 'memory',
-        };
-      },
+      createItem,
       buildRejectedError: buildRejectedFilesError,
-      checkCombinedSize: (files) =>
-        checkCombinedSizeWithReservedHandoff(files, pendingHandoffFiles, 'database'),
+      checkCombinedSize: () =>
+        checkCombinedSizeWithReservedHandoff(
+          requestFilesAfterAdd(stateRef.current.files, incoming, historyRef.current, createItem),
+          pendingHandoffFiles,
+          'database',
+        ),
     });
 
     if (batch.kind === 'rejected') {
