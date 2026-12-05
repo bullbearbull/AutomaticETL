@@ -6,6 +6,7 @@ import {
   fetchHistoryListing,
   isHistoryUnavailable,
   normalizeHistoryListing,
+  pinHistoryVersion,
 } from '../../src/features/database/api.ts';
 import { AppError } from '../../src/lib/errors.ts';
 
@@ -99,4 +100,33 @@ test('403 and 409 are the two history failures that fall back to this screen', (
   assert.equal(isHistoryUnavailable(conflict), true);
   assert.equal(isHistoryUnavailable(server), false);
   assert.equal(isHistoryUnavailable(new Error('network')), false);
+});
+
+test('pinHistoryVersion posts the name and version, and null unpins', async () => {
+  const bodies: unknown[] = [];
+  const fetchImpl = (async (_url: string, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return jsonResponse(200, { name: 'a.csv', pinned: 'v2' });
+  }) as unknown as typeof fetch;
+
+  const answer = await pinHistoryVersion({ name: 'a.csv', versionId: 'v2' }, { fetchImpl });
+  assert.deepEqual(bodies[0], { name: 'a.csv', version_id: 'v2' });
+  assert.deepEqual(answer, { name: 'a.csv', pinned: 'v2' });
+
+  await pinHistoryVersion({ name: 'a.csv', versionId: null }, { fetchImpl });
+  assert.deepEqual(bodies[1], { name: 'a.csv', version_id: null });
+});
+
+test('pinHistoryVersion reports a refused Set as an AppError with its status', async () => {
+  const fetchImpl = (async () =>
+    jsonResponse(409, { error: '파일 이력 폴더를 읽을 수 없다.' })) as unknown as typeof fetch;
+
+  await assert.rejects(
+    () => pinHistoryVersion({ name: 'a.csv', versionId: 'v2' }, { fetchImpl }),
+    (error: unknown) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.status, 409);
+      return true;
+    },
+  );
 });

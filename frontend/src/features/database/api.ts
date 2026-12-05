@@ -381,6 +381,26 @@ export async function fetchHistoryListing(options: RequestOptions = {}): Promise
   return normalizeHistoryListing(await getJson<unknown>('/api/history', options));
 }
 
+/**
+ * Pins one stored version as a name's baseline (`POST /api/history/pin`).
+ * `versionId` null unpins the name, so it goes back to the tab default.
+ * Returns the pin the server reports ({name, pinned}).
+ */
+export async function pinHistoryVersion(
+  request: { name: string; versionId: string | null },
+  options: RequestOptions = {},
+): Promise<{ name: string; pinned: string | null }> {
+  const body = rec(
+    await postJson<unknown>(
+      '/api/history/pin',
+      { name: request.name, version_id: request.versionId },
+      options,
+    ),
+  );
+  const name = optStr(body.name) ?? request.name;
+  return { name, pinned: optStr(body.pinned) };
+}
+
 /** Keeps a copy of an uploaded file as a new version and returns the stored version. */
 export async function addHistoryFile(
   file: { filename: string; contentBase64: string },

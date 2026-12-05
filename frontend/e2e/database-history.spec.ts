@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
-import { databaseErrorCopy, resultCopy, startCopy } from '../src/features/database/copy.ts';
+import { databaseErrorCopy, fileHistoryCopy, resultCopy, startCopy } from '../src/features/database/copy.ts';
 import { openApp } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
 
@@ -99,7 +99,11 @@ test('a file added to the DB tab is back after a reload, and the same name is ad
 
   await pickFiles(reloaded, page, [SECOND_CSV], buttonCopy.addFiles);
 
-  await expect(reloaded.getByRole('listitem').filter({ hasText: 'report.csv' })).toHaveCount(2);
+  // One row per name: the same name keeps both versions under that row.
+  await expect(reloaded.locator('[data-file-history-row]')).toHaveCount(1);
+  await expect(
+    reloaded.getByRole('button', { name: fileHistoryCopy.expandLabel('report.csv', 2) }),
+  ).toBeVisible();
   await expect(reloaded.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
 
   expect(sent.length).toBeGreaterThan(0);

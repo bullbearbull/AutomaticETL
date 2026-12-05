@@ -10,7 +10,7 @@ import {
   type AppTabStatus,
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
-import { readFileAsBase64 } from '../../lib/files.ts';
+import { formatBytes, readFileAsBase64 } from '../../lib/files.ts';
 import {
   addHistoryFile,
   analyzeTables,
@@ -22,6 +22,7 @@ import {
   fetchHistoryListing,
   fetchMaskingKeyStatus,
   loadDatabase,
+  pinHistoryVersion,
   saveBlobAsFile,
   type AnalyzeResult,
   type HistoryListing,
@@ -47,6 +48,8 @@ import {
 import {
   databaseErrorCopy,
   exportCopy,
+  fileHistoryCopy,
+  listCopy,
   maskingKeyCopy,
   piiDialogCopy,
   startCopy,
@@ -74,11 +77,13 @@ import { PurposeSelector } from './PurposeSelector.tsx';
 import {
   baselineIdsChanged,
   collectRequestFiles,
+  historyPinFailedNotice,
   historyRetryFailure,
   historyUnavailableNotice,
   initialHistoryState,
   keepPendingHistoryBefore,
   mergeRestoredFiles,
+  modelId,
   historySaveFailedNotice,
   pinsFromListing,
   planHistoryRestore,
@@ -118,6 +123,17 @@ import {
   type DatabaseState,
 } from './state.ts';
 import { TableList } from './TableList.tsx';
+import { FileHistoryList, type FileHistoryListCopy } from './FileHistoryList.tsx';
+import {
+  announceFor,
+  applyServerPin,
+  baselineTotalBytes,
+  decidePin,
+  fileHistoryRows,
+  pinnedIdOf,
+  pinnedStateFor,
+  type ListingHistoryVersion,
+} from './historyList.ts';
 import styles from './DatabaseTab.module.css';
 
 type FocusTarget = TabFocusTarget;
@@ -135,6 +151,27 @@ export type DatabaseTabProps = Pick<
 >;
 
 const REVALIDATE_DEBOUNCE_MS = 400;
+
+/**
+ * The stored versions of a listing, flat and with the applied dates the rows
+ * show. The rows only need the dates: which version is the baseline comes from
+ * the shared history, not from the listing's own defaults.
+ */
+function flattenListing(listing: HistoryListing): ListingHistoryVersion[] {
+  return listing.names.flatMap((group) =>
+    group.versions.map((version) => ({
+      versionId: version.versionId,
+      name: version.name,
+      insertDateMs: version.insertDateMs,
+      ...(version.effectiveStartDate !== undefined
+        ? { effectiveStartDate: version.effectiveStartDate }
+        : {}),
+      ...(version.effectiveEndDate !== undefined
+        ? { effectiveEndDate: version.effectiveEndDate }
+        : {}),
+    })),
+  );
+}
 
 /** The files one request sends, with the versions it could not read. */
 type RequestFiles = {
@@ -208,6 +245,20 @@ export default function DatabaseTab({
     null,
   );
 
+  /** The name whose Set waits for the server, or null. */
+  const [setBusyName, setSetBusyName] = useState<string | null>(null);
+  const setBusyNameRef = useRef<string | null>(null);
+  /** Bumped when `historyRef` pins change, so the list re-reads them. */
+  const [pinsRevision, setPinsRevision] = useState(0);
+  /** Bumped when a Set press settles, so its box drops the pending state. */
+  const [pressSeq, setPressSeq] = useState(0);
+  /** The listing's versions, for the applied period the rows show. */
+  const [historyListing, setHistoryListing] = useState<readonly ListingHistoryVersion[]>([]);
+  /** Names whose versions are open in the list. */
+  const [expandedNames, setExpandedNames] = useState<ReadonlySet<string>>(() => new Set());
+  /** The last list change, read out by screen readers. */
+  const [liveMessage, setLiveMessage] = useState<string | null>(null);
+
   const nextId = useRef(0);
   const focusColSeq = useRef(0);
   const feedbackSeq = useRef(0);
@@ -227,6 +278,8 @@ export default function DatabaseTab({
   /** The history state from before the pending listing was recorded. */
   const pendingHistoryBeforeRef = useRef<HistoryState | null>(null);
   const closedRef = useRef(false);
+  /** The latest periods read; an older answer is dropped. */
+  const historyPeriodsSeq = useRef(0);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
@@ -293,6 +346,54 @@ export default function DatabaseTab({
     [state.overrides, state.analysis],
   );
 
+  const historyRows = useMemo(
+    () =>
+      fileHistoryRows(
+        state.files,
+        historyRef.current,
+        historyListing,
+        setBusyName,
+        pressSeq,
+      ),
+    // `pinsRevision` stands for `historyRef.current.pins`, which a Set press
+    // changes without replacing the file list.
+    [state.files, historyListing, setBusyName, pinsRevision, pressSeq],
+  );
+  const baselineBytes = useMemo(
+    () => baselineTotalBytes(state.files, historyRef.current),
+    [state.files, pinsRevision],
+  );
+  const listCopyForHistory = useMemo(
+    (): FileHistoryListCopy => ({
+      setUnavailableText: fileHistoryCopy.setUnavailable,
+      expandLabel: fileHistoryCopy.expandLabel,
+      collapseLabel: fileHistoryCopy.collapseLabel,
+      versionsLabel: fileHistoryCopy.versionsTitle,
+      latestTag: fileHistoryCopy.latestTag,
+      baselineTag: fileHistoryCopy.baselineTag,
+      insertDate: fileHistoryCopy.insertDate,
+      setLabel: fileHistoryCopy.setLabel,
+      setButton: fileHistoryCopy.setButton,
+      unsetButton: fileHistoryCopy.unsetButton,
+    }),
+    [],
+  );
+  const toggleExpanded = (key: string) => {
+    const opening = !expandedNames.has(key);
+    setExpandedNames((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    const row = historyRows.find((entry) => entry.key === key);
+    if (opening && row?.baselineIsLatest) {
+      setLiveMessage(announceFor({ kind: 'latest', name: row.name }));
+    } else {
+      setLiveMessage(null);
+    }
+  };
+
   useEffect(() => {
     const controller = new AbortController();
     void fetchMaskingKeyStatus({ signal: controller.signal })
@@ -343,6 +444,24 @@ export default function DatabaseTab({
     dispatchSynced({ type: 'updateNoticeError', error: notice });
   };
 
+  /**
+   * Re-reads the stored list for the applied periods the rows show. The pins
+   * are left alone (a Set press may be in flight); the list only needs the
+   * server's dates for the versions already on screen.
+   */
+  const refreshHistoryPeriods = () => {
+    // An older answer read before a newer request must not overwrite it.
+    const seq = historyPeriodsSeq.current + 1;
+    historyPeriodsSeq.current = seq;
+    void fetchHistoryListing()
+      .then((listing) => {
+        if (closedRef.current || seq !== historyPeriodsSeq.current) return;
+        setHistoryListing(flattenListing(listing));
+      })
+      .catch(() => {
+        // The rows keep the periods they had; a later save or reopen retries.
+      });
+  };
 
   /**
    * Stores each added file as a new version on this PC. Same-name files add a
@@ -369,6 +488,9 @@ export default function DatabaseTab({
       unavailable: (status) => setHistoryUnavailableNotice(status),
       failed: (names) =>
         dispatchSynced({ type: 'updateNoticeError', error: historySaveFailedNotice(names) }),
+    }).finally(() => {
+      // The new versions now have the server's applied period.
+      if (!closedRef.current) refreshHistoryPeriods();
     });
   };
 
@@ -451,6 +573,8 @@ export default function DatabaseTab({
           pins: pinsFromListing(listing),
           policy: listing.policy,
         };
+        setHistoryListing(flattenListing(listing));
+        setPinsRevision((value) => value + 1);
         const restored = restoredFiles(listing);
         const plan = planHistoryRestore({
           restoredCount: restored.length,
@@ -982,6 +1106,12 @@ export default function DatabaseTab({
     setHandoffState(null);
     const removed = stateRef.current.files.find((f) => f.id === id);
     const remaining = stateRef.current.files.filter((f) => f.id !== id);
+    // Taking the pinned version out of the screen unpins its name, so the name
+    // falls back to the tab default instead of vanishing from the request.
+    if (removed !== undefined && pinnedIdOf(historyRef.current, removed.name) === modelId(removed)) {
+      historyRef.current = pinnedStateFor(historyRef.current, removed.name, null);
+      setPinsRevision((value) => value + 1);
+    }
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     downloadSeq.current += 1;
@@ -1027,6 +1157,83 @@ export default function DatabaseTab({
       [],
       nextAnalysisRevision,
     );
+  };
+
+  /**
+   * One press of a version's Set box: pin it (or unpin the name) on the
+   * server, then re-run the current analysis with the new baseline.
+   *
+   * The list shows the pressed state right away. The pins only change after
+   * the server answers, so a refused request (403/409/500/network) puts the
+   * box back by leaving `historyRef` as it was and shows one short notice.
+   * A name may have only one Set: pressing another version replaces it.
+   *
+   * Set and a DB save never overlap: a press is refused while the DB saves,
+   * and a save does not start while a press waits (see `executeSaveDb`).
+   * The answer is applied to the history as it is at answer time, so a pin
+   * another action changed meanwhile (its version left the list) stands.
+   */
+  const handleToggleSet = (press: { name: string; versionId: string; next: boolean }) => {
+    // The DB is saving, or another name is waiting; the box goes back to what
+    // it showed.
+    if (setBusyNameRef.current !== null || stateRef.current.savingDb) {
+      setPressSeq((value) => value + 1);
+      return;
+    }
+    const decision = decidePin(historyRef.current, {
+      name: press.name,
+      serverId: press.versionId,
+      next: press.next,
+    });
+    if (decision.type === 'inert') {
+      setPressSeq((value) => value + 1);
+      return;
+    }
+    setBusyNameRef.current = press.name;
+    setSetBusyName(press.name);
+    void pinHistoryVersion({ name: press.name, versionId: decision.versionId })
+      .then((answer) => {
+        if (closedRef.current) return;
+        // Applied to the history as it is now, not to the snapshot: a pin for
+        // another name removed while the press waited is not put back.
+        const current = historyRef.current;
+        const next = applyServerPin(current, press.name, answer.pinned);
+        historyRef.current = next;
+        setPinsRevision((value) => value + 1);
+        setSetBusyName(null);
+        setPressSeq((value) => value + 1);
+        setLiveMessage(
+          announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }),
+        );
+        if (!baselineIdsChanged(stateRef.current.files, current, next)) return;
+        // The baseline is another file now: move the file revision on and drop
+        // the old analysis, save result and export state, so a settings change
+        // while the new analysis runs cannot reuse the old session. The new
+        // analysis then starts from the result of that action.
+        dispatchSynced({ type: 'invalidateForBaseline', now: Date.now() });
+        const cur = stateRef.current;
+        void runUploadAnalyze(
+          cur.files,
+          cur.settings,
+          cur.overrides,
+          cur.analysis ? 'revalidate' : 'initial',
+          cur.fileRevision,
+          null,
+          [],
+          cur.analysisRevision,
+        ).catch(() => undefined);
+      })
+      .catch((error: unknown) => {
+        if (closedRef.current || (isAppError(error) && error.kind === 'aborted')) return;
+        // The pins never changed, so the box goes back to the state it had.
+        setSetBusyName(null);
+        setPressSeq((value) => value + 1);
+        setLiveMessage(null);
+        dispatchSynced({ type: 'updateNoticeError', error: historyPinFailedNotice() });
+      })
+      .finally(() => {
+        setBusyNameRef.current = null;
+      });
   };
 
   const revalidateForSettings = (
@@ -1305,7 +1512,10 @@ export default function DatabaseTab({
       !cur.analysis ||
       isAnalysisStale(cur) ||
       (!shouldReanalyzeAfter && isAnalysisOutOfSync(cur)) ||
-      cur.savingDb
+      cur.savingDb ||
+      // A Set press waits for the server: the save it would start describes the
+      // baseline from before that answer.
+      setBusyNameRef.current !== null
     ) {
       return;
     }
@@ -1694,6 +1904,22 @@ export default function DatabaseTab({
   const piiGroups = groupPiiByTable(unmaskedForPrompt);
   const piiExamples = formatPiiPreviewList(unmaskedForPrompt);
 
+  const fileHistorySection = (
+    <FileHistoryList
+      heading={listCopy.filesHeading(historyRows.length)}
+      meta={historyRows.length > 0 ? listCopy.totalSize(formatBytes(baselineBytes)) : null}
+      rows={historyRows}
+      onToggleSet={handleToggleSet}
+      expandedKeys={expandedNames}
+      onToggleExpanded={toggleExpanded}
+      onRemoveVersion={(fileId) => removeFile(fileId)}
+      removeButton={listCopy.removeButton}
+      liveMessage={liveMessage}
+      disabled={state.savingDb}
+      copy={listCopyForHistory}
+    />
+  );
+
   return (
     <div
       ref={rootRef}
@@ -1708,9 +1934,8 @@ export default function DatabaseTab({
         <Workspace
           list={
             <TableList
-              files={state.files}
               onFiles={(files) => addFiles(files)}
-              onRemoveFile={removeFile}
+              fileList={fileHistorySection}
               analysis={state.analysis}
               selectedTable={state.selectedTable}
               onSelectTable={(tableName) => dispatch({ type: 'selectTable', tableName })}

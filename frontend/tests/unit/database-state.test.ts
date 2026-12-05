@@ -628,6 +628,96 @@ test('no-op and engine-only setSettings keep analysis in sync consistently', () 
   assert.equal(didAnalysisSettingsChange(afterEngineOnly.settings, DEFAULT_DATABASE_SETTINGS), false);
 });
 
+test('a baseline change moves the file revision on, so the old analysis is stale at once', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  assert.equal(state.phase, 'ready');
+  assert.equal(isAnalysisStale(state), false);
+  assert.equal(canSaveDatabase(state), true);
+
+  // The old analysis is kept for reference, but it describes the previous
+  // baseline: the next settings change must not reuse its session.
+  const before = state;
+  state = databaseReducer(state, { type: 'invalidateForBaseline', now: 200 });
+  assert.equal(state.analysis, before.analysis);
+  assert.equal(isAnalysisStale(state), true);
+  assert.equal(isAnalysisOutOfSync(state), true);
+  assert.equal(canSaveDatabase(state), false);
+  assert.equal(state.phase, 'revalidating');
+  assert.equal(state.fileRevision, before.fileRevision + 1);
+  assert.equal(state.analysisRevision, before.analysisRevision + 1);
+  assert.equal(state.editRevision, before.editRevision + 1);
+  assert.equal(state.endedAt, null);
+  // The edited column overrides still describe the same source columns.
+  assert.deepEqual(state.overrides, before.overrides);
+  // A result of the new file revision is the one that settles the screen.
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 300,
+  });
+  assert.equal(isAnalysisStale(state), false);
+  assert.equal(canSaveDatabase(state), true);
+});
+
+test('a baseline change drops the save result and the export state of the old baseline', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  state = databaseReducer(state, {
+    type: 'saveDbSucceeded',
+    outcome: normalizeLoadDbResponse({
+      download_token: 'tok-1',
+      download_filename: 'autoetl_data.sqlite',
+      load_result: {
+        batch_id: 'b1',
+        loaded_at: '2026-11-28T01:00:00Z',
+        db_engine: 'sqlite',
+        status: 'succeeded',
+        tables: [],
+        total_rows_read: 2,
+        total_rows_loaded: 2,
+        total_rows_quarantined: 0,
+      },
+    }),
+    unmaskedCount: 1,
+    fileRevision: state.fileRevision,
+    editRevision: state.editRevision,
+    now: 200,
+  });
+  state = databaseReducer(state, {
+    type: 'markExported',
+    fileRevision: state.fileRevision,
+    editRevision: state.editRevision,
+  });
+  assert.notEqual(state.loadOutcome, null);
+  assert.equal(state.exported, true);
+
+  state = databaseReducer(state, { type: 'invalidateForBaseline', now: 300 });
+  assert.equal(state.loadOutcome, null);
+  assert.equal(state.savedUnmaskedCount, 0);
+  assert.equal(state.exported, false);
+});
+
 test('planPendingDatabaseEffects coordinates saving/downloading, concurrent handoff+reset, and hidden tab deferral', () => {
   // 1. Both save and download block reset & handoff consumption.
   assert.deepEqual(

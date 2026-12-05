@@ -5,7 +5,7 @@ import {
   resolveVersion,
   type FileHistory,
 } from '../../lib/fileHistory.ts';
-import { databaseErrorCopy } from './copy.ts';
+import { databaseErrorCopy, fileHistoryCopy } from './copy.ts';
 import { AppError, isAppError } from '../../lib/errors.ts';
 import { isHistoryUnavailable, type HistoryListing } from './api.ts';
 import type { DatabaseFileViewItem } from './state.ts';
@@ -39,7 +39,7 @@ export type HistoryFetch = { name: string; insertDateMs: number; versionId: stri
  * The version id the shared model uses for a file: the server's id when there is one.
  * A saved file keeps the id it had on screen, so it shares no id with the server placeholder.
  */
-function modelId(file: DatabaseFileViewItem): string {
+export function modelId(file: Pick<DatabaseFileViewItem, 'id' | 'serverVersionId'>): string {
   return file.serverVersionId ?? file.id;
 }
 
@@ -430,6 +430,14 @@ export function historyUnavailableNotice(status: number | null): AppError {
  */
 export function historySaveFailedNotice(names: readonly string[]): AppError {
   return new AppError({ kind: 'request', ...databaseErrorCopy.historySaveFailed(names) });
+}
+
+/**
+ * Short notice for a Set press the server refused (403/409/500/network): the
+ * list puts the box back and shows this once, then the user can try again.
+ */
+export function historyPinFailedNotice(): AppError {
+  return new AppError({ kind: 'request', ...fileHistoryCopy.setFailed });
 }
 
 /** Error for stored versions the server could not return, naming each one. */
