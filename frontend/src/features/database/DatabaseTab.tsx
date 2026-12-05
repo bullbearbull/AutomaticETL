@@ -455,8 +455,7 @@ export default function DatabaseTab({
     historyPeriodsSeq.current = seq;
     void fetchHistoryListing()
       .then((listing) => {
-        if (closedRef.current) return;
-        if (seq !== historyPeriodsSeq.current) return;
+        if (closedRef.current || seq !== historyPeriodsSeq.current) return;
         setHistoryListing(flattenListing(listing));
       })
       .catch(() => {
