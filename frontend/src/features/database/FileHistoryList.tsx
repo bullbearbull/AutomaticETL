@@ -1,0 +1,243 @@
+import { useId, useRef, useState, type ReactNode } from 'react';
+import { Button, Icon, VisuallyHidden } from '../../components/index.ts';
+import type { HistoryRow, HistoryRowVersion } from './historyList.ts';
+import styles from './FileHistoryList.module.css';
+
+/** The text each row shows; the tab owns the wording (`copy.ts`). */
+export interface FileHistoryListCopy {
+  setUnavailableText: string;
+  expandLabel: (name: string, count: number) => string;
+  collapseLabel: (name: string) => string;
+  versionsLabel: (count: number) => string;
+  latestTag: string;
+  baselineTag: string;
+  insertDate: (dateText: string) => string;
+  /** The Set box label of one version, starting with its visible text. */
+  setLabel: (name: string, dateText: string, isSet: boolean) => string;
+  setButton: string;
+  unsetButton: string;
+}
+
+export interface FileHistoryListProps {
+  heading: ReactNode;
+  /** Small text next to the heading (for example the total size). */
+  meta: ReactNode;
+  rows: readonly HistoryRow[];
+  /**
+   * Press a version's Set box. `next` is the box state the user asked for.
+   * The list reports the press; the tab calls the server and changes the rows.
+   */
+  onToggleSet: (press: { name: string; versionId: string; next: boolean }) => void;
+  /** Names whose versions are open. */
+  expandedKeys: ReadonlySet<string>;
+  onToggleExpanded: (key: string) => void;
+  /** Takes one on-screen version out of the list. */
+  onRemoveVersion: (fileId: string) => void;
+  removeButton: string;
+  /** The last list change, read out by screen readers. */
+  liveMessage: string | null;
+  copy: FileHistoryListCopy;
+}
+
+/**
+ * The DB tab's "넣은 파일" list, one row per file name:
+ * - the version analyze/save use, with a 최신 tag and its insert time,
+ * - the name's versions folded under it, newest first, each with a Set box,
+ * - a note for a version that is only on screen and cannot be set yet.
+ *
+ * Everything is a native button or checkbox, so Enter/Space expand and set,
+ * and screen readers hear the name, the insert time and the checked state.
+ */
+export function FileHistoryList({
+  heading,
+  meta,
+  rows,
+  onToggleSet,
+  expandedKeys,
+  onToggleExpanded,
+  onRemoveVersion,
+  removeButton,
+  liveMessage,
+  copy,
+}: Readonly<FileHistoryListProps>) {
+  const headingId = useId();
+  const actions = { onToggleSet, onToggleExpanded, onRemoveVersion, removeButton };
+  return (
+    <div className={styles.root}>
+      <div className={styles.sectionHeader}>
+        <h2 id={headingId} className={styles.heading}>
+          {heading}
+        </h2>
+        {meta ? <span className={`${styles.meta} tabular-nums`}>{meta}</span> : null}
+      </div>
+
+      {rows.length > 0 ? (
+        <ul aria-labelledby={headingId} className={styles.list}>
+          {rows.map((row) => (
+            <NameRow
+              key={row.key}
+              row={row}
+              isExpanded={expandedKeys.has(row.key)}
+              actions={actions}
+              copy={copy}
+            />
+          ))}
+        </ul>
+      ) : null}
+      <VisuallyHidden>
+        <span role="status" aria-live="polite">
+          {liveMessage ?? ''}
+        </span>
+      </VisuallyHidden>
+    </div>
+  );
+}
+
+/** The callbacks a row needs. */
+interface RowActions {
+  onToggleSet: FileHistoryListProps['onToggleSet'];
+  onToggleExpanded: (key: string) => void;
+  onRemoveVersion: (fileId: string) => void;
+  removeButton: string;
+}
+
+/** One name: the shown version, then its versions when open. */
+function NameRow({ row, isExpanded, actions, copy }: Readonly<{
+  row: HistoryRow;
+  isExpanded: boolean;
+  actions: RowActions;
+  copy: FileHistoryListCopy;
+}>) {
+  const baseline = row.versions.find((version) => version.isBaseline);
+  return (
+    <li className={styles.row} data-file-history-row>
+      <div className={styles.header}>
+        <NameButton row={row} isExpanded={isExpanded} actions={actions} copy={copy} />
+        {row.baselineIsLatest ? <span className={styles.latest}>{copy.latestTag}</span> : null}
+        {baseline && row.versions.length === 1 ? (
+          <RemoveButton version={baseline} actions={actions} />
+        ) : null}
+      </div>
+      <p className={`${styles.insertDate} tabular-nums`}>{copy.insertDate(row.baselineDateText)}</p>
+      <p className={styles.period}>{row.baselinePeriodText}</p>
+      {isExpanded && row.versions.length > 1 ? (
+        <VersionList row={row} actions={actions} copy={copy} />
+      ) : null}
+    </li>
+  );
+}
+
+/** The name, which expands the versions when the name has more than one. */
+function NameButton({ row, isExpanded, actions, copy }: Readonly<{
+  row: HistoryRow;
+  isExpanded: boolean;
+  actions: Pick<RowActions, 'onToggleExpanded'>;
+  copy: Pick<FileHistoryListCopy, 'expandLabel' | 'collapseLabel'>;
+}>) {
+  if (row.versions.length <= 1) return <span className={styles.name}>{row.name}</span>;
+  return (
+    <Button
+      variant="quiet"
+      className={styles.nameButton}
+      aria-expanded={isExpanded}
+      aria-label={isExpanded ? copy.collapseLabel(row.name) : copy.expandLabel(row.name, row.versions.length)}
+      onPress={() => actions.onToggleExpanded(row.key)}
+    >
+      <span className={styles.chevron} data-open={isExpanded || undefined} aria-hidden="true" />
+      <span className={styles.name}>{row.name}</span>
+    </Button>
+  );
+}
+
+/** Takes one version out of the list, the same way the old file list did. */
+function RemoveButton({ version, actions }: Readonly<{
+  version: HistoryRowVersion;
+  actions: Pick<RowActions, 'onRemoveVersion' | 'removeButton'>;
+}>) {
+  return (
+    <Button
+      variant="quiet"
+      className={styles.removeButton}
+      aria-label={version.removeLabel}
+      onPress={() => actions.onRemoveVersion(version.fileId)}
+    >
+      {actions.removeButton}
+    </Button>
+  );
+}
+
+/** The name's versions, newest first. */
+function VersionList({ row, actions, copy }: Readonly<{
+  row: HistoryRow;
+  actions: RowActions;
+  copy: FileHistoryListCopy;
+}>) {
+  const label = copy.versionsLabel(row.versions.length);
+  return (
+    <div className={styles.versions}>
+      <p className={styles.versionsTitle}>{label}</p>
+      <ul className={styles.versionList} aria-label={label}>
+        {row.versions.map((version) => (
+          <li key={version.id} className={styles.version} data-file-history-version>
+            <span className={`${styles.versionDate} tabular-nums`}>
+              {copy.insertDate(version.dateText)}
+            </span>
+            <span className={styles.versionPeriod}>{version.periodText}</span>
+            {version.isSet ? <span className={styles.baseline}>{copy.baselineTag}</span> : null}
+            {version.serverId === null ? (
+              <span className={styles.unavailable}>{copy.setUnavailableText}</span>
+            ) : (
+              <SetCheckbox row={row} version={version} actions={actions} copy={copy} />
+            )}
+            <RemoveButton version={version} actions={actions} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * The Set box of one version: a native checkbox, so Enter/Space work and the
+ * checked state is announced. While the server answers it shows the requested
+ * state; when the row settles on another state the request failed, so it
+ * goes back to what the server reports.
+ */
+function SetCheckbox({ row, version, actions, copy }: Readonly<{
+  row: HistoryRow;
+  version: HistoryRowVersion;
+  actions: Pick<RowActions, 'onToggleSet'>;
+  copy: Pick<FileHistoryListCopy, 'setLabel' | 'setButton' | 'unsetButton'>;
+}>) {
+  // The state shown between a press and the row changing; null when the box
+  // just follows the rows.
+  const [asked, setAsked] = useState<boolean | null>(null);
+  const seen = useRef(row.pressSeq);
+  if (seen.current !== row.pressSeq) {
+    // The press settled: the box follows the rows again, whether the server
+    // kept the new pin or refused it.
+    seen.current = row.pressSeq;
+    if (asked !== null) setAsked(null);
+  }
+  const checked = asked ?? version.isSet;
+  const serverId = version.serverId ?? version.id;
+  return (
+    <label className={styles.setChoice} data-pending={asked !== null || undefined}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={row.setBusy}
+        aria-label={copy.setLabel(row.name, version.dateText, checked)}
+        onChange={() => {
+          const next = !checked;
+          setAsked(next);
+          actions.onToggleSet({ name: row.name, versionId: serverId, next });
+        }}
+      />
+      <span className={styles.setIcon} aria-hidden="true">
+        <Icon name={checked ? 'lock' : 'check'} />
+      </span>
+      <span>{checked ? copy.unsetButton : copy.setButton}</span>
+    </label>
+  );
+}
