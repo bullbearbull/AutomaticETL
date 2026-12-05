@@ -521,6 +521,32 @@ describe('DB tab history', () => {
     assert.deepEqual(collected.unreadable, ['a.csv', 'b.csv', 'b.csv']);
   });
 
+  test('a name already sent is not sent again when another name fails later', async () => {
+    // a.csv's newest version fails, so its older copy on screen is sent. Then
+    // b.csv's placeholder fails too: a.csv must not be picked a second time.
+    const files = [
+      item('a1', 'a.csv', 1_000),
+      item('a2', 'a.csv', 2_000, '', 'server'),
+      item('b1', 'b.csv', 3_000, '', 'server'),
+      item('b2', 'b.csv', 4_000, '', 'server'),
+    ];
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+
+    const collected = await collectRequestFiles(files, initialHistoryState, () => Promise.reject(missing));
+
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    // One baseline version per name: the request never carries a.csv twice.
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['a1'],
+    );
+    assert.deepEqual(
+      collected.failed.map((version) => version.id),
+      ['a2', 'b2', 'b1'],
+    );
+  });
+
   test('an NFD pin is cleared when its version fails, so the tab default picks again', async () => {
     // The server lists the name composed (NFC); the screen shows it decomposed
     // (NFD). The pin is stored under the listing's spelling.
@@ -543,6 +569,7 @@ describe('DB tab history', () => {
     // version under its NFC key and fail again on every pass.
     assert.deepEqual(asked, ['v-a2']);
     assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
     assert.deepEqual(
       collected.files.map((file) => file.id),
       ['a1'],
