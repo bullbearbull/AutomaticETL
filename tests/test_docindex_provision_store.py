@@ -351,6 +351,60 @@ def test_build_analysis_reports_provisions_that_need_review(tmp_path: Path) -> N
     assert analysis.needs_review
 
 
+@pytest.mark.parametrize(
+    ("has_existing_successor", "expected_review"),
+    [(False, True), (True, False)],
+    ids=["later-edition-adds-review", "intervening-edition-clears-review"],
+)
+def test_build_analysis_uses_final_review_status_for_earlier_versions(
+    tmp_path: Path, has_existing_successor: bool, expected_review: bool
+) -> None:
+    initial = _version(
+        "모형.pdf",
+        "초안",
+        "제1조 종이 모형을 둔다.",
+        "2031년 1월 1일",
+        "다만, 제1조는 2034년 1월 1일부터 시행한다.",
+    )
+    revised = _version(
+        "모형.pdf",
+        "개정",
+        "제1조 나무 모형을 둔다.",
+        "2033년 1월 1일",
+        "이 규정은 2033년 6월 30일까지 효력을 가진다.",
+    )
+    db_path = tmp_path / "index.sqlite"
+    if has_existing_successor:
+        with DocumentIndex(db_path) as index:
+            index.index_parsed_document(revised, doc_type="provision")
+        revised = _version(
+            "모형.pdf",
+            "중간판",
+            "제1조 상자에 모형을 둔다.",
+            "2032년 1월 1일",
+            "다만, 제1조는 2035년 1월 1일부터 시행한다.",
+        )
+    first_path = tmp_path / "initial.json"
+    first_path.write_text(initial.model_dump_json(), encoding="utf-8")
+    second_path = tmp_path / "revised.json"
+    second_path.write_text(revised.model_dump_json(), encoding="utf-8")
+
+    summary = build_document_index(
+        [first_path, second_path], db_path, doc_type="provision", include_analysis=True
+    )
+
+    assert summary.documents_indexed == 2
+    assert len(summary.document_analyses) == 2
+    first_id, analysis = next(iter(summary.document_analyses.items()))
+    with DocumentIndex(db_path) as index:
+        article = next(p for p in index.list_provisions(first_id) if p.kind == "조")
+        assert article.needs_review is expected_review
+    assert analysis.needs_review is expected_review
+    assert analysis.doc_type == "provision"
+    assert analysis.detected_start_date == "2031-01-01"
+    assert analysis.detected_end_date is None
+
+
 def test_removed_paragraph_ends_no_later_than_its_article(tmp_path: Path) -> None:
     initial = _version("모형.pdf", "초안", "제1조 옛 기준\n① 옛 항목", "2031년 1월 1일")
     revised = _version(

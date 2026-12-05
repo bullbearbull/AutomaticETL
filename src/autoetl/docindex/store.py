@@ -1792,8 +1792,6 @@ def _discover_index_inputs(
 def _analyse_indexed_document(
     doc: ParsedDocument,
     selected_type: DocumentType | None,
-    version: IndexedProvisionVersion | None,
-    provisions_need_review: bool = False,
 ) -> IndexedDocumentAnalysis:
     detection = detect_document_type(doc)
     doc_type = selected_type or detection.doc_type
@@ -1804,13 +1802,28 @@ def _analyse_indexed_document(
         detection=detection,
         detected_start_date=start.start_date,
         detected_end_date=end,
-        needs_review=(
-            start.needs_review
-            or end_review
-            or bool(version and version.needs_review)
-            or provisions_need_review
-        ),
+        needs_review=start.needs_review or end_review,
     )
+
+
+def _finalize_document_analyses(
+    index: DocumentIndex,
+    pending: Mapping[str, tuple[str, IndexedDocumentAnalysis]],
+    warnings: list[str],
+) -> dict[str, IndexedDocumentAnalysis]:
+    """Read review flags after the last version relinks the stored provisions."""
+    analyses: dict[str, IndexedDocumentAnalysis] = {}
+    for doc_id, (filename, analysis) in pending.items():
+        try:
+            if not analysis.needs_review:
+                version = index.get_provision_version(doc_id)
+                analysis.needs_review = bool(version and version.needs_review) or any(
+                    provision.needs_review for provision in index.list_provisions(doc_id)
+                )
+            analyses[doc_id] = analysis
+        except Exception as exc:
+            warnings.append(f"{filename}: 인덱싱 건너뜀 ({type(exc).__name__})")
+    return analyses
 
 
 def build_document_index(
@@ -1832,7 +1845,7 @@ def build_document_index(
     total_sections = 0
     total_tables = 0
     warnings: list[str] = []
-    analyses: dict[str, IndexedDocumentAnalysis] = {}
+    pending: dict[str, tuple[str, IndexedDocumentAnalysis]] = {}
 
     with DocumentIndex(db_path) as idx:
         for fpath in files:
@@ -1854,14 +1867,10 @@ def build_document_index(
                 else:
                     skipped += 1
                 if include_analysis and did_index:
-                    analyses[doc_id] = _analyse_indexed_document(
-                        parsed,
-                        doc_type,
-                        idx.get_provision_version(doc_id),
-                        any(p.needs_review for p in idx.list_provisions(doc_id)),
-                    )
+                    pending[doc_id] = (fpath.name, _analyse_indexed_document(parsed, doc_type))
             except Exception as exc:
                 warnings.append(f"{fpath.name}: 인덱싱 건너뜀 ({type(exc).__name__})")
+        analyses = _finalize_document_analyses(idx, pending, warnings)
 
     return IndexBuildSummary(
         db_path=str(Path(db_path)),
