@@ -10,6 +10,8 @@ import {
   historyRetryFailure,
   historyUnavailableNotice,
   initialHistoryState,
+  isSameStoredVersion,
+  keepPendingHistoryBefore,
   mergeRestoredFiles,
   pickHistoryVersion,
   pinsFromListing,
@@ -948,6 +950,69 @@ describe('DB tab history duplicate detection by server version', () => {
   });
 });
 
+describe('DB tab history compares by server version id first', () => {
+  test('an unsaved file and a stored version at the same time stay apart in both paths', () => {
+    const unsaved = item('u1', 'a.csv', 1_000, '1,one');
+    const listing = listingOf([
+      { name: 'a.csv', versions: [{ versionId: 'v-x', name: 'a.csv', insertDateMs: 1_000 }] },
+    ]);
+    // A file without a version id is never the same version as a stored one,
+    // even at the same name and insert time.
+    assert.equal(isSameStoredVersion(unsaved, { name: 'a.csv', insertedAt: 1_000, serverVersionId: 'v-x' }), false);
+    assert.equal(isSameStoredVersion({ name: 'a.csv', insertedAt: 1_000, serverVersionId: 'v-x' }, unsaved), false);
+
+    assert.equal(mergeRestoredFiles([unsaved], listing).length, 2);
+
+    const stored = {
+      id: 'history-v-x',
+      file: new File([], 'a.csv', { type: 'text/csv' }),
+      name: 'a.csv',
+      size: 10,
+      insertedAt: 1_000,
+      source: 'server' as const,
+      serverVersionId: 'v-x',
+    };
+    let state = databaseReducer(initialDatabaseState, { type: 'mergeFiles', items: [unsaved] });
+    state = databaseReducer(state, { type: 'restoreHistory', items: [stored] });
+    assert.equal(state.files.length, 2);
+  });
+
+  test('a stored copy next to an unsaved pick is not matched by name and time either way', () => {
+    // The existing file carries an id and the incoming one does not: the id
+    // side decides, so the two are not one version.
+    const saved = { ...item('s1', 'a.csv', 1_000, '1,a'), serverVersionId: 'v-x' };
+    const incoming = { name: 'a.csv', insertedAt: 1_000 };
+    assert.equal(isSameStoredVersion(saved, incoming), false);
+    assert.equal(isSameStoredVersion(incoming, saved), false);
+  });
+
+  test('the same server version id is one version, whatever the name or time', () => {
+    assert.equal(
+      isSameStoredVersion(
+        { name: 'a.csv', insertedAt: 1_000, serverVersionId: 'v-x' },
+        { name: 'b.csv', insertedAt: 9_000, serverVersionId: 'v-x' },
+      ),
+      true,
+    );
+    assert.equal(
+      isSameStoredVersion(
+        { name: 'a.csv', insertedAt: 1_000, serverVersionId: 'v-x' },
+        { name: 'a.csv', insertedAt: 1_000, serverVersionId: 'v-y' },
+      ),
+      false,
+    );
+  });
+});
+
+describe('DB tab history keeps the history from before a reanalyze', () => {
+  test('a defer and a reanalyze keep it for the later merge, a restore and none do not', () => {
+    assert.equal(keepPendingHistoryBefore('defer'), true);
+    assert.equal(keepPendingHistoryBefore('reanalyze'), true);
+    assert.equal(keepPendingHistoryBefore('restore'), false);
+    assert.equal(keepPendingHistoryBefore('none'), false);
+  });
+});
+
 describe('DB tab history saves', () => {
   /** The file each `read` call was handed, in the order the run processed them. */
   function saveDeps(overrides: Partial<Parameters<typeof saveHistoryFiles>[1]> = {}) {
@@ -1306,7 +1371,21 @@ describe('DB tab history revalidation after a pending restore', () => {
     assert.match(source, /pendingHistoryBeforeRef\.current = historyBefore;/);
     assert.match(
       source,
-      /if \(added\.length === 0 && !baselineIdsChanged\(cur\.files, historyBefore, historyRef\.current\)\) \{\s*return false;\s*\}/,
+      /if \(added\.length === 0 && !baselineIdsChanged\(cur\.files, before, historyRef\.current\)\) \{\s*return false;\s*\}/,
+    );
+  });
+
+  test('a reanalyze that has to wait records the history from before the listing', () => {
+    // `takePendingRestore(historyBefore)` runs while the analysis is still
+    // going and returns false; the history from before the listing is recorded
+    // so the argument-less call after the analysis compares against it.
+    assert.match(
+      source,
+      /if \(keepPendingHistoryBefore\(plan\)\) pendingHistoryBeforeRef\.current = historyBefore;/,
+    );
+    assert.match(
+      source,
+      /const before = historyBefore \?\? pendingHistoryBeforeRef\.current \?\? historyRef\.current;/,
     );
   });
 });

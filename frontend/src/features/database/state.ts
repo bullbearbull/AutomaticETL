@@ -9,7 +9,7 @@ import {
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import { unmaskedPiiColumns } from './pii.ts';
-import { storedKey } from './history.ts';
+import { isSameStoredVersion } from './history.ts';
 
 /** Matches StatusBar `tone` and StepIndicator `current` without pulling JSX into unit tests. */
 export type StatusTone = 'idle' | 'busy' | 'done' | 'warning' | 'error';
@@ -390,10 +390,7 @@ function sameStoredVersion(
   kept: readonly DatabaseFileItem[],
   item: DatabaseFileItem,
 ): boolean {
-  if (item.serverVersionId !== undefined) {
-    return kept.some((file) => file.serverVersionId === item.serverVersionId);
-  }
-  return kept.some((file) => file.serverVersionId === undefined && storedKey(file) === storedKey(item));
+  return kept.some((file) => isSameStoredVersion(file, item));
 }
 
 export function databaseReducer(state: DatabaseState, action: DatabaseAction): DatabaseState {
@@ -419,8 +416,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
     case 'restoreHistory': {
       // Files picked while the list was loading stay; stored versions join
       // them. Two items of one name are the same version when both carry a
-      // server version id; only a picked file without one is matched by name
-      // and insert time.
+      // server version id and it matches; only an item without one is matched
+      // by name and insert time.
       const added: DatabaseFileItem[] = [];
       for (const item of action.items) {
         if (state.files.some((file) => sameStoredVersion([file], item))) continue;

@@ -475,25 +475,38 @@ export function storedKey(file: Pick<DatabaseFileViewItem, 'name' | 'insertedAt'
 }
 
 /**
+ * Two rows are the same stored version when both carry a server version id and
+ * the ids match. A version id decides alone: an unsaved file with no id stays
+ * next to the stored version of the same name and time.
+ */
+export function isSameStoredVersion(
+  left: Pick<DatabaseFileViewItem, 'name' | 'insertedAt' | 'serverVersionId'>,
+  right: Pick<DatabaseFileViewItem, 'name' | 'insertedAt' | 'serverVersionId'>,
+): boolean {
+  if (left.serverVersionId !== undefined || right.serverVersionId !== undefined) {
+    return left.serverVersionId !== undefined && left.serverVersionId === right.serverVersionId;
+  }
+  return storedKey(left) === storedKey(right);
+}
+
+/**
  * The listing's versions plus the files already on screen, without a file that
  * appears twice. A stored version is left out when the screen already shows a
  * file with the same server version id (a saved file next to the listing's
- * placeholder), or - only for a file without a version id - the same name at
- * the same millisecond, so saving-then-reloading, or a list that arrives
- * twice, does not double an entry.
+ * placeholder). Only when one of the two has no version id is it matched by
+ * the same name at the same millisecond instead, so a list that arrives twice
+ * does not double an entry while a stored copy stays next to an unsaved pick.
  */
 export function mergeRestoredFiles(
   existing: readonly DatabaseFileViewItem[],
   listing: HistoryListing,
 ): DatabaseFileViewItem[] {
-  const known = new Set(existing.map(storedKey));
-  const knownVersions = new Set(
-    existing.flatMap((file) => (file.serverVersionId === undefined ? [] : [file.serverVersionId])),
-  );
-  const added = restoredFiles(listing).filter((file) => {
-    if (file.serverVersionId !== undefined) return !knownVersions.has(file.serverVersionId);
-    return !known.has(storedKey(file));
-  });
+  const added: DatabaseFileViewItem[] = [];
+  for (const file of restoredFiles(listing)) {
+    if (existing.some((known) => isSameStoredVersion(known, file))) continue;
+    if (added.some((known) => isSameStoredVersion(known, file))) continue;
+    added.push(file);
+  }
   return [...existing, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
 }
 
@@ -559,6 +572,16 @@ export function baselineIdsChanged(
   return prev.length !== next.length || prev.some((id, index) => id !== next[index]);
 }
 
+/**
+ * Whether the stored list under a `reanalyze` plan compares its baseline
+ * against `before` later. The analysis that was running may still be running
+ * when the merge is tried, so the history from before the listing arrived is
+ * kept for the merge that follows, in the same way as a deferred save.
+ */
+export function keepPendingHistoryBefore(plan: HistoryRestorePlan): boolean {
+  return plan === 'defer' || plan === 'reanalyze';
+}
+
 /** The files a request would send for the files on screen plus `newItems`. */
 export function requestFilesAfterAdd<T extends DatabaseFileViewItem>(
   files: readonly T[],
@@ -585,8 +608,9 @@ export interface HistorySaveDeps {
   unavailable: (status: number | null) => void;
   /**
    * Files this run could not store for any other reason (500, network). The
-   * run ends with one short notice; files stored later in the same save are
-   * still reported through `saved`.
+   * run ends with one short notice that names them; it does not retry, and a
+   * later add starts a new, independent save run. Files stored later in the
+   * same save are still reported through `saved`.
    */
   failed?: (names: readonly string[]) => void;
 }

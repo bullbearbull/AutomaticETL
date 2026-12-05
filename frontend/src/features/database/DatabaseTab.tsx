@@ -77,6 +77,7 @@ import {
   historyRetryFailure,
   historyUnavailableNotice,
   initialHistoryState,
+  keepPendingHistoryBefore,
   mergeRestoredFiles,
   historySaveFailedNotice,
   pinsFromListing,
@@ -180,6 +181,15 @@ export default function DatabaseTab({
   // otherwise see the value from the render that created them.
   const autoDownloadingRef = useRef(autoDownloadingDb);
   autoDownloadingRef.current = autoDownloadingDb;
+  /**
+   * Records the auto-download state in the ref at once, so a callback that runs
+   * before the next render (and the restore readiness check it makes) already
+   * sees the new value.
+   */
+  const setAutoDownloading = (value: boolean) => {
+    autoDownloadingRef.current = value;
+    setAutoDownloadingDb(value);
+  };
   const [redownloadingDb, setRedownloadingDb] = useState(false);
   const [zipDownloading, setZipDownloading] = useState(false);
   const zipDownloadingRef = useRef(false);
@@ -389,11 +399,10 @@ export default function DatabaseTab({
    * new analysis was started, so the caller must not start another one.
    *
    * `historyBefore` is the history state from before the pending list was
-   * recorded; it is what a baseline change is measured against.
+   * recorded; it is what a baseline change is measured against. Omitted, the
+   * recorded one is used, then the current history.
    */
-  const takePendingRestore = (
-    historyBefore: HistoryState = pendingHistoryBeforeRef.current ?? historyRef.current,
-  ): boolean => {
+  const takePendingRestore = (historyBefore?: HistoryState): boolean => {
     const pending = pendingRestoreRef.current;
     if (pending === null) return false;
     const cur = stateRef.current;
@@ -403,12 +412,16 @@ export default function DatabaseTab({
       autoDownloading: autoDownloadingRef.current,
     });
     if (!ready) return false;
+    // Called with no argument (after the analysis that was running ends), the
+    // history from before the listing is the recorded one, not the current
+    // history the listing already replaced.
+    const before = historyBefore ?? pendingHistoryBeforeRef.current ?? historyRef.current;
     pendingRestoreRef.current = null;
     pendingHistoryBeforeRef.current = null;
     const added = mergeRestoredFiles(cur.files, pending).filter((file) => !cur.files.includes(file));
     // A listing whose pins or policy change the baseline must be analyzed
     // again even when it adds no file to the screen.
-    if (added.length === 0 && !baselineIdsChanged(cur.files, historyBefore, historyRef.current)) {
+    if (added.length === 0 && !baselineIdsChanged(cur.files, before, historyRef.current)) {
       return false;
     }
     if (added.length > 0) dispatchSynced({ type: 'restoreHistory', items: added });
@@ -454,18 +467,19 @@ export default function DatabaseTab({
           pendingRestoreRef.current = listing;
           return;
         }
-        // Files picked while the list was loading keep their analysis as long
-        // as it runs; the merged list then replaces it so nothing is dropped.
-        pendingRestoreRef.current = listing;
         if (plan === 'restore') {
-          pendingRestoreRef.current = null;
           pendingHistoryBeforeRef.current = null;
           restoreThenAnalyze(restored);
           return;
         }
-        // The deferred merge is measured against the history from before the
-        // listing arrived, even when it has to start right away.
-        pendingHistoryBeforeRef.current = historyBefore;
+        // Files picked while the list was loading keep their analysis as long
+        // as it runs; the merged list then replaces it so nothing is dropped.
+        pendingRestoreRef.current = listing;
+        // The merge is measured against the history from before the listing
+        // arrived, whether it starts right away or only when the analysis that
+        // is still running ends. A plan that keeps it (`keepPendingHistoryBefore`)
+        // is the only one that reaches this point.
+        if (keepPendingHistoryBefore(plan)) pendingHistoryBeforeRef.current = historyBefore;
         if (takePendingRestore(historyBefore)) pendingHistoryBeforeRef.current = null;
       })
       .catch(() => {
@@ -908,8 +922,7 @@ export default function DatabaseTab({
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
     // Recorded at once so a callback reading the ref sees the end of the download.
-    autoDownloadingRef.current = false;
-    setAutoDownloadingDb(false);
+    setAutoDownloading(false);
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
@@ -974,8 +987,7 @@ export default function DatabaseTab({
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
     // Recorded at once so a callback reading the ref sees the end of the download.
-    autoDownloadingRef.current = false;
-    setAutoDownloadingDb(false);
+    setAutoDownloading(false);
     redownloadController.current?.abort();
     redownloadController.current = null;
     setRedownloadingDb(false);
@@ -1306,8 +1318,7 @@ export default function DatabaseTab({
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
     // Recorded at once so a callback reading the ref sees the end of the download.
-    autoDownloadingRef.current = false;
-    setAutoDownloadingDb(false);
+    setAutoDownloading(false);
     saveController.current?.abort();
     redownloadController.current?.abort();
     redownloadController.current = null;
@@ -1391,8 +1402,7 @@ export default function DatabaseTab({
         resolvedOutcome.loadResult.status !== 'failed' && Boolean(resolvedOutcome.downloadToken);
       if (willAutoDownload) {
         downloadBusyRef.current = true;
-        autoDownloadingRef.current = true;
-        setAutoDownloadingDb(true);
+        setAutoDownloading(true);
       }
       dispatchSynced({
         type: 'saveDbSucceeded',
@@ -1436,8 +1446,7 @@ export default function DatabaseTab({
         } finally {
           if (myDlSeq === downloadSeq.current) {
             downloadBusyRef.current = false;
-            autoDownloadingRef.current = false;
-            setAutoDownloadingDb(false);
+            setAutoDownloading(false);
           }
         }
         if (myDlSeq !== downloadSeq.current) return;
