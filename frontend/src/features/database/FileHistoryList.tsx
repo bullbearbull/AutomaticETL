@@ -36,6 +36,8 @@ export interface FileHistoryListProps {
   removeButton: string;
   /** The last list change, read out by screen readers. */
   liveMessage: string | null;
+  /** True while the DB is saving: no version may leave or change then. */
+  disabled?: boolean;
   copy: FileHistoryListCopy;
 }
 
@@ -58,10 +60,11 @@ export function FileHistoryList({
   onRemoveVersion,
   removeButton,
   liveMessage,
+  disabled = false,
   copy,
 }: Readonly<FileHistoryListProps>) {
   const headingId = useId();
-  const actions = { onToggleSet, onToggleExpanded, onRemoveVersion, removeButton };
+  const actions = { onToggleSet, onToggleExpanded, onRemoveVersion, removeButton, disabled };
   return (
     <div className={styles.root}>
       <div className={styles.sectionHeader}>
@@ -99,6 +102,7 @@ interface RowActions {
   onToggleExpanded: (key: string) => void;
   onRemoveVersion: (fileId: string) => void;
   removeButton: string;
+  disabled: boolean;
 }
 
 /** One name: the shown version, then its versions when open. */
@@ -152,12 +156,13 @@ function NameButton({ row, isExpanded, actions, copy }: Readonly<{
 /** Takes one version out of the list, the same way the old file list did. */
 function RemoveButton({ version, actions }: Readonly<{
   version: HistoryRowVersion;
-  actions: Pick<RowActions, 'onRemoveVersion' | 'removeButton'>;
+  actions: Pick<RowActions, 'onRemoveVersion' | 'removeButton' | 'disabled'>;
 }>) {
   return (
     <Button
       variant="quiet"
       className={styles.removeButton}
+      isDisabled={actions.disabled}
       aria-label={version.removeLabel}
       onPress={() => actions.onRemoveVersion(version.fileId)}
     >
@@ -206,7 +211,7 @@ function VersionList({ row, actions, copy }: Readonly<{
 function SetCheckbox({ row, version, actions, copy }: Readonly<{
   row: HistoryRow;
   version: HistoryRowVersion;
-  actions: Pick<RowActions, 'onToggleSet'>;
+  actions: Pick<RowActions, 'onToggleSet' | 'disabled'>;
   copy: Pick<FileHistoryListCopy, 'setLabel' | 'setButton' | 'unsetButton'>;
 }>) {
   // The state shown between a press and the row changing; null when the box
@@ -226,7 +231,7 @@ function SetCheckbox({ row, version, actions, copy }: Readonly<{
       <input
         type="checkbox"
         checked={checked}
-        disabled={row.setBusy}
+        disabled={row.setBusy || actions.disabled}
         aria-label={copy.setLabel(row.name, version.dateText, checked)}
         onChange={() => {
           const next = !checked;

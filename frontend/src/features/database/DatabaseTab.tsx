@@ -1893,6 +1893,7 @@ export default function DatabaseTab({
       onRemoveVersion={(fileId) => removeFile(fileId)}
       removeButton={listCopy.removeButton}
       liveMessage={liveMessage}
+      disabled={state.savingDb}
       copy={listCopyForHistory}
     />
   );
