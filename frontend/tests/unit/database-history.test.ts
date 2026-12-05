@@ -1371,20 +1371,21 @@ describe('DB tab Set press and DB save do not overlap', () => {
     assert.match(guard, /setPressSeq\(\(value\) => value \+ 1\);/);
   });
 
-  test('the Set answer is applied to the pins captured at click time', () => {
+  test('the Set answer is applied to the history at answer time, not to the clicked snapshot', () => {
     const body = functionBody('handleToggleSet', 'const revalidateForSettings');
-    // `before` is the state the press replaced; the answer replaces only the
-    // pressed name in it, so a pin of another name changed meanwhile stands.
+    // `before` is the state the press replaced; the answer is applied to the
+    // current history, so a pin another action cleared meanwhile stays cleared.
     assert.match(body, /const before = historyRef\.current;/);
     assert.match(body, /const current = historyRef\.current;/);
-    assert.match(body, /applyServerPin\(before, press\.name, answer\.pinned\)/);
-    // The baseline change is measured against the state at answer time.
-    assert.match(body, /baselineIdsChanged\(stateRef\.current\.files, current, /);
+    assert.match(body, /applyServerPin\(current, press\.name, answer\.pinned\)/);
+    assert.doesNotMatch(body, /applyServerPin\(before,/);
+    // The baseline change is measured against that same applied state.
+    assert.match(body, /baselineIdsChanged\(stateRef\.current\.files, before, next\)/);
   });
 
   test('a changed baseline moves the file revision on before the new analysis starts', () => {
     const body = functionBody('handleToggleSet', 'const revalidateForSettings');
-    const changedAt = body.indexOf('if (changed)');
+    const changedAt = body.indexOf('if (!baselineIdsChanged(');
     assert.ok(changedAt !== -1, 'the baseline check is still there');
     const afterChange = body.slice(changedAt);
     const invalidateAt = afterChange.indexOf("type: 'invalidateForBaseline'");

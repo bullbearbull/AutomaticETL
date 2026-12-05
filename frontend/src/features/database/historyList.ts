@@ -180,17 +180,24 @@ function allVersions(
 }
 
 /**
- * The server pins as the list uses them, keyed by `nameKey` (the key
- * `resolveVersion` reads). A pin for a version the screen does not hold names
- * no version of its group, so `resolveVersion` falls back to the tab default
- * instead of dropping the name.
+ * The server pins as the list uses them, keyed by the shared name key
+ * (`nameKey`, NFC). `resolveVersion` looks a pin up by that key, while the
+ * listing and the server report names as they were stored (macOS may send an
+ * NFD name), so the raw keys are normalized here. The row, the Set box and the
+ * total size then pick the same version analyze sends, which normalizes its
+ * pins the same way (`historyFromFiles`).
  */
 function pinsForScreen(state: HistoryState): Record<string, string> {
-  const pins: Record<string, string> = {};
-  for (const [name, versionId] of Object.entries(state.pins)) {
-    pins[nameKey(name)] = versionId;
+  return normalizedPins(state.pins);
+}
+
+/** The same pins with every key in the shared name key form; one name keeps one pin. */
+function normalizedPins(pins: Readonly<Record<string, string>>): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [name, versionId] of Object.entries(pins)) {
+    result[nameKey(name)] = versionId;
   }
-  return pins;
+  return result;
 }
 
 /** The screen's files as the list history under `state`. */
@@ -203,9 +210,10 @@ export function listHistoryFromState(
 }
 
 /**
- * The state after a Set press that pins `versionId`, or unpins when null.
- * Pins are stored under `nameKey`, so two spellings of one name (NFC/NFD)
- * share one pin and `resolveVersion` finds it.
+ * The state after a Set press that pins `versionId`, or unpins when null. The
+ * pin is stored under the shared name key (`nameKey`, NFC), so the row, the
+ * Set box and analyze find it whether the name is written precomposed or
+ * decomposed.
  */
 export function pinnedStateFor(
   state: HistoryState,
@@ -214,8 +222,8 @@ export function pinnedStateFor(
 ): HistoryState {
   const key = nameKey(name);
   const pins: Record<string, string> = {};
-  for (const [entryName, id] of Object.entries(state.pins)) {
-    if (nameKey(entryName) !== key) pins[nameKey(entryName)] = id;
+  for (const [entryName, id] of Object.entries(normalizedPins(state.pins))) {
+    if (entryName !== key) pins[entryName] = id;
   }
   if (versionId !== null) pins[key] = versionId;
   return { ...state, pins };
@@ -265,6 +273,10 @@ export function pinnedIdOf(state: HistoryState, name: string): string | null {
  * The state after the server answered a press: the name keeps one pin, the
  * version the server reports (`pinned`, null when unpinned). The list is
  * re-read from this state, so a refused press leaves the box where it was.
+ *
+ * `state` is the state at answer time, not the snapshot taken when the press
+ * started: another name's pin may have changed meanwhile (its version left the
+ * list), and that change must stand. Only the pressed name is replaced.
  */
 export function applyServerPin(
   state: HistoryState,

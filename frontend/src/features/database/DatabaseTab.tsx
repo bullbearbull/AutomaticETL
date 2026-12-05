@@ -1165,12 +1165,12 @@ export default function DatabaseTab({
    *
    * Set and a DB save never overlap: a press is refused while the DB saves,
    * and a save does not start while a press waits (see `executeSaveDb`).
-   * The answer replaces only the pressed name in the pins taken when the user
-   * clicked, so a pin of another name changed meanwhile stands.
+   * The answer is applied to the history as it is at answer time, so a pin
+   * another action changed meanwhile (its version left the list) stands.
    */
   const handleToggleSet = (press: { name: string; versionId: string; next: boolean }) => {
-    // The DB is being built from the current analysis: no version may change
-    // now. The box goes back to what the server holds.
+    // The DB is saving, or another name is waiting; the box goes back to what
+    // it showed.
     if (setBusyNameRef.current !== null || stateRef.current.savingDb) {
       setPressSeq((value) => value + 1);
       return;
@@ -1184,34 +1184,38 @@ export default function DatabaseTab({
       setPressSeq((value) => value + 1);
       return;
     }
+    // The baseline the press replaces, taken when the user clicked.
     const before = historyRef.current;
     setBusyNameRef.current = press.name;
     setSetBusyName(press.name);
     void pinHistoryVersion({ name: press.name, versionId: decision.versionId })
       .then((answer) => {
         if (closedRef.current) return;
-        // The answer applies to the pins as they were when Set was pressed, so
-        // a pin of another name removed meanwhile stays removed.
+        // Applied to the history as it is now, not to the snapshot: a pin for
+        // another name removed while the press waited is not put back.
         const current = historyRef.current;
-        historyRef.current = applyServerPin(before, press.name, answer.pinned);
+        const next = applyServerPin(current, press.name, answer.pinned);
+        historyRef.current = next;
         setPinsRevision((value) => value + 1);
         setSetBusyName(null);
         setPressSeq((value) => value + 1);
         setLiveMessage(
           announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }),
         );
-        const changed = baselineIdsChanged(stateRef.current.files, current, historyRef.current);
-        // The analysis on screen was made with the old baseline: drop it, so
-        // the request below cannot reuse its session.
-        if (changed) dispatchSynced({ type: 'invalidateForBaseline', now: Date.now() });
+        if (!baselineIdsChanged(stateRef.current.files, before, next)) return;
+        // The baseline is another file now: move the file revision on and drop
+        // the old analysis, save result and export state, so a settings change
+        // while the new analysis runs cannot reuse the old session. The new
+        // analysis then starts from the result of that action.
+        dispatchSynced({ type: 'invalidateForBaseline', now: Date.now() });
         const cur = stateRef.current;
         void runUploadAnalyze(
           cur.files,
           cur.settings,
           cur.overrides,
-          changed ? 'initial' : cur.analysis ? 'revalidate' : 'initial',
+          cur.analysis ? 'revalidate' : 'initial',
           cur.fileRevision,
-          changed ? null : cur.analysis,
+          cur.analysis,
           [],
           cur.analysisRevision,
         ).catch(() => undefined);
@@ -1506,6 +1510,8 @@ export default function DatabaseTab({
       isAnalysisStale(cur) ||
       (!shouldReanalyzeAfter && isAnalysisOutOfSync(cur)) ||
       cur.savingDb ||
+      // A Set press waits for the server: the save it would start describes the
+      // baseline from before that answer.
       setBusyNameRef.current !== null
     ) {
       return;
@@ -1816,8 +1822,7 @@ export default function DatabaseTab({
 
   const handleRequestSaveDb = async () => {
     let cur = stateRef.current;
-    // A Set press is waiting for the server: the baseline may still change.
-    if (!cur.analysis || setBusyNameRef.current !== null) return;
+    if (!cur.analysis) return;
     if (hasInvalidTargetColumnNames(cur.overrides, cur.analysis)) {
       pushFeedback(validationCopy.fixIdentifiersFirst, false);
       setActiveTab('schema');

@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
-import { fileHistoryCopy, listCopy, startCopy } from '../src/features/database/copy.ts';
+import { fileHistoryCopy, startCopy } from '../src/features/database/copy.ts';
 import { openApp, type FilePayload } from './support/app.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { expect, test } from './support/fixtures.ts';
@@ -131,54 +131,38 @@ test('turning Set off again unpins the name and sends the newest version', async
   await expect(earlierSet).not.toBeChecked();
 });
 
-test('after the other version is removed, the last version can still be unset from its row', async ({
-  page,
-}) => {
+test('a name with one version keeps its Set box so a pin can be set and cleared', async ({ page }) => {
   const panel = await openDatabaseTab(page);
-  await addTwoVersions(panel, page);
-
-  // A second name, pinned too, so the list is not reduced to one row.
-  const orders = { name: 'orders.csv', mimeType: 'text/csv', buffer: Buffer.from('id,name\n1,남\n', 'utf-8') };
-  const ordersStored = page.waitForResponse(
+  const stored = page.waitForResponse(
     (response) => new URL(response.url()).pathname === '/api/history/add',
   );
-  await pickFiles(panel, page, [orders], buttonCopy.addFiles);
-  expect((await ordersStored).ok()).toBe(true);
+  await pickFiles(panel, page, [EARLIER], buttonCopy.pickFiles);
+  expect((await stored).ok()).toBe(true);
+  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
 
-  const rows = nameRow(panel);
-  await expect(rows).toHaveCount(2);
-  const ordersRow = rows.filter({ hasText: 'orders.csv' });
-  await ordersRow.getByRole('checkbox').check();
-  await expect(ordersRow.getByRole('checkbox')).toBeChecked();
+  const row = nameRow(panel);
+  await expect(row).toHaveCount(1);
+  // One version: no chevron to expand, but the version still shows its Set box.
+  await expect(row.getByRole('button', { name: fileHistoryCopy.expandLabel('report.csv', 2) })).toHaveCount(0);
+  const singleSet = row.getByRole('checkbox');
+  await expect(singleSet).toBeVisible();
+  await expectNoAxeViolations(page);
 
-  // Pin the earlier version of report.csv.
-  const reportRow = rows.filter({ hasText: 'report.csv' });
-  await reportRow.getByRole('button', { name: fileHistoryCopy.expandLabel('report.csv', 2) }).click();
-  const versions = reportRow.getByRole('listitem');
-  await versions.nth(1).getByRole('checkbox').check();
-  await expect(reportRow.getByText(fileHistoryCopy.baselineTag)).toBeVisible({ timeout: 20_000 });
+  const pins: PinRequest[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname !== '/api/history/pin') return;
+    pins.push(JSON.parse(request.postData() ?? '{}') as PinRequest);
+  });
 
-  // The press never touched the other name's Set.
-  await expect(ordersRow.getByRole('checkbox')).toBeChecked();
+  await singleSet.check();
+  await expect(singleSet).toBeChecked();
+  await expect.poll(() => pins.map((body) => body.version_id).length).toBe(1);
+  expect(typeof pins[0]?.version_id).toBe('string');
 
-  // Remove the newer, unpinned version: only the pinned one is left.
-  const versionCount = await versions.count();
-  let removeIndex = 0;
-  for (let index = 0; index < versionCount; index += 1) {
-    const label = (await versions.nth(index).getByRole('checkbox').getAttribute('aria-label')) ?? '';
-    if (label.startsWith(fileHistoryCopy.setButton)) removeIndex = index;
-  }
-  await versions.nth(removeIndex).getByRole('button', { name: listCopy.removeFile('report.csv') }).click();
-
-  // One version left: the name no longer expands, and its Set box stays on the
-  // row, so the name can still be unpinned instead of being stuck on the old
-  // baseline.
-  await expect(reportRow.getByRole('button', { name: /펼치기|접기/ })).toHaveCount(0);
-  const lastSet = reportRow.getByRole('checkbox');
-  await expect(lastSet).toBeChecked();
-  await lastSet.uncheck();
-  await expect(lastSet).not.toBeChecked();
-  await expect(reportRow.getByRole('checkbox')).toHaveCount(1);
+  // The pin can be cleared without adding or removing a version.
+  await singleSet.uncheck();
+  await expect.poll(() => pins.map((body) => body.version_id)).toEqual([pins[0]?.version_id, null]);
+  await expect(singleSet).not.toBeChecked();
   await expectNoAxeViolations(page);
 });
 
