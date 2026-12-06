@@ -140,6 +140,46 @@ export const listCopy = {
   unsupportedFormatsHeading: '넣을 수 있는 파일 형식',
 } as const;
 
+/** The Set box text, shared by its label so the visible words come first. */
+const fileSetCopy = { setButton: '기준으로 쓰기(Set)', unsetButton: '기준으로 쓰기 취소' } as const;
+
+/**
+ * Copy for one row of the DB tab's file list (one row per name) and its folded
+ * version history. Main-screen text stays plain; the words 기준 버전과 Set
+ * appear where the row explains what pressing Set does.
+ */
+export const fileHistoryCopy = {
+  versionsTitle: (count: number) => `이 이름으로 넣은 기록 ${count}개`,
+  latestTag: '최신',
+  baselineTag: '기준 버전',
+  insertDate: (dateText: string) => `넣은 시각: ${dateText}`,
+  /**
+   * The Set box's own label. It starts with the text the box shows, so the
+   * visible words are part of the accessible name (WCAG 2.5.3), then names
+   * the version the press applies to.
+   */
+  setLabel: (name: string, dateText: string, isSet: boolean) =>
+    `${isSet ? fileSetCopy.unsetButton : fileSetCopy.setButton} ${name} · 넣은 시각 ${dateText}`,
+  setButton: fileSetCopy.setButton,
+  unsetButton: fileSetCopy.unsetButton,
+  appliedPeriod: (startText: string, endText: string) => `쓰는 기간: ${startText} ~ ${endText}`,
+  appliedFrom: (startText: string) => `쓰는 기간: ${startText}부터`,
+  appliedUnknown: '쓰는 기간: 아직 없어요',
+  expandLabel: (name: string, count: number) =>
+    `${name} 파일에 넣은 기록 ${count}개 펼치기`,
+  collapseLabel: (name: string) => `${name} 파일에 넣은 기록 접기`,
+  announceLatest: (name: string) => `${withParticle(name, '은/는')} 가장 최근에 넣은 버전이에요`,
+  announcePinned: (name: string) => `${withParticle(name, '을/를')} 기준 버전으로 골랐어요`,
+  announceUnpinned: (name: string) => `${withParticle(name, '은/는')} 기준 버전을 풀고 기본 버전을 다시 써요`,
+  setFailed: {
+    what: '기준 버전을 바꾸지 못했어요',
+    why: '이 PC에 기록을 남기는 기능이 꺼져 있거나, 그 사이에 목록이 바뀌었을 수 있어요.',
+    how: '표시를 원래대로 돌려놓았어요. 잠시 뒤 다시 눌러 주세요.',
+  },
+  setUnavailable: '아직 이 PC에 저장하기 전이라 기준 버전으로 고를 수 없어요',
+} as const;
+
+
 export const resultCopy = {
   loadingTitle: '표를 살펴보는 중이에요',
   loadingBody: '열의 성격과 표끼리의 연결을 자동으로 찾고 있어요.',

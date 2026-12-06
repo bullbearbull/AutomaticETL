@@ -142,6 +142,14 @@ export const initialDatabaseState: DatabaseState = {
 export type DatabaseAction =
   | { type: 'mergeFiles'; items: DatabaseFileItemWithHistory[]; skippedNotice?: AppError | null }
   | { type: 'restoreHistory'; items: DatabaseFileItemWithHistory[] }
+  /**
+   * The pinned baseline of one or more names changed, so the input of the next
+   * request is a different file set: the file revision moves on (the old
+   * analysis is stale), and the old save result and export state no longer
+   * describe the current baseline. The next analysis is started by the caller
+   * with the state this action returns.
+   */
+  | { type: 'invalidateForBaseline'; now: number }
   | {
       type: 'markFilesSaved';
       mappings: ReadonlyArray<{ id: string; insertDateMs: number; versionId: string }>;
@@ -428,6 +436,29 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       const files = [...state.files, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
       return { ...state, files, fileRevision: state.fileRevision + 1 };
     }
+    case 'invalidateForBaseline':
+      // `analysis` and `analyzedFileRevision` are kept for reference, but the
+      // new file revision makes `isAnalysisStale` true at once, so a settings
+      // change before the new analysis ends cannot reuse the old session.
+      // The edited column overrides still describe the same source columns.
+      return {
+        ...state,
+        fileRevision: state.fileRevision + 1,
+        analysisRevision: state.analysisRevision + 1,
+        editRevision: state.editRevision + 1,
+        phase: 'revalidating',
+        error: null,
+        errorBeforeValidation: null,
+        revalidationFailed: false,
+        noticeError: state.noticeSticky ? state.noticeError : null,
+        noticeSticky: state.noticeSticky,
+        loadOutcome: null,
+        savedUnmaskedCount: 0,
+        exported: false,
+        bundleExpired: false,
+        startedAt: action.now,
+        endedAt: null,
+      };
     case 'markFilesSaved': {
       // Pair by the file's own id: two files of one name added together share a
       // name and often a millisecond, and each must keep its own version.
