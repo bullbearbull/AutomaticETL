@@ -3,6 +3,7 @@ import { appCopy, buttonCopy, errorCopy, tabLabels, workspaceCopy } from '../src
 import {
   evidenceCopy,
   listCopy,
+  provisionCopy,
   resultCopy,
   searchErrorCopy,
   settingsCopy,
@@ -706,4 +707,225 @@ test('selects document type, displays detection evidence and effective dates, re
   const reloadedPanel = page.getByRole('tabpanel', { name: tabLabels.search, exact: true });
   await reloadedPanel.getByRole('button', { name: settingsCopy.heading }).click();
   await expect(reloadedPanel.getByLabel(settingsCopy.docType.label)).toHaveValue('auto');
+});
+
+test('opens provision tree, navigates with keyboard and references, edits dates, and resets to auto', async ({
+  page,
+}) => {
+  const provisionDoc = buildLinesDocxPayload('사내_도서대여_조항내규.docx', [
+    '사내 도서 대여 내규',
+    '제1장 대여 기준',
+    '제1조(목적) 이 내규는 사내 도서 대여 기준을 정한다.',
+    '① 임직원은 제2조에 따라 도서를 신청할 수 있다.',
+    '1. 사내 도서관에서 빌리는 일반 도서',
+    '2. 「도서관법」 제5조에 따른 전자도서',
+    '제2조(대여 기간) 대여 기간은 14일로 한다.',
+    '제3조(반납) 반납 기한을 지켜야 한다.',
+    '부칙',
+    '이 규정은 2041년 3월 1일부터 시행한다.',
+  ]);
+  const generalDoc = buildDocxPayload('일반_안내문.docx', [
+    {
+      heading: '도서 이용 안내',
+      body: '평일 오전 9시부터 오후 6시까지 열람실을 이용할 수 있다.',
+    },
+  ]);
+
+  const editPayloads: Array<{ start_date?: string | null; end_date?: string | null }> = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/docindex/provision-dates') && req.method() === 'POST') {
+      const payload = req.postDataJSON() as { start_date?: string | null; end_date?: string | null } | null;
+      if (payload) editPayloads.push(payload);
+    }
+  });
+
+  const panel = await openSearchTab(page);
+  const buildDone = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/build') && res.request().method() === 'POST',
+  );
+  await pickSearchFiles(panel, page, [provisionDoc, generalDoc]);
+  await buildDone;
+
+  // Only the provision document has [조항 보기]; general documents do not.
+  const listRegion = panel.getByRole('region', { name: workspaceCopy.list, exact: true });
+  const openProvisionBtn = listRegion.getByRole('button', {
+    name: listCopy.provisions.openLabel('사내_도서대여_조항내규.docx'),
+  });
+  await expect(openProvisionBtn).toBeVisible();
+  await expect(
+    listRegion.getByRole('button', { name: listCopy.provisions.openLabel('일반_안내문.docx') }),
+  ).toHaveCount(0);
+
+  // Run a search first to verify opening the provision tree preserves search results.
+  const resultRegion = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
+  await resultRegion.getByLabel(resultCopy.searchForm.label).fill('반납');
+  await resultRegion.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
+  await expect(resultRegion.getByRole('button', { name: /제3조.*반납/ })).toBeVisible();
+
+  // Open provision tree from the left panel button.
+  const loadProvisions = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provisions') && res.request().method() === 'POST',
+  );
+  await openProvisionBtn.click();
+  await loadProvisions;
+
+  const tree = resultRegion.getByRole('tree', { name: provisionCopy.treeLabel });
+  await expect(tree).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /제1장 대여 기준/ })).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /제1조 목적/ })).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /제1항/ })).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /제1호/ })).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /제2호/ })).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toContainText(
+    provisionCopy.openEnded,
+  );
+  await expect(tree.getByRole('treeitem', { name: /제3조 반납/ })).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /부칙/ })).toBeVisible();
+
+  // Switching back to search results confirms search output remained intact.
+  await resultRegion.getByRole('tab', { name: /찾은 내용/ }).click();
+  await expect(resultRegion.getByRole('button', { name: /제3조.*반납/ })).toBeVisible();
+  await resultRegion.getByRole('tab', { name: /조항 트리/ }).click();
+
+  // Keyboard navigation on the tree: collapse/expand with Left/Right, move with Down, select with Enter.
+  const chapterItem = tree.getByRole('treeitem', { name: /제1장 대여 기준/ });
+  await chapterItem.focus();
+  await expect(chapterItem).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await expect(chapterItem).toHaveAttribute('aria-expanded', 'false');
+  await page.keyboard.press('ArrowRight');
+  await expect(chapterItem).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+
+  // Detail pane shows 제1항 and its internal reference to 제2조; clicking jumps to 제2조.
+  await expect(resultRegion.getByRole('heading', { level: 3, name: '제1항' })).toBeVisible();
+  const refJumpBtn = resultRegion.getByRole('button', { name: /제2조/ });
+  await expect(refJumpBtn).toBeVisible();
+  await refJumpBtn.click();
+  await expect(resultRegion.getByRole('heading', { level: 3, name: /제2조 대여 기간/ })).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+
+  // External law reference in 제2호 shows label + badge and is not interactive.
+  await tree.getByRole('treeitem', { name: /제2호/ }).click();
+  await expect(resultRegion.getByText('「도서관법」 제5조', { exact: true })).toBeVisible();
+  await expect(resultRegion.getByText(provisionCopy.references.externalBadge)).toBeVisible();
+  await expect(resultRegion.getByRole('button', { name: /도서관법/ })).toHaveCount(0);
+
+  // Jump back to 제2조 and test inline client validation for malformed and reversed dates.
+  await tree.getByRole('treeitem', { name: /제2조 대여 기간/ }).click();
+  const startInput = resultRegion.getByLabel(provisionCopy.dates.startLabel);
+  const endInput = resultRegion.getByLabel(provisionCopy.dates.endLabel);
+  const saveBtn = resultRegion.getByRole('button', { name: provisionCopy.dates.saveButton });
+
+  await startInput.fill('2041-02-30');
+  await saveBtn.click();
+  await expect(resultRegion.getByText(provisionCopy.dates.errors.invalidFormat)).toBeVisible();
+  expect(editPayloads).toHaveLength(0);
+
+  await startInput.fill('2041-04-01');
+  await endInput.fill('2040-01-01');
+  await saveBtn.click();
+  await expect(resultRegion.getByText(provisionCopy.dates.errors.endBeforeStart)).toBeVisible();
+  expect(editPayloads).toHaveLength(0);
+
+  // Save valid dates, confirm reload updates tree & "직접 정함" + reset buttons.
+  await endInput.fill('2042-03-31');
+  const saveEditRes = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provision-dates') && res.request().method() === 'POST',
+  );
+  const reloadAfterSave = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provisions') && res.request().method() === 'POST',
+  );
+  await saveBtn.click();
+  await saveEditRes;
+  await reloadAfterSave;
+
+  await expect(resultRegion.getByText(provisionCopy.dates.saved)).toBeVisible();
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toContainText(
+    '2041-04-01 ~ 2042-03-31',
+  );
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toContainText(
+    provisionCopy.badgeUser,
+  );
+
+  // Adding another file rebuilds the index while replaying saved provision date overrides.
+  const extraDoc = buildDocxPayload('추가_안내문.docx', [
+    { heading: '추가 안내', body: '신규 추가 문서이다.' },
+  ]);
+  const rebuildDone = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/build') && res.request().method() === 'POST',
+  );
+  const replayDone = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provision-dates') && res.request().method() === 'POST',
+  );
+  await addMoreSearchFiles(panel, page, [extraDoc]);
+  await rebuildDone;
+  await replayDone;
+
+  const reopenProvisions = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provisions') && res.request().method() === 'POST',
+  );
+  await openProvisionBtn.click();
+  await reopenProvisions;
+  await tree.getByRole('treeitem', { name: /제2조 대여 기간/ }).click();
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toContainText(
+    '2041-04-01 ~ 2042-03-31',
+  );
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toContainText(
+    provisionCopy.badgeUser,
+  );
+
+  // Reset both start and end dates back to auto using [자동으로 되돌리기] (sends null).
+  const resetStartBtn = resultRegion.getByRole('button', {
+    name: provisionCopy.dates.resetStartLabel,
+  });
+  await expect(resetStartBtn).toBeVisible();
+  const resetStartEdit = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provision-dates') && res.request().method() === 'POST',
+  );
+  const reloadAfterStartReset = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provisions') && res.request().method() === 'POST',
+  );
+  await resetStartBtn.click();
+  await resetStartEdit;
+  await reloadAfterStartReset;
+
+  const resetEndBtn = resultRegion.getByRole('button', {
+    name: provisionCopy.dates.resetEndLabel,
+  });
+  await expect(resetEndBtn).toBeVisible();
+  const resetEndEdit = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provision-dates') && res.request().method() === 'POST',
+  );
+  const reloadAfterEndReset = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provisions') && res.request().method() === 'POST',
+  );
+  await resetEndBtn.click();
+  await resetEndEdit;
+  await reloadAfterEndReset;
+
+  expect(editPayloads).toEqual(
+    [
+      { start_date: '2041-04-01', end_date: '2042-03-31' },
+      { start_date: '2041-04-01', end_date: '2042-03-31' },
+      { start_date: null },
+      { end_date: null },
+    ].map((patch) => expect.objectContaining(patch) as never),
+  );
+
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toContainText(
+    `2041-03-01 ~ ${provisionCopy.openEnded}`,
+  );
+  await expect(resultRegion.getByRole('button', { name: provisionCopy.dates.resetButton })).toHaveCount(0);
+
+  await expectNoAxeViolations(page);
+  const overflows = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1,
+  );
+  expect(overflows).toBe(false);
 });

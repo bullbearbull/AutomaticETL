@@ -14,6 +14,59 @@ import { searchErrorCopy } from './copy.ts';
 export type RerankerKind = 'none' | 'onnx';
 export type DocumentType = 'general' | 'provision';
 export type DocumentTypeSelection = 'auto' | DocumentType;
+export type ProvisionStartSource = 'auto' | 'user' | 'insert';
+export type ProvisionEndSource = 'auto' | 'user' | 'default';
+export type StartRestoreSource = 'original' | 'version_fallback';
+
+export interface ProvisionReferenceInfo {
+  fromId: string;
+  rawText: string;
+  targetLabel: string;
+  targetId: string | null;
+  externalLaw: string | null;
+}
+
+export interface ProvisionNodeInfo {
+  provisionId: string;
+  docId: string;
+  versionInsertDateMs: number;
+  seq: number;
+  kind: string;
+  label: string;
+  title: string;
+  parentId: string | null;
+  categoryPath: string[];
+  text: string;
+  effectiveStartDate: string;
+  effectiveEndDate: string;
+  startSource: ProvisionStartSource;
+  endSource: ProvisionEndSource;
+  needsReview: boolean;
+  previousProvisionId: string | null;
+  references: ProvisionReferenceInfo[];
+  children: ProvisionNodeInfo[];
+}
+
+export interface DocProvisionsResult {
+  docId: string;
+  provisions: ProvisionNodeInfo[];
+  tree: ProvisionNodeInfo[];
+}
+
+export interface ProvisionDateEditRequest {
+  index_id: string;
+  provision_id: string;
+  start_date?: string | null;
+  end_date?: string | null;
+}
+
+export interface ProvisionDateEditResponse {
+  provision: ProvisionNodeInfo;
+  downloadToken: string | null;
+  downloadError: string | null;
+  reviewChangedProvisionIds: string[];
+  startRestoreSource: StartRestoreSource | null;
+}
 
 export interface DocumentTypeDetectionInfo {
   docType: DocumentType;
@@ -154,6 +207,102 @@ export interface DocIndexTableSqlRequest {
   index_id: string;
   table_uid: string;
   sql: string;
+}
+
+export interface DocIndexProvisionsRequest {
+  index_id: string;
+  doc_id: string;
+}
+
+const MAX_PROVISION_TREE_DEPTH = 24;
+
+function parseProvisionStartSource(value: unknown): ProvisionStartSource {
+  if (value === 'user' || value === 'insert') return value;
+  return 'auto';
+}
+
+function parseProvisionEndSource(value: unknown): ProvisionEndSource {
+  if (value === 'user' || value === 'auto') return value;
+  return 'default';
+}
+
+function parseStartRestoreSource(value: unknown): StartRestoreSource | null {
+  if (value === 'original' || value === 'version_fallback') return value;
+  return null;
+}
+
+function normalizeProvisionReference(raw: unknown): ProvisionReferenceInfo {
+  const r = asRecord(raw);
+  return {
+    fromId: str(r.from_id),
+    rawText: str(r.raw_text),
+    targetLabel: str(r.target_label),
+    targetId: optStr(r.target_id),
+    externalLaw: optStr(r.external_law),
+  };
+}
+
+function cloneNodeWithEmptyChildren(node: ProvisionNodeInfo): ProvisionNodeInfo {
+  return { ...node, children: [] };
+}
+
+function normalizeProvisionNode(raw: unknown, depth = 0): ProvisionNodeInfo {
+  const r = asRecord(raw);
+  const children =
+    depth < MAX_PROVISION_TREE_DEPTH
+      ? asArray(r.children).map((child) => normalizeProvisionNode(child, depth + 1))
+      : [];
+  return {
+    provisionId: str(r.provision_id),
+    docId: str(r.doc_id),
+    versionInsertDateMs: Math.max(0, Math.trunc(num(r.version_insert_date_ms, 0))),
+    seq: Math.max(1, Math.trunc(num(r.seq, 1))),
+    kind: str(r.kind),
+    label: str(r.label),
+    title: str(r.title),
+    parentId: optStr(r.parent_id),
+    categoryPath: strList(r.category_path),
+    text: str(r.text),
+    effectiveStartDate: str(r.effective_start_date),
+    effectiveEndDate: str(r.effective_end_date),
+    startSource: parseProvisionStartSource(r.start_source),
+    endSource: parseProvisionEndSource(r.end_source),
+    needsReview: r.needs_review === true,
+    previousProvisionId: optStr(r.previous_provision_id),
+    references: asArray(r.references).map(normalizeProvisionReference),
+    children,
+  };
+}
+
+function buildProvisionTreeFromFlat(flat: readonly ProvisionNodeInfo[]): ProvisionNodeInfo[] {
+  const byId = new Map<string, ProvisionNodeInfo>();
+  for (const node of flat) {
+    byId.set(node.provisionId, cloneNodeWithEmptyChildren(node));
+  }
+  const roots: ProvisionNodeInfo[] = [];
+  for (const node of flat) {
+    const copy = byId.get(node.provisionId);
+    if (!copy) continue;
+    const parent = node.parentId ? byId.get(node.parentId) : undefined;
+    if (parent && parent.provisionId !== copy.provisionId) {
+      parent.children.push(copy);
+    } else {
+      roots.push(copy);
+    }
+  }
+  return roots;
+}
+
+function flattenProvisionTree(tree: readonly ProvisionNodeInfo[]): ProvisionNodeInfo[] {
+  const out: ProvisionNodeInfo[] = [];
+  const visit = (nodes: readonly ProvisionNodeInfo[]) => {
+    for (const node of nodes) {
+      out.push(node);
+      if (node.children.length > 0) visit(node.children);
+    }
+  };
+  visit(tree);
+  return out;
 }
 
 type RawRecord = Record<string, unknown>;
@@ -370,12 +519,61 @@ export function normalizeTableSqlResponse(raw: unknown): DocTableQueryResult {
   };
 }
 
+export function normalizeProvisionsResponse(raw: unknown): DocProvisionsResult {
+  const r = asRecord(raw);
+  const docId = optStr(r.doc_id);
+  if (!docId) {
+    throw badResponseError('missing doc_id in /api/docindex/provisions response');
+  }
+  const hasFlat = Array.isArray(r.provisions);
+  const hasTree = Array.isArray(r.tree);
+  if (!hasFlat && !hasTree) {
+    throw badResponseError('missing provisions/tree list in /api/docindex/provisions response');
+  }
+  const parsedTree = hasTree
+    ? (r.tree as unknown[]).map((node) => normalizeProvisionNode(node))
+    : [];
+  const parsedFlat = hasFlat
+    ? (r.provisions as unknown[]).map((node) => normalizeProvisionNode(node))
+    : [];
+  const tree = hasTree ? parsedTree : buildProvisionTreeFromFlat(parsedFlat);
+  const provisions = hasFlat ? parsedFlat : flattenProvisionTree(parsedTree);
+  return { docId, provisions, tree };
+}
+
+export function normalizeProvisionDateEditResponse(raw: unknown): ProvisionDateEditResponse {
+  const r = asRecord(raw);
+  const provision = normalizeProvisionNode(r.provision);
+  if (!provision.provisionId) {
+    throw badResponseError('missing provision.provision_id in /api/docindex/provision-dates response');
+  }
+  return {
+    provision,
+    downloadToken: optStr(r.download_token),
+    downloadError: optStr(r.download_error),
+    reviewChangedProvisionIds: strList(r.review_changed_provision_ids),
+    startRestoreSource: parseStartRestoreSource(r.start_restore_source),
+  };
+}
+
 export async function buildDocIndex(
   payload: DocIndexBuildRequest,
   options: RequestOptions = {},
 ): Promise<DocIndexBuildResult> {
-  const raw = await postJson<unknown>('/api/docindex/build', payload, options);
-  return normalizeBuildResponse(raw);
+  try {
+    const raw = await postJson<unknown>('/api/docindex/build', payload, options);
+    return normalizeBuildResponse(raw);
+  } catch (error) {
+    if (isAppError(error) && error.status === 503) {
+      throw new AppError({
+        kind: 'server',
+        ...searchErrorCopy.indexCacheBusy,
+        detail: error.detail,
+        status: 503,
+      });
+    }
+    throw error;
+  }
 }
 
 async function postDocIndexQueryJson<T>(
@@ -516,5 +714,65 @@ export async function queryDocTableSql(
       });
     }
     throw error;
+  }
+}
+
+function mapDocIndexBusyOrThrow(error: unknown): never {
+  if (isAppError(error) && error.status === 503) {
+    throw new AppError({
+      kind: 'server',
+      ...searchErrorCopy.indexCacheBusy,
+      detail: error.detail,
+      status: 503,
+    });
+  }
+  throw error;
+}
+
+export async function fetchDocProvisions(
+  payload: DocIndexProvisionsRequest,
+  options: RequestOptions = {},
+): Promise<DocProvisionsResult> {
+  try {
+    const raw = await postJson<unknown>('/api/docindex/provisions', payload, options);
+    return normalizeProvisionsResponse(raw);
+  } catch (error) {
+    if (isAppError(error) && error.status === 404 && error.kind !== 'expired') {
+      throw new AppError({
+        kind: 'request',
+        ...searchErrorCopy.provisionsDocNotFound,
+        detail: error.detail,
+        status: 404,
+      });
+    }
+    return mapDocIndexBusyOrThrow(error);
+  }
+}
+
+export async function updateProvisionDates(
+  payload: ProvisionDateEditRequest,
+  options: RequestOptions = {},
+): Promise<ProvisionDateEditResponse> {
+  try {
+    const raw = await postJson<unknown>('/api/docindex/provision-dates', payload, options);
+    return normalizeProvisionDateEditResponse(raw);
+  } catch (error) {
+    if (isAppError(error) && error.status === 400) {
+      throw new AppError({
+        kind: 'request',
+        ...searchErrorCopy.invalidProvisionDates,
+        detail: error.detail,
+        status: 400,
+      });
+    }
+    if (isAppError(error) && error.status === 404 && error.kind !== 'expired') {
+      throw new AppError({
+        kind: 'request',
+        ...searchErrorCopy.provisionNotFound,
+        detail: error.detail,
+        status: 404,
+      });
+    }
+    return mapDocIndexBusyOrThrow(error);
   }
 }

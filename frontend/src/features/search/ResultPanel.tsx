@@ -13,9 +13,11 @@ import type { AppError } from '../../lib/errors.ts';
 import type { HandoffOffer, HandoffSource } from '../../lib/tabFormats.ts';
 import type {
   DocIndexBuildResult,
+  DocProvisionsResult,
   DocSectionContent,
   DocTableQueryResult,
   EvidenceHitInfo,
+  ProvisionDateEditRequest,
   SearchEvidencePack,
 } from './api.ts';
 import { resultCopy } from './copy.ts';
@@ -28,6 +30,7 @@ import {
   partitionHitsByRelevance,
 } from './highlight.ts';
 import { HighlightedText } from './HighlightedText.tsx';
+import { ProvisionTreePanel, type ProvisionDateFeedback } from './ProvisionTreePanel.tsx';
 import type { BuildPhase } from './state.ts';
 import styles from './ResultPanel.module.css';
 
@@ -35,7 +38,7 @@ const resultsCopy = resultCopy.results;
 const outlineCopy = resultCopy.outline;
 const tablesCopy = resultCopy.tables;
 
-export type SearchSubTabId = 'results' | 'outline' | 'tables';
+export type SearchSubTabId = 'results' | 'outline' | 'tables' | 'provisions';
 
 export interface ResultPanelProps {
   headingRef: Ref<HTMLHeadingElement>;
@@ -78,6 +81,21 @@ export interface ResultPanelProps {
   onOpenTable: (tableUid: string) => void;
   onRunTableSql: (sql?: string) => void;
   onResetTable?: () => void;
+  selectedProvisionDocId?: string | null;
+  onSelectProvisionDoc?: (docId: string) => void;
+  provisionData?: DocProvisionsResult | null;
+  loadingProvisions?: boolean;
+  provisionsError?: AppError | null;
+  onRetryProvisions?: () => void;
+  selectedProvisionId?: string | null;
+  onSelectProvision?: (provisionId: string) => void;
+  savingProvisionDates?: boolean;
+  provisionDateFeedback?: ProvisionDateFeedback | null;
+  onSaveProvisionDates?: (
+    provisionId: string,
+    patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'>,
+    intent: 'save' | 'resetStart' | 'resetEnd',
+  ) => void;
   onCopied: () => void;
   hasEvidencePrimaryAction: boolean;
 }
@@ -325,6 +343,17 @@ export function ResultPanel({
   onOpenTable,
   onRunTableSql,
   onResetTable,
+  selectedProvisionDocId = null,
+  onSelectProvisionDoc,
+  provisionData = null,
+  loadingProvisions = false,
+  provisionsError = null,
+  onRetryProvisions,
+  selectedProvisionId = null,
+  onSelectProvision,
+  savingProvisionDates = false,
+  provisionDateFeedback = null,
+  onSaveProvisionDates,
   onCopied,
   hasEvidencePrimaryAction,
 }: Readonly<ResultPanelProps>) {
@@ -423,6 +452,7 @@ export function ResultPanel({
   const visibleTables = docFilterId
     ? index.tables.filter((t) => t.docId === docFilterId)
     : index.tables;
+  const provisionDocs = index.documents.filter((d) => d.docType === 'provision');
   const headerDocCount = filteredDoc ? 1 : index.summary.documentsIndexed;
   const headerSectionCount = filteredDoc ? visibleSections.length : index.summary.sectionsIndexed;
   const headerTableCount = filteredDoc ? visibleTables.length : index.summary.tablesIndexed;
@@ -606,6 +636,11 @@ export function ResultPanel({
           <Tab id="tables" className={styles.tab}>
             {resultCopy.tabs.tables(visibleTables.length)}
           </Tab>
+          {provisionDocs.length > 0 ? (
+            <Tab id="provisions" className={styles.tab}>
+              {resultCopy.tabs.provisions(provisionDocs.length)}
+            </Tab>
+          ) : null}
         </TabList>
 
         <TabPanel id="results" className={styles.panel}>
@@ -839,6 +874,28 @@ export function ResultPanel({
             </div>
           )}
         </TabPanel>
+
+        {provisionDocs.length > 0 ? (
+          <TabPanel id="provisions" className={styles.panel}>
+            <ProvisionTreePanel
+              provisionDocs={provisionDocs}
+              selectedDocId={selectedProvisionDocId}
+              onSelectDoc={(docId) => onSelectProvisionDoc?.(docId)}
+              provisionData={provisionData}
+              loading={loadingProvisions}
+              error={provisionsError}
+              onRetryLoad={() => onRetryProvisions?.()}
+              selectedProvisionId={selectedProvisionId}
+              onSelectProvision={(provisionId) => onSelectProvision?.(provisionId)}
+              savingDates={savingProvisionDates}
+              isStale={isStale || buildPhase === 'building'}
+              dateFeedback={provisionDateFeedback}
+              onSaveDates={(provisionId, patch, intent) =>
+                onSaveProvisionDates?.(provisionId, patch, intent)
+              }
+            />
+          </TabPanel>
+        ) : null}
       </Tabs>
     </div>
   );
