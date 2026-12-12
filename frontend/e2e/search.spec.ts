@@ -853,6 +853,33 @@ test('opens provision tree, navigates with keyboard and references, edits dates,
     provisionCopy.badgeUser,
   );
 
+  // Adding another file rebuilds the index while replaying saved provision date overrides.
+  const extraDoc = buildDocxPayload('추가_안내문.docx', [
+    { heading: '추가 안내', body: '신규 추가 문서이다.' },
+  ]);
+  const rebuildDone = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/build') && res.request().method() === 'POST',
+  );
+  const replayDone = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provision-dates') && res.request().method() === 'POST',
+  );
+  await addMoreSearchFiles(panel, page, [extraDoc]);
+  await rebuildDone;
+  await replayDone;
+
+  const reopenProvisions = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/provisions') && res.request().method() === 'POST',
+  );
+  await openProvisionBtn.click();
+  await reopenProvisions;
+  await tree.getByRole('treeitem', { name: /제2조 대여 기간/ }).click();
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toContainText(
+    '2041-04-01 ~ 2042-03-31',
+  );
+  await expect(tree.getByRole('treeitem', { name: /제2조 대여 기간/ })).toContainText(
+    provisionCopy.badgeUser,
+  );
+
   // Reset both start and end dates back to auto using [자동으로 되돌리기] (sends null).
   const resetStartBtn = resultRegion.getByRole('button', {
     name: provisionCopy.dates.resetStartLabel,
@@ -884,6 +911,7 @@ test('opens provision tree, navigates with keyboard and references, edits dates,
 
   expect(editPayloads).toEqual(
     [
+      { start_date: '2041-04-01', end_date: '2042-03-31' },
       { start_date: '2041-04-01', end_date: '2042-03-31' },
       { start_date: null },
       { end_date: null },

@@ -14,6 +14,7 @@ import {
   ancestorIdsOf,
   buildParentMap,
   collectExpandableIds,
+  collectReplayableDateOverrides,
   collectVersionTimestamps,
   flattenVisibleTree,
   formatProvisionCitationText,
@@ -27,7 +28,9 @@ import {
   OPEN_PROVISION_END,
   patchProvisionInResult,
   resolveTreeKeyAction,
+  updateSavedDateOverrides,
   validateProvisionDateDraft,
+  type SavedProvisionDateOverride,
 } from '../../src/features/search/provisions.ts';
 import {
   initialSearchState,
@@ -414,6 +417,28 @@ test('isValidIsoDate and validateProvisionDateDraft enforce calendar and start/e
     { ...openEndedNode, effectiveEndDate: '2042-05-01', endSource: 'auto' },
   );
   assert.equal(autoEnd.endError, provisionCopy.dates.errors.endRequired);
+
+  // Moving start forward while leaving an auto-computed end date unchanged defers recalculation to server.
+  const autoRelativeNode: ProvisionNodeInfo = {
+    ...openEndedNode,
+    effectiveStartDate: '2031-03-01',
+    effectiveEndDate: '2033-02-28',
+    endSource: 'auto',
+  };
+  const movedForward = validateProvisionDateDraft(
+    { startInput: '2035-01-01', endInput: '2033-02-28' },
+    autoRelativeNode,
+  );
+  assert.equal(movedForward.startError, null);
+  assert.equal(movedForward.endError, null);
+  assert.deepEqual(movedForward.patch, { start_date: '2035-01-01' });
+
+  // Fixed user-edited end date still rejects end < start when start moves forward.
+  const fixedUserEnd = validateProvisionDateDraft(
+    { startInput: '2035-01-01', endInput: '2033-02-28' },
+    { ...autoRelativeNode, endSource: 'user' },
+  );
+  assert.equal(fixedUserEnd.endError, provisionCopy.dates.errors.endBeforeStart);
 });
 
 test('tree formatting, version display, navigation, patching, and copy helpers have zero jargon', () => {
@@ -529,4 +554,51 @@ test('tree formatting, version display, navigation, patching, and copy helpers h
   for (const banned of ['인덱스', '인덱싱', '쿼리', '질의', '섹션', '업로드', '다운로드']) {
     assert.equal(allCopyText.includes(banned), false, `banned word found: ${banned}`);
   }
+});
+
+test('saved date overrides persist across rebuilds and drop deleted or reset entries', () => {
+  let overrides = new Map<string, SavedProvisionDateOverride>();
+  overrides = updateSavedDateOverrides(overrides, 'doc-1', {
+    provisionId: 'doc-1:p0002',
+    effectiveStartDate: '2041-04-01',
+    effectiveEndDate: '2042-03-31',
+    startSource: 'user',
+    endSource: 'user',
+  });
+  overrides = updateSavedDateOverrides(overrides, 'doc-removed', {
+    provisionId: 'doc-removed:p0001',
+    effectiveStartDate: '2040-01-01',
+    effectiveEndDate: OPEN_PROVISION_END,
+    startSource: 'user',
+    endSource: 'default',
+  });
+
+  const replayed = collectReplayableDateOverrides(overrides, [
+    { docId: 'doc-1', docType: 'provision' },
+    { docId: 'doc-general', docType: 'general' },
+  ]);
+  assert.equal(replayed.retained.has('doc-removed:p0001'), false);
+  assert.deepEqual(replayed.replayList, [
+    {
+      provisionId: 'doc-1:p0002',
+      patch: { start_date: '2041-04-01', end_date: '2042-03-31' },
+    },
+  ]);
+
+  // Switching doc_type to general keeps retained map without replaying to general index.
+  const skippedGeneral = collectReplayableDateOverrides(replayed.retained, [
+    { docId: 'doc-1', docType: 'general' },
+  ]);
+  assert.equal(skippedGeneral.retained.has('doc-1:p0002'), true);
+  assert.deepEqual(skippedGeneral.replayList, []);
+
+  // Resetting both sources removes the override completely.
+  const afterReset = updateSavedDateOverrides(overrides, 'doc-1', {
+    provisionId: 'doc-1:p0002',
+    effectiveStartDate: '2041-03-01',
+    effectiveEndDate: OPEN_PROVISION_END,
+    startSource: 'auto',
+    endSource: 'default',
+  });
+  assert.equal(afterReset.has('doc-1:p0002'), false);
 });

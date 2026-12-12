@@ -400,8 +400,8 @@ function ProvisionDateEditor({
         </div>
 
         <div className={styles.dateActions}>
-          <Button type="submit" variant="primary" isDisabled={disabled} isPending={saving}>
-            {provisionCopy.dates.saveButton}
+          <Button type="submit" variant="primary" isDisabled={disabled}>
+            {saving ? provisionCopy.dates.saving : provisionCopy.dates.saveButton}
           </Button>
         </div>
 

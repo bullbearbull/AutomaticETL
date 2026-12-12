@@ -32,6 +32,12 @@ export type TreeKeyAction =
   | { type: 'collapse'; id: string }
   | { type: 'select'; id: string };
 
+export interface SavedProvisionDateOverride {
+  docId: string;
+  startDate?: string;
+  endDate?: string;
+}
+
 export interface ProvisionDateValidation {
   startError: string | null;
   endError: string | null;
@@ -60,6 +66,33 @@ export function isValidIsoDate(value: string): boolean {
   );
 }
 
+function validateStartInput(startTrimmed: string): string | null {
+  if (!startTrimmed) return provisionCopy.dates.errors.startRequired;
+  return isValidIsoDate(startTrimmed) ? null : provisionCopy.dates.errors.invalidFormat;
+}
+
+function validateEndInput(
+  endTrimmed: string,
+  startTrimmed: string,
+  hasStartError: boolean,
+  current: Pick<ProvisionNodeInfo, 'effectiveEndDate' | 'endSource'>,
+  openEnded: boolean,
+): string | null {
+  if (!endTrimmed) {
+    if (openEnded) return null;
+    return current.endSource === 'user'
+      ? provisionCopy.dates.errors.endRequiredUserHint
+      : provisionCopy.dates.errors.endRequired;
+  }
+  if (!isValidIsoDate(endTrimmed)) return provisionCopy.dates.errors.invalidFormat;
+  // Unchanged auto-computed end dates can be recalculated on the server when start_date moves forward.
+  const canRecalculateAutoEnd = current.endSource === 'auto' && endTrimmed === current.effectiveEndDate;
+  if (!hasStartError && !canRecalculateAutoEnd && endTrimmed < startTrimmed) {
+    return provisionCopy.dates.errors.endBeforeStart;
+  }
+  return null;
+}
+
 /** Validates edited start/end inputs for a provision and builds the minimal patch payload. */
 export function validateProvisionDateDraft(
   draft: { startInput: string; endInput: string },
@@ -69,26 +102,8 @@ export function validateProvisionDateDraft(
   const endTrimmed = draft.endInput.trim();
   const openEnded = isOpenEndedProvision(current);
 
-  let startError: string | null = null;
-  if (!startTrimmed) {
-    startError = provisionCopy.dates.errors.startRequired;
-  } else if (!isValidIsoDate(startTrimmed)) {
-    startError = provisionCopy.dates.errors.invalidFormat;
-  }
-
-  let endError: string | null = null;
-  if (!endTrimmed) {
-    if (!openEnded) {
-      endError =
-        current.endSource === 'user'
-          ? provisionCopy.dates.errors.endRequiredUserHint
-          : provisionCopy.dates.errors.endRequired;
-    }
-  } else if (!isValidIsoDate(endTrimmed)) {
-    endError = provisionCopy.dates.errors.invalidFormat;
-  } else if (!startError && endTrimmed < startTrimmed) {
-    endError = provisionCopy.dates.errors.endBeforeStart;
-  }
+  const startError = validateStartInput(startTrimmed);
+  const endError = validateEndInput(endTrimmed, startTrimmed, Boolean(startError), current, openEnded);
 
   const patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'> = {};
   if (!startError && !endError) {
@@ -256,6 +271,19 @@ export function flattenVisibleTree(
   return rows;
 }
 
+function resolveHorizontalTreeKey(key: string, row: VisibleTreeRow): TreeKeyAction | null {
+  if (key === 'ArrowRight') {
+    if (!row.hasChildren) return null;
+    if (!row.isExpanded) return { type: 'expand', id: row.node.provisionId };
+    const firstChild = row.node.children[0];
+    return firstChild ? { type: 'focus', id: firstChild.provisionId } : null;
+  }
+  if (row.hasChildren && row.isExpanded) {
+    return { type: 'collapse', id: row.node.provisionId };
+  }
+  return row.parentId ? { type: 'focus', id: row.parentId } : null;
+}
+
 /** Pure WAI-ARIA TreeView keyboard transition helper for `treeitem` navigation. */
 export function resolveTreeKeyAction(
   key: string,
@@ -263,35 +291,25 @@ export function resolveTreeKeyAction(
   focusedId: string,
 ): TreeKeyAction | null {
   if (visibleRows.length === 0) return null;
-  const currentIdx = visibleRows.findIndex((row) => row.node.provisionId === focusedId);
-  const idx = currentIdx >= 0 ? currentIdx : 0;
+  const idx = Math.max(
+    0,
+    visibleRows.findIndex((row) => row.node.provisionId === focusedId),
+  );
   const row = visibleRows[idx];
   if (!row) return null;
 
   switch (key) {
-    case 'ArrowDown': {
-      const next = visibleRows[idx + 1];
-      return next ? { type: 'focus', id: next.node.provisionId } : null;
-    }
-    case 'ArrowUp': {
-      const prev = visibleRows[idx - 1];
-      return prev ? { type: 'focus', id: prev.node.provisionId } : null;
-    }
+    case 'ArrowDown':
+      return visibleRows[idx + 1] ? { type: 'focus', id: visibleRows[idx + 1]!.node.provisionId } : null;
+    case 'ArrowUp':
+      return visibleRows[idx - 1] ? { type: 'focus', id: visibleRows[idx - 1]!.node.provisionId } : null;
     case 'Home':
       return { type: 'focus', id: visibleRows[0]!.node.provisionId };
     case 'End':
       return { type: 'focus', id: visibleRows.at(-1)!.node.provisionId };
     case 'ArrowRight':
-      if (!row.hasChildren) return null;
-      if (!row.isExpanded) return { type: 'expand', id: row.node.provisionId };
-      return row.node.children[0]
-        ? { type: 'focus', id: row.node.children[0].provisionId }
-        : null;
     case 'ArrowLeft':
-      if (row.hasChildren && row.isExpanded) {
-        return { type: 'collapse', id: row.node.provisionId };
-      }
-      return row.parentId ? { type: 'focus', id: row.parentId } : null;
+      return resolveHorizontalTreeKey(key, row);
     case 'Enter':
     case ' ':
       return { type: 'select', id: row.node.provisionId };
@@ -361,4 +379,57 @@ export function formatProvisionCitationText(args: {
   text: string;
 }): string {
   return `${args.fileName} (${args.heading}, ${args.period})\n${args.text}`;
+}
+
+/** Updates tracked user date overrides after a save or reset-to-auto request succeeds. */
+export function updateSavedDateOverrides(
+  prevMap: ReadonlyMap<string, SavedProvisionDateOverride>,
+  docId: string,
+  provision: Pick<
+    ProvisionNodeInfo,
+    'provisionId' | 'effectiveStartDate' | 'effectiveEndDate' | 'startSource' | 'endSource'
+  >,
+): Map<string, SavedProvisionDateOverride> {
+  const next = new Map(prevMap);
+  const entry: SavedProvisionDateOverride = { docId };
+  if (provision.startSource === 'user') entry.startDate = provision.effectiveStartDate;
+  if (provision.endSource === 'user') entry.endDate = provision.effectiveEndDate;
+  if (entry.startDate === undefined && entry.endDate === undefined) {
+    next.delete(provision.provisionId);
+  } else {
+    next.set(provision.provisionId, entry);
+  }
+  return next;
+}
+
+/** Filters retained manual overrides to active documents and returns patches for rebuilt provision docs. */
+export function collectReplayableDateOverrides(
+  prevMap: ReadonlyMap<string, SavedProvisionDateOverride>,
+  documents: readonly { docId: string; docType: string | null }[],
+): {
+  retained: Map<string, SavedProvisionDateOverride>;
+  replayList: Array<{
+    provisionId: string;
+    patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'>;
+  }>;
+} {
+  const docTypes = new Map(documents.map((doc) => [doc.docId, doc.docType]));
+  const retained = new Map<string, SavedProvisionDateOverride>();
+  const replayList: Array<{
+    provisionId: string;
+    patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'>;
+  }> = [];
+
+  for (const [provisionId, override] of prevMap) {
+    if (!docTypes.has(override.docId)) continue;
+    retained.set(provisionId, override);
+    if (docTypes.get(override.docId) !== 'provision') continue;
+    const patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'> = {};
+    if (override.startDate !== undefined) patch.start_date = override.startDate;
+    if (override.endDate !== undefined) patch.end_date = override.endDate;
+    if (patch.start_date !== undefined || patch.end_date !== undefined) {
+      replayList.push({ provisionId, patch });
+    }
+  }
+  return { retained, replayList };
 }
