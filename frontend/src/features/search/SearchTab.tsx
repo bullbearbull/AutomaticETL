@@ -18,23 +18,34 @@ import {
 } from '../../lib/tabMemory.ts';
 import {
   buildDocIndex,
+  fetchDocProvisions,
   queryDocIndex,
   queryDocTableSql,
   readDocSection,
+  updateProvisionDates,
   type DocIndexBuildResult,
+  type DocProvisionsResult,
   type DocSectionContent,
   type DocTableQueryResult,
   type DocumentTypeSelection,
+  type ProvisionDateEditRequest,
 } from './api.ts';
-import { searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
+import { provisionCopy, searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
 import { DocumentList } from './DocumentList.tsx';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import {
+  baseFileName,
   buildRejectedSearchFilesError,
   checkCombinedUploadSize,
   checkSearchFile,
 } from './formats.ts';
 import { partitionHitsByRelevance } from './highlight.ts';
+import type { ProvisionDateFeedback } from './ProvisionTreePanel.tsx';
+import {
+  collectVersionTimestamps,
+  indexProvisionsById,
+  patchProvisionInResult,
+} from './provisions.ts';
 import { ResultPanel, type SearchSubTabId } from './ResultPanel.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
 import {
@@ -128,6 +139,14 @@ export default function SearchTab({
   const [tableResult, setTableResult] = useState<DocTableQueryResult | null>(null);
   const [tableError, setTableError] = useState<AppError | null>(null);
   const [loadingTable, setLoadingTable] = useState(false);
+  const [provisionDocId, setProvisionDocId] = useState<string | null>(null);
+  const [provisionData, setProvisionData] = useState<DocProvisionsResult | null>(null);
+  const [loadingProvisions, setLoadingProvisions] = useState(false);
+  const [provisionsError, setProvisionsError] = useState<AppError | null>(null);
+  const [selectedProvisionId, setSelectedProvisionId] = useState<string | null>(null);
+  const [savingProvisionDates, setSavingProvisionDates] = useState(false);
+  const [provisionDateFeedback, setProvisionDateFeedback] =
+    useState<ProvisionDateFeedback | null>(null);
   const [modelPathError, setModelPathError] = useState<string | null>(null);
   const [lastSearchedSettings, setLastSearchedSettings] = useState<SearchSettings | null>(null);
 
@@ -137,10 +156,15 @@ export default function SearchTab({
   const docFilterSeq = useRef(0);
   const sectionSeq = useRef(0);
   const tableSeq = useRef(0);
+  const provisionSeq = useRef(0);
+  const provisionEditSeq = useRef(0);
+  const provisionFeedbackSeq = useRef(0);
   const buildController = useRef<AbortController | null>(null);
   const searchController = useRef<AbortController | null>(null);
   const sectionController = useRef<AbortController | null>(null);
   const tableController = useRef<AbortController | null>(null);
+  const provisionController = useRef<AbortController | null>(null);
+  const provisionEditController = useRef<AbortController | null>(null);
   const expiredRebuildRef = useRef<ExpiredRebuild | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -178,6 +202,8 @@ export default function SearchTab({
       searchController.current?.abort();
       sectionController.current?.abort();
       tableController.current?.abort();
+      provisionController.current?.abort();
+      provisionEditController.current?.abort();
     },
     [],
   );
@@ -201,6 +227,10 @@ export default function SearchTab({
   const resetSubViews = () => {
     sectionController.current?.abort();
     tableController.current?.abort();
+    provisionController.current?.abort();
+    provisionEditController.current?.abort();
+    provisionSeq.current += 1;
+    provisionEditSeq.current += 1;
     setSelectedSectionId(null);
     setSectionContent(null);
     setLoadingSection(false);
@@ -209,6 +239,18 @@ export default function SearchTab({
     setTableResult(null);
     setTableError(null);
     setLoadingTable(false);
+    setProvisionDocId(null);
+    setProvisionData(null);
+    setLoadingProvisions(false);
+    setProvisionsError(null);
+    setSelectedProvisionId(null);
+    setSavingProvisionDates(false);
+    setProvisionDateFeedback(null);
+  };
+
+  const pushProvisionDateFeedback = (text: string, tone: ProvisionDateFeedback['tone']) => {
+    provisionFeedbackSeq.current += 1;
+    setProvisionDateFeedback({ text, tone, seq: provisionFeedbackSeq.current });
   };
 
   const buildIndexForFiles = async (
@@ -226,6 +268,8 @@ export default function SearchTab({
       searchController.current?.abort();
       sectionController.current?.abort();
       tableController.current?.abort();
+      provisionController.current?.abort();
+      provisionEditController.current?.abort();
     }
     const controller = new AbortController();
     buildController.current = controller;
@@ -691,6 +735,170 @@ export default function SearchTab({
     }
   };
 
+  const loadProvisions = async (
+    docId: string,
+    options: {
+      keepSelectedId?: string | null;
+      silentLoading?: boolean;
+      forceIndex?: DocIndexBuildResult;
+      forceFileRev?: number;
+    } = {},
+  ): Promise<DocProvisionsResult | null> => {
+    const cur = stateRef.current;
+    const activeIndex = options.forceIndex ?? cur.index;
+    const startFileRev = options.forceFileRev ?? cur.fileRevision;
+    if (!activeIndex || (!options.forceIndex && isIndexStale(cur))) return null;
+
+    const mySeq = ++provisionSeq.current;
+    provisionController.current?.abort();
+    const controller = new AbortController();
+    provisionController.current = controller;
+    setProvisionDocId(docId);
+    if (!options.silentLoading) {
+      setProvisionsError(null);
+      setProvisionData((prev) => (prev?.docId === docId ? prev : null));
+      setLoadingProvisions(true);
+    }
+
+    const runFetch = async (indexId: string): Promise<DocProvisionsResult> => {
+      const result = await fetchDocProvisions(
+        { index_id: indexId, doc_id: docId },
+        { signal: controller.signal },
+      );
+      if (mySeq !== provisionSeq.current || stateRef.current.fileRevision !== startFileRev) {
+        return result;
+      }
+      setProvisionsError(null);
+      setProvisionData(result);
+      setSelectedProvisionId((prev) => {
+        const preferred = options.keepSelectedId ?? prev;
+        if (preferred && result.provisions.some((item) => item.provisionId === preferred)) {
+          return preferred;
+        }
+        return result.tree[0]?.provisionId ?? result.provisions[0]?.provisionId ?? null;
+      });
+      return result;
+    };
+
+    try {
+      return await runFetch(activeIndex.indexId);
+    } catch (error) {
+      if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) {
+        return null;
+      }
+      if (isAppError(error) && error.kind === 'expired') {
+        const rebuilt = await rebuildAfterExpired(startFileRev, activeIndex.indexId);
+        if (controller.signal.aborted || mySeq !== provisionSeq.current || !rebuilt) return null;
+        try {
+          return await runFetch(rebuilt.indexId);
+        } catch (retryErr) {
+          if (controller.signal.aborted || (isAppError(retryErr) && retryErr.kind === 'aborted')) {
+            return null;
+          }
+          setProvisionsError(toAppError(retryErr));
+          return null;
+        }
+      }
+      setProvisionsError(toAppError(error));
+      return null;
+    } finally {
+      if (mySeq === provisionSeq.current) setLoadingProvisions(false);
+    }
+  };
+
+  const handleSaveProvisionDates = async (
+    provisionId: string,
+    patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'>,
+    intent: 'save' | 'resetStart' | 'resetEnd',
+  ) => {
+    const cur = stateRef.current;
+    if (!cur.index || isIndexStale(cur)) return;
+
+    const startFileRev = cur.fileRevision;
+    const activeDocId = provisionData?.docId ?? provisionDocId;
+    if (!activeDocId) return;
+
+    let activeIndex = cur.index;
+    const myEditSeq = ++provisionEditSeq.current;
+    provisionEditController.current?.abort();
+    const controller = new AbortController();
+    provisionEditController.current = controller;
+    setSavingProvisionDates(true);
+    setProvisionDateFeedback(null);
+
+    const runEdit = async (indexObj: DocIndexBuildResult) => {
+      activeIndex = indexObj;
+      return updateProvisionDates(
+        {
+          index_id: indexObj.indexId,
+          provision_id: provisionId,
+          ...patch,
+        },
+        { signal: controller.signal },
+      );
+    };
+
+    try {
+      let edited;
+      try {
+        edited = await runEdit(cur.index);
+      } catch (error) {
+        if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return;
+        if (isAppError(error) && error.kind === 'expired') {
+          const rebuilt = await rebuildAfterExpired(startFileRev, cur.index.indexId);
+          if (controller.signal.aborted || myEditSeq !== provisionEditSeq.current || !rebuilt) {
+            return;
+          }
+          edited = await runEdit(rebuilt);
+        } else {
+          throw error;
+        }
+      }
+
+      if (myEditSeq !== provisionEditSeq.current || stateRef.current.fileRevision !== startFileRev) {
+        return;
+      }
+
+      dispatch({
+        type: 'updateDownloadToken',
+        downloadToken: edited.downloadToken,
+        fileRevision: startFileRev,
+      });
+      setProvisionData((prev) => (prev ? patchProvisionInResult(prev, edited.provision) : prev));
+
+      const refreshed = await loadProvisions(activeDocId, {
+        keepSelectedId: edited.provision.provisionId,
+        silentLoading: true,
+        forceIndex: activeIndex,
+        forceFileRev: startFileRev,
+      });
+      if (myEditSeq !== provisionEditSeq.current || stateRef.current.fileRevision !== startFileRev) {
+        return;
+      }
+      if (!refreshed) {
+        setProvisionsError(null);
+        pushProvisionDateFeedback(provisionCopy.dates.refreshFailedWarning, 'warning');
+      } else if (edited.downloadError) {
+        pushProvisionDateFeedback(provisionCopy.dates.savedWithoutDownload, 'warning');
+      } else {
+        pushProvisionDateFeedback(
+          intent === 'save' ? provisionCopy.dates.saved : provisionCopy.dates.resetDone,
+          'ok',
+        );
+      }
+    } catch (error) {
+      if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return;
+      if (myEditSeq !== provisionEditSeq.current) return;
+      const appErr = toAppError(error);
+      pushProvisionDateFeedback(
+        appErr.status === 400 ? provisionCopy.dates.errors.serverRejected : appErr.what,
+        'error',
+      );
+    } finally {
+      if (myEditSeq === provisionEditSeq.current) setSavingProvisionDates(false);
+    }
+  };
+
   const syncActiveSubView = (tab: SearchSubTabId, docId: string, resetExisting: boolean) => {
     const cur = stateRef.current;
     if (!cur.index || isIndexStale(cur)) return;
@@ -720,7 +928,31 @@ export default function SearchTab({
         setTableSql(DEFAULT_TABLE_SQL);
         void runTableSql(firstTbl.tableUid, DEFAULT_TABLE_SQL);
       }
+    } else if (tab === 'provisions') {
+      const provisionDocs = cur.index.documents.filter((d) => d.docType === 'provision');
+      const docScopeIsProvision = Boolean(docId) && provisionDocs.some((d) => d.docId === docId);
+      const currentIsProvision =
+        provisionDocId !== null && provisionDocs.some((d) => d.docId === provisionDocId);
+      let targetDocId: string | null = provisionDocs[0]?.docId ?? null;
+      if (docScopeIsProvision) {
+        targetDocId = docId;
+      } else if (!resetExisting && currentIsProvision) {
+        targetDocId = provisionDocId;
+      }
+      if (
+        targetDocId &&
+        (resetExisting || !provisionData || provisionData.docId !== targetDocId)
+      ) {
+        setProvisionDateFeedback(null);
+        void loadProvisions(targetDocId);
+      }
     }
+  };
+
+  const handleOpenProvisions = (docId: string) => {
+    setProvisionDateFeedback(null);
+    setActiveTab('provisions');
+    void loadProvisions(docId);
   };
 
   const handleTabChange = (tab: SearchSubTabId) => {
@@ -831,6 +1063,31 @@ export default function SearchTab({
       ? tableResult
       : null;
 
+  const provisionDocs = state.index
+    ? state.index.documents.filter((d) => d.docType === 'provision')
+    : [];
+  const effectiveSubTab: SearchSubTabId =
+    activeTab === 'provisions' && provisionDocs.length === 0 ? 'results' : activeTab;
+
+  const provisionNodesById = provisionData
+    ? indexProvisionsById(provisionData.tree, provisionData.provisions)
+    : null;
+  const firstProvision = provisionData?.tree[0] ?? provisionData?.provisions[0] ?? null;
+  const lookedUpProvision =
+    selectedProvisionId && provisionNodesById
+      ? provisionNodesById.get(selectedProvisionId)
+      : undefined;
+  const selectedProvision = lookedUpProvision ?? firstProvision;
+  const selectedProvisionDoc = provisionData
+    ? state.index?.documents.find((d) => d.docId === provisionData.docId) ?? null
+    : null;
+  const selectedProvisionDocName = selectedProvisionDoc
+    ? baseFileName(selectedProvisionDoc.sourcePath) || selectedProvisionDoc.title
+    : null;
+  const provisionVersions = provisionData
+    ? collectVersionTimestamps(provisionData.provisions)
+    : [];
+
   const activeHandoff = resolveActiveHandoff(handoffState, {
     error: state.error,
     noticeError: state.noticeError,
@@ -838,8 +1095,9 @@ export default function SearchTab({
   });
 
   const hasEvidencePrimaryAction =
-    (activeTab === 'results' && selectedHit !== null) ||
-    (activeTab === 'outline' && matchedSectionContent !== null);
+    (effectiveSubTab === 'results' && selectedHit !== null) ||
+    (effectiveSubTab === 'outline' && matchedSectionContent !== null) ||
+    (effectiveSubTab === 'provisions' && selectedProvision !== null);
 
   return (
     <div
@@ -849,7 +1107,7 @@ export default function SearchTab({
         lastFocused.current = event.target;
       }}
     >
-      <StepIndicator current={stepFor(state, activeTab)} />
+      <StepIndicator current={stepFor(state, effectiveSubTab)} />
 
       {showWorkspace ? (
         <Workspace
@@ -864,6 +1122,8 @@ export default function SearchTab({
               docFilterId={state.docFilterId}
               onDocFilterChange={handleDocFilterChange}
               selectedDocType={state.indexedDocType}
+              activeProvisionDocId={effectiveSubTab === 'provisions' ? provisionDocId : null}
+              onOpenProvisions={handleOpenProvisions}
               settings={settingsPanel}
               disabled={state.buildPhase === 'building'}
             />
@@ -903,7 +1163,7 @@ export default function SearchTab({
                 dispatch({ type: 'selectHit', sectionId });
                 setEvidenceOpen(true);
               }}
-              activeTab={activeTab}
+              activeTab={effectiveSubTab}
               onTabChange={handleTabChange}
               selectedSectionId={selectedSectionId}
               sectionContent={matchedSectionContent}
@@ -952,6 +1212,28 @@ export default function SearchTab({
                 setTableSql(DEFAULT_TABLE_SQL);
                 if (targetUid) void runTableSql(targetUid, DEFAULT_TABLE_SQL);
               }}
+              selectedProvisionDocId={provisionDocId}
+              onSelectProvisionDoc={(docId) => {
+                setProvisionDateFeedback(null);
+                void loadProvisions(docId);
+              }}
+              provisionData={provisionData}
+              loadingProvisions={loadingProvisions}
+              provisionsError={provisionsError}
+              onRetryProvisions={() => {
+                const targetDoc = provisionDocId ?? provisionDocs[0]?.docId;
+                if (targetDoc) void loadProvisions(targetDoc);
+              }}
+              selectedProvisionId={selectedProvision?.provisionId ?? selectedProvisionId}
+              onSelectProvision={(id) => {
+                setProvisionDateFeedback(null);
+                setSelectedProvisionId(id);
+              }}
+              savingProvisionDates={savingProvisionDates}
+              provisionDateFeedback={provisionDateFeedback}
+              onSaveProvisionDates={(id, patch, intent) =>
+                void handleSaveProvisionDates(id, patch, intent)
+              }
               onCopied={() =>
                 dispatch({ type: 'markCopied', fileRevision: renderFileRevision })
               }
@@ -964,11 +1246,14 @@ export default function SearchTab({
                 index={state.index}
                 error={state.error}
                 fileRevision={renderFileRevision}
-                activeTab={activeTab}
+                activeTab={effectiveSubTab}
                 searchResult={state.searchResult}
                 selectedHit={selectedHit}
                 sectionContent={matchedSectionContent}
                 selectedTable={selectedTable}
+                selectedProvision={selectedProvision}
+                selectedProvisionDocName={selectedProvisionDocName}
+                provisionVersions={provisionVersions}
                 onCopied={(copiedFileRev) =>
                   dispatch({ type: 'markCopied', fileRevision: copiedFileRev })
                 }
