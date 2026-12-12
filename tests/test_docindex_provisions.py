@@ -654,3 +654,133 @@ def test_main_scope_remains_after_a_coordinated_article_range() -> None:
         (phrase, 2),
         ("제3조", 3),
     ]
+
+
+@pytest.mark.parametrize(
+    ("paragraph_head", "paragraph_label", "first", "second", "supplement_second"),
+    [("", "", 2, 3, 7), ("① ", "제1항", 3, 4, 9)],
+)
+def test_coordinated_number_citations_keep_the_main_article_or_paragraph(
+    paragraph_head: str, paragraph_label: str, first: int, second: int, supplement_second: int
+) -> None:
+    first_citation = f"본칙 제1조{paragraph_label}제1호"
+    line = f"{first_citation} 및 제2호를 따른다. 제2호를 다시 본다."
+    main = ["제1조(본칙)", f"{paragraph_head}첫째 항이다."] if paragraph_head else ["제1조(본칙)"]
+    supplement = (
+        ["제1조(부칙)", f"{paragraph_head}{line}"] if paragraph_head else [f"제1조(부칙) {line}"]
+    )
+    provisions = parse_provisions(
+        [
+            *main,
+            "1. 본칙 첫째 호.",
+            "2. 본칙 둘째 호.",
+            "부칙",
+            *supplement,
+            "1. 부칙 첫째 호.",
+            "2. 부칙 둘째 호.",
+        ]
+    )
+
+    assert [
+        (ref.raw_text, ref.target_label, ref.target_seq)
+        for ref in find_provision_references(provisions)
+    ] == [
+        (first_citation, f"제1조{paragraph_label}제1호", first),
+        ("제2호", f"제1조{paragraph_label}제2호", second),
+        ("제2호", f"제1조{paragraph_label}제2호", supplement_second),
+    ]
+
+
+def test_number_citations_follow_the_latest_paragraph_scope_or_named_law() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(본칙)",
+            "① 본칙 첫째 항.",
+            "1. 첫째 호.",
+            "2. 둘째 호.",
+            "② 본칙 둘째 항.",
+            "1. 첫째 호.",
+            "2. 둘째 호.",
+            "부칙",
+            "제1조(부칙)",
+            "① 본칙 제1조제1항제1호 및 제2항제1호 및 제2호, "
+            "부칙 제1조제1항제1호 및 제2호, 「가상법」 제1조제1항제1호 및 제2호를 살핀다.",
+            "1. 첫째 호.",
+            "2. 둘째 호.",
+        ]
+    )
+
+    assert [
+        (ref.raw_text, ref.target_label, ref.target_seq, ref.external_law)
+        for ref in find_provision_references(provisions)
+    ] == [
+        ("본칙 제1조제1항제1호", "제1조제1항제1호", 3, None),
+        ("제2항제1호", "제1조제2항제1호", 6, None),
+        ("제2호", "제1조제2항제2호", 7, None),
+        ("부칙 제1조제1항제1호", "제1조제1항제1호", 11, None),
+        ("제2호", "제1조제1항제2호", 12, None),
+        ("「가상법」 제1조제1항제1호", "제1조제1항제1호", None, "가상법"),
+        ("제2호", "제2호", None, "가상법"),
+    ]
+
+
+def test_coordinated_number_keeps_the_parent_of_an_unresolved_number() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(본칙)",
+            "① 본칙 첫째 항.",
+            "2. 둘째 호.",
+            "부칙",
+            "제1조(부칙)",
+            "① 본칙 제1조제1항제9호 및 제2호를 따른다.",
+            "2. 둘째 호.",
+        ]
+    )
+
+    assert [
+        (ref.target_label, ref.target_seq) for ref in find_provision_references(provisions)
+    ] == [
+        ("제1조제1항제9호", None),
+        ("제1조제1항제2호", 3),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("citation", "targets"),
+    [
+        (
+            "본칙 제1조제1항제1호 및 가목 및 나목",
+            [("제1호", 3), ("제1호가목", 4), ("제1호나목", 5)],
+        ),
+        (
+            "본칙 제1조제1항제1호가목부터 나목까지 및 가목",
+            [("제1호가목", 4), ("제1호나목", 5), ("제1호가목", 4)],
+        ),
+        ("본칙 제1조제1항제9호 및 가목", [("제9호", None), ("제9호가목", None)]),
+        (
+            "본칙 제1조제1항제9호 및 가목 및 제2호",
+            [("제9호", None), ("제9호가목", None), ("제2호", None)],
+        ),
+    ],
+)
+def test_coordinated_subitems_keep_the_cited_number_across_scopes(
+    citation: str, targets: list[tuple[str, int | None]]
+) -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(본칙)",
+            "① 모형 상자 규격이다.",
+            "1. 종이 상자.",
+            "가. 작은 상자.",
+            "나. 큰 상자.",
+            "부칙",
+            "제1조(부칙)",
+            f"① {citation}을 따른다.",
+            "1. 임시 상자.",
+            "가. 빈 상자.",
+        ]
+    )
+
+    assert [
+        (ref.target_label, ref.target_seq) for ref in find_provision_references(provisions)
+    ] == [(f"제1조제1항{label}", seq) for label, seq in targets]

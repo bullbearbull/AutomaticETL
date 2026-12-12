@@ -19,6 +19,13 @@ export interface SettingsPanelProps {
   onBackupKey?: () => void;
 }
 
+/** The status line under the masking-key heading: there is a key, none could be read, or there is none. */
+function maskingKeyDescription(hasKey: boolean, keyStatusUnavailable: boolean): string {
+  if (hasKey) return maskingKeyCopy.settingsDescriptionAvailable;
+  if (keyStatusUnavailable) return maskingKeyCopy.settingsDescriptionUnavailable;
+  return maskingKeyCopy.settingsDescriptionEmpty;
+}
+
 /**
  * Folded advanced settings for the DB tab (`세부 설정`). All defaults match
  * the backend engine defaults (`sqlite`, `quarantine`, `decomposeStrings=true`).
@@ -34,7 +41,7 @@ export function SettingsPanel({
   backingUpKey = false,
   keyBackupFeedback = null,
   onBackupKey,
-}: SettingsPanelProps) {
+}: Readonly<SettingsPanelProps>) {
   const engineId = useId();
   const engineDescId = useId();
   const orphanId = useId();
@@ -152,11 +159,7 @@ export function SettingsPanel({
           <div className={styles.field}>
             <span className={styles.label}>{maskingKeyCopy.settingsHeading}</span>
             <span className={styles.description}>
-              {hasKey
-                ? maskingKeyCopy.settingsDescriptionAvailable
-                : keyStatusUnavailable
-                  ? maskingKeyCopy.settingsDescriptionUnavailable
-                  : maskingKeyCopy.settingsDescriptionEmpty}
+              {maskingKeyDescription(hasKey, keyStatusUnavailable)}
             </span>
             {hasKey ? (
               <div className={styles.backupActions}>
@@ -170,14 +173,14 @@ export function SettingsPanel({
               </div>
             ) : null}
             {hasKey && maskingKeyStatus?.hasPermissionWarning ? (
-              <p role="status" className={styles.feedbackWarn}>
+              <output className={styles.feedbackWarn}>
                 {maskingKeyCopy.permissionWarningNotice}
-              </p>
+              </output>
             ) : null}
             {keyBackupFeedback ? (
-              <p role="status" className={keyBackupFeedback.ok ? styles.feedbackOk : styles.feedbackWarn}>
+              <output className={keyBackupFeedback.ok ? styles.feedbackOk : styles.feedbackWarn}>
                 {keyBackupFeedback.text}
-              </p>
+              </output>
             ) : null}
           </div>
         ) : null}
@@ -192,13 +195,13 @@ function ToggleOption({
   onChange,
   label,
   description,
-}: {
+}: Readonly<{
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
   label: string;
   description: string;
-}) {
+}>) {
   const descriptionId = useId();
   return (
     <div className={styles.toggleField}>

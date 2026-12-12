@@ -37,7 +37,51 @@ export function buildTableDisplayNameMap(analysis: AnalyzeResult | null): Map<st
   return map;
 }
 
-const PII_NOTE_RE = /^민감\(PII\)\s*컬럼\s*`([^`]+)`\s*\[(L[123])\s*\/\s*([^\]]+)\]:\s*(.*)$/;
+interface PiiNote {
+  column: string;
+  level: 'L1' | 'L2' | 'L3';
+  types: string;
+  recommendation: string;
+}
+
+/** Reads a column name up to its closing backtick; null without one. */
+function piiNoteColumn(text: string, start: number): { column: string; next: number } | null {
+  const end = text.indexOf('`', start);
+  if (end < 0 || end === start) return null;
+  return { column: text.slice(start, end), next: end + 1 };
+}
+
+/** `민감(PII)` and the `컬럼 \`` that opens the column name. */
+const PII_NOTE_HEAD = /^민감\(PII\)\s*컬럼\s*`/;
+
+/**
+ * Reads `민감(PII) 컬럼 \`<column>\` [L<n> / <types>]: <recommendation>` from
+ * the start of `text`, the way the server writes a note. The types run to the
+ * first `]`, which must be followed by `:`, and the recommendation runs to the
+ * end of the line; a line break in it means the note is not one.
+ */
+function parsePiiNote(text: string): PiiNote | null {
+  const start = PII_NOTE_HEAD.exec(text);
+  if (!start) return null;
+  const column = piiNoteColumn(text, start[0].length);
+  if (!column) return null;
+  const rest = text.slice(column.next);
+  const levelMatch = /^\s*\[L([123])\s*\//.exec(rest);
+  if (!levelMatch) return null;
+  // `([^\]]+)` may hold the spaces the `/` left; it is trimmed like before.
+  const typesStart = levelMatch[0].length;
+  const bracketEnd = rest.indexOf(']', typesStart);
+  if (bracketEnd <= typesStart || rest[bracketEnd + 1] !== ':') return null;
+  const spaces = /^\s*/.exec(rest.slice(bracketEnd + 2));
+  const recommendation = rest.slice(bracketEnd + 2 + (spaces?.[0].length ?? 0));
+  if (/[\n\r\u2028\u2029]/.test(recommendation)) return null;
+  return {
+    column: column.column,
+    level: `L${levelMatch[1]}` as PiiNote['level'],
+    types: rest.slice(typesStart, bracketEnd),
+    recommendation,
+  };
+}
 
 export const SENSITIVE_TYPE_LABELS: Record<string, string> = {
   name: '이름',
@@ -135,15 +179,15 @@ export function extractPiiColumns(
   for (const plan of analysis.loadPlan.tablePlans) {
     const parsedNotes = new Map<string, { level: 'L1' | 'L2' | 'L3'; types: string[]; recommendation: string }>();
     for (const note of plan.notes) {
-      const match = PII_NOTE_RE.exec(note.trim());
+      const match = parsePiiNote(note.trim());
       if (!match) continue;
-      const col = match[1]?.trim() ?? '';
-      const level = match[2] as 'L1' | 'L2' | 'L3';
-      const rawTypes = (match[3] ?? '')
+      const col = match.column.trim();
+      const level = match.level;
+      const rawTypes = match.types
         .split(',')
         .map((part) => part.trim())
         .filter(Boolean);
-      const recommendation = (match[4] ?? '').trim();
+      const recommendation = match.recommendation.trim();
       if (col) parsedNotes.set(col, { level, types: rawTypes, recommendation });
     }
 

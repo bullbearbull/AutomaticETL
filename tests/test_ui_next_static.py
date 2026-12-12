@@ -344,14 +344,18 @@ def test_unreadable_static_folder_keeps_server_running(
     with pytest.warns(RuntimeWarning, match="새 화면 없이 기동한다"):
         assert static_files.load_static_bundle() == {}
 
-    with (
-        pytest.warns(RuntimeWarning, match="새 화면 없이 기동한다"),
-        create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv,
-    ):
+    srv: LocalParserUiServer | None = None
+    try:
+        with pytest.warns(RuntimeWarning, match="새 화면 없이 기동한다"):
+            srv = create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN)
+        srv.start_background()
         _assert_not_found(*_get(srv.port, "/next/"))
         status, headers, _ = _get(srv.port, "/")
         assert status == 200
         assert headers["content-type"] == "text/html; charset=utf-8"
+    finally:
+        if srv is not None:
+            srv.close()
 
 
 def test_load_static_bundle_caps_total_size(

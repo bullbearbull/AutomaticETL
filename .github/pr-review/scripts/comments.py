@@ -136,10 +136,9 @@ def split_findings(
     result: ReviewResult, files: list[FileDiff]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """diff 유효 라인에 해당하는 지적과 요약으로 내릴 지적을 분리한다."""
-    inline: list[dict[str, Any]] = []
-    demoted: list[dict[str, Any]] = []
-    for f in result.findings:
-        (inline if is_valid_line(files, f["path"], f["line"]) else demoted).append(f)
+    classified = [(f, is_valid_line(files, f["path"], f["line"])) for f in result.findings]
+    inline = [f for f, valid in classified if valid]
+    demoted = [f for f, valid in classified if not valid]
     return inline, demoted
 
 

@@ -864,7 +864,8 @@ def test_live_rasterized_scanned_pdf_with_heuristic_and_tesseract(tmp_path: Path
     rendered = renderer.render_region(digital_pdf, 1, None, dpi=120)
     assert rendered is not None
     decoded = decode_png(rendered.data)
-    assert decoded is not None and decoded.channels == 3
+    assert decoded is not None
+    assert decoded.channels == 3
 
     # 래스터 이미지만 넣은 순수 스캔 PDF 생성(디지털 텍스트 0자)
     scanned_pdf = _create_scanned_pdf(

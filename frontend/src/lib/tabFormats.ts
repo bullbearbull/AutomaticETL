@@ -482,6 +482,7 @@ export function checkCombinedSizeWithReservedHandoff(
   pendingHandoffFiles: readonly File[],
   targetTab: FileTabId,
   maxBytes: number = MAX_UPLOAD_BYTES,
+  combineWithReserved?: (reserved: readonly File[]) => ReadonlyArray<{ size: number }>,
 ): AppError | null {
   const directError = checkTotalUploadBytes(combined, maxBytes);
   if (directError) return directError;
@@ -489,10 +490,12 @@ export function checkCombinedSizeWithReservedHandoff(
     isValidSingleFileForTab(file, targetTab, maxBytes),
   );
   if (reserved.length === 0) return null;
-  const { combined: withReserved } = mergeIncomingFileItems(combined, reserved, (file) => ({
-    name: file.name,
-    size: file.size,
-  }));
+  const withReserved = combineWithReserved
+    ? combineWithReserved(reserved)
+    : mergeIncomingFileItems(combined, reserved, (file) => ({
+        name: file.name,
+        size: file.size,
+      })).combined;
   const reservedError = checkTotalUploadBytes(withReserved, maxBytes);
   if (!reservedError) return null;
   const names = reserved.map((file) => file.name);

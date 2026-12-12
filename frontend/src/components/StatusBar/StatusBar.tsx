@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { statusCopy } from '../../copy/common.ts';
+import { hasSecondsInMessage } from '../../lib/elapsedMessage.ts';
 import { Icon, type IconName } from '../Icon/Icon.tsx';
 import { VisuallyHidden } from '../VisuallyHidden/VisuallyHidden.tsx';
 import styles from './StatusBar.module.css';
@@ -34,12 +35,12 @@ const toneWord: Partial<Record<StatusTone, string>> = {
 };
 
 /**
- * The progress line at the bottom of a tab. The message sits in a
- * `role="status"` live region, so screen readers read each new message.
+ * The progress line at the bottom of a tab. The message sits in an `output`
+ * live region, so screen readers read each new message.
  * The elapsed seconds sit outside it, so the ticking clock is not read out
  * every second.
  */
-export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = null }: StatusBarProps) {
+export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = null }: Readonly<StatusBarProps>) {
   const running = startedAt !== null && endedAt === null;
   const [now, setNow] = useState(() => Date.now());
 
@@ -52,18 +53,18 @@ export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = 
 
   const elapsed =
     startedAt === null ? null : Math.max(0, Math.floor(((endedAt ?? now) - startedAt) / 1000));
-  const showElapsed =
-    elapsed !== null && (running || (elapsed > 0 && !/\d+(?:\.\d+)?\s*초/.test(message)));
+  const elapsedInMessage = elapsed !== null && elapsed > 0 ? hasSecondsInMessage(message) : false;
+  const showElapsed = elapsed !== null && (running || (elapsed > 0 && !elapsedInMessage));
   const icon = toneIcon[tone];
   const word = toneWord[tone];
 
   return (
     <div className={`${styles.bar} ${styles[tone]}`}>
-      <div role="status" className={styles.message}>
+      <output className={styles.message}>
         {icon ? <Icon name={icon} className={styles.icon} /> : null}
         {word ? <VisuallyHidden>{`${word}: `}</VisuallyHidden> : null}
         <span className={styles.text}>{message}</span>
-      </div>
+      </output>
       {showElapsed ? (
         <span className={`${styles.elapsed} tabular-nums`}>
           <span aria-hidden="true">· </span>

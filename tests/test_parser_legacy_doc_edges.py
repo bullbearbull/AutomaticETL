@@ -153,6 +153,22 @@ def test_clean_doc_fields_hyperlink_variants() -> None:
     assert _clean_doc_fields("\x13 DATE \x14\x15") == ""
 
 
+@pytest.mark.parametrize(
+    ("switches", "expected"),
+    [
+        (r"\l \N ", "표시 (https://example.test)"),
+        ("\\\u212a ", "표시 (https://example.test)"),
+        (r"\ab ", "표시"),
+        (r"\9 ", "표시"),
+    ],
+)
+def test_clean_doc_fields_hyperlink_switches_are_case_insensitive(
+    switches: str, expected: str
+) -> None:
+    field = f'\x13 hyperlink {switches}"https://example.test"\x14표시\x15'
+    assert _clean_doc_fields(field) == expected
+
+
 def test_clean_doc_fields_nested_and_unterminated() -> None:
     nested = "\x13 REF \x13 DATE \x14내부\x15\x14외부\x15"
     assert _clean_doc_fields(nested) == "외부"

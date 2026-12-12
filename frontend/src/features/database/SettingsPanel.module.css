@@ -139,6 +139,7 @@
 
 .feedbackOk,
 .feedbackWarn {
+  margin: 0;
   font-size: var(--font-size-tiny);
   line-height: var(--line-height-tiny);
 }

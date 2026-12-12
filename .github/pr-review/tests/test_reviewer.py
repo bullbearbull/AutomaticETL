@@ -43,7 +43,8 @@ def test_build_options_tools_and_denies():
     assert any(r.startswith("Read(") and ".env" in r for r in o.disallowed_tools)
     assert o.permission_mode == "dontAsk"
     assert o.setting_sources == []
-    assert o.max_turns == 20 and o.max_budget_usd == 2.0
+    assert o.max_turns == 20
+    assert o.max_budget_usd == 2.0
     assert o.model == "claude-opus-5-5"
     assert o.output_format["type"] == "json_schema"
     assert o.system_prompt == "SYS"
@@ -66,8 +67,12 @@ def test_run_review_success_maps_structured_output(monkeypatch):
     )
     monkeypatch.setattr(reviewer, "query", fake_query(msg))
     r = asyncio.run(run_review("prompt", opts()))
-    assert r.ok and r.summary == "좋음" and r.findings == payload["findings"]
-    assert r.cost_usd == 0.12 and r.usage["cache_read_input_tokens"] == 100 and r.error is None
+    assert r.ok
+    assert r.summary == "좋음"
+    assert r.findings == payload["findings"]
+    assert r.cost_usd == 0.12
+    assert r.usage["cache_read_input_tokens"] == 100
+    assert r.error is None
 
 
 @pytest.mark.parametrize(
@@ -76,19 +81,23 @@ def test_run_review_success_maps_structured_output(monkeypatch):
 def test_run_review_budget_exceeded_returns_not_ok(monkeypatch, subtype):
     monkeypatch.setattr(reviewer, "query", fake_query(make_result(subtype=subtype, is_error=True)))
     r = asyncio.run(run_review("prompt", opts()))
-    assert not r.ok and r.error == subtype and r.findings == []
+    assert not r.ok
+    assert r.error == subtype
+    assert r.findings == []
 
 
 def test_run_review_exception_returns_not_ok(monkeypatch):
     monkeypatch.setattr(reviewer, "query", fake_query(raises=RuntimeError("boom")))
     r = asyncio.run(run_review("prompt", opts()))
-    assert not r.ok and "boom" in r.error
+    assert not r.ok
+    assert "boom" in r.error
 
 
 def test_run_review_no_result_message_returns_not_ok(monkeypatch):
     monkeypatch.setattr(reviewer, "query", fake_query())
     r = asyncio.run(run_review("prompt", opts()))
-    assert not r.ok and r.error
+    assert not r.ok
+    assert r.error
 
 
 def test_build_options_denies_proc_sys_and_home():
@@ -111,7 +120,8 @@ def test_build_options_denies_proc_sys_and_home():
     # GitHub Actions 워크스페이스(/home/runner/work/...)는 ~ 아래에 있으므로 ~/** 전체 거부는 금지
     assert "Read(~/**)" not in o.disallowed_tools
     assert "Grep(~/**)" not in o.disallowed_tools
-    assert o.hooks and "PreToolUse" in o.hooks
+    assert o.hooks
+    assert "PreToolUse" in o.hooks
     assert o.hooks["PreToolUse"][0].on_failure == "block"
 
 

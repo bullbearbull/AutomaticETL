@@ -13,11 +13,11 @@ import hashlib
 import math
 import re
 import xml.etree.ElementTree as ET
-import zipfile
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException, getcontext
 from pathlib import Path
 
+from autoetl.parser._zip import ZIP_MEMBER_ERRORS, has_zip_sentinel, open_zip
 from autoetl.parser.adapters import ParserInputError
 from autoetl.parser.pptx.ooxml import (
     MAX_MEDIA_BYTES,
@@ -406,12 +406,12 @@ class XlsxPackage:
             raise ParserInputError(
                 f"암호화된 XLSX(OLE2 EncryptedPackage) 파일이다: {self.source_path.name}"
             )
-        if not zipfile.is_zipfile(self.source_path):
+        if not has_zip_sentinel(self.source_path):
             raise ParserInputError(f"유효한 XLSX(ZIP) 파일이 아니다: {self.source_path.name}")
-        try:
-            self._zf = zipfile.ZipFile(self.source_path, "r")
-        except zipfile.BadZipFile as exc:
-            raise ParserInputError(f"손상된 XLSX 파일이다: {self.source_path.name}") from exc
+        self._zf = open_zip(
+            self.source_path,
+            lambda: ParserInputError(f"손상된 XLSX 파일이다: {self.source_path.name}"),
+        )
 
         self._name_map: dict[str, str] = {
             _normalize_part_path(name).lower(): name for name in self._zf.namelist()
@@ -448,8 +448,13 @@ class XlsxPackage:
                 f"XLSX 내부 파트 크기가 허용 상한({max_bytes}B)을 초과했다: "
                 f"{part_path} ({info.file_size}B)"
             )
-        with self._zf.open(info, "r") as fp:
-            data = fp.read(max_bytes + 1)
+        try:
+            with self._zf.open(info, "r") as fp:
+                data = fp.read(max_bytes + 1)
+        except ZIP_MEMBER_ERRORS as exc:
+            raise ParserInputError(
+                f"XLSX 내부 파트를 읽을 수 없다(손상되었거나 암호화됨): {part_path}"
+            ) from exc
         if len(data) > max_bytes:
             raise ParserInputError(f"XLSX 내부 파트 압축 해제 크기가 상한을 초과했다: {part_path}")
         return data

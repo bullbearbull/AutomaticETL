@@ -3,9 +3,18 @@ import { test } from 'node:test';
 import {
   normalizeBuildResponse,
   normalizeQueryResponse,
+  type IndexedDocumentInfo,
 } from '../../src/features/search/api.ts';
 import {
+  formatDetectionEvidence,
+  formatDocumentAnalysis,
+  listCopy,
+  resultCopy,
+  settingsCopy,
+} from '../../src/features/search/copy.ts';
+import {
   canSearch,
+  DEFAULT_DOCUMENT_TYPE,
   DEFAULT_SEARCH_SETTINGS,
   initialSearchState,
   isIndexStale,
@@ -454,4 +463,209 @@ test('dismissValidationError restores prior build error, timestamps, or idle/rea
   idleWithFile = searchReducer(idleWithFile, { type: 'dismissValidationError' });
   assert.equal(idleWithFile.buildPhase, 'idle');
   assert.equal(idleWithFile.error, null);
+});
+
+test('setDocType preserves selection cleanly and marks built results stale until rebuilt', () => {
+  assert.equal(initialSearchState.docType, DEFAULT_DOCUMENT_TYPE);
+  assert.equal(DEFAULT_DOCUMENT_TYPE, 'auto');
+  assert.equal('docType' in DEFAULT_SEARCH_SETTINGS, false);
+
+  // Changing type before files arrive keeps fileRevision at 0 and preserves choice across empty removal/clearAll.
+  let state = searchReducer(initialSearchState, { type: 'setDocType', docType: 'provision' });
+  assert.equal(state.docType, 'provision');
+  assert.equal(state.fileRevision, 0);
+  assert.equal(searchReducer(state, { type: 'setDocType', docType: 'provision' }), state);
+
+  state = searchReducer(state, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('rule.docx'), name: 'rule.docx', size: 100 }],
+  });
+  state = searchReducer(state, { type: 'startBuild', now: 10 });
+  state = searchReducer(state, {
+    type: 'buildSucceeded',
+    result: sampleBuild(),
+    fileRevision: state.fileRevision,
+    docType: 'provision',
+    now: 20,
+  });
+  state = searchReducer(state, { type: 'startSearch', query: '보관', now: 30 });
+  state = searchReducer(state, {
+    type: 'searchSucceeded',
+    result: samplePack(),
+    fileRevision: state.fileRevision,
+    now: 40,
+  });
+  assert.equal(state.indexedDocType, 'provision');
+  assert.equal(canSearch(state), true);
+
+  // Switching docType while files exist bumps fileRevision so stale results cannot be used.
+  state = searchReducer(state, { type: 'setDocType', docType: 'general' });
+  assert.equal(state.docType, 'general');
+  assert.equal(isIndexStale(state), true);
+  assert.equal(canSearch(state), false);
+  assert.equal(state.searchResult, null);
+  assert.ok(resultCopy.staleNotice.includes('유형'));
+
+  // Failed rebuild preserves indexedDocType for the retained index while clearing indexedFileRevision.
+  state = searchReducer(state, { type: 'startBuild', now: 50 });
+  state = searchReducer(state, {
+    type: 'buildFailed',
+    error: new AppError({ kind: 'server', what: '실패', why: '원인', how: '방법' }),
+    fileRevision: state.fileRevision,
+    now: 60,
+  });
+  assert.equal(state.indexedDocType, 'provision');
+  assert.equal(isIndexStale(state), true);
+
+  // Removing the last file or clearing resets indexedDocType while keeping chosen docType.
+  const cleared = searchReducer(state, { type: 'clearAll' });
+  assert.equal(cleared.docType, 'general');
+  assert.equal(cleared.indexedDocType, null);
+  const removedLast = searchReducer(state, { type: 'removeFile', id: 'f1' });
+  assert.equal(removedLast.docType, 'general');
+  assert.equal(removedLast.indexedDocType, null);
+});
+
+test('formatDetectionEvidence and formatDocumentAnalysis format Korean labels, evidence, and date badges', () => {
+  assert.equal(
+    formatDetectionEvidence({
+      docType: 'provision',
+      articleCount: 12,
+      hasSupplement: true,
+      hasEnforcementCue: false,
+      articleRatio: 0.4,
+    }),
+    '조문 머리 12개, 부칙 있음',
+  );
+  assert.equal(
+    formatDetectionEvidence({
+      docType: 'provision',
+      articleCount: 4,
+      hasSupplement: true,
+      hasEnforcementCue: true,
+      articleRatio: 0.5,
+    }),
+    '조문 머리 4개, 부칙 있음, 시행일 문구 있음',
+  );
+  assert.equal(
+    formatDetectionEvidence({
+      docType: 'general',
+      articleCount: 2,
+      hasSupplement: false,
+      hasEnforcementCue: false,
+      articleRatio: 0.1,
+    }),
+    '조문 머리 2개, 부칙·시행일 문구 없음',
+  );
+  assert.equal(
+    formatDetectionEvidence({
+      docType: 'general',
+      articleCount: 0,
+      hasSupplement: false,
+      hasEnforcementCue: false,
+      articleRatio: 0,
+    }),
+    '조문 머리 없음',
+  );
+
+  const baseDoc: IndexedDocumentInfo = {
+    docId: 'd1',
+    sourcePath: 'rule.docx',
+    format: 'docx',
+    sha256: 'abc',
+    title: '사내 내규',
+    pageCount: 1,
+    sectionCount: 3,
+    tableCount: 0,
+    docType: null,
+    detection: null,
+    detectedStartDate: null,
+    detectedEndDate: null,
+    needsReview: false,
+  };
+
+  // Legacy response with all fields missing -> null (renders nothing extra).
+  assert.equal(formatDocumentAnalysis(baseDoc, 'auto'), null);
+
+  // Automatic detection with start & end dates -> both show "자동".
+  const autoProvision = formatDocumentAnalysis(
+    {
+      ...baseDoc,
+      docType: 'provision',
+      detection: {
+        docType: 'provision',
+        articleCount: 12,
+        hasSupplement: true,
+        hasEnforcementCue: false,
+        articleRatio: 0.4,
+      },
+      detectedStartDate: '2041-03-01',
+      detectedEndDate: '2043-02-28',
+      needsReview: false,
+    },
+    'auto',
+  );
+  assert.deepEqual(autoProvision, {
+    typeLabel: '조항별 시행 문서 (자동 판별)',
+    evidenceLine: '조문 머리 12개, 부칙 있음',
+    startDate: { label: '시행 시작일', value: '2041-03-01', badge: 'auto', badgeText: '자동' },
+    endDate: { label: '시행 종료일', value: '2043-02-28', badge: 'auto', badgeText: '자동' },
+  });
+
+  // Missing end date without needsReview shows "찾지 못했어요" without a badge.
+  const noEnd = formatDocumentAnalysis(
+    {
+      ...baseDoc,
+      docType: 'general',
+      detection: {
+        docType: 'general',
+        articleCount: 0,
+        hasSupplement: false,
+        hasEnforcementCue: false,
+        articleRatio: 0,
+      },
+      detectedStartDate: '2041-03-01',
+      detectedEndDate: null,
+      needsReview: false,
+    },
+    null,
+  );
+  assert.equal(noEnd?.startDate.badgeText, '자동');
+  assert.deepEqual(noEnd?.endDate, {
+    label: '시행 종료일',
+    value: listCopy.docAnalysis.dateMissing,
+    badge: null,
+    badgeText: null,
+  });
+
+  // needsReview: true attaches "확인 필요" even when dates are missing, and manual override notes auto result.
+  const reviewManual = formatDocumentAnalysis(
+    {
+      ...baseDoc,
+      docType: 'general',
+      detection: {
+        docType: 'provision',
+        articleCount: 4,
+        hasSupplement: true,
+        hasEnforcementCue: true,
+        articleRatio: 0.5,
+      },
+      detectedStartDate: null,
+      detectedEndDate: null,
+      needsReview: true,
+    },
+    'general',
+  );
+  assert.equal(reviewManual?.typeLabel, '일반 문서 (직접 선택)');
+  assert.equal(reviewManual?.evidenceLine, '자동 판별: 조항별 시행 문서 (조문 머리 4개, 부칙 있음, 시행일 문구 있음)');
+  assert.equal(reviewManual?.startDate.badge, 'review');
+  assert.equal(reviewManual?.startDate.badgeText, '확인 필요');
+  assert.equal(reviewManual?.startDate.value, '찾지 못했어요');
+  assert.equal(reviewManual?.endDate.badgeText, '확인 필요');
+
+  // docType present with detection null yields evidenceLine: null cleanly.
+  const noDetection = formatDocumentAnalysis({ ...baseDoc, docType: 'general' }, 'general');
+  assert.equal(noDetection?.typeLabel, '일반 문서 (직접 선택)');
+  assert.equal(noDetection?.evidenceLine, null);
+  assert.equal(settingsCopy.docType.options.length, 3);
 });

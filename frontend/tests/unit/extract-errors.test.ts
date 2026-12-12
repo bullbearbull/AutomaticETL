@@ -71,3 +71,15 @@ test('a file the browser cannot open keeps the browser text under 자세히', ()
   assert.equal(error.what, '파일을 열지 못했어요');
   assert.equal(error.detail, 'NotFoundError: A requested file could not be found.');
 });
+
+test('a non-Error cause is shown as displayText shows it', () => {
+  assert.equal(fileReadError('권한이 없다').detail, '권한이 없다');
+  assert.equal(fileReadError({ code: 3 }).detail, '{"code":3}');
+  // No fallback text: a value with no text of its own leaves the detail empty.
+  assert.equal(fileReadError({}).detail, '{}');
+  assert.equal(fileReadError(undefined).detail, undefined);
+  assert.equal(fileReadError(null).detail, undefined);
+  const circular: Record<string, unknown> = { name: 'loop' };
+  circular.self = circular;
+  assert.equal(fileReadError(circular).detail, undefined);
+});

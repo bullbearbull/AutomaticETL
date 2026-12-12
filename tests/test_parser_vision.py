@@ -302,7 +302,8 @@ def test_openai_compatible_vlm_adapter_end_to_end(monkeypatch: pytest.MonkeyPatc
             api_key_env="AUTOETL_TEST_VLM_KEY",
         )
         ok, status = adapter.check_health()
-        assert ok is True and status == "ok"
+        assert ok is True
+        assert status == "ok"
 
         req = VisionRequest(
             region_id="p003_v01",

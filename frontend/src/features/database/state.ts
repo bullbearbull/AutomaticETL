@@ -9,6 +9,7 @@ import {
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import { unmaskedPiiColumns } from './pii.ts';
+import { isSameStoredVersion } from './history.ts';
 
 /** Matches StatusBar `tone` and StepIndicator `current` without pulling JSX into unit tests. */
 export type StatusTone = 'idle' | 'busy' | 'done' | 'warning' | 'error';
@@ -16,12 +17,29 @@ export type TabActivity = 'idle' | 'busy' | 'done' | 'error';
 export type DownloadActivityStatus = 'idle' | 'downloading' | 'downloaded' | 'missing' | 'failed';
 export type StepNumber = 1 | 2 | 3;
 
-export interface DatabaseFileItem {
+export interface DatabaseFileItemBase {
   id: string;
   file: File;
   name: string;
   size: number;
 }
+
+/**
+ * A file the tab holds. It is also a version in the file history: `insertedAt`
+ * (milliseconds) identifies the version, and `serverVersionId` is set once the
+ * server kept a copy, so a reload can show it again.
+ */
+export interface DatabaseFileItem extends DatabaseFileItemBase {
+  insertedAt: number;
+  source: DatabaseFileSource;
+  serverVersionId?: string;
+}
+
+/** Where a file on screen comes from. */
+export type DatabaseFileSource = 'memory' | 'server';
+
+export type DatabaseFileItemWithHistory = DatabaseFileItem;
+export type DatabaseFileViewItem = DatabaseFileItem;
 
 export interface DatabaseSettings {
   purpose: Purpose;
@@ -46,7 +64,7 @@ export const DEFAULT_DATABASE_SETTINGS: DatabaseSettings = {
 export type AnalyzePhase = 'idle' | 'analyzing' | 'revalidating' | 'ready' | 'error';
 
 export interface DatabaseState {
-  files: DatabaseFileItem[];
+  files: DatabaseFileItemWithHistory[];
   settings: DatabaseSettings;
   overrides: Record<string, ColumnOverrideDraft>;
   analysis: AnalyzeResult | null;
@@ -73,6 +91,12 @@ export interface DatabaseState {
   } | null;
   /** Non-blocking alert banner shown while keeping an existing analysis on screen. */
   noticeError: AppError | null;
+  /**
+   * True when `noticeError` is the notice that this PC cannot keep history.
+   * It is about the files, not the analysis, so a successful analysis keeps it
+   * on screen until the user dismisses it.
+   */
+  noticeSticky: boolean;
   /** Non-blocking alert for skipped files out of a mixed upload; persists across analyze. */
   skippedFilesNotice: AppError | null;
   /** True when live revalidation on the current file set failed. */
@@ -103,6 +127,7 @@ export const initialDatabaseState: DatabaseState = {
   error: null,
   errorBeforeValidation: null,
   noticeError: null,
+  noticeSticky: false,
   skippedFilesNotice: null,
   revalidationFailed: false,
   savingDb: false,
@@ -115,13 +140,31 @@ export const initialDatabaseState: DatabaseState = {
 };
 
 export type DatabaseAction =
-  | { type: 'mergeFiles'; items: DatabaseFileItem[]; skippedNotice?: AppError | null }
-  | { type: 'dropFailedFiles'; fileNames: readonly string[]; notice: AppError }
+  | { type: 'mergeFiles'; items: DatabaseFileItemWithHistory[]; skippedNotice?: AppError | null }
+  | { type: 'restoreHistory'; items: DatabaseFileItemWithHistory[] }
+  /**
+   * The pinned baseline of one or more names changed, so the input of the next
+   * request is a different file set: the file revision moves on (the old
+   * analysis is stale), and the old save result and export state no longer
+   * describe the current baseline. The next analysis is started by the caller
+   * with the state this action returns.
+   */
+  | { type: 'invalidateForBaseline'; now: number }
+  | {
+      type: 'markFilesSaved';
+      mappings: ReadonlyArray<{ id: string; insertDateMs: number; versionId: string }>;
+    }
+  /**
+   * Drops the versions the server could not return. `ids` names exactly the
+   * versions that failed, so another version of the same name stays.
+   */
+  | { type: 'dropFailedFiles'; ids: readonly string[]; notice: AppError }
   | { type: 'removeFile'; id: string }
   | { type: 'clearAll' }
   | { type: 'setValidationError'; error: AppError }
   | { type: 'dismissValidationError' }
   | { type: 'dismissNoticeError' }
+  | { type: 'updateNoticeError'; error: AppError }
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<DatabaseSettings> }
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
@@ -158,16 +201,12 @@ export type DatabaseAction =
   | { type: 'markBundleExpired' };
 
 function mergeFileLists(
-  existing: readonly DatabaseFileItem[],
-  added: readonly DatabaseFileItem[],
-): DatabaseFileItem[] {
-  const next = [...existing];
-  for (const item of added) {
-    const idx = next.findIndex((cur) => cur.name === item.name);
-    if (idx >= 0) next[idx] = item;
-    else next.push(item);
-  }
-  return next;
+  existing: readonly DatabaseFileItemWithHistory[],
+  added: readonly DatabaseFileItemWithHistory[],
+): DatabaseFileItemWithHistory[] {
+  // Same-name files are separate versions: keep the earlier one and append
+  // the new one, so the list shows every insertion.
+  return [...existing, ...added];
 }
 
 function resolveSelectedTable(previous: string | null, analysis: AnalyzeResult): string | null {
@@ -322,7 +361,7 @@ export function shouldRevalidateAfterRejectedHandoff(
 
 function applyDbValidationError(state: DatabaseState, error: AppError): DatabaseState {
   if (state.analysis) {
-    return { ...state, noticeError: error, endedAt: Date.now() };
+    return { ...state, noticeError: error, noticeSticky: false, endedAt: Date.now() };
   }
   return {
     ...state,
@@ -356,6 +395,14 @@ function dismissDbValidationError(state: DatabaseState): DatabaseState {
   };
 }
 
+/** The reducer drops a second copy of one stored server version, whatever its name or time. */
+function sameStoredVersion(
+  kept: readonly DatabaseFileItem[],
+  item: DatabaseFileItem,
+): boolean {
+  return kept.some((file) => isSameStoredVersion(file, item));
+}
+
 export function databaseReducer(state: DatabaseState, action: DatabaseAction): DatabaseState {
   switch (action.type) {
     case 'mergeFiles':
@@ -368,6 +415,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         error: null,
         errorBeforeValidation: null,
         noticeError: null,
+        noticeSticky: false,
         skippedFilesNotice: action.skippedNotice ?? null,
         revalidationFailed: false,
         loadOutcome: null,
@@ -375,14 +423,83 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         exported: false,
         bundleExpired: false,
       };
+    case 'restoreHistory': {
+      // Files picked while the list was loading stay; stored versions join
+      // them. Two items of one name are the same version when both carry a
+      // server version id and it matches; only an item without one is matched
+      // by name and insert time.
+      const added: DatabaseFileItem[] = [];
+      for (const item of action.items) {
+        if (state.files.some((file) => sameStoredVersion([file], item))) continue;
+        if (added.some((file) => sameStoredVersion([file], item))) continue;
+        added.push(item);
+      }
+      if (added.length === 0) return state;
+      const files = [...state.files, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
+      return { ...state, files, fileRevision: state.fileRevision + 1 };
+    }
+    case 'invalidateForBaseline':
+      // `analysis` and `analyzedFileRevision` are kept for reference, but the
+      // new file revision makes `isAnalysisStale` true at once, so a settings
+      // change before the new analysis ends cannot reuse the old session.
+      // The edited column overrides still describe the same source columns.
+      return {
+        ...state,
+        fileRevision: state.fileRevision + 1,
+        analysisRevision: state.analysisRevision + 1,
+        editRevision: state.editRevision + 1,
+        phase: 'revalidating',
+        error: null,
+        errorBeforeValidation: null,
+        revalidationFailed: false,
+        noticeError: state.noticeSticky ? state.noticeError : null,
+        noticeSticky: state.noticeSticky,
+        loadOutcome: null,
+        savedUnmaskedCount: 0,
+        exported: false,
+        bundleExpired: false,
+        startedAt: action.now,
+        endedAt: null,
+      };
+    case 'markFilesSaved': {
+      // Pair by the file's own id: two files of one name added together share a
+      // name and often a millisecond, and each must keep its own version.
+      const byId = new Map(action.mappings.map((entry) => [entry.id, entry]));
+      let changed = false;
+      const files = state.files.map((file): DatabaseFileViewItem => {
+        const mapping = byId.get(file.id);
+        if (mapping === undefined) return file;
+        changed = true;
+        // The server keeps the insert time it reports, and `/api/history/get`
+        // finds a version only by that exact time.
+        return {
+          ...file,
+          insertedAt: mapping.insertDateMs,
+          source: 'server',
+          serverVersionId: mapping.versionId,
+        };
+      });
+      if (!changed) return state;
+      // A placeholder of the same stored version is now the same row as the
+      // saved file: keep the saved one and drop the empty placeholder.
+      const savedVersionIds = new Set(action.mappings.map((entry) => entry.versionId));
+      const kept = files.filter(
+        (file) =>
+          byId.has(file.id) ||
+          file.serverVersionId === undefined ||
+          !savedVersionIds.has(file.serverVersionId),
+      );
+      return { ...state, files: kept };
+    }
     case 'dropFailedFiles': {
-      const dropSet = new Set(action.fileNames);
-      const remaining = state.files.filter((f) => !dropSet.has(f.name));
+      const dropSet = new Set(action.ids);
+      const remaining = state.files.filter((f) => !dropSet.has(f.id));
       return {
         ...state,
         files: remaining,
         skippedFilesNotice: action.notice,
         noticeError: null,
+        noticeSticky: false,
       };
     }
     case 'removeFile': {
@@ -397,7 +514,10 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
           editRevision: state.editRevision + 1,
         };
       }
-      const removedTables = removed
+      // Another version of the same name stays: its column drafts still apply,
+      // so they are kept until the last version of the name is removed.
+      const sameNameRemains = remaining.some((f) => f.name === removed?.name);
+      const removedTables = removed && !sameNameRemains
         ? tablesOwnedByFile(state.analysis, removed.name)
         : new Set<string>();
       return {
@@ -410,6 +530,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         error: null,
         errorBeforeValidation: null,
         noticeError: null,
+        noticeSticky: false,
         skippedFilesNotice: null,
         revalidationFailed: false,
         loadOutcome: null,
@@ -431,7 +552,9 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
     case 'dismissValidationError':
       return dismissDbValidationError(state);
     case 'dismissNoticeError':
-      return { ...state, noticeError: null };
+      return { ...state, noticeError: null, noticeSticky: false };
+    case 'updateNoticeError':
+      return { ...state, noticeError: action.error, noticeSticky: true };
     case 'dismissSkippedNotice':
       return { ...state, skippedFilesNotice: null };
     case 'setSettings': {
@@ -448,16 +571,19 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       };
     }
     case 'setOverrides':
+      // An edit clears a plain notice; the notice that this PC cannot keep
+      // the tab's history stays until the user dismisses it.
       return {
         ...state,
         overrides: action.overrides,
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
-        noticeError: null,
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
         exported: false,
+        noticeError: state.noticeSticky ? state.noticeError : null,
+        noticeSticky: state.noticeSticky,
       };
     case 'resetOverrides': {
       const nextOverrides = action.tableName
@@ -468,11 +594,12 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         overrides: nextOverrides,
         analysisRevision: state.analysisRevision + 1,
         editRevision: state.editRevision + 1,
-        noticeError: null,
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
         exported: false,
+        noticeError: state.noticeSticky ? state.noticeError : null,
+        noticeSticky: state.noticeSticky,
       };
     }
     case 'selectTable':
@@ -483,7 +610,8 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         phase: action.mode === 'revalidate' && state.analysis ? 'revalidating' : 'analyzing',
         error: null,
         errorBeforeValidation: null,
-        noticeError: action.preserveNoticeError ? state.noticeError : null,
+        noticeError: action.preserveNoticeError || state.noticeSticky ? state.noticeError : null,
+        noticeSticky: action.preserveNoticeError || state.noticeSticky ? state.noticeSticky : false,
         revalidationFailed: false,
         bundleExpired: false,
         startedAt: action.now,
@@ -503,7 +631,10 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         phase: 'ready',
         error: null,
         errorBeforeValidation: null,
-        noticeError: action.preserveNoticeError ? state.noticeError : null,
+        // A notice the user has not dismissed stays: a successful analysis
+        // must not hide that this screen could not keep the files on this PC.
+        noticeError: action.preserveNoticeError || state.noticeSticky ? state.noticeError : null,
+        noticeSticky: action.preserveNoticeError || state.noticeSticky ? state.noticeSticky : false,
         revalidationFailed: false,
         bundleExpired: false,
         endedAt: action.now,
@@ -517,6 +648,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
           errorBeforeValidation: null,
           revalidationFailed: !isAnalysisStale(state),
           noticeError: action.error,
+          noticeSticky: false,
           endedAt: action.now,
         };
       }
@@ -531,9 +663,10 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return {
         ...state,
         savingDb: true,
-        noticeError: null,
         startedAt: action.now,
         endedAt: null,
+        noticeError: state.noticeSticky ? state.noticeError : null,
+        noticeSticky: state.noticeSticky,
       };
     case 'saveDbSucceeded':
       if (action.fileRevision !== state.fileRevision || action.editRevision !== state.editRevision) {
@@ -557,6 +690,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         ...state,
         savingDb: false,
         noticeError: action.error,
+        noticeSticky: false,
         endedAt: action.now,
       };
     case 'cancelSaveDb':

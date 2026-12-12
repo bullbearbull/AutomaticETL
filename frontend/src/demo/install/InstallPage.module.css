@@ -1,0 +1,220 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  min-width: 0;
+}
+
+/* The same bar as the app's top bar (app/App.module.css). */
+.topBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  background: var(--color-bg-subtle);
+}
+
+.appName {
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-title);
+  font-weight: var(--font-weight-strong);
+  text-decoration: none;
+}
+
+.back {
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-strong);
+}
+
+.main {
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: var(--space-8) var(--space-4) var(--space-12);
+}
+
+.title {
+  font-size: var(--font-size-display);
+  line-height: var(--line-height-display);
+  font-weight: var(--font-weight-strong);
+}
+
+.lead {
+  margin-top: var(--space-2);
+  color: var(--color-text-secondary);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-8);
+}
+
+.section h2 {
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-title);
+  font-weight: var(--font-weight-strong);
+}
+
+.downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Links that look like the app's buttons (components/Button). */
+.primaryLink,
+.secondaryLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-height-primary);
+  padding: var(--space-1) var(--space-4);
+  border: var(--border-width) solid var(--color-text);
+  border-radius: var(--radius-control);
+  text-decoration: none;
+}
+
+.primaryLink {
+  background: var(--color-text);
+  color: var(--color-text-inverse);
+  font-weight: var(--font-weight-strong);
+}
+
+.primaryLink:hover {
+  background: var(--color-primary-hover);
+}
+
+.secondaryLink {
+  border-color: var(--color-border-input);
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.secondaryLink:hover {
+  background: var(--color-bg-subtle);
+}
+
+.primaryLink:focus-visible,
+.secondaryLink:focus-visible,
+.appName:focus-visible,
+.back:focus-visible,
+.external:focus-visible {
+  outline: var(--border-width-strong) solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.stepLabel {
+  font-weight: var(--font-weight-strong);
+}
+
+.commandRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.command {
+  flex: 1 1 20rem;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-divider);
+  border-radius: var(--radius-control);
+  background: var(--color-bg-subtle);
+  overflow-wrap: anywhere;
+}
+
+.copyState {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-small);
+}
+
+.copyState[data-tone='copied'] svg {
+  color: var(--color-status-done);
+}
+
+.copyState[data-tone='failed'] {
+  color: var(--color-status-error);
+}
+
+.note {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.tableScroll {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.table th,
+.table td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table thead th {
+  font-weight: var(--font-weight-strong);
+}
+
+.table tbody th {
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-secondary);
+}
+
+.more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  margin-top: var(--space-12);
+  padding: var(--space-4) 0 0;
+  border-top: var(--border-width) solid var(--color-divider);
+  list-style: none;
+  font-size: var(--font-size-small);
+}
+
+.external {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}

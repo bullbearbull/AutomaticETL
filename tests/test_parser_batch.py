@@ -116,9 +116,36 @@ def test_batch_discovery_error_isolation_resume_and_merged_chunks(tmp_path: Path
     assert by_rel["report.xlsx"].status == "skipped_resume"
     assert by_rel["sub/metrics.xlsx"].status == "skipped_resume"
     assert by_rel["sub/locked.xlsx"].status == "failed"
-    assert (
-        by_rel["sub/locked.xlsx"].error is not None and "암호화" in by_rel["sub/locked.xlsx"].error
-    )
+    assert by_rel["sub/locked.xlsx"].error is not None
+    assert "암호화" in by_rel["sub/locked.xlsx"].error
+
+
+@pytest.mark.parametrize(
+    ("extra_warning", "expected_status"),
+    [
+        ("3쪽 내용을 읽지 못해 건너뜀", "ok"),
+        ("아무 경고", "skipped_resume"),
+    ],
+)
+def test_resume_reparses_bundle_with_skipped_page_warning(
+    tmp_path: Path, extra_warning: str, expected_status: str
+) -> None:
+    """이전 실행에서 페이지를 건너뛴 번들은 --resume에서 재파싱하고, 다른 경고는 스킵한다."""
+    in_dir = tmp_path / "corpus"
+    out_dir = tmp_path / "batch_out"
+    _write_mini_docx(in_dir / "report.docx", "재개 대상 문서 본문입니다.")
+
+    first = parse_batch(in_dir, out_dir, workers=1, resume=True)
+    assert first.succeeded == 1
+
+    parsed_path = out_dir / "documents" / "report__docx" / "parsed.json"
+    payload = json.loads(parsed_path.read_text(encoding="utf-8"))
+    payload["warnings"] = [*payload.get("warnings", []), extra_warning]
+    parsed_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    second = parse_batch(in_dir, out_dir, workers=1, resume=True)
+    by_rel = {it.relative_path: it for it in second.items}
+    assert by_rel["report.docx"].status == expected_status
 
 
 def test_cli_parse_folder_batch_and_plan_only(

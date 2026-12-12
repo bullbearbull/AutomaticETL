@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type Key, type Ref } from 'react';
+import { useEffect, useId, useRef, useState, type Key, type ReactNode, type Ref } from 'react';
 import { FileTrigger, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import {
   Button,
@@ -104,6 +104,106 @@ function formatLocalTime(iso: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso || '방금 전';
   return parsed.toLocaleString('ko-KR');
+}
+
+/** The value-kind label of a schema row: a made-up integer, or the mapped column type. */
+function valueKindLabel(kind: string, typeCast: Parameters<typeof physicalTypeLabel>[0]): string {
+  if (kind === 'surrogate') return '정수';
+  return physicalTypeLabel(typeCast, 'free_text');
+}
+
+/** The PII badge on an editable column: warning while visible, lock once masked. */
+function PiiBadge({ masked }: Readonly<{ masked: boolean }>) {
+  if (masked) {
+    return (
+      <span className={styles.badgePiiSafe}>
+        <Icon name="lock" />
+        {resultCopy.badges.piiProtected}
+      </span>
+    );
+  }
+  return (
+    <span className={styles.badgePiiWarn}>
+      <Icon name="warning" />
+      {resultCopy.badges.piiUnmasked}
+    </span>
+  );
+}
+
+type SavedIconName = 'error' | 'warning' | 'check';
+
+/** Failed first, then any warning tone; otherwise the plain check. */
+function savedIconName(isFailed: boolean, isWarning: boolean): SavedIconName {
+  if (isFailed) return 'error';
+  return isWarning ? 'warning' : 'check';
+}
+
+function savedIconClass(isFailed: boolean, isWarnTone: boolean): string {
+  if (isFailed) return styles.errorIcon;
+  if (isWarnTone) return styles.warningIcon;
+  return styles.doneIcon;
+}
+
+/** Headline of the save result: failed, saved but some PII is still visible, or saved. */
+function savedTitle(isFailed: boolean, isUnmaskedWarn: boolean, unmaskedCount: number): string {
+  if (isFailed) return resultCopy.saved.failedTitle;
+  if (isUnmaskedWarn) return resultCopy.saved.unmaskedHeading(unmaskedCount);
+  return resultCopy.saved.heading;
+}
+
+/** Body of the save result, matching the headline. */
+function savedBody(
+  isFailed: boolean,
+  isUnmaskedWarn: boolean,
+  result: { totalRowsLoaded: number; totalRowsRead: number; totalRowsQuarantined: number },
+): string {
+  if (isFailed) return resultCopy.saved.failedBody;
+  if (isUnmaskedWarn) return resultCopy.saved.unmaskedBody;
+  return resultCopy.saved.summary(result.totalRowsLoaded, result.totalRowsRead, result.totalRowsQuarantined);
+}
+
+function savedDownloadStatus(
+  downloadState: DbDownloadState,
+  downloadFilename: string,
+): ReactNode {
+  if (downloadState === 'downloading') {
+    return (
+      <output className={styles.downloadStatus}>
+        <Icon name="spinner" />
+        <span>{resultCopy.saved.downloadingNotice}</span>
+      </output>
+    );
+  }
+  if (downloadState === 'downloaded') {
+    return (
+      <output className={styles.downloadStatus}>
+        <Icon name="check" className={styles.doneIcon} />
+        <span>{resultCopy.saved.downloadedNotice(downloadFilename)}</span>
+      </output>
+    );
+  }
+  if (downloadState === 'missing') {
+    return (
+      <output className={styles.downloadStatus}>
+        <Icon name="warning" className={styles.warningIcon} />
+        <span>{resultCopy.saved.downloadMissingNotice}</span>
+      </output>
+    );
+  }
+  if (downloadState === 'failed') {
+    return (
+      <output className={styles.downloadStatus}>
+        <Icon name="warning" className={styles.warningIcon} />
+        <span>{resultCopy.saved.downloadRetryNotice}</span>
+      </output>
+    );
+  }
+  return null;
+}
+
+/** The DB file kind shown next to the saved file's time and name. */
+function savedEngineLabel(loadEngine: DbEngine | undefined, dbEngine: DbEngine): string {
+  return (loadEngine || dbEngine) === 'duckdb' ? 'DuckDB (.duckdb)' : 'SQLite (.sqlite)';
 }
 
 /**
@@ -347,14 +447,14 @@ export function ResultPanel({
         dismissLabel={resultCopy.dismissNotice}
       />
 
-      <p role="status" className={styles.revalidating}>
+      <output className={styles.revalidating}>
         {!isStale && phase === 'revalidating' ? (
           <>
             <Icon name="spinner" />
             <span>{resultCopy.revalidatingNotice}</span>
           </>
         ) : null}
-      </p>
+      </output>
 
       <Tabs
         selectedKey={effectiveTab}
@@ -401,9 +501,9 @@ export function ResultPanel({
                 <p>{maskingKeyCopy.hashSelectedBody}</p>
                 <p className={styles.listCardMeta}>{maskingKeyCopy.hashSelectedSaveTip}</p>
                 {keyBackupFeedback ? (
-                  <p role="status" className={styles.listCardMeta}>
+                  <output className={styles.listCardMeta}>
                     {keyBackupFeedback.text}
-                  </p>
+                  </output>
                 ) : null}
               </div>
               {maskingKeyAvailable ? (
@@ -414,9 +514,8 @@ export function ResultPanel({
             </div>
           ) : null}
 
-          <div
+          <section
             className={styles.tableScroll}
-            role="region"
             aria-label={resultCopy.schemaScrollRegion(currentTable.source.displayName)}
             tabIndex={0}
           >
@@ -438,14 +537,13 @@ export function ResultPanel({
                   const isConfirmedUnique = confirmedUnique.has(targetCol);
 
                   if (kind === 'surrogate' || kind === 'decomposed') {
-                    const displaySource =
-                      kind === 'surrogate'
-                        ? resultCopy.surrogateSourceLabel
-                        : resultCopy.decomposedSourceLabel(col);
-                    const readOnlyNote =
-                      kind === 'surrogate'
-                        ? resultCopy.readOnlySurrogateNote
-                        : resultCopy.readOnlyDecomposedNote;
+                    const isSurrogate = kind === 'surrogate';
+                    const displaySource = isSurrogate
+                      ? resultCopy.surrogateSourceLabel
+                      : resultCopy.decomposedSourceLabel(col);
+                    const readOnlyNote = isSurrogate
+                      ? resultCopy.readOnlySurrogateNote
+                      : resultCopy.readOnlyDecomposedNote;
 
                     return (
                       <tr key={`ro:${currentTable.source.tableName}:${targetCol}`}>
@@ -464,11 +562,7 @@ export function ResultPanel({
                         </td>
                         <td>
                           <div className={styles.kindCell}>
-                            <span>
-                              {kind === 'surrogate'
-                                ? '정수'
-                                : physicalTypeLabel(mapping.typeCast, 'free_text')}
-                            </span>
+                            <span>{valueKindLabel(kind, mapping.typeCast)}</span>
                           </div>
                         </td>
                         <td className={styles.checkCell}>
@@ -490,15 +584,14 @@ export function ResultPanel({
                   }
 
                   const draft = getOverrideDraft(overrides, currentTable.source.tableName, col);
-                  const inputValue = draft.targetColumn !== undefined ? draft.targetColumn : targetCol;
+                  const inputValue = draft.targetColumn ?? targetCol;
                   const validName = isValidTargetColumnName(inputValue);
                   const errorId = `${nameHintBaseId}-${idx}`;
 
                   const profile = profileMap.get(col);
                   const cls = classMap.get(col);
                   const pii = piiMap.get(col);
-                  const effectiveUnique =
-                    isPk || (draft.unique !== undefined ? draft.unique : isConfirmedUnique);
+                  const effectiveUnique = isPk || (draft.unique ?? isConfirmedUnique);
                   const effectiveMasking: MaskingPolicy =
                     draft.masking ?? currentPlan?.columnMasking[col] ?? 'none';
 
@@ -509,19 +602,7 @@ export function ResultPanel({
                           <span className={styles.sourceColName}>{col}</span>
                           <div className={styles.badgeRow}>
                             {isPk ? <span className={styles.badgePk}>{resultCopy.badges.primaryKey}</span> : null}
-                            {pii ? (
-                              effectiveMasking === 'none' ? (
-                                <span className={styles.badgePiiWarn}>
-                                  <Icon name="warning" />
-                                  {resultCopy.badges.piiUnmasked}
-                                </span>
-                              ) : (
-                                <span className={styles.badgePiiSafe}>
-                                  <Icon name="lock" />
-                                  {resultCopy.badges.piiProtected}
-                                </span>
-                              )
-                            ) : null}
+                            {pii ? <PiiBadge masked={effectiveMasking !== 'none'} /> : null}
                           </div>
                         </div>
                       </td>
@@ -611,7 +692,7 @@ export function ResultPanel({
                 })}
               </tbody>
             </table>
-          </div>
+          </section>
         </TabPanel>
 
         <TabPanel id="relations" className={styles.panel}>
@@ -732,9 +813,9 @@ export function ResultPanel({
                     </div>
                     <p className={styles.listCardMeta}>{resultCopy.plan.postgresNote}</p>
                     {ddlMessage ? (
-                      <p role="status" className={styles.inlineStatus}>
+                      <output className={styles.inlineStatus}>
                         {ddlMessage}
-                      </p>
+                      </output>
                     ) : null}
                     <pre className={styles.codeBlock}>{combinedDdl}</pre>
                   </div>
@@ -785,42 +866,21 @@ export function ResultPanel({
             <div className={styles.sectionStack}>
               {(() => {
                 const isFailed = loadOutcome.loadResult.status === 'failed';
+                const isPartial = loadOutcome.loadResult.status === 'partial';
                 const isUnmaskedWarn = !isFailed && savedUnmaskedCount > 0;
-                const isWarnTone = isFailed || isUnmaskedWarn || loadOutcome.loadResult.status === 'partial';
+                const isWarnTone = isFailed || isUnmaskedWarn || isPartial;
                 const boxClass = isFailed || isUnmaskedWarn ? styles.warningBox : styles.doneBox;
-                const iconName = isFailed
-                  ? 'error'
-                  : isUnmaskedWarn || loadOutcome.loadResult.status === 'partial'
-                    ? 'warning'
-                    : 'check';
-                const iconClass = isFailed
-                  ? styles.errorIcon
-                  : isWarnTone
-                    ? styles.warningIcon
-                    : styles.doneIcon;
+                const iconName = savedIconName(isFailed, isUnmaskedWarn || isPartial);
+                const iconClass = savedIconClass(isFailed, isWarnTone);
 
                 return (
                   <div className={boxClass}>
                     <Icon name={iconName} className={iconClass} />
                     <div className={styles.saveText}>
                       <p className={styles.saveTitle}>
-                        {isFailed
-                          ? resultCopy.saved.failedTitle
-                          : isUnmaskedWarn
-                            ? resultCopy.saved.unmaskedHeading(savedUnmaskedCount)
-                            : resultCopy.saved.heading}
+                        {savedTitle(isFailed, isUnmaskedWarn, savedUnmaskedCount)}
                       </p>
-                      <p>
-                        {isFailed
-                          ? resultCopy.saved.failedBody
-                          : isUnmaskedWarn
-                            ? resultCopy.saved.unmaskedBody
-                            : resultCopy.saved.summary(
-                                loadOutcome.loadResult.totalRowsLoaded,
-                                loadOutcome.loadResult.totalRowsRead,
-                                loadOutcome.loadResult.totalRowsQuarantined,
-                              )}
-                      </p>
+                      <p>{savedBody(isFailed, isUnmaskedWarn, loadOutcome.loadResult)}</p>
                       {!isFailed && isUnmaskedWarn ? (
                         <p className={styles.listCardMeta}>
                           {resultCopy.saved.summary(
@@ -836,36 +896,13 @@ export function ResultPanel({
                       {loadOutcome.loadResult.status === 'partial' ? (
                         <p className={styles.listCardMeta}>{resultCopy.saved.partialNote}</p>
                       ) : null}
-                      {downloadState === 'downloading' ? (
-                        <p role="status" className={styles.downloadStatus}>
-                          <Icon name="spinner" />
-                          <span>{resultCopy.saved.downloadingNotice}</span>
-                        </p>
-                      ) : downloadState === 'downloaded' ? (
-                        <p role="status" className={styles.downloadStatus}>
-                          <Icon name="check" className={styles.doneIcon} />
-                          <span>
-                            {resultCopy.saved.downloadedNotice(
-                              downloadedFilename ?? loadOutcome.downloadFilename,
-                            )}
-                          </span>
-                        </p>
-                      ) : downloadState === 'missing' ? (
-                        <p role="status" className={styles.downloadStatus}>
-                          <Icon name="warning" className={styles.warningIcon} />
-                          <span>{resultCopy.saved.downloadMissingNotice}</span>
-                        </p>
-                      ) : downloadState === 'failed' ? (
-                        <p role="status" className={styles.downloadStatus}>
-                          <Icon name="warning" className={styles.warningIcon} />
-                          <span>{resultCopy.saved.downloadRetryNotice}</span>
-                        </p>
-                      ) : null}
+                      {savedDownloadStatus(
+                        downloadState,
+                        downloadedFilename ?? loadOutcome.downloadFilename,
+                      )}
                       <p className={`${styles.listCardMeta} tabular-nums`}>
                         {resultCopy.saved.meta(
-                          (loadOutcome.loadResult.dbEngine || dbEngine) === 'duckdb'
-                            ? 'DuckDB (.duckdb)'
-                            : 'SQLite (.sqlite)',
+                          savedEngineLabel(loadOutcome.loadResult.dbEngine, dbEngine),
                           formatLocalTime(loadOutcome.loadResult.loadedAt),
                           loadOutcome.downloadFilename,
                         )}
@@ -902,9 +939,9 @@ export function ResultPanel({
                     <p className={styles.saveTitle}>{maskingKeyCopy.newKeyCreatedTitle}</p>
                     <p>{maskingKeyCopy.newKeyCreatedBody}</p>
                     {keyBackupFeedback ? (
-                      <p role="status" className={styles.listCardMeta}>
+                      <output className={styles.listCardMeta}>
                         {keyBackupFeedback.text}
-                      </p>
+                      </output>
                     ) : null}
                   </div>
                   <Button
@@ -925,9 +962,9 @@ export function ResultPanel({
                     {backingUpKey ? maskingKeyCopy.backingUpButton : maskingKeyCopy.backupButton}
                   </Button>
                   {keyBackupFeedback ? (
-                    <p role="status" className={styles.listCardMeta}>
+                    <output className={styles.listCardMeta}>
                       {keyBackupFeedback.text}
-                    </p>
+                    </output>
                   ) : null}
                 </div>
               ) : null}

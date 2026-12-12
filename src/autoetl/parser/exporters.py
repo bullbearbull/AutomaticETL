@@ -183,16 +183,15 @@ def render_document_markdown(
     include_header_footer: bool = False,
 ) -> str:
     """통합 IR을 읽기 순서가 보존된 Markdown 문서로 렌더링한다."""
-    parts: list[str] = []
     title = doc.document.title or doc.document.source_path
-    parts.append(f"# {title}")
-    parts.append("")
-    parts.append(
+    parts = [
+        f"# {title}",
+        "",
         f"> 출처: `{doc.document.source_path}` · 형식: `{doc.document.format.value}` · "
         f"분석 페이지: {doc.routing_plan.summary.analyzed_pages}/{doc.document.page_count} · "
-        f"추출 표: {len(doc.tables)}개 · 시각 영역: {len(doc.visual_regions)}개"
-    )
-    parts.append("")
+        f"추출 표: {len(doc.tables)}개 · 시각 영역: {len(doc.visual_regions)}개",
+        "",
+    ]
 
     for parsed_page in doc.pages:
         cat_label = _CATEGORY_LABELS.get(
@@ -201,12 +200,14 @@ def render_document_markdown(
         strat_label = _STRATEGY_LABELS.get(
             parsed_page.route.primary_strategy, parsed_page.route.primary_strategy.value
         )
-        parts.append(
-            f"<!-- Page {parsed_page.page} | category={parsed_page.route.category.value} "
-            f"| strategy={parsed_page.route.primary_strategy.value} -->"
+        parts.extend(
+            (
+                f"<!-- Page {parsed_page.page} | category={parsed_page.route.category.value} "
+                f"| strategy={parsed_page.route.primary_strategy.value} -->",
+                f"## Page {parsed_page.page} ({cat_label} · {strat_label})",
+                "",
+            )
         )
-        parts.append(f"## Page {parsed_page.page} ({cat_label} · {strat_label})")
-        parts.append("")
 
         table_map = {t.table_id: t for t in parsed_page.tables}
         visual_map = {v.region_id: v for v in parsed_page.visual_regions}
@@ -264,10 +265,7 @@ def render_document_markdown(
                     parts.append(f"- {text or stripped}")
                 prev_was_list = True
             elif blk.kind == ElementKind.FORMULA_OR_CODE:
-                parts.append("```text")
-                parts.append(blk.text)
-                parts.append("```")
-                parts.append("")
+                parts.extend(("```text", blk.text, "```", ""))
             elif blk.kind == ElementKind.CAPTION:
                 if blk.text in linked_captions:
                     continue

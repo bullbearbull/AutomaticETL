@@ -25,8 +25,44 @@ from autoetl.parser.pdf.geometry import (
 )
 from autoetl.parser.pdf.layout import in_top_page_number_zone
 
-_NUMERIC_CELL_RE = re.compile(r"^[\s₩$€¥£+\-±~≈(]*\d[\d,./:\-\s%]*[원개명건회배조억만천%)]*$")
+_NUMERIC_CELL_PREFIX_CHARS = frozenset("₩$€¥£+-±~≈(")
+_NUMERIC_CELL_BODY_CHARS = frozenset(",./:-%")
+_NUMERIC_CELL_TAIL_CHARS = frozenset("원개명건회배조억만천%)")
 _CODE_CELL_RE = re.compile(r"^[A-Z0-9][A-Z0-9_\-./]{1,15}$")
+
+
+def _numeric_cell_match_end(text: str) -> int | None:
+    """Mirror the numeric-cell regex with a linear scan over disjoint character sets."""
+    position = 0
+    while position < len(text) and (
+        text[position].isspace() or text[position] in _NUMERIC_CELL_PREFIX_CHARS
+    ):
+        position += 1
+    if position == len(text) or not text[position].isdecimal():
+        return None
+
+    position += 1
+    in_tail = False
+    while position < len(text):
+        char = text[position]
+        if not in_tail and (char.isdecimal() or char.isspace() or char in _NUMERIC_CELL_BODY_CHARS):
+            position += 1
+            continue
+        if char in _NUMERIC_CELL_TAIL_CHARS:
+            in_tail = True
+            position += 1
+            continue
+        # `$` accepts one final newline after the matched text.
+        if in_tail and char == "\n" and position == len(text) - 1:
+            return position
+        return None
+    return position
+
+
+def _is_numeric_cell(text: str) -> bool:
+    return _numeric_cell_match_end(text) is not None
+
+
 # 첫 가로선 위 헤더 위치에서 쪽번호 후보로 제외된 칸 중 보호할 대상은 맨숫자(정수)뿐이다.
 # `Page 1`·`- 1 -`·`1/5` 같은 꾸민 쪽번호 표기는 보호하지 않는다.
 _HEADER_DIGIT_RE = re.compile(r"^\s*[0-9]+\s*$")
@@ -324,8 +360,8 @@ def _infer_header_row_count(
 
     first_non_empty = [c for c in rows[0] if c.strip()]
     second_non_empty = [c for c in rows[1] if c.strip()]
-    first_num = sum(1 for c in first_non_empty if _NUMERIC_CELL_RE.match(c.strip()))
-    second_num = sum(1 for c in second_non_empty if _NUMERIC_CELL_RE.match(c.strip()))
+    first_num = sum(1 for c in first_non_empty if _is_numeric_cell(c.strip()))
+    second_num = sum(1 for c in second_non_empty if _is_numeric_cell(c.strip()))
 
     if row_shaded and row_shaded[0]:
         if len(rows) > 2 and row_shaded[1]:
@@ -1342,8 +1378,6 @@ def _header_digit_guard_boxes(
     col_intervals: list[tuple[float, float]],
     gtop: float,
     row_spans: list[RawTextSpan] | None = None,
-    *,
-    page_width: float = 0.0,
 ) -> list[tuple[float, float, float, float]]:
     """첫 가로선 위 보호할 맨숫자 헤더 칸들의 보호 상자를 행 띠 단위로 만든다.
 
@@ -1362,7 +1396,7 @@ def _header_digit_guard_boxes(
         col = _aligned_column_interval(sp, col_intervals)
         x0 = min(sp.x0, col[0]) if col is not None else sp.x0
         x1 = max(sp.x1, col[1]) if col is not None else sp.x1
-        x0, x1 = _merged_line_extent(sp, x0, x1, neighbors, page_width)
+        x0, x1 = _merged_line_extent(sp, x0, x1, neighbors)
         widened.append((x0, sp.top, x1, gtop))
     boxes: list[tuple[float, float, float, float]] = []
     for box in sorted(widened, key=lambda b: ((b[1] + b[3]) / 2.0, b[0])):
@@ -1387,7 +1421,6 @@ def _merged_line_extent(
     x0: float,
     x1: float,
     neighbors: list[RawTextSpan],
-    page_width: float,
 ) -> tuple[float, float]:
     """보호 칸과 한 줄로 합쳐질 수 있는 같은 행 이웃 칸까지 가로 범위를 넓힌다.
 
@@ -1399,7 +1432,7 @@ def _merged_line_extent(
     넘는 위치의 꾸민 쪽번호 등)은 차례로 넓혀도 간격이 30pt를 넘어 줄 범위·줄 중심 계산에
     들어오지 않아, 보호 상자가 그 스팬까지 늘어나지 않는다. 넓힌 범위에 정수 전용
     이웃(쪽번호성)이 들어오면 넓히지 않아, 가운데 정렬 쪽번호가 표 머리글 보호에 섞여
-    표로 새어 들어오는 일을 막는다. `page_width`는 호출부와 맞춘 인자다.
+    표로 새어 들어오는 일을 막는다.
     """
     line_cy = sp.y_center
     same_row = [n for n in neighbors if abs(n.y_center - line_cy) <= 3.0 and n is not sp]
@@ -1702,7 +1735,6 @@ def _detect_horizontal_ruled_tables(
                     col_intervals,
                     gtop,
                     row_spans=[sp for _, sp in band_spans],
-                    page_width=page.width,
                 )
             )
             table_id = f"p{page.page:03d}_t{next_index + len(tables):02d}"
@@ -1775,9 +1807,7 @@ def _is_likely_multi_column_prose(
         return True
 
     avg_disp_len = sum(_display_width_len(t) for t in cell_texts) / len(cell_texts)
-    numeric_or_code = sum(
-        1 for t in cell_texts if _NUMERIC_CELL_RE.match(t) or _CODE_CELL_RE.match(t)
-    )
+    numeric_or_code = sum(1 for t in cell_texts if _is_numeric_cell(t) or _CODE_CELL_RE.match(t))
     num_ratio = numeric_or_code / len(cell_texts)
 
     # 문장 어미·구두점이 나타나는 산문 셀 비율

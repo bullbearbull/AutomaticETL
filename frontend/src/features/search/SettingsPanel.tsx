@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button, Details } from '../../components/index.ts';
-import type { RerankerKind } from './api.ts';
+import type { DocumentTypeSelection, RerankerKind } from './api.ts';
 import { settingsCopy } from './copy.ts';
 import type { SearchSettings } from './state.ts';
 import styles from './SettingsPanel.module.css';
@@ -8,6 +8,8 @@ import styles from './SettingsPanel.module.css';
 export interface SettingsPanelProps {
   settings: SearchSettings;
   onChange: (patch: Partial<SearchSettings>) => void;
+  docType: DocumentTypeSelection;
+  onDocTypeChange: (docType: DocumentTypeSelection) => void;
   isExpanded: boolean;
   onExpandedChange: (isExpanded: boolean) => void;
   disabled?: boolean;
@@ -18,12 +20,14 @@ export interface SettingsPanelProps {
 }
 
 /**
- * Folded advanced search settings (`세부 설정`): result count, same-meaning
- * synonyms, and optional local ONNX reranker.
+ * Folded advanced search settings (`세부 설정`): document type selection,
+ * result count, same-meaning synonyms, and optional local ONNX reranker.
  */
 export function SettingsPanel({
   settings,
   onChange,
+  docType,
+  onDocTypeChange,
   isExpanded,
   onExpandedChange,
   disabled = false,
@@ -31,10 +35,12 @@ export function SettingsPanel({
   onSwitchToFastSearch,
   hasUnappliedChanges = false,
   onReSearch,
-}: SettingsPanelProps) {
+}: Readonly<SettingsPanelProps>) {
   const [topKDraft, setTopKDraft] = useState(String(settings.topK));
   const [topKClampedNote, setTopKClampedNote] = useState<string | null>(null);
   const lastCommittedTopKRef = useRef<number | null>(null);
+  const docTypeId = useId();
+  const docTypeDescId = useId();
   const topKId = useId();
   const topKDescId = useId();
   const synonymsId = useId();
@@ -87,6 +93,29 @@ export function SettingsPanel({
     >
       <div className={styles.panel}>
         <div className={styles.field}>
+          <label htmlFor={docTypeId} className={styles.label}>
+            {settingsCopy.docType.label}
+          </label>
+          <select
+            id={docTypeId}
+            value={docType}
+            disabled={disabled}
+            aria-describedby={docTypeDescId}
+            onChange={(e) => onDocTypeChange(e.target.value as DocumentTypeSelection)}
+            className={styles.select}
+          >
+            {settingsCopy.docType.options.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <span id={docTypeDescId} className={styles.description}>
+            {settingsCopy.docType.description}
+          </span>
+        </div>
+
+        <div className={styles.field}>
           <label htmlFor={topKId} className={styles.label}>
             {settingsCopy.topK.label}
           </label>
@@ -117,9 +146,9 @@ export function SettingsPanel({
             {settingsCopy.topK.description}
           </span>
           {topKClampedNote ? (
-            <span role="status" className={styles.fieldNote}>
+            <output className={styles.fieldNote}>
               {topKClampedNote}
-            </span>
+            </output>
           ) : null}
         </div>
 

@@ -56,9 +56,10 @@ def test_reloading_text_key_checks_stored_normalization(
                 (mask_value("SKU-A", None, MaskingPolicy.HASH, hash_key=key.key),),
             )
         before = database.read_bytes()
+        changed_tables = [_items("updated")]
         with pytest.raises(InputError, match=_LEGACY_ERROR):
             load_tables(
-                extra_tables=[_items("updated")],
+                extra_tables=changed_tables,
                 db_path=database,
                 engine=engine,
                 overrides=overrides,
@@ -102,10 +103,10 @@ def test_first_load_rechecks_a_conflicting_old_normalization_record(
             return super().executemany(sql, rows)
 
     monkeypatch.setattr(db_loader, "_DbAdapter", ConcurrentRegistration)
+    tables = [_items()]
+    overrides = _overrides(management=False)
     with pytest.raises(InputError, match=_LEGACY_ERROR):
-        load_tables(
-            extra_tables=[_items()], db_path=database, overrides=_overrides(management=False)
-        )
+        load_tables(extra_tables=tables, db_path=database, overrides=overrides)
     assert database.read_bytes() == before
 
 
@@ -151,10 +152,12 @@ def test_postgres_preflight_rejects_the_unversioned_text_key(
 
     monkeypatch.setattr(db_loader, "_DbAdapter", PostgresCatalog)
     monkeypatch.setattr(db_loader, "read_masking_key", unexpected_key_read)
+    tables = [_items()]
+    overrides = _overrides(management=False)
     with pytest.raises(InputError, match=_LEGACY_ERROR):
         load_tables(
-            extra_tables=[_items()],
+            extra_tables=tables,
             db_path="postgres-test",
             engine="postgres",
-            overrides=_overrides(management=False),
+            overrides=overrides,
         )

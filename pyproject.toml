@@ -66,6 +66,7 @@ strict = true
 files = [
     "src",
     "tests",
+    "tools/build_demo_wheels.py",
     "tools/license_check.py",
     "tools/npm_license_check.py",
 ]

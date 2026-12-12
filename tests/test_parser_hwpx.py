@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 import zipfile
 from pathlib import Path
 
@@ -549,6 +550,13 @@ def test_hwpx_adapter_registration_and_error_handling(tmp_path: Path) -> None:
     with pytest.raises(ParserInputError, match="암호화"):
         inspect_document(enc_hwpx)
 
+    # 3-1. encryption.xml만 있는 컨테이너도 암호화 문서로 거부한다.
+    enc_xml_hwpx = tmp_path / "encryption_xml.hwpx"
+    with zipfile.ZipFile(enc_xml_hwpx, "w") as zf:
+        zf.writestr("META-INF/encryption.xml", "<encryption/>")
+    with pytest.raises(ParserInputError, match="암호화"):
+        inspect_document(enc_xml_hwpx)
+
     # 4. 손상된 ZIP 파일
     bad_zip = tmp_path / "corrupt.hwpx"
     bad_zip.write_bytes(b"not-a-zip")
@@ -566,6 +574,76 @@ def test_hwpx_adapter_registration_and_error_handling(tmp_path: Path) -> None:
     valid_hwpx = _build_rich_sample_hwpx(tmp_path / "sample.hwpx")
     with pytest.raises(ParserInputError, match="범위"):
         inspect_document(valid_hwpx, options=ParseOptions(pages=(99,)))
+
+
+_LOCAL_HEADER_SIGNATURE = b"PK\x03\x04"
+_LOCAL_HEADER_SIZE = 30
+
+
+def _corrupt_deflate_payload(source: Path, target: Path, member_name: str) -> Path:
+    """멤버의 deflate 스트림을 반전시켜 CRC·압축 스트림을 깨뜨린다."""
+    data = bytearray(source.read_bytes())
+    with zipfile.ZipFile(source) as zf:
+        info = zf.getinfo(member_name)
+    header = info.header_offset
+    assert data[header : header + 4] == _LOCAL_HEADER_SIGNATURE
+    name_len, extra_len = struct.unpack("<HH", data[header + 26 : header + 30])
+    start = header + _LOCAL_HEADER_SIZE + name_len + extra_len
+    for index in range(start, start + info.compress_size):
+        data[index] ^= 0xFF
+    target.write_bytes(bytes(data))
+    return target
+
+
+def test_hwpx_corrupt_body_section_is_rejected(tmp_path: Path) -> None:
+    """본문 섹션의 deflate 데이터가 깨지면 사용자 입력 오류로 거부한다."""
+    source = _build_rich_sample_hwpx(tmp_path / "source.hwpx")
+    corrupted = _corrupt_deflate_payload(
+        source, tmp_path / "corrupt_section.hwpx", "Contents/section0.xml"
+    )
+    with pytest.raises(ParserInputError, match="손상된"):
+        inspect_document(corrupted)
+
+
+_HWPX_METADATA_DAMAGED_WARNING = (
+    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 그 안의 제목·작성자 정보는 쓰지 않았다."
+)
+
+
+def _rewrite_hwpx_member(source: Path, target: Path, member_name: str, payload: bytes) -> Path:
+    """HWPX 아카이브를 다시 작성하면서 지정 멤버의 내용만 `payload`로 교체한다."""
+    with zipfile.ZipFile(source) as src, zipfile.ZipFile(target, "w") as dst:
+        for info in src.infolist():
+            data = payload if info.filename == member_name else src.read(info)
+            dst.writestr(info.filename, data)
+    return target
+
+
+def test_hwpx_invalid_metadata_xml_warns_and_keeps_processing(tmp_path: Path) -> None:
+    """`content.hpf`가 잘못된 XML이어도 본문은 처리하고 메타데이터 손상 경고를 남긴다."""
+    source = _build_rich_sample_hwpx(tmp_path / "source.hwpx")
+    broken = _rewrite_hwpx_member(
+        source,
+        tmp_path / "invalid_hpf_xml.hwpx",
+        "Contents/content.hpf",
+        b"<?xml version='1.0'?><opf:package><opf:metadata>",
+    )
+
+    doc = parse_and_export(broken, tmp_path / "xml_out")[0]
+
+    assert doc.document.title is None
+    assert len(doc.pages) == 4
+    assert _HWPX_METADATA_DAMAGED_WARNING in doc.warnings
+
+
+def test_hwpx_valid_metadata_has_no_damage_warning(tmp_path: Path) -> None:
+    """정상 `content.hpf`에서는 메타데이터 손상 경고가 나타나지 않는다."""
+    source = _build_rich_sample_hwpx(tmp_path / "source.hwpx")
+
+    doc = parse_and_export(source, tmp_path / "ok_out")[0]
+
+    assert doc.document.title == "2026년도 차세대 공공데이터 표준화 사업 계획서"
+    assert _HWPX_METADATA_DAMAGED_WARNING not in doc.warnings
 
 
 def test_hwpx_rich_document_inspection_and_parsing(tmp_path: Path) -> None:
@@ -1047,7 +1125,8 @@ def test_hwpx_real_world_owpml_edge_cases(tmp_path: Path) -> None:
     # 1. content.hpf lastsaveby 폴백 + rhwp creator 메타데이터
     assert doc.document.title == "공공문서 실전 엣지케이스 검증"
     assert doc.document.author == "MOLIT"
-    assert doc.document.creator is not None and doc.document.creator.startswith("rhwp/")
+    assert doc.document.creator is not None
+    assert doc.document.creator.startswith("rhwp/")
     assert len(plan.pages) == 2
     assert plan.pages[1].metrics.width_pt == pytest.approx(1031.8, abs=1.0)
     assert plan.pages[1].metrics.height_pt == pytest.approx(728.52, abs=1.0)
@@ -1272,7 +1351,8 @@ def test_hwpx_review_regression_guards(
 
     # Page 2: 대형 이미지 분할 후 소형 그림 ID와 중복되지 않아야 함
     p2_ids = [v.region_id for v in doc.pages[1].visual_regions]
-    assert len(p2_ids) == len(set(p2_ids)) and len(p2_ids) >= 3
+    assert len(p2_ids) == len(set(p2_ids))
+    assert len(p2_ids) >= 3
 
     # Page 3: 텍스트 없는 이미지 전용 페이지도 vision_required_pages 포함 + SVG는 PNG 래스터화
     assert 3 in doc.routing_plan.summary.vision_required_pages

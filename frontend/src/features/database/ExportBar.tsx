@@ -7,6 +7,65 @@ import styles from './ExportBar.module.css';
 
 const MESSAGE_MS = 6000;
 
+/** What the export bar says above its buttons. */
+type ExportSummaryInput = {
+  isStale: boolean;
+  isAnalyzing: boolean;
+  firstInvalid: InvalidTargetColumnInfo | undefined;
+  invalidColumnCount: number;
+  invalidTableCount: number;
+  revalidationFailed: boolean;
+  pendingMemoryReset: boolean;
+  summary: string;
+};
+
+/** A stale design wins over a broken column, a failed recheck, or a deferred reset. */
+function exportSummaryText(input: ExportSummaryInput): string {
+  const { isStale, isAnalyzing, firstInvalid, revalidationFailed, pendingMemoryReset } = input;
+  if (isStale) return isAnalyzing ? exportCopy.reanalyzingNotice : exportCopy.staleNotice;
+  if (firstInvalid) {
+    return exportCopy.invalidColumnsNotice(
+      firstInvalid.displayName,
+      input.invalidColumnCount,
+      input.invalidTableCount,
+    );
+  }
+  if (revalidationFailed && !isAnalyzing) return exportCopy.revalidationFailedNotice;
+  if (pendingMemoryReset) return exportCopy.pendingMemoryResetNotice;
+  return input.summary;
+}
+
+/** The ZIP button, or the re-analyze button once the shown design is stale or expired. */
+function ZipSaveAction({
+  showReanalyze,
+  savingZip,
+  savingDb,
+  canSave,
+  onReanalyze,
+  onSaveZip,
+}: Readonly<{
+  showReanalyze: boolean;
+  savingZip: boolean;
+  savingDb: boolean;
+  canSave: boolean;
+  onReanalyze: () => void;
+  onSaveZip: () => void;
+}>) {
+  if (showReanalyze) {
+    return (
+      <Button isDisabled={savingDb} onPress={onReanalyze}>
+        {exportCopy.reanalyze}
+      </Button>
+    );
+  }
+  return (
+    <Button isPending={savingZip} isDisabled={!canSave || savingDb} onPress={onSaveZip}>
+      {savingZip ? <Icon name="spinner" /> : null}
+      {exportCopy.saveZip}
+    </Button>
+  );
+}
+
 export interface ExportBarProps {
   analysis: AnalyzeResult;
   dbEngine: DbEngine;
@@ -28,37 +87,6 @@ export interface ExportBarProps {
   onReanalyze: () => void;
   onJumpToInvalidColumn: (table: string, sourceColumn: string) => void;
   onZipDownloadingChange?: (downloading: boolean) => void;
-}
-
-function exportSummaryText(options: {
-  isStale: boolean;
-  isAnalyzing: boolean;
-  firstInvalid?: InvalidTargetColumnInfo;
-  invalidCount: number;
-  invalidTables: number;
-  revalidationFailed: boolean;
-  pendingMemoryReset: boolean;
-  dbEngine: DbEngine;
-  tableCount: number;
-  unmaskedCount: number;
-}): string {
-  if (options.isStale) {
-    return options.isAnalyzing ? exportCopy.reanalyzingNotice : exportCopy.staleNotice;
-  }
-  if (options.firstInvalid) {
-    return exportCopy.invalidColumnsNotice(
-      options.firstInvalid.displayName,
-      options.invalidCount,
-      options.invalidTables,
-    );
-  }
-  if (options.revalidationFailed && !options.isAnalyzing) {
-    return exportCopy.revalidationFailedNotice;
-  }
-  if (options.pendingMemoryReset) {
-    return exportCopy.pendingMemoryResetNotice;
-  }
-  return exportCopy.summary(options.dbEngine, options.tableCount, options.unmaskedCount);
 }
 
 /**
@@ -93,7 +121,7 @@ export function ExportBar({
   const [savingZip, setSavingZip] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
-  const messageLine = useRef<HTMLParagraphElement>(null);
+  const messageLine = useRef<HTMLOutputElement>(null);
   const latestRevRef = useRef({ fileRevision, editRevision });
   latestRevRef.current = { fileRevision, editRevision };
   const onZipDownloadingChangeRef = useRef(onZipDownloadingChange);
@@ -190,13 +218,11 @@ export function ExportBar({
     isStale,
     isAnalyzing,
     firstInvalid,
-    invalidCount: invalidColumns.length,
-    invalidTables,
+    invalidColumnCount: invalidColumns.length,
+    invalidTableCount: invalidTables,
     revalidationFailed,
     pendingMemoryReset,
-    dbEngine,
-    tableCount: analysis.tables.length,
-    unmaskedCount,
+    summary: exportCopy.summary(dbEngine, analysis.tables.length, unmaskedCount),
   });
 
   return (
@@ -214,20 +240,14 @@ export function ExportBar({
           </Button>
         ) : null}
         {analysis.bundleId ? (
-          bundleExpired || ((isStale || revalidationFailed) && !isAnalyzing) ? (
-            <Button isDisabled={savingDb} onPress={onReanalyze}>
-              {exportCopy.reanalyze}
-            </Button>
-          ) : (
-            <Button
-              isPending={savingZip}
-              isDisabled={!canSave || savingDb}
-              onPress={() => void savePlanZip()}
-            >
-              {savingZip ? <Icon name="spinner" /> : null}
-              {exportCopy.saveZip}
-            </Button>
-          )
+          <ZipSaveAction
+            showReanalyze={bundleExpired || ((isStale || revalidationFailed) && !isAnalyzing)}
+            savingZip={savingZip}
+            savingDb={savingDb}
+            canSave={canSave}
+            onReanalyze={onReanalyze}
+            onSaveZip={() => void savePlanZip()}
+          />
         ) : null}
 
         <Button
@@ -241,7 +261,7 @@ export function ExportBar({
           {savingDb ? exportCopy.savingDb : exportCopy.saveDb}
         </Button>
       </div>
-      <p ref={messageLine} role="status" className={styles.message}>
+      <output ref={messageLine} className={styles.message}>
         {message ? (
           <>
             <Icon
@@ -251,7 +271,7 @@ export function ExportBar({
             {message.text}
           </>
         ) : null}
-      </p>
+      </output>
       {analysis.bundleId ? (
         <Details summary={exportCopy.zipContentsSummary} className={styles.zipDetails}>
           <ul className={styles.zipList}>

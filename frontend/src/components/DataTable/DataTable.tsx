@@ -79,18 +79,18 @@ export function DataTable({
           </Button>
         ) : null}
       </figcaption>
-      <p role="status" className={styles.message}>
+      <output className={styles.message}>
         {message ? (
           <>
             <Icon name={message.ok ? 'check' : 'warning'} className={message.ok ? styles.ok : styles.warn} />
             {message.text}
           </>
         ) : null}
-      </p>
+      </output>
       {grid.width === 0 ? (
         <p className={styles.empty}>{tableCopy.empty}</p>
       ) : (
-        <div className={styles.scroll} role="region" aria-label={tableCopy.scrollRegion(name)} tabIndex={0}>
+        <section className={styles.scroll} aria-label={tableCopy.scrollRegion(name)} tabIndex={0}>
           <table className={`${styles.table} tabular-nums`}>
             {grid.headRowEntries.length > 0 ? (
               <thead>
@@ -128,7 +128,7 @@ export function DataTable({
               ))}
             </tbody>
           </table>
-        </div>
+        </section>
       )}
     </figure>
   );

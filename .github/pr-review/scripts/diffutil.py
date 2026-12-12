@@ -90,7 +90,7 @@ def _parse_section(lines: list[str]) -> FileDiff:
         elif line.startswith("rename to "):
             status = "renamed"
             rename_to = _unquote(line[len("rename to ") :])
-        elif line.startswith("Binary files") or line.startswith("GIT binary patch"):
+        elif line.startswith(("Binary files", "GIT binary patch")):
             is_binary = True
         elif line.startswith("+++ "):
             plus = line[4:].rstrip("\t\r")

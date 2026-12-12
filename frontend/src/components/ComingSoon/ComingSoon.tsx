@@ -13,7 +13,7 @@ export interface ComingSoonProps {
 }
 
 /** A "준비 중" panel that links to the current screen. */
-export function ComingSoon({ title, description, href = '/' }: ComingSoonProps) {
+export function ComingSoon({ title, description, href = '/' }: Readonly<ComingSoonProps>) {
   return (
     <div className={styles.root}>
       <h2 className={styles.title}>{title}</h2>

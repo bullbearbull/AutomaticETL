@@ -68,8 +68,134 @@ test('normalizeBuildResponse parses valid /api/docindex/build payload', () => {
 
   assert.equal(res.indexId, 'idx-1');
   assert.equal(res.documents[0]?.pageCount, 4);
+  assert.equal(res.documents[0]?.docType, null);
+  assert.equal(res.documents[0]?.detection, null);
+  assert.equal(res.documents[0]?.detectedStartDate, null);
+  assert.equal(res.documents[0]?.detectedEndDate, null);
+  assert.equal(res.documents[0]?.needsReview, false);
   assert.deepEqual(res.sections[0]?.sectionPath, ['제1장', '보관 기간']);
   assert.equal(res.tables[0]?.tableUid, 'doc-1:p2_t1');
+});
+
+test('normalizeBuildResponse parses document type analysis and handles legacy/invalid fields safely', () => {
+  const res = normalizeBuildResponse({
+    index_id: 'idx-analysis',
+    summary: { documents_indexed: 3, documents_skipped: 0, sections_indexed: 3, tables_indexed: 0, elapsed_seconds: 0.2, warnings: [] },
+    documents: [
+      {
+        doc_id: 'doc-prov',
+        source_path: 'rule.docx',
+        format: 'docx',
+        sha256: 'a',
+        title: '대여 내규',
+        page_count: 2,
+        section_count: 3,
+        table_count: 0,
+        doc_type: 'provision',
+        detection: {
+          doc_type: 'provision',
+          article_count: 12,
+          has_supplement: true,
+          has_enforcement_cue: true,
+          article_ratio: 0.4,
+        },
+        detected_start_date: '2041-03-01',
+        detected_end_date: '2043-02-28',
+        needs_review: false,
+      },
+      {
+        doc_id: 'doc-malformed',
+        source_path: 'legacy.pdf',
+        format: 'pdf',
+        sha256: 'b',
+        title: '안내문',
+        page_count: 1,
+        section_count: 1,
+        table_count: 0,
+        doc_type: 'unexpected',
+        detection: 'not-an-object',
+        detected_start_date: 123,
+        detected_end_date: '',
+        needs_review: 'true',
+      },
+      {
+        doc_id: 'doc-fallback-type',
+        source_path: 'semi.docx',
+        format: 'docx',
+        sha256: 'c',
+        title: '부분 응답',
+        page_count: 1,
+        section_count: 1,
+        table_count: 0,
+        detection: {
+          doc_type: 'general',
+          article_count: -4,
+          has_supplement: 'yes',
+          has_enforcement_cue: true,
+          article_ratio: 5,
+        },
+        needs_review: true,
+      },
+    ],
+    sections: [],
+    tables: [],
+  });
+
+  assert.equal(res.documents[0]?.docType, 'provision');
+  assert.deepEqual(res.documents[0]?.detection, {
+    docType: 'provision',
+    articleCount: 12,
+    hasSupplement: true,
+    hasEnforcementCue: true,
+    articleRatio: 0.4,
+  });
+  assert.equal(res.documents[0]?.detectedStartDate, '2041-03-01');
+  assert.equal(res.documents[0]?.detectedEndDate, '2043-02-28');
+  assert.equal(res.documents[0]?.needsReview, false);
+
+  assert.equal(res.documents[1]?.docType, null);
+  assert.equal(res.documents[1]?.detection, null);
+  assert.equal(res.documents[1]?.detectedStartDate, null);
+  assert.equal(res.documents[1]?.detectedEndDate, null);
+  assert.equal(res.documents[1]?.needsReview, false);
+
+  assert.equal(res.documents[2]?.docType, 'general');
+  assert.deepEqual(res.documents[2]?.detection, {
+    docType: 'general',
+    articleCount: 0,
+    hasSupplement: false,
+    hasEnforcementCue: true,
+    articleRatio: 1,
+  });
+  assert.equal(res.documents[2]?.needsReview, true);
+});
+
+test('normalizers show a non-string field as displayText shows it', () => {
+  // str() keeps strings and the fallback for missing values, and writes any
+  // other value as text: a number as itself, an object as JSON.
+  const pack = normalizeQueryResponse({
+    query: '보관',
+    elapsed_ms: 0,
+    hits: [
+      {
+        section_id: 7,
+        source_path: { path: 'docs/a.pdf' },
+        title: 12,
+        full_text: '본문',
+        matched_terms: ['보관', 3, null],
+      },
+    ],
+  });
+  assert.equal(pack.hits[0]?.sectionId, '7');
+  assert.equal(pack.hits[0]?.sourcePath, '{"path":"docs/a.pdf"}');
+  assert.equal(pack.hits[0]?.title, '12');
+  assert.deepEqual(pack.hits[0]?.matchedTerms, ['보관', '3']);
+  assert.equal(pack.mode, 'fts5_bm25');
+  // A value that has no text of its own leaves the fallback.
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  const table = normalizeTableSqlResponse({ columns: [circular], rows: [] });
+  assert.deepEqual(table.columns, ['']);
 });
 
 test('normalizers reject malformed payloads with AppError', () => {
@@ -268,5 +394,41 @@ test('queryDocIndex maps ONNX 422 errors to missingRerankerModel or rerankerErro
       ),
     (err: unknown) =>
       err instanceof AppError && err.what === searchErrorCopy.rerankerError.what,
+  );
+});
+
+test('buildDocIndex serializes selected doc_type in the request body', async () => {
+  const seenBodies: unknown[] = [];
+  const captureFetch: typeof fetch = async (_input, init) => {
+    seenBodies.push(JSON.parse(String(init?.body ?? '{}')));
+    return new Response(
+      JSON.stringify({
+        index_id: 'idx-type',
+        elapsed_seconds: 0.1,
+        summary: {
+          documents_indexed: 0,
+          documents_skipped: 0,
+          sections_indexed: 0,
+          tables_indexed: 0,
+          elapsed_seconds: 0.1,
+          warnings: [],
+        },
+        documents: [],
+        sections: [],
+        tables: [],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+
+  for (const docType of ['auto', 'general', 'provision'] as const) {
+    await buildDocIndex(
+      { files: [{ filename: 'rule.docx', content_base64: 'QQ==' }], doc_type: docType },
+      { fetchImpl: captureFetch },
+    );
+  }
+  assert.deepEqual(
+    seenBodies.map((body) => (body as { doc_type?: string }).doc_type),
+    ['auto', 'general', 'provision'],
   );
 });

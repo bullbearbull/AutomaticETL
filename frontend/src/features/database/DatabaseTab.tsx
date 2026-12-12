@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } fro
 import type { TabProps } from '../../app/TabContent.tsx';
 import {
   ConfirmDialog,
+  StartScreen,
   StatusBar,
   StepIndicator,
   tabStatusHeight,
@@ -9,7 +10,26 @@ import {
   type AppTabStatus,
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
-import { readFileAsBase64 } from '../../lib/files.ts';
+import { formatBytes, MAX_UPLOAD_BYTES, readFileAsBase64 } from '../../lib/files.ts';
+import {
+  addHistoryFile,
+  analyzeTables,
+  buildDbDownloadFilename,
+  exportMaskingKeyFile,
+  extractEmptyDataFileName,
+  fetchDownloadFile,
+  fetchHistoryFile,
+  fetchHistoryListing,
+  fetchMaskingKeyStatus,
+  loadDatabase,
+  pinHistoryVersion,
+  saveBlobAsFile,
+  type AnalyzeResult,
+  type HistoryListing,
+  type LoadDbResult,
+  type MaskingKeyStatus,
+  type MaskingPolicy,
+} from './api.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
   checkCombinedSizeWithReservedHandoff,
@@ -26,20 +46,15 @@ import {
   saveRememberedDatabaseSettings,
 } from '../../lib/tabMemory.ts';
 import {
-  analyzeTables,
-  buildDbDownloadFilename,
-  exportMaskingKeyFile,
-  extractEmptyDataFileName,
-  fetchDownloadFile,
-  fetchMaskingKeyStatus,
-  loadDatabase,
-  saveBlobAsFile,
-  type AnalyzeResult,
-  type LoadDbResult,
-  type MaskingKeyStatus,
-  type MaskingPolicy,
-} from './api.ts';
-import { exportCopy, maskingKeyCopy, piiDialogCopy, validationCopy } from './copy.ts';
+  databaseErrorCopy,
+  exportCopy,
+  fileHistoryCopy,
+  listCopy,
+  maskingKeyCopy,
+  piiDialogCopy,
+  startCopy,
+  validationCopy,
+} from './copy.ts';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
 import { buildRejectedFilesError, checkDatabaseFile } from './formats.ts';
@@ -58,6 +73,29 @@ import {
   groupPiiByTable,
   unmaskedPiiColumns,
 } from './pii.ts';
+import { PurposeSelector } from './PurposeSelector.tsx';
+import {
+  baselineIdsChanged,
+  collectRequestFiles,
+  historyPinFailedNotice,
+  historyRetryFailure,
+  historyUnavailableNotice,
+  initialHistoryState,
+  keepPendingHistoryBefore,
+  mergeRestoredFiles,
+  modelId,
+  historySaveFailedNotice,
+  pinsFromListing,
+  planHistoryRestore,
+  requestFilesAfterAdd,
+  requestFilesAfterAddWithReserved,
+  restoreReady,
+  restoredFiles,
+  saveHistoryFiles,
+  unreadableVersionError,
+  type HistoryState,
+  type UnreadableVersion,
+} from './history.ts';
 import {
   ResultPanel,
   type DbDownloadState,
@@ -65,7 +103,6 @@ import {
   type ResultTabId,
 } from './ResultPanel.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
-import { StartScreen } from './StartScreen.tsx';
 import {
   activityFor,
   canSaveDatabase,
@@ -82,11 +119,22 @@ import {
   statusFor,
   stepFor,
   type DatabaseAction,
-  type DatabaseFileItem,
+  type DatabaseFileItemWithHistory,
   type DatabaseSettings,
   type DatabaseState,
 } from './state.ts';
 import { TableList } from './TableList.tsx';
+import { FileHistoryList, type FileHistoryListCopy } from './FileHistoryList.tsx';
+import {
+  announceFor,
+  applyServerPin,
+  baselineTotalBytes,
+  decidePin,
+  fileHistoryRows,
+  pinnedIdOf,
+  pinnedStateFor,
+  type ListingHistoryVersion,
+} from './historyList.ts';
 import styles from './DatabaseTab.module.css';
 
 type FocusTarget = TabFocusTarget;
@@ -104,6 +152,35 @@ export type DatabaseTabProps = Pick<
 >;
 
 const REVALIDATE_DEBOUNCE_MS = 400;
+
+/**
+ * The stored versions of a listing, flat and with the applied dates the rows
+ * show. The rows only need the dates: which version is the baseline comes from
+ * the shared history, not from the listing's own defaults.
+ */
+function flattenListing(listing: HistoryListing): ListingHistoryVersion[] {
+  return listing.names.flatMap((group) =>
+    group.versions.map((version) => ({
+      versionId: version.versionId,
+      name: version.name,
+      insertDateMs: version.insertDateMs,
+      ...(version.effectiveStartDate !== undefined
+        ? { effectiveStartDate: version.effectiveStartDate }
+        : {}),
+      ...(version.effectiveEndDate !== undefined
+        ? { effectiveEndDate: version.effectiveEndDate }
+        : {}),
+    })),
+  );
+}
+
+/** The files one request sends, with the versions it could not read. */
+type RequestFiles = {
+  files: readonly DatabaseFileItemWithHistory[];
+  unreadable: readonly string[];
+  failed: readonly UnreadableVersion[];
+  unavailableStatus: number | null;
+};
 
 /**
  * Entry of the "엑셀·CSV로 DB 만들기" tab (loaded lazily by App.tsx into
@@ -147,6 +224,19 @@ export default function DatabaseTab({
   const [activeTab, setActiveTab] = useState<ResultTabId>('schema');
   const [piiDialogOpen, setPiiDialogOpen] = useState(false);
   const [autoDownloadingDb, setAutoDownloadingDb] = useState(false);
+  // Read by callbacks created earlier (e.g. an analysis success), which would
+  // otherwise see the value from the render that created them.
+  const autoDownloadingRef = useRef(autoDownloadingDb);
+  autoDownloadingRef.current = autoDownloadingDb;
+  /**
+   * Records the auto-download state in the ref at once, so a callback that runs
+   * before the next render (and the restore readiness check it makes) already
+   * sees the new value.
+   */
+  const setAutoDownloading = (value: boolean) => {
+    autoDownloadingRef.current = value;
+    setAutoDownloadingDb(value);
+  };
   const [redownloadingDb, setRedownloadingDb] = useState(false);
   const [zipDownloading, setZipDownloading] = useState(false);
   const zipDownloadingRef = useRef(false);
@@ -165,6 +255,20 @@ export default function DatabaseTab({
     null,
   );
 
+  /** The name whose Set waits for the server, or null. */
+  const [setBusyName, setSetBusyName] = useState<string | null>(null);
+  const setBusyNameRef = useRef<string | null>(null);
+  /** Bumped when `historyRef` pins change, so the list re-reads them. */
+  const [pinsRevision, setPinsRevision] = useState(0);
+  /** Bumped when a Set press settles, so its box drops the pending state. */
+  const [pressSeq, setPressSeq] = useState(0);
+  /** The listing's versions, for the applied period the rows show. */
+  const [historyListing, setHistoryListing] = useState<readonly ListingHistoryVersion[]>([]);
+  /** Names whose versions are open in the list. */
+  const [expandedNames, setExpandedNames] = useState<ReadonlySet<string>>(() => new Set());
+  /** The last list change, read out by screen readers. */
+  const [liveMessage, setLiveMessage] = useState<string | null>(null);
+
   const nextId = useRef(0);
   const focusColSeq = useRef(0);
   const feedbackSeq = useRef(0);
@@ -179,6 +283,14 @@ export default function DatabaseTab({
   const downloadSeq = useRef(0);
   const downloadBusyRef = useRef(false);
   const pendingNameEditRef = useRef(false);
+  const historyRef = useRef<HistoryState>(initialHistoryState);
+  const historyUnavailableRef = useRef<number | null>(null);
+  const pendingRestoreRef = useRef<HistoryListing | null>(null);
+  /** The history state from before the pending listing was recorded. */
+  const pendingHistoryBeforeRef = useRef<HistoryState | null>(null);
+  const closedRef = useRef(false);
+  /** The latest periods read; an older answer is dropped. */
+  const historyPeriodsSeq = useRef(0);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
@@ -245,6 +357,54 @@ export default function DatabaseTab({
     [state.overrides, state.analysis],
   );
 
+  const historyRows = useMemo(
+    () =>
+      fileHistoryRows(
+        state.files,
+        historyRef.current,
+        historyListing,
+        setBusyName,
+        pressSeq,
+      ),
+    // `pinsRevision` stands for `historyRef.current.pins`, which a Set press
+    // changes without replacing the file list.
+    [state.files, historyListing, setBusyName, pinsRevision, pressSeq],
+  );
+  const baselineBytes = useMemo(
+    () => baselineTotalBytes(state.files, historyRef.current),
+    [state.files, pinsRevision],
+  );
+  const listCopyForHistory = useMemo(
+    (): FileHistoryListCopy => ({
+      setUnavailableText: fileHistoryCopy.setUnavailable,
+      expandLabel: fileHistoryCopy.expandLabel,
+      collapseLabel: fileHistoryCopy.collapseLabel,
+      versionsLabel: fileHistoryCopy.versionsTitle,
+      latestTag: fileHistoryCopy.latestTag,
+      baselineTag: fileHistoryCopy.baselineTag,
+      insertDate: fileHistoryCopy.insertDate,
+      setLabel: fileHistoryCopy.setLabel,
+      setButton: fileHistoryCopy.setButton,
+      unsetButton: fileHistoryCopy.unsetButton,
+    }),
+    [],
+  );
+  const toggleExpanded = (key: string) => {
+    const opening = !expandedNames.has(key);
+    setExpandedNames((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    const row = historyRows.find((entry) => entry.key === key);
+    if (opening && row?.baselineIsLatest) {
+      setLiveMessage(announceFor({ kind: 'latest', name: row.name }));
+    } else {
+      setLiveMessage(null);
+    }
+  };
+
   useEffect(() => {
     const controller = new AbortController();
     void fetchMaskingKeyStatus({ signal: controller.signal })
@@ -253,6 +413,7 @@ export default function DatabaseTab({
         // Non-blocking: older/unavailable server responses leave key backup status unset.
       });
     return () => {
+      closedRef.current = true;
       controller.abort();
       window.clearTimeout(debounceTimer.current);
       analyzeController.current?.abort();
@@ -283,6 +444,200 @@ export default function DatabaseTab({
 
   useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
+  /**
+   * Records that the server cannot keep history here (403/409) and shows the
+   * short notice once; analysis continues with the files on screen.
+   */
+  const setHistoryUnavailableNotice = (status: number | null) => {
+    if (historyUnavailableRef.current !== null) return;
+    historyUnavailableRef.current = status;
+
+    const notice = historyUnavailableNotice(status);
+    dispatchSynced({ type: 'updateNoticeError', error: notice });
+  };
+
+  /**
+   * Re-reads the stored list for the applied periods the rows show. The pins
+   * are left alone (a Set press may be in flight); the list only needs the
+   * server's dates for the versions already on screen.
+   */
+  const refreshHistoryPeriods = () => {
+    // An older answer read before a newer request must not overwrite it.
+    const seq = historyPeriodsSeq.current + 1;
+    historyPeriodsSeq.current = seq;
+    void fetchHistoryListing()
+      .then((listing) => {
+        if (closedRef.current || seq !== historyPeriodsSeq.current) return;
+        setHistoryListing(flattenListing(listing));
+      })
+      .catch(() => {
+        // The rows keep the periods they had; a later save or reopen retries.
+      });
+  };
+
+  /**
+   * Stores each added file as a new version on this PC. Same-name files add a
+   * version instead of replacing one. Every accepted file is saved to
+   * completion, even when more files arrive meanwhile; the save indicator is
+   * recorded per file as each one finishes. A 403/409 switches the tab to
+   * screen-only files with one short notice; any other failure keeps the file
+   * on screen, retries nothing, and names every failed file in one notice when
+   * the run ends.
+   */
+  const pushHistoryFiles = (items: readonly DatabaseFileItemWithHistory[]) => {
+    void saveHistoryFiles(items, {
+      isClosed: () => closedRef.current,
+      read: (file) => readFileAsBase64(file),
+      add: (request) => addHistoryFile(request),
+      saved: (mapping) =>
+        dispatchSynced({
+          type: 'markFilesSaved',
+          // The server's own insert time replaces the one this screen picked,
+          // so a later read finds exactly this version. Pair by the file's id:
+          // two files of one name keep separate versions.
+          mappings: [mapping],
+        }),
+      unavailable: (status) => setHistoryUnavailableNotice(status),
+      failed: (names) =>
+        dispatchSynced({ type: 'updateNoticeError', error: historySaveFailedNotice(names) }),
+    }).finally(() => {
+      // The new versions now have the server's applied period.
+      if (!closedRef.current) refreshHistoryPeriods();
+    });
+  };
+
+  /** Shows the stored versions that are not on screen yet, then analyzes them. */
+  const restoreThenAnalyze = (items: readonly DatabaseFileItemWithHistory[]) => {
+    if (items.length === 0) return;
+    dispatchSynced({ type: 'restoreHistory', items: [...items] });
+    // The restored files are stored already, so their content is read back
+    // only for the analyze request that follows.
+    const restoredState = stateRef.current;
+    void runUploadAnalyze(
+      restoredState.files,
+      restoredState.settings,
+      restoredState.overrides,
+      'initial',
+      restoredState.fileRevision,
+      null,
+      [],
+      restoredState.analysisRevision,
+    ).catch(() => undefined);
+  };
+
+  /**
+   * Puts a pending stored list on screen: right away when nothing runs, or
+   * after the running analysis / save / auto-download settles so its result is
+   * not thrown away. The merged list is analyzed again, replacing the analysis
+   * of the files that were picked before the list arrived. Returns true when a
+   * new analysis was started, so the caller must not start another one.
+   *
+   * `historyBefore` is the history state from before the pending list was
+   * recorded; it is what a baseline change is measured against. Omitted, the
+   * recorded one is used, then the current history.
+   */
+  const takePendingRestore = (historyBefore?: HistoryState): boolean => {
+    const pending = pendingRestoreRef.current;
+    if (pending === null) return false;
+    const cur = stateRef.current;
+    const ready = restoreReady({
+      savingDb: cur.savingDb,
+      phase: cur.phase,
+      autoDownloading: autoDownloadingRef.current,
+    });
+    if (!ready) return false;
+    // Called with no argument (after the analysis that was running ends), the
+    // history from before the listing is the recorded one, not the current
+    // history the listing already replaced.
+    const before = historyBefore ?? pendingHistoryBeforeRef.current ?? historyRef.current;
+    pendingRestoreRef.current = null;
+    pendingHistoryBeforeRef.current = null;
+    const added = mergeRestoredFiles(cur.files, pending).filter((file) => !cur.files.includes(file));
+    // A listing whose pins or policy change the baseline must be analyzed
+    // again even when it adds no file to the screen.
+    if (added.length === 0 && !baselineIdsChanged(cur.files, before, historyRef.current)) {
+      return false;
+    }
+    if (added.length > 0) dispatchSynced({ type: 'restoreHistory', items: added });
+    const merged = stateRef.current;
+    if (merged.files.length === 0) return false;
+    void runUploadAnalyze(
+      merged.files,
+      merged.settings,
+      merged.overrides,
+      'initial',
+      merged.fileRevision,
+      merged.analysis,
+      [],
+      merged.analysisRevision,
+    ).catch(() => undefined);
+    return true;
+  };
+
+  /** Lists the stored history on first open and shows its versions again. */
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchHistoryListing({ signal: controller.signal })
+      .then((listing) => {
+        const historyBefore = historyRef.current;
+        historyRef.current = {
+          ...historyBefore,
+          pins: pinsFromListing(listing),
+          policy: listing.policy,
+        };
+        setHistoryListing(flattenListing(listing));
+        setPinsRevision((value) => value + 1);
+        const restored = restoredFiles(listing);
+        const plan = planHistoryRestore({
+          restoredCount: restored.length,
+          fileCount: stateRef.current.files.length,
+          savingDb: stateRef.current.savingDb,
+        });
+        if (plan === 'none' || controller.signal.aborted) return;
+        if (plan === 'defer') {
+          // The running save finishes first; `takePendingRestore` merges after it.
+          // The history it compares a baseline change against is kept so a
+          // listing that changes the baseline is analyzed again even when it
+          // adds no file.
+          pendingHistoryBeforeRef.current = historyBefore;
+          pendingRestoreRef.current = listing;
+          return;
+        }
+        if (plan === 'restore') {
+          pendingHistoryBeforeRef.current = null;
+          restoreThenAnalyze(restored);
+          return;
+        }
+        // Files picked while the list was loading keep their analysis as long
+        // as it runs; the merged list then replaces it so nothing is dropped.
+        pendingRestoreRef.current = listing;
+        // The merge is measured against the history from before the listing
+        // arrived, whether it starts right away or only when the analysis that
+        // is still running ends. A plan that keeps it (`keepPendingHistoryBefore`)
+        // is the only one that reaches this point.
+        if (keepPendingHistoryBefore(plan)) pendingHistoryBeforeRef.current = historyBefore;
+        if (takePendingRestore(historyBefore)) pendingHistoryBeforeRef.current = null;
+      })
+      .catch(() => {
+        // A failed list only means there is nothing to restore; the first add
+        // or analyze that hits the same failure shows the short notice.
+      });
+    return () => controller.abort();
+  }, []);
+
+  // A stored list that arrived during an analysis, a save, or the DB
+  // auto-download is merged as soon as the tab is idle again, so no file the
+  // screen already accepted is lost.
+  useEffect(() => {
+    const ready = restoreReady({
+      savingDb: state.savingDb,
+      phase: state.phase,
+      autoDownloading: autoDownloadingRef.current,
+    });
+    if (!ready) return;
+    takePendingRestore();
+  }, [state.savingDb, state.phase, autoDownloadingDb]);
+
   const pushFeedback = (text: string, ok: boolean) => {
     feedbackSeq.current += 1;
     setDbFeedback({ text, ok, seq: feedbackSeq.current });
@@ -293,8 +648,89 @@ export default function DatabaseTab({
     autoDownloadController.current = null;
   };
 
+  const cancelActiveDownloads = () => {
+    downloadSeq.current += 1;
+    downloadBusyRef.current = false;
+    // Recorded at once so a callback reading the ref sees the end of the download.
+    setAutoDownloading(false);
+    abortAutoDownload();
+    redownloadController.current?.abort();
+    redownloadController.current = null;
+    setRedownloadingDb(false);
+    setDownloadState({ status: 'idle', filename: null, editRevision: null });
+  };
+
+  /**
+   * The files one analyze/save request should send, built the same way for the
+   * first analysis and for the retry after an expired session:
+   * - one baseline version per name, the pinned version or the tab default,
+   * - placeholders read back from the server only when the request needs them,
+   * - a 403/409 falls back to the versions this screen holds, one per name,
+   * - a version the server could not read is named and leaves the list.
+   *
+   * `files` is empty when nothing is left to send; `unreadable` then names the
+   * versions, so the caller ends in an error rather than an empty request.
+   */
+  const collectForRequest = async (
+    items: readonly DatabaseFileItemWithHistory[],
+    signal: AbortSignal,
+  ): Promise<RequestFiles> => {
+    const collected = await collectRequestFiles(items, historyRef.current, (version) =>
+      fetchHistoryFile(version, { signal }),
+    );
+    if (collected.type === 'empty') {
+      // Only the versions that could not be read leave the list; another
+      // version of the same name stays.
+      if (collected.unreadable.length > 0) {
+        dispatchSynced({
+          type: 'dropFailedFiles',
+          ids: collected.failed.map((version) => version.id),
+          notice: buildRejectedFilesError(
+            collected.unreadable.map((name) => ({ name, error: unreadableVersionError([name]) })),
+            0,
+          ),
+        });
+      }
+      return {
+        files: [],
+        unreadable: collected.unreadable,
+        failed: collected.failed,
+        unavailableStatus: null,
+      };
+    }
+    if (collected.unavailableStatus !== null) {
+      // Files already read stay; versions that failed before are still named,
+      // so the notice lists them while analysis runs with the files on screen.
+      setHistoryUnavailableNotice(collected.unavailableStatus);
+      return {
+        files: collected.files,
+        unreadable: collected.unreadable,
+        failed: collected.failed,
+        unavailableStatus: collected.unavailableStatus,
+      };
+    }
+    if (collected.unreadable.length > 0) {
+      // A version the server could not read is named in the same skipped
+      // notice a rejected upload uses, and only that version leaves the list.
+      dispatchSynced({
+        type: 'dropFailedFiles',
+        ids: collected.failed.map((version) => version.id),
+        notice: buildRejectedFilesError(
+          collected.unreadable.map((name) => ({ name, error: unreadableVersionError([name]) })),
+          collected.files.length,
+        ),
+      });
+    }
+    return {
+      files: collected.files,
+      unreadable: collected.unreadable,
+      failed: collected.failed,
+      unavailableStatus: null,
+    };
+  };
+
   const runUploadAnalyze = async (
-    items: readonly DatabaseFileItem[],
+    items: readonly DatabaseFileItemWithHistory[],
     settings: DatabaseSettings,
     overrides: Readonly<Record<string, ColumnOverrideDraft>>,
     mode: 'initial' | 'revalidate',
@@ -312,11 +748,34 @@ export default function DatabaseTab({
     analyzeController.current = controller;
     const seq = ++analyzeSeq.current;
 
-    dispatchSynced({ type: 'startAnalyze', mode, now: Date.now(), preserveNoticeError });
+    dispatchSynced({
+      type: 'startAnalyze',
+      mode,
+      now: Date.now(),
+      preserveNoticeError,
+    });
     try {
-      let activeItems = [...items];
+      const collected = await collectForRequest(items, controller.signal);
+      let skippedInRun: Array<{ name: string; error: AppError }> = [...initialSkipped];
+      if (collected.unreadable.length > 0) {
+        // The unreadable versions are already dropped; the remaining ones are
+        // named in the same notice a rejected upload uses.
+        skippedInRun = [
+          ...skippedInRun,
+          ...collected.unreadable.map((name) => ({ name, error: unreadableVersionError([name]) })),
+        ];
+      }
+      let activeItems: readonly DatabaseFileItemWithHistory[] = collected.files;
+      if (controller.signal.aborted) return false;
+      // Nothing left to read: fail here instead of showing "analyzing" forever.
+      if (activeItems.length === 0) {
+        throw historyRetryFailure(
+          collected.unreadable,
+          new AppError({ kind: 'unreadable', ...databaseErrorCopy.noTablesFound }),
+          collected.unavailableStatus,
+        );
+      }
       const spec = buildSchemaOverrideSpec(overrides, settings, previousAnalysis);
-      const skippedInRun: Array<{ name: string; error: AppError }> = [...initialSkipped];
 
       while (activeItems.length > 0) {
         const encodedFiles = await Promise.all(
@@ -353,6 +812,11 @@ export default function DatabaseTab({
             preserveNoticeError,
             now: Date.now(),
           });
+          // A stored list that arrived during this analysis adds its versions
+          // now, with a fresh analysis of the merged list; that replaces the
+          // analysis above, so no session revalidation is started here. A list
+          // that starts no new analysis falls through to the revalidation.
+          if (pendingRestoreRef.current !== null && takePendingRestore()) return false;
           const latest = stateRef.current;
           if (
             latest.fileRevision === fileRevision &&
@@ -400,7 +864,7 @@ export default function DatabaseTab({
           );
           dispatchSynced({
             type: 'dropFailedFiles',
-            fileNames: [offending.name],
+            ids: [offending.id],
             notice: rebuiltNotice,
           });
         }
@@ -410,6 +874,8 @@ export default function DatabaseTab({
       if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return false;
       if (seq !== analyzeSeq.current || stateRef.current.fileRevision !== fileRevision) return false;
       dispatchSynced({ type: 'analyzeFailed', error: toAppError(error), now: Date.now() });
+      // The files on screen stay, so a list that arrived meanwhile still joins.
+      takePendingRestore();
       return false;
     }
   };
@@ -560,18 +1026,47 @@ export default function DatabaseTab({
         ? incomingHandoff.files
         : [];
 
-    const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
+    // The size check measures what a request would actually send: the baseline
+    // version per name after the new files join (`requestFilesAfterAdd`). Under
+    // `oldest` or a pin, a same-name new file is not sent, so it is not counted.
+    // Only the files that passed validation (`newItems`) are counted, so one
+    // rejected file does not make the whole batch too large.
+    const createItem = (file: File): DatabaseFileItemWithHistory => {
+      nextId.current += 1;
+      return {
+        id: `dbfile-${nextId.current}`,
+        file,
+        name: file.name,
+        size: file.size,
+        insertedAt: Date.now(),
+        source: 'memory',
+      };
+    };
+    const batch = prepareTabUploadBatch(incoming, [], {
       currentTab: 'database',
       hasActiveResult: Boolean(stateRef.current.analysis),
       fromHandoff: Boolean(options?.fromHandoff),
       validateFile: checkDatabaseFile,
-      createItem: (file): DatabaseFileItem => {
-        nextId.current += 1;
-        return { id: `dbfile-${nextId.current}`, file, name: file.name, size: file.size };
-      },
+      createItem,
       buildRejectedError: buildRejectedFilesError,
-      checkCombinedSize: (files) =>
-        checkCombinedSizeWithReservedHandoff(files, pendingHandoffFiles, 'database'),
+      checkCombinedSize: (newItems) =>
+        checkCombinedSizeWithReservedHandoff(
+          requestFilesAfterAdd(
+            stateRef.current.files,
+            newItems as readonly DatabaseFileItemWithHistory[],
+            historyRef.current,
+          ),
+          pendingHandoffFiles,
+          'database',
+          MAX_UPLOAD_BYTES,
+          (reserved) =>
+            requestFilesAfterAddWithReserved(
+              stateRef.current.files,
+              newItems as readonly DatabaseFileItemWithHistory[],
+              reserved,
+              historyRef.current,
+            ),
+        ),
     });
 
     if (batch.kind === 'rejected') {
@@ -585,18 +1080,14 @@ export default function DatabaseTab({
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
     setHandoffState(batch.handoffState);
-    downloadSeq.current += 1;
-    downloadBusyRef.current = false;
-    setAutoDownloadingDb(false);
-    abortAutoDownload();
-    redownloadController.current?.abort();
-    redownloadController.current = null;
-    setRedownloadingDb(false);
-    setDownloadState({ status: 'idle', filename: null, editRevision: null });
+    cancelActiveDownloads();
     dispatchSynced({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
+    // Keep each new file on this PC as its own version; a failure leaves this
+    // browser copy in place and shows the notice once.
+    pushHistoryFiles(batch.newItems);
     if (activeTab === 'saved') setActiveTab('schema');
     runUploadAnalyze(
-      batch.combined,
+      stateRef.current.files,
       stateRef.current.settings,
       stateRef.current.overrides,
       'initial',
@@ -620,7 +1111,7 @@ export default function DatabaseTab({
     setHandoffState(nextState);
     switch (action.type) {
       case 'updateSkipped':
-        dispatchSynced({ type: 'dropFailedFiles', fileNames: [], notice: action.notice });
+        dispatchSynced({ type: 'dropFailedFiles', ids: [], notice: action.notice });
         break;
       case 'updateError':
         dispatchSynced({ type: 'setValidationError', error: action.notice });
@@ -645,16 +1136,15 @@ export default function DatabaseTab({
     setHandoffState(null);
     const removed = stateRef.current.files.find((f) => f.id === id);
     const remaining = stateRef.current.files.filter((f) => f.id !== id);
+    // Taking the pinned version out of the screen unpins its name, so the name
+    // falls back to the tab default instead of vanishing from the request.
+    if (removed !== undefined && pinnedIdOf(historyRef.current, removed.name) === modelId(removed)) {
+      historyRef.current = pinnedStateFor(historyRef.current, removed.name, null);
+      setPinsRevision((value) => value + 1);
+    }
     const nextFileRevision = stateRef.current.fileRevision + 1;
     const nextAnalysisRevision = stateRef.current.analysisRevision + 1;
-    downloadSeq.current += 1;
-    downloadBusyRef.current = false;
-    setAutoDownloadingDb(false);
-    abortAutoDownload();
-    redownloadController.current?.abort();
-    redownloadController.current = null;
-    setRedownloadingDb(false);
-    setDownloadState({ status: 'idle', filename: null, editRevision: null });
+    cancelActiveDownloads();
     if (remaining.length === 0) {
       window.clearTimeout(debounceTimer.current);
       pendingNameEditRef.current = false;
@@ -666,9 +1156,12 @@ export default function DatabaseTab({
       return;
     }
 
-    // Prune drafts tied to tables owned by the removed file so they never leak to remaining tables.
+    // Prune drafts tied to tables owned by the removed file so they never leak to
+    // remaining tables. A same-name version that stays keeps its drafts, as the
+    // reducer does.
     let nextOverrides = stateRef.current.overrides;
-    if (removed && stateRef.current.analysis) {
+    const sameNameRemains = remaining.some((f) => f.name === removed?.name);
+    if (removed && !sameNameRemains && stateRef.current.analysis) {
       const removedTables = tablesOwnedByFile(stateRef.current.analysis, removed.name);
       if (removedTables.size > 0) {
         nextOverrides = pruneOverridesForTables(nextOverrides, removedTables);
@@ -687,6 +1180,87 @@ export default function DatabaseTab({
       [],
       nextAnalysisRevision,
     );
+  };
+
+  /**
+   * One press of a version's Set box: pin it (or unpin the name) on the
+   * server, then re-run the current analysis with the new baseline.
+   *
+   * The list shows the pressed state right away. The pins only change after
+   * the server answers, so a refused request (403/409/500/network) puts the
+   * box back by leaving `historyRef` as it was and shows one short notice.
+   * A name may have only one Set: pressing another version replaces it.
+   *
+   * Set and a DB save never overlap: a press is refused while the DB saves,
+   * and a save does not start while a press waits (see `executeSaveDb`).
+   * The answer is applied to the history as it is at answer time, so a pin
+   * another action changed meanwhile (its version left the list) stands.
+   */
+  const handleToggleSet = (press: { name: string; versionId: string; next: boolean }) => {
+    // The DB is saving, or another name is waiting; the box goes back to what
+    // it showed.
+    if (setBusyNameRef.current !== null || stateRef.current.savingDb) {
+      setPressSeq((value) => value + 1);
+      return;
+    }
+    const decision = decidePin(historyRef.current, {
+      name: press.name,
+      serverId: press.versionId,
+      next: press.next,
+    });
+    if (decision.type === 'inert') {
+      setPressSeq((value) => value + 1);
+      return;
+    }
+    setBusyNameRef.current = press.name;
+    setSetBusyName(press.name);
+    void pinHistoryVersion({ name: press.name, versionId: decision.versionId })
+      .then((answer) => {
+        if (closedRef.current) return;
+        // Applied to the history as it is now, not to the snapshot: a pin for
+        // another name removed while the press waited is not put back.
+        const current = historyRef.current;
+        const next = applyServerPin(current, press.name, answer.pinned);
+        historyRef.current = next;
+        setPinsRevision((value) => value + 1);
+        setSetBusyName(null);
+        setPressSeq((value) => value + 1);
+        setLiveMessage(
+          announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }),
+        );
+        if (!baselineIdsChanged(stateRef.current.files, current, next)) return;
+        // Changing the active baseline replaces the saved DB context, so stop any
+        // active auto-download or manual redownload without aborting DB saves.
+        cancelActiveDownloads();
+        setActiveTab((tab) => (tab === 'saved' ? 'schema' : tab));
+        // The baseline is another file now: move the file revision on and drop
+        // the old analysis, save result and export state, so a settings change
+        // while the new analysis runs cannot reuse the old session. The new
+        // analysis then starts from the result of that action.
+        dispatchSynced({ type: 'invalidateForBaseline', now: Date.now() });
+        const cur = stateRef.current;
+        void runUploadAnalyze(
+          cur.files,
+          cur.settings,
+          cur.overrides,
+          cur.analysis ? 'revalidate' : 'initial',
+          cur.fileRevision,
+          null,
+          [],
+          cur.analysisRevision,
+        ).catch(() => undefined);
+      })
+      .catch((error: unknown) => {
+        if (closedRef.current || (isAppError(error) && error.kind === 'aborted')) return;
+        // The pins never changed, so the box goes back to the state it had.
+        setSetBusyName(null);
+        setPressSeq((value) => value + 1);
+        setLiveMessage(null);
+        dispatchSynced({ type: 'updateNoticeError', error: historyPinFailedNotice() });
+      })
+      .finally(() => {
+        setBusyNameRef.current = null;
+      });
   };
 
   const revalidateForSettings = (
@@ -970,7 +1544,10 @@ export default function DatabaseTab({
       hasPendingMemoryReset() ||
       isAnalysisStale(cur) ||
       (!shouldReanalyzeAfter && isAnalysisOutOfSync(cur)) ||
-      cur.savingDb
+      cur.savingDb ||
+      // A Set press waits for the server: the save it would start describes the
+      // baseline from before that answer.
+      setBusyNameRef.current !== null
     ) {
       return;
     }
@@ -982,7 +1559,8 @@ export default function DatabaseTab({
     window.clearTimeout(debounceTimer.current);
     downloadSeq.current += 1;
     downloadBusyRef.current = false;
-    setAutoDownloadingDb(false);
+    // Recorded at once so a callback reading the ref sees the end of the download.
+    setAutoDownloading(false);
     saveController.current?.abort();
     abortAutoDownload();
     redownloadController.current?.abort();
@@ -1067,7 +1645,7 @@ export default function DatabaseTab({
         resolvedOutcome.loadResult.status !== 'failed' && Boolean(resolvedOutcome.downloadToken);
       if (willAutoDownload) {
         downloadBusyRef.current = true;
-        setAutoDownloadingDb(true);
+        setAutoDownloading(true);
       }
       dispatchSynced({
         type: 'saveDbSucceeded',
@@ -1118,7 +1696,7 @@ export default function DatabaseTab({
           }
           if (myDlSeq === downloadSeq.current) {
             downloadBusyRef.current = false;
-            setAutoDownloadingDb(false);
+            setAutoDownloading(false);
           }
         }
         if (myDlSeq !== downloadSeq.current) return;
@@ -1202,8 +1780,15 @@ export default function DatabaseTab({
         const seq = ++analyzeSeq.current;
         let refreshedForExpectedRevision = false;
         try {
+          // Same file set an analysis would send: one baseline version per
+          // name, placeholders read back, and the screen-only fallback.
+          const request = await collectForRequest(latest.files, controller.signal);
+          if (controller.signal.aborted) return;
+          if (request.files.length === 0) {
+            throw historyRetryFailure(request.unreadable, toAppError(error), request.unavailableStatus);
+          }
           const encodedFiles = await Promise.all(
-            latest.files.map(async (item) => ({
+            request.files.map(async (item) => ({
               filename: item.name,
               content_base64: await readFileAsBase64(item.file, { signal: controller.signal }),
             })),
@@ -1362,6 +1947,22 @@ export default function DatabaseTab({
   const piiGroups = groupPiiByTable(unmaskedForPrompt);
   const piiExamples = formatPiiPreviewList(unmaskedForPrompt);
 
+  const fileHistorySection = (
+    <FileHistoryList
+      heading={listCopy.filesHeading(historyRows.length)}
+      meta={historyRows.length > 0 ? listCopy.totalSize(formatBytes(baselineBytes)) : null}
+      rows={historyRows}
+      onToggleSet={handleToggleSet}
+      expandedKeys={expandedNames}
+      onToggleExpanded={toggleExpanded}
+      onRemoveVersion={(fileId) => removeFile(fileId)}
+      removeButton={listCopy.removeButton}
+      liveMessage={liveMessage}
+      disabled={state.savingDb}
+      copy={listCopyForHistory}
+    />
+  );
+
   return (
     <div
       ref={rootRef}
@@ -1376,9 +1977,8 @@ export default function DatabaseTab({
         <Workspace
           list={
             <TableList
-              files={state.files}
               onFiles={(files) => addFiles(files)}
-              onRemoveFile={removeFile}
+              fileList={fileHistorySection}
               analysis={state.analysis}
               selectedTable={state.selectedTable}
               onSelectTable={(tableName) => dispatch({ type: 'selectTable', tableName })}
@@ -1505,10 +2105,11 @@ export default function DatabaseTab({
         <StartScreen
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
-          purpose={state.settings.purpose}
-          onPurposeChange={(purpose) => handleSettingsChange({ purpose })}
+          copy={startCopy}
           settings={settingsPanel}
-        />
+        >
+          <PurposeSelector value={state.settings.purpose} onChange={(purpose) => handleSettingsChange({ purpose })} />
+        </StartScreen>
       )}
 
       <ConfirmDialog

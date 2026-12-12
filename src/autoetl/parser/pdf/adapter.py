@@ -482,6 +482,15 @@ def _run_vision_adapter_on_region(
     )
 
 
+def _first_table_row(table: ExtractedTable) -> list[str]:
+    """Return the stripped header or data row used to detect repeated headers."""
+    if table.header_row_count >= 1:
+        return [cell.strip() for cell in table.headers]
+    if table.rows:
+        return [cell.strip() for cell in table.rows[0]]
+    return []
+
+
 def _link_cross_page_tables(analyzed: list[_AnalyzedPage]) -> list[_AnalyzedPage]:
     """연속된 페이지에 걸쳐 이어지는 표를 탐지해 헤더를 상속하고 첫 데이터 행 오인을 막는다."""
     if len(analyzed) < 2:
@@ -513,11 +522,7 @@ def _link_cross_page_tables(analyzed: list[_AnalyzedPage]) -> list[_AnalyzedPage
 
         # 현재 표의 첫 행이 이미 이전 표의 헤더를 반복한 경우라면 그대로 두고 이어짐 태그만 부착
         prev_norm_headers = [h.strip() for h in prev_tbl.headers]
-        cur_first_row = (
-            [h.strip() for h in cur_tbl.headers]
-            if cur_tbl.header_row_count >= 1
-            else ([c.strip() for c in cur_tbl.rows[0]] if cur_tbl.rows else [])
-        )
+        cur_first_row = _first_table_row(cur_tbl)
         repeats_header = bool(prev_norm_headers) and cur_first_row == prev_norm_headers
 
         if repeats_header:
@@ -835,6 +840,17 @@ def _apply_layout_detection_to_page(
     )
 
 
+def _select_layout_renderer(
+    renderer: PageRenderer | None, detector: PageLayoutDetector | None
+) -> PageRenderer | None:
+    """Use a supplied renderer or resolve a default for active layout detection."""
+    if renderer is not None:
+        return renderer
+    if detector is not None:
+        return resolve_default_page_renderer()
+    return None
+
+
 class PdfDocumentAdapter:
     """PDF 심층 결정론 파서·라우터 어댑터."""
 
@@ -890,11 +906,7 @@ class PdfDocumentAdapter:
             if (layout_detector is not None and not isinstance(layout_detector, NoopLayoutDetector))
             else None
         )
-        eff_renderer = (
-            renderer
-            if renderer is not None
-            else (resolve_default_page_renderer() if active_detector is not None else None)
-        )
+        eff_renderer = _select_layout_renderer(renderer, active_detector)
 
         analyzed: list[_AnalyzedPage] = []
 
@@ -1151,5 +1163,5 @@ class PdfDocumentAdapter:
             pages=parsed_pages,
             tables=all_tables,
             visual_regions=all_visuals,
-            warnings=doc_warnings,
+            warnings=[*extracted.warnings, *doc_warnings],
         )

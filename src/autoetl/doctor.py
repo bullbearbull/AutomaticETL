@@ -39,6 +39,15 @@ def _has_module(module_name: str) -> bool:
     return importlib.util.find_spec(module_name) is not None
 
 
+def _pdf_renderer_detail(has_pypdfium2: bool, pdftoppm_bin: str | None) -> str:
+    """Describe the preferred PDF renderer available to the parser."""
+    if has_pypdfium2:
+        return "pypdfium2 활성"
+    if pdftoppm_bin:
+        return f"pdftoppm 활성 ({pdftoppm_bin})"
+    return "미설치 (내장 이미지 추출 폴백 사용)"
+
+
 def collect_doctor_report() -> DoctorReport:
     """현재 Python 환경과 시스템 PATH를 점검해 지원 포맷 및 선택 백엔드 가용성을 반환한다."""
     exts = list(supported_extensions())
@@ -113,15 +122,7 @@ def collect_doctor_report() -> DoctorReport:
             name="PDF 페이지 렌더러 (pypdfium2 / pdftoppm)",
             category="optional_renderer",
             available=has_pypdfium2 or (pdftoppm_bin is not None),
-            detail=(
-                "pypdfium2 활성"
-                if has_pypdfium2
-                else (
-                    f"pdftoppm 활성 ({pdftoppm_bin})"
-                    if pdftoppm_bin
-                    else "미설치 (내장 이미지 추출 폴백 사용)"
-                )
-            ),
+            detail=_pdf_renderer_detail(has_pypdfium2, pdftoppm_bin),
             install_hint=""
             if (has_pypdfium2 or pdftoppm_bin)
             else "선택 설치: pip install pypdfium2 또는 poppler-utils(pdftoppm)",

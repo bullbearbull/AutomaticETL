@@ -38,6 +38,7 @@ from autoetl.docindex.contracts import (
     EvidencePack,
     IndexBuildSummary,
     IndexedDocument,
+    IndexedDocumentAnalysis,
     IndexedProvision,
     IndexedProvisionReference,
     IndexedProvisionVersion,
@@ -50,6 +51,7 @@ from autoetl.docindex.contracts import (
 from autoetl.docindex.doc_type import DocumentType, detect_document_type
 from autoetl.docindex.effective_dates import (
     ProvisionDates,
+    detect_document_end,
     detect_document_end_rule,
     detect_document_start,
     detect_provision_dates,
@@ -72,12 +74,15 @@ from autoetl.docindex.tokenizer import (
 from autoetl.parser.adapters import ParseOptions, ParserInputError
 from autoetl.parser.contracts import ElementKind, ExtractedTable, ParsedDocument
 from autoetl.parser.exporters import render_table_markdown
+from autoetl.parser.pdf.extractor import skipped_page_warnings
 from autoetl.parser.pipeline import parse_document, supported_extensions
 
 _OPEN_PROVISION_END = "2999-12-31"
 _INHERITED_DATE_KINDS = frozenset({"항", "호", "목"})
 _SELECT_DOC_ID_BY_SHA = "SELECT doc_id FROM documents WHERE sha256 = ?"
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+_START_DATE_FIELD = "start_date"
+_END_DATE_FIELD = "end_date"
 _PROVISION_COLUMNS = (
     "provision_id, doc_id, version_insert_date_ms, seq, kind, label, title, parent_id, "
     "category_path_json, text, text_sha256, effective_start_date, effective_end_date, "
@@ -225,6 +230,12 @@ CREATE TABLE IF NOT EXISTS provision_refs (
 CREATE TABLE IF NOT EXISTS provision_relative_ends (
     provision_id TEXT PRIMARY KEY REFERENCES provisions(provision_id) ON DELETE CASCADE,
     years INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provision_start_baselines (
+    provision_id TEXT PRIMARY KEY REFERENCES provisions(provision_id) ON DELETE CASCADE,
+    start_date TEXT NOT NULL,
+    start_source TEXT NOT NULL CHECK(start_source IN ('auto', 'insert'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_provision_refs_from ON provision_refs(from_id);
@@ -395,6 +406,10 @@ class _ProvisionTimeline:
 _ProvisionPath = tuple[tuple[str, str, int], ...]
 
 
+def _provision_insert_date(insert_ms: int) -> str:
+    return datetime.fromtimestamp(insert_ms / 1000).date().isoformat()
+
+
 def _prepare_provision_document(
     doc: ParsedDocument,
     doc_id: str,
@@ -405,7 +420,7 @@ def _prepare_provision_document(
     insert_ms = (
         time.time_ns() // 1_000_000 if version_insert_date_ms is None else version_insert_date_ms
     )
-    insert_date = datetime.fromtimestamp(insert_ms / 1000).date().isoformat()
+    insert_date = _provision_insert_date(insert_ms)
     start = detect_document_start(doc, "provision")
     end, end_needs_review, end_years = detect_document_end_rule(doc, start)
     provisions = parse_provisions(doc)
@@ -994,6 +1009,13 @@ class DocumentIndex:
             if validity.end_years is not None:
                 relative_ends.append((ids[node.seq], validity.end_years))
         self._conn.executemany("INSERT INTO provision_relative_ends VALUES (?, ?)", relative_ends)
+        self._conn.executemany(
+            "INSERT INTO provision_start_baselines VALUES (?, ?, ?)",
+            [
+                (pid, validities[seq].start, validities[seq].start_source)
+                for seq, pid in ids.items()
+            ],
+        )
         self._conn.execute(
             "INSERT INTO provision_versions VALUES (?, ?, ?, ?)",
             (doc_id, document.name_key, document.insert_date_ms, document.validity.start),
@@ -1153,6 +1175,13 @@ class DocumentIndex:
             for r in rows
         ]
 
+    def has_document(self, doc_id: str) -> bool:
+        """지정한 문서가 인덱스에 존재하는지 확인한다."""
+        return (
+            self._conn.execute("SELECT 1 FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            is not None
+        )
+
     @staticmethod
     def _row_to_provision(row: sqlite3.Row) -> IndexedProvision:
         values = dict(row)
@@ -1204,38 +1233,89 @@ class DocumentIndex:
         self, provision_id: str, *, start_date: str | None = None, end_date: str | None = None
     ) -> IndexedProvision:
         """지정한 날짜만 사용자 값으로 고정하고 같은 문서의 자동 연결을 다시 맞춘다."""
-        for value in (start_date, end_date):
+        dates = {
+            field: value
+            for field, value in ((_START_DATE_FIELD, start_date), (_END_DATE_FIELD, end_date))
+            if value is not None
+        }
+        return self._edit_provision_dates(provision_id, dates, validate_interval=False)
+
+    def edit_provision_dates(
+        self, provision_id: str, dates: Mapping[str, str | None]
+    ) -> IndexedProvision:
+        """지정한 날짜를 고정하거나 null로 자동 계산을 복구하고 유효 기간을 확인한다."""
+        if dates.keys() - {_START_DATE_FIELD, _END_DATE_FIELD}:
+            raise ValueError("시행일과 종료일만 변경할 수 있습니다.")
+        return self._edit_provision_dates(provision_id, dates, validate_interval=True)
+
+    def _edit_provision_dates(
+        self, provision_id: str, dates: Mapping[str, str | None], *, validate_interval: bool
+    ) -> IndexedProvision:
+        for value in dates.values():
             if value is not None:
                 _validate_provision_date(value)
         with self._conn:
             self._conn.execute(_BEGIN_IMMEDIATE)
-            version = self._conn.execute(
-                "SELECT v.name_key FROM provision_versions v "
-                "JOIN provisions p ON p.doc_id = v.doc_id WHERE p.provision_id = ?",
+            previous = self._conn.execute(
+                "SELECT v.name_key, v.effective_start_date AS version_start, "
+                "v.version_insert_date_ms, p.provision_id, p.start_source, "
+                "s.start_date AS baseline_start, s.start_source AS baseline_source "
+                "FROM provisions p JOIN provision_versions v ON p.doc_id = v.doc_id "
+                "LEFT JOIN provision_start_baselines s ON s.provision_id = p.provision_id "
+                "WHERE p.provision_id = ?",
                 (provision_id,),
             ).fetchone()
-            if version is None:
+            if previous is None:
                 raise KeyError(provision_id)
-            if start_date is not None:
+            if _START_DATE_FIELD in dates:
+                self._set_provision_start_in_tx(previous, dates[_START_DATE_FIELD])
+            if _END_DATE_FIELD in dates:
+                end_date = dates[_END_DATE_FIELD]
                 self._conn.execute(
-                    "UPDATE provisions SET effective_start_date = ?, start_source = 'user' "
-                    "WHERE provision_id = ?",
-                    (start_date, provision_id),
+                    "UPDATE provisions SET effective_end_date = COALESCE(?, effective_end_date), "
+                    "end_source = ? WHERE provision_id = ?",
+                    (end_date, "default" if end_date is None else "user", provision_id),
                 )
-            if end_date is not None:
-                self._conn.execute(
-                    "UPDATE provisions SET effective_end_date = ?, end_source = 'user' "
-                    "WHERE provision_id = ?",
-                    (end_date, provision_id),
-                )
-            if start_date is not None or end_date is not None:
-                self._relink_provisions_in_tx(str(version["name_key"]))
+            if dates:
+                self._relink_provisions_in_tx(str(previous["name_key"]))
             row = self._conn.execute(
                 f"SELECT {_PROVISION_COLUMNS} FROM provisions WHERE provision_id = ?",
                 (provision_id,),
             ).fetchone()
             assert row is not None
-            return self._row_to_provision(row)
+            edited = self._row_to_provision(row)
+            if (
+                validate_interval
+                and dates
+                and edited.effective_end_date < edited.effective_start_date
+            ):
+                raise ValueError("조항 종료일은 시행일보다 빠를 수 없습니다.")
+            return edited
+
+    def _set_provision_start_in_tx(self, previous: _NamedRow, start_date: str | None) -> None:
+        provision_id = previous["provision_id"]
+        if start_date is not None:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO provision_start_baselines "
+                "SELECT provision_id, effective_start_date, start_source FROM provisions "
+                "WHERE provision_id = ? AND start_source <> 'user'",
+                (provision_id,),
+            )
+            source = "user"
+        elif previous["start_source"] != "user":
+            return
+        elif previous["baseline_start"] is not None:
+            start_date, source = previous["baseline_start"], previous["baseline_source"]
+        else:
+            # Legacy pins replaced the original date. The version provides the stored fallback.
+            start_date = str(previous["version_start"])
+            insert_date = _provision_insert_date(int(previous["version_insert_date_ms"]))
+            source = "insert" if start_date == insert_date else "auto"
+        self._conn.execute(
+            "UPDATE provisions SET effective_start_date = ?, start_source = ? "
+            "WHERE provision_id = ?",
+            (start_date, source, provision_id),
+        )
 
     def get_outline(self, doc_id: str | None = None) -> list[SectionNode]:
         """문서 전체 또는 특정 문서의 제목 계층 목차(Outline Tree)를 반환한다."""
@@ -1709,12 +1789,51 @@ def _discover_index_inputs(
     return found
 
 
+def _analyse_indexed_document(
+    doc: ParsedDocument,
+    selected_type: DocumentType | None,
+) -> IndexedDocumentAnalysis:
+    detection = detect_document_type(doc)
+    doc_type = selected_type or detection.doc_type
+    start = detect_document_start(doc, doc_type)
+    end, end_review = detect_document_end(doc, start)
+    return IndexedDocumentAnalysis(
+        doc_type=doc_type,
+        detection=detection,
+        detected_start_date=start.start_date,
+        detected_end_date=end,
+        needs_review=start.needs_review or end_review,
+    )
+
+
+def _finalize_document_analyses(
+    index: DocumentIndex,
+    pending: Mapping[str, tuple[str, IndexedDocumentAnalysis]],
+    warnings: list[str],
+) -> dict[str, IndexedDocumentAnalysis]:
+    """Read review flags after the last version relinks the stored provisions."""
+    analyses: dict[str, IndexedDocumentAnalysis] = {}
+    for doc_id, (filename, analysis) in pending.items():
+        try:
+            if not analysis.needs_review:
+                version = index.get_provision_version(doc_id)
+                analysis.needs_review = bool(version and version.needs_review) or any(
+                    provision.needs_review for provision in index.list_provisions(doc_id)
+                )
+            analyses[doc_id] = analysis
+        except Exception as exc:
+            warnings.append(f"{filename}: 인덱싱 건너뜀 ({type(exc).__name__})")
+    return analyses
+
+
 def build_document_index(
     inputs: Sequence[str | Path] | str | Path,
     db_path: str | Path,
     *,
     recursive: bool = True,
     replace: bool = False,
+    doc_type: DocumentType | None = None,
+    include_analysis: bool = False,
 ) -> IndexBuildSummary:
     """`parsed.json` 번들 또는 원본 문서 파일/폴더에서 SQLite FTS5 원문 인덱스를 구축한다."""
     t0 = time.perf_counter()
@@ -1726,6 +1845,7 @@ def build_document_index(
     total_sections = 0
     total_tables = 0
     warnings: list[str] = []
+    pending: dict[str, tuple[str, IndexedDocumentAnalysis]] = {}
 
     with DocumentIndex(db_path) as idx:
         for fpath in files:
@@ -1734,8 +1854,11 @@ def build_document_index(
                     parsed = ParsedDocument.model_validate_json(fpath.read_text(encoding="utf-8"))
                 else:
                     parsed = parse_document(fpath, options=ParseOptions(extract_crops=False))
-                _doc_id, did_index, n_sec, n_tbl = idx.index_parsed_document(
-                    parsed, replace=replace
+                doc_id, did_index, n_sec, n_tbl = idx.index_parsed_document(
+                    parsed, replace=replace, doc_type=doc_type
+                )
+                warnings.extend(
+                    f"{fpath.name}: {warning}" for warning in skipped_page_warnings(parsed.warnings)
                 )
                 if did_index:
                     indexed += 1
@@ -1743,8 +1866,11 @@ def build_document_index(
                     total_tables += n_tbl
                 else:
                     skipped += 1
+                if include_analysis and did_index:
+                    pending[doc_id] = (fpath.name, _analyse_indexed_document(parsed, doc_type))
             except Exception as exc:
                 warnings.append(f"{fpath.name}: 인덱싱 건너뜀 ({type(exc).__name__})")
+        analyses = _finalize_document_analyses(idx, pending, warnings)
 
     return IndexBuildSummary(
         db_path=str(Path(db_path)),
@@ -1754,6 +1880,7 @@ def build_document_index(
         tables_indexed=total_tables,
         elapsed_seconds=round(time.perf_counter() - t0, 3),
         warnings=warnings,
+        document_analyses=analyses,
     )
 
 

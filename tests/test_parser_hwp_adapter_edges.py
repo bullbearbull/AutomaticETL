@@ -421,6 +421,16 @@ def test_infer_heading_level_clamps() -> None:
     assert _infer_heading_level("제목", default_level=9) == 6
 
 
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [("1.2.제목", 2), ("  \uff11.\u0662.3\t제목  ", 3), ("1: 제목", 5), ("1", 5)],
+)
+def test_infer_heading_level_keeps_dot_and_whitespace_boundaries(
+    heading: str, expected: int
+) -> None:
+    assert _infer_heading_level(heading, default_level=5) == expected
+
+
 def test_make_slot_bbox_zero_slots_and_overflow() -> None:
     bbox0 = _make_slot_bbox(0, 0)
     assert bbox0.norm_top >= 0.02
@@ -643,15 +653,95 @@ def test_validate_hwpx_container_open_oserror(
         _validate_hwpx_container(p)
 
 
-def test_extract_hwpx_opf_metadata_missing_and_invalid(tmp_path: Path) -> None:
+# ---------------------------------------------------------------------------
+# HWPX 메타데이터(`Contents/content.hpf`) 손상 경고
+# ---------------------------------------------------------------------------
+
+_HWPX_METADATA_DAMAGED_WARNING = (
+    "HWPX 메타데이터(Contents/content.hpf)를 읽을 수 없어 그 안의 제목·작성자 정보는 쓰지 않았다."
+)
+
+
+def _patch_central_directory_crc(path: Path, member_name: str) -> Path:
+    """중앙 디렉터리 항목의 CRC 값만 덮어써 멤버 CRC 불일치 손상을 만든다."""
+    raw = bytearray(path.read_bytes())
+    eocd = raw.rfind(b"PK\x05\x06")
+    offset = struct.unpack("<I", raw[eocd + 16 : eocd + 20])[0]
+    while raw[offset : offset + 4] == b"PK\x01\x02":
+        name_len, extra_len, comment_len = struct.unpack("<HHH", raw[offset + 28 : offset + 34])
+        name = bytes(raw[offset + 46 : offset + 46 + name_len])
+        if name == member_name.encode("utf-8"):
+            raw[offset + 16 : offset + 20] = b"\xde\xad\xbe\xef"
+            path.write_bytes(bytes(raw))
+            return path
+        offset += 46 + name_len + extra_len + comment_len
+    raise AssertionError(f"ZIP 중앙 디렉터리에 멤버가 없다: {member_name}")
+
+
+def test_extract_hwpx_opf_metadata_warnings(tmp_path: Path) -> None:
+    """OPF 부재는 경고 없이, 손상(CRC·XML)은 경고와 함께 `(None, None)`으로 낮춘다."""
     p = _minimal_hwpx(tmp_path / "no_opf.hwpx")
     with zipfile.ZipFile(p) as zf:
         lower = {i.filename.lower(): i for i in zf.infolist()}
-        assert _extract_hwpx_opf_metadata(zf, lower) == (None, None)
+        assert _extract_hwpx_opf_metadata(zf, lower) == (None, None, ())
+
     p2 = _write_hwpx(tmp_path / "bad_opf.hwpx", {"Contents/content.hpf": "<package>"})
     with zipfile.ZipFile(p2) as zf:
         lower = {i.filename.lower(): i for i in zf.infolist()}
-        assert _extract_hwpx_opf_metadata(zf, lower) == (None, None)
+        assert _extract_hwpx_opf_metadata(zf, lower) == (
+            None,
+            None,
+            (_HWPX_METADATA_DAMAGED_WARNING,),
+        )
+
+    p3 = _write_hwpx(
+        tmp_path / "crc_opf.hwpx",
+        {"Contents/content.hpf": "<package><metadata><title>제목</title></metadata></package>"},
+    )
+    _patch_central_directory_crc(p3, "Contents/content.hpf")
+    with zipfile.ZipFile(p3) as zf:
+        lower = {i.filename.lower(): i for i in zf.infolist()}
+        assert _extract_hwpx_opf_metadata(zf, lower) == (
+            None,
+            None,
+            (_HWPX_METADATA_DAMAGED_WARNING,),
+        )
+
+
+def test_parse_hwpx_damaged_metadata_merges_document_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """메타데이터 손상 시 문서 경고 목록에 손상 경고를 병합하고 본문은 그대로 처리한다."""
+    body = [
+        _nodes().ParagraphBlock(text="본문 첫째", prov=_prov(0, 0)),
+        _nodes().ParagraphBlock(text="본문 둘째", prov=_prov(0, 1)),
+    ]
+    ir = _nodes().HwpDocument(
+        metadata=_nodes().DocumentMetadata(title="IR 제목", author="IR 작성자"),
+        sections=[_nodes().Section(section_idx=0)],
+        body=body,
+    )
+    _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(ir, page_count=1)))
+    opf = "<package><metadata><title>제목</title></metadata></package>"
+    p = _write_hwpx(
+        tmp_path / "crc_opf_parse.hwpx",
+        {"Contents/content.hpf": opf, "Contents/section0.xml": "<sec><p/></sec>"},
+    )
+    _patch_central_directory_crc(p, "Contents/content.hpf")
+    adapter = HwpxDocumentAdapter()
+
+    parsed = adapter.parse(p, options=ParseOptions(extract_crops=False))
+
+    assert parsed.document.title == "IR 제목"
+    assert _HWPX_METADATA_DAMAGED_WARNING in parsed.warnings
+    assert [b.text for b in parsed.pages[0].blocks] == ["본문 첫째", "본문 둘째"]
+
+    valid = _write_hwpx(
+        tmp_path / "valid_opf.hwpx",
+        {"Contents/content.hpf": opf, "Contents/section0.xml": "<sec><p/></sec>"},
+    )
+    clean = adapter.parse(valid, options=ParseOptions(extract_crops=False))
+    assert _HWPX_METADATA_DAMAGED_WARNING not in clean.warnings
 
 
 def test_extract_hwpx_opf_metadata_creator_and_lastsaveby(tmp_path: Path) -> None:
@@ -664,8 +754,9 @@ def test_extract_hwpx_opf_metadata_creator_and_lastsaveby(tmp_path: Path) -> Non
     p = _write_hwpx(tmp_path / "opf.hwpx", {"Contents/content.hpf": hpf})
     with zipfile.ZipFile(p) as zf:
         lower = {i.filename.lower(): i for i in zf.infolist()}
-        title, author = _extract_hwpx_opf_metadata(zf, lower)
+        title, author, opf_warnings = _extract_hwpx_opf_metadata(zf, lower)
     assert title == "제목"
+    assert opf_warnings == ()
     # creator content가 "text"면 요소 텍스트를 폴백으로 사용한다
     assert author == "대체작성자"
 
@@ -676,17 +767,17 @@ def test_extract_hwpx_opf_metadata_creator_and_lastsaveby(tmp_path: Path) -> Non
     p2 = _write_hwpx(tmp_path / "opf2.hwpx", {"Contents/content.hpf": hpf2})
     with zipfile.ZipFile(p2) as zf:
         lower = {i.filename.lower(): i for i in zf.infolist()}
-        assert _extract_hwpx_opf_metadata(zf, lower) == (None, "최종저자")
+        assert _extract_hwpx_opf_metadata(zf, lower) == (None, "최종저자", ())
 
 
-def test_scan_hwpx_sections_invalid_xml_and_non_p_children(tmp_path: Path) -> None:
+def test_scan_hwpx_sections_unparsable_xml_and_non_p_children(tmp_path: Path) -> None:
     p = _write_hwpx(
         tmp_path / "scan.hwpx",
-        {"Contents/section0.xml": "<sec><broken>", "Contents/section1.xml": "<sec><notP/></sec>"},
+        {"Contents/section0.xml": "", "Contents/section1.xml": "<sec><notP/></sec>"},
     )
     with zipfile.ZipFile(p) as zf:
         infos = sorted(zf.infolist(), key=lambda i: _section_sort_key(i.filename))
-        p2p, sec_start, _p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos)
+        p2p, sec_start, _p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos, p)
     assert total == 2
     assert p2p == {}
     assert sec_start == {0: 1, 1: 2}
@@ -705,7 +796,7 @@ def test_scan_hwpx_sections_page_break_sizes_columns(tmp_path: Path) -> None:
     p = _write_hwpx(tmp_path / "scan2.hwpx", {"Contents/section0.xml": sec})
     with zipfile.ZipFile(p) as zf:
         infos = list(zf.infolist())
-        p2p, _sec_start, p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos)
+        p2p, _sec_start, p2s, sizes, cols, total = _scan_hwpx_sections(zf, infos, p)
     assert total == 2
     assert p2p == {(0, 0): 1, (0, 1): 2}
     assert p2s == {1: 0, 2: 0}
@@ -723,7 +814,7 @@ def test_scan_hwpx_sections_colcount_one_clears_inherited_columns(tmp_path: Path
     sec = '<sec><p><colPr colCount="2"/></p><p pageBreak="true"><colPr colCount="1"/></p></sec>'
     p = _write_hwpx(tmp_path / "scan_cols.hwpx", {"Contents/section0.xml": sec})
     with zipfile.ZipFile(p) as zf:
-        p2p, _sec_start, _p2s, _sizes, cols, total = _scan_hwpx_sections(zf, list(zf.infolist()))
+        p2p, _sec_start, _p2s, _sizes, cols, total = _scan_hwpx_sections(zf, list(zf.infolist()), p)
     assert total == 2
     assert p2p == {(0, 0): 1, (0, 1): 2}
     # colCount=1은 상속된 2쪽 다단 정보를 제거한다
@@ -735,7 +826,7 @@ def test_scan_hwpx_sections_landscape_keyword(tmp_path: Path) -> None:
     sec = '<sec><p><pagePr width="59528" height="84188" landscape="LANDSCAPE"/></p></sec>'
     p = _write_hwpx(tmp_path / "scan3.hwpx", {"Contents/section0.xml": sec})
     with zipfile.ZipFile(p) as zf:
-        _p2p, _s, _p2s, sizes, _c, _t = _scan_hwpx_sections(zf, list(zf.infolist()))
+        _p2p, _s, _p2s, sizes, _c, _t = _scan_hwpx_sections(zf, list(zf.infolist()), p)
     assert sizes[1] == (841.88, 595.28)
 
 
@@ -1063,8 +1154,9 @@ def test_adapter_extensions_and_format() -> None:
 
 
 def test_parse_missing_file_raises(tmp_path: Path) -> None:
+    adapter = HwpxDocumentAdapter()
     with pytest.raises(ParserInputError, match="존재하지 않는다"):
-        HwpxDocumentAdapter().parse(tmp_path / "missing.hwpx", options=ParseOptions())
+        adapter.parse(tmp_path / "missing.hwpx", options=ParseOptions())
 
 
 def test_parse_ir_page_ranges_and_creator_metadata(
@@ -1257,8 +1349,9 @@ def test_open_rhwp_document_load_failure(tmp_path: Path, monkeypatch: pytest.Mon
         raise ImportError("libfreetype 없음")
 
     monkeypatch.setattr(hwp_adapter, "load_rhwp", fail_load)
+    adapter = HwpxDocumentAdapter()
     with pytest.raises(ParserInputError, match="런타임을 로드할 수 없다"):
-        HwpxDocumentAdapter().parse(p, options=ParseOptions())
+        adapter.parse(p, options=ParseOptions())
 
 
 def test_parse_invalid_page_selection_raises(
@@ -1266,8 +1359,9 @@ def test_parse_invalid_page_selection_raises(
 ) -> None:
     p = _minimal_hwpx(tmp_path / "sel.hwpx")
     _install_fake_rhwp(monkeypatch, _FakeRhwpModule(_FakeDoc(_empty_ir())))
+    adapter = HwpxDocumentAdapter()
     with pytest.raises(ParserInputError, match="범위"):
-        HwpxDocumentAdapter().parse(p, options=ParseOptions(pages=(99,)))
+        adapter.parse(p, options=ParseOptions(pages=(99,)))
 
 
 def test_inspect_returns_plan_without_crops(

@@ -6,12 +6,21 @@
  * read React state, so the model can be tested on its own.
  */
 
-/** One insertion of a file. `insertedAt` is a millisecond timestamp. */
+/**
+ * One insertion of a file. `insertedAt` is a millisecond timestamp.
+ *
+ * `effectiveStartDate` / `effectiveEndDate` are `YYYY-MM-DD` dates as the server
+ * computes them (end inclusive); the server list endpoint reports them as
+ * `effective_start_date` / `effective_end_date`. The frontend never derives or
+ * adjusts them.
+ */
 export type FileVersion = {
   id: string;
   name: string;
   insertedAt: number;
   file: File;
+  effectiveStartDate?: string;
+  effectiveEndDate?: string;
 };
 
 /**
@@ -90,29 +99,55 @@ export function groupByName(history: FileHistory): NameGroup[] {
       .sort((a, b) => b.version.insertedAt - a.version.insertedAt || a.index - b.index)
       .map((entry) => entry.version);
     const latest = recentFirst[0];
-    const oldest = recentFirst[recentFirst.length - 1];
+    const oldest = recentFirst.at(-1);
     if (latest === undefined || oldest === undefined) continue;
     result.push({ name, versions: recentFirst, latestId: latest.id, oldestId: oldest.id, firstIndex });
   }
-  return result.map(({ firstIndex, ...group }) => {
-    void firstIndex;
-    return group;
-  });
+  return result.map(({ firstIndex, ...group }) => group);
+}
+
+/**
+ * True when `asOf` (`YYYY-MM-DD`) is within the version's effective range.
+ * A version without both dates is never a candidate.
+ */
+function coversAsOf(version: FileVersion, asOf: string): boolean {
+  const start = version.effectiveStartDate;
+  const end = version.effectiveEndDate;
+  if (start === undefined || end === undefined) return false;
+  return start <= asOf && asOf <= end;
+}
+
+/**
+ * The candidate with the greatest effective start; a tie on the start goes to
+ * the latest insert. `candidates` must not be empty.
+ */
+function latestEffective(candidates: readonly FileVersion[]): FileVersion {
+  let best = candidates[0] as FileVersion;
+  for (const candidate of candidates) {
+    const start = candidate.effectiveStartDate ?? '';
+    const bestStart = best.effectiveStartDate ?? '';
+    if (start > bestStart || (start === bestStart && candidate.insertedAt > best.insertedAt)) best = candidate;
+  }
+  return best;
 }
 
 /**
  * The version to use for a name.
  *
  * - `insertDate` given: only the version inserted at exactly that millisecond.
+ * - Otherwise `asOf` given: the version whose effective range contains that
+ *   day (end inclusive). Versions without dates are skipped; the greatest
+ *   start date wins, ties go to the later insert.
  * - Otherwise the pinned version of the name, when the pin still exists.
  * - Otherwise the latest or oldest version according to `policy`.
- * - Unknown name: `null`.
+ * - Unknown name, or no match: `null`.
  */
 export function resolveVersion(
   history: FileHistory,
   name: string,
   policy: HistoryPolicy,
   insertDate?: number,
+  asOf?: string,
 ): FileVersion | null {
   const key = nameKey(name);
   const group = groupByName(history).find((entry) => nameKey(entry.name) === key);
@@ -120,6 +155,12 @@ export function resolveVersion(
 
   if (insertDate !== undefined) {
     return group.versions.find((version) => version.insertedAt === insertDate) ?? null;
+  }
+
+  if (asOf !== undefined) {
+    const matching = group.versions.filter((version) => coversAsOf(version, asOf));
+    if (matching.length === 0) return null;
+    return latestEffective(matching);
   }
 
   const pinnedId = history.pinned[key];
@@ -130,6 +171,40 @@ export function resolveVersion(
 
   const wantedId = policy === 'oldest' ? group.oldestId : group.latestId;
   return group.versions.find((version) => version.id === wantedId) ?? null;
+}
+
+/**
+ * The versions of `files` as a history with no pins. Insert times are kept, so
+ * `resolveVersion` can apply the tab default and `setPinned` can add the pins
+ * the server reports. Ids are the ones the caller assigned (see `FileVersion`).
+ */
+export function historyFromVersions(
+  files: readonly FileVersion[],
+  pinned: Readonly<Record<string, string>> = {},
+): FileHistory {
+  return addVersions({ versions: [], pinned }, files);
+}
+
+/**
+ * Pins the remote version with `versionId` for the name, when that version is
+ * one of `files` (ids in `FileVersion`). A pin for a version the screen does
+ * not show is ignored. Returns `history` itself when nothing changed.
+ */
+export function applyPinByName(
+  history: FileHistory,
+  name: string,
+  versionId: string | null,
+): FileHistory {
+  const key = nameKey(name);
+  if (versionId === null) {
+    if (!(key in history.pinned)) return history;
+    const pinned = { ...history.pinned };
+    delete pinned[key];
+    return { versions: history.versions, pinned };
+  }
+  const version = history.versions.find((entry) => entry.id === versionId && nameKey(entry.name) === key);
+  if (version === undefined || history.pinned[key] === versionId) return history;
+  return { versions: history.versions, pinned: { ...history.pinned, [key]: versionId } };
 }
 
 /**

@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeAnalyzeResponse, normalizeLoadDbResponse } from '../../src/features/database/api.ts';
 import { exportCopy } from '../../src/features/database/copy.ts';
+import {
+  requestFilesAfterAdd,
+  requestFilesAfterAddWithReserved,
+  type HistoryState,
+} from '../../src/features/database/history.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
 import {
   buildRejectedFilesError,
@@ -93,7 +98,7 @@ test('step transitions require matching fileRevision and markExported after down
 
   state = databaseReducer(state, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 1000 });
   assert.equal(statusFor(state).tone, 'busy');
@@ -163,7 +168,7 @@ test('step transitions require matching fileRevision and markExported after down
 test('adding or removing a file marks previous analysis stale and blocks saving even on refresh failure', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, {
     type: 'analyzeSucceeded',
@@ -191,7 +196,7 @@ test('adding or removing a file marks previous analysis stale and blocks saving 
   // Add second file -> previous analysis is marked stale, save is blocked immediately.
   state = databaseReducer(state, {
     type: 'mergeFiles',
-    items: [{ id: 'f2', file: fakeFile('orders.csv'), name: 'orders.csv', size: 80 }],
+    items: [{ id: 'f2', file: fakeFile('orders.csv'), name: 'orders.csv', size: 80, insertedAt: 1000, source: 'memory' }],
   });
   assert.equal(isAnalysisStale(state), true);
   assert.equal(canSaveDatabase(state), false);
@@ -212,7 +217,7 @@ test('adding or removing a file marks previous analysis stale and blocks saving 
 test('canSaveDatabase stays blocked when override or purpose changes during in-flight analysis', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 90 });
   const staleRevision = state.analysisRevision;
@@ -249,7 +254,7 @@ test('canSaveDatabase stays blocked when override or purpose changes during in-f
 test('changing purpose after a synced analysis blocks saving until re-analysis', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 90 });
   state = databaseReducer(state, {
@@ -270,32 +275,33 @@ test('changing purpose after a synced analysis blocks saving until re-analysis',
   assert.equal(canSaveDatabase(state), false);
 });
 
-test('replacing a file with the same name updates it in place instead of duplicating', () => {
+test('adding a file whose name is already listed appends a new version instead of replacing', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.csv', 10), name: 'a.csv', size: 10 }],
+    items: [{ id: 'f1', file: fakeFile('a.csv', 10), name: 'a.csv', size: 10, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, {
     type: 'mergeFiles',
     items: [
-      { id: 'f2', file: fakeFile('a.csv', 20), name: 'a.csv', size: 20 },
-      { id: 'f3', file: fakeFile('b.csv', 30), name: 'b.csv', size: 30 },
+      { id: 'f2', file: fakeFile('a.csv', 20), name: 'a.csv', size: 20, insertedAt: 2000, source: 'memory' },
+      { id: 'f3', file: fakeFile('b.csv', 30), name: 'b.csv', size: 30, insertedAt: 2000, source: 'memory' },
     ],
   });
-  assert.equal(state.files.length, 2);
-  assert.equal(state.files[0]?.id, 'f2');
-  assert.equal(state.files[1]?.name, 'b.csv');
+  assert.deepEqual(
+    state.files.map((file) => file.id),
+    ['f1', 'f2', 'f3'],
+  );
 });
 
 test('analyzeSucceeded ignores responses from superseded fileRevision and failed load sets error status', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.csv'), name: 'a.csv', size: 10 }],
+    items: [{ id: 'f1', file: fakeFile('a.csv'), name: 'a.csv', size: 10, insertedAt: 1000, source: 'memory' }],
   });
   const oldRev = state.fileRevision;
   state = databaseReducer(state, {
     type: 'mergeFiles',
-    items: [{ id: 'f2', file: fakeFile('b.csv'), name: 'b.csv', size: 10 }],
+    items: [{ id: 'f2', file: fakeFile('b.csv'), name: 'b.csv', size: 10, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, {
     type: 'analyzeSucceeded',
@@ -339,7 +345,7 @@ test('analyzeSucceeded ignores responses from superseded fileRevision and failed
 test('savingDb always clears when revisions drift during save or save fails/cancels', () => {
   let base = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   base = databaseReducer(base, {
     type: 'analyzeSucceeded',
@@ -416,7 +422,7 @@ test('savingDb always clears when revisions drift during save or save fails/canc
 test('revalidation failure blocks saving on same fileRevision and savedUnmaskedCount keeps warning tone', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
     skippedNotice: new AppError({
       kind: 'unsupportedFile',
       what: 'skip',
@@ -483,7 +489,7 @@ test('revalidation failure blocks saving on same fileRevision and savedUnmaskedC
 test('preserveNoticeError keeps saveDbFailed notice while restoring analysisRevision sync', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, {
     type: 'analyzeSucceeded',
@@ -546,7 +552,7 @@ test('resetOverrides scoped to a table keeps overrides on other tables intact', 
 test('activityFor reflects DB download failure or missing status as error', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, {
     type: 'analyzeSucceeded',
@@ -596,7 +602,7 @@ test('activityFor reflects DB download failure or missing status as error', () =
 test('no-op and engine-only setSettings keep analysis in sync consistently', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, {
     type: 'analyzeSucceeded',
@@ -626,6 +632,96 @@ test('no-op and engine-only setSettings keep analysis in sync consistently', () 
   assert.equal(isAnalysisOutOfSync(afterEngineOnly), false);
   assert.equal(canSaveDatabase(afterEngineOnly), true);
   assert.equal(didAnalysisSettingsChange(afterEngineOnly.settings, DEFAULT_DATABASE_SETTINGS), false);
+});
+
+test('a baseline change moves the file revision on, so the old analysis is stale at once', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  assert.equal(state.phase, 'ready');
+  assert.equal(isAnalysisStale(state), false);
+  assert.equal(canSaveDatabase(state), true);
+
+  // The old analysis is kept for reference, but it describes the previous
+  // baseline: the next settings change must not reuse its session.
+  const before = state;
+  state = databaseReducer(state, { type: 'invalidateForBaseline', now: 200 });
+  assert.equal(state.analysis, before.analysis);
+  assert.equal(isAnalysisStale(state), true);
+  assert.equal(isAnalysisOutOfSync(state), true);
+  assert.equal(canSaveDatabase(state), false);
+  assert.equal(state.phase, 'revalidating');
+  assert.equal(state.fileRevision, before.fileRevision + 1);
+  assert.equal(state.analysisRevision, before.analysisRevision + 1);
+  assert.equal(state.editRevision, before.editRevision + 1);
+  assert.equal(state.endedAt, null);
+  // The edited column overrides still describe the same source columns.
+  assert.deepEqual(state.overrides, before.overrides);
+  // A result of the new file revision is the one that settles the screen.
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 300,
+  });
+  assert.equal(isAnalysisStale(state), false);
+  assert.equal(canSaveDatabase(state), true);
+});
+
+test('a baseline change drops the save result and the export state of the old baseline', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  state = databaseReducer(state, {
+    type: 'saveDbSucceeded',
+    outcome: normalizeLoadDbResponse({
+      download_token: 'tok-1',
+      download_filename: 'autoetl_data.sqlite',
+      load_result: {
+        batch_id: 'b1',
+        loaded_at: '2026-11-28T01:00:00Z',
+        db_engine: 'sqlite',
+        status: 'succeeded',
+        tables: [],
+        total_rows_read: 2,
+        total_rows_loaded: 2,
+        total_rows_quarantined: 0,
+      },
+    }),
+    unmaskedCount: 1,
+    fileRevision: state.fileRevision,
+    editRevision: state.editRevision,
+    now: 200,
+  });
+  state = databaseReducer(state, {
+    type: 'markExported',
+    fileRevision: state.fileRevision,
+    editRevision: state.editRevision,
+  });
+  assert.notEqual(state.loadOutcome, null);
+  assert.equal(state.exported, true);
+
+  state = databaseReducer(state, { type: 'invalidateForBaseline', now: 300 });
+  assert.equal(state.loadOutcome, null);
+  assert.equal(state.savedUnmaskedCount, 0);
+  assert.equal(state.exported, false);
 });
 
 test('planPendingDatabaseEffects coordinates saving/downloading, concurrent handoff+reset, and hidden tab deferral', () => {
@@ -751,7 +847,7 @@ test('dismissValidationError restores prior blocking analyze error, timestamps, 
   // Prior analyze error on existing file is preserved with startedAt/endedAt across consecutive validation errors.
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('broken.csv'), name: 'broken.csv', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('broken.csv'), name: 'broken.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 1000 });
   state = databaseReducer(state, { type: 'analyzeFailed', error: analyzeErr, now: 1250 });
@@ -770,7 +866,7 @@ test('dismissValidationError restores prior blocking analyze error, timestamps, 
   // In-flight analyzing state restores phase: 'analyzing' with startedAt intact and endedAt null.
   let analyzingState = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1b', file: fakeFile('in_flight.csv'), name: 'in_flight.csv', size: 100 }],
+    items: [{ id: 'f1b', file: fakeFile('in_flight.csv'), name: 'in_flight.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   analyzingState = databaseReducer(analyzingState, { type: 'startAnalyze', mode: 'initial', now: 2000 });
   analyzingState = databaseReducer(analyzingState, { type: 'setValidationError', error: hwpxErr });
@@ -782,7 +878,7 @@ test('dismissValidationError restores prior blocking analyze error, timestamps, 
   // When existing files were idle (e.g. restored before analysis), dismissing clears validation error without analyze.
   let idleWithFile = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f2', file: fakeFile('waiting.csv'), name: 'waiting.csv', size: 100 }],
+    items: [{ id: 'f2', file: fakeFile('waiting.csv'), name: 'waiting.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   idleWithFile = databaseReducer(idleWithFile, { type: 'setValidationError', error: hwpxErr });
   assert.equal(idleWithFile.phase, 'error');
@@ -793,7 +889,7 @@ test('dismissValidationError restores prior blocking analyze error, timestamps, 
   // With existing analysis, setValidationError writes to noticeError leaving errorBeforeValidation untouched.
   let withAnalysis = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f3', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [{ id: 'f3', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
   });
   withAnalysis = databaseReducer(withAnalysis, {
     type: 'analyzeSucceeded',
@@ -813,7 +909,7 @@ test('shouldRevalidateAfterRejectedHandoff skips when analysis is null and prese
     why: 'empty.csv: header only',
     how: 'pick another file',
   });
-  const fileItem = { id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 };
+  const fileItem = { id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' as const };
 
   // Without existing analysis: skip fallback revalidate so blocking handoff rejection error & offer stay visible.
   assert.equal(
@@ -1015,7 +1111,16 @@ test('editing DB settings during deferred memory reset resets untouched fields t
 test('canSaveDatabase blocks saving while deferred memory reset is pending and export notice copy is populated', () => {
   let state = databaseReducer(initialDatabaseState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100 }],
+    items: [
+      {
+        id: 'f1',
+        file: fakeFile('customers.csv'),
+        name: 'customers.csv',
+        size: 100,
+        insertedAt: 1000,
+        source: 'memory',
+      },
+    ],
   });
   state = databaseReducer(state, {
     type: 'analyzeSucceeded',
@@ -1029,4 +1134,176 @@ test('canSaveDatabase blocks saving while deferred memory reset is pending and e
   assert.equal(canSaveDatabase(state, false), true);
   assert.equal(canSaveDatabase(state, true), false);
   assert.ok(exportCopy.pendingMemoryResetNotice.length > 0);
+});
+
+test('requestFilesAfterAddWithReserved aligns capacity reservation with latest, oldest, and Set pin baselines', () => {
+  const existing40 = {
+    id: 'f1',
+    file: fakeFile('existing.csv', 40),
+    name: 'existing.csv',
+    size: 40,
+    insertedAt: 1000,
+    source: 'memory' as const,
+    serverVersionId: 'v1',
+  };
+  const local5 = fakeFile('local.csv', 5);
+  const handoffSameName10 = fakeFile('existing.csv', 10);
+  const handoffSameName48 = fakeFile('existing.csv', 48);
+  const handoffOther10 = fakeFile('handoff.csv', 10);
+  const maxBytes = 50;
+
+  const makeItem = (file: File) => ({
+    id: `new-${file.name}`,
+    file,
+    name: file.name,
+    size: file.size,
+    insertedAt: 2000,
+    source: 'memory' as const,
+  });
+
+  const runDirectWithHistory = (pendingHandoff: readonly File[], historyState: HistoryState) =>
+    prepareTabUploadBatch([local5], [], {
+      currentTab: 'database',
+      hasActiveResult: true,
+      fromHandoff: false,
+      validateFile: checkDatabaseFile,
+      createItem: makeItem,
+      buildRejectedError: buildRejectedFilesError,
+      checkCombinedSize: (newItems) =>
+        checkCombinedSizeWithReservedHandoff(
+          requestFilesAfterAdd([existing40], newItems, historyState),
+          pendingHandoff,
+          'database',
+          maxBytes,
+          (reserved) =>
+            requestFilesAfterAddWithReserved([existing40], newItems, reserved, historyState),
+        ),
+    });
+
+  // 1. Latest (no pin): same-name replacement (40 -> 10) + 5 = 15 <= 50 -> passes.
+  const latestState: HistoryState = { policy: 'latest', pins: {} };
+  assert.equal(runDirectWithHistory([handoffSameName10], latestState).kind, 'accepted');
+  // Unpinned Latest with larger 48MB same-name pending handoff -> 48 + 5 = 53 > 50 -> blocks.
+  assert.equal(runDirectWithHistory([handoffSameName48], latestState).kind, 'rejected');
+
+  // 2. Distinct name (40 + 10 + 5 = 55 > 50) -> still rejected.
+  assert.equal(runDirectWithHistory([handoffOther10], latestState).kind, 'rejected');
+
+  // 3. Oldest & Set-pinned existing.csv (v1=40): incoming 48MB same-name handoff is not sent, so 40 + 5 = 45 <= 50 -> passes.
+  const oldestState: HistoryState = { policy: 'oldest', pins: {} };
+  const pinnedState: HistoryState = { policy: 'latest', pins: { 'existing.csv': 'v1' } };
+  assert.equal(runDirectWithHistory([handoffSameName48], oldestState).kind, 'accepted');
+  assert.equal(runDirectWithHistory([handoffSameName48], pinnedState).kind, 'accepted');
+
+  // Empty reserved handoff list delegates to requestFilesAfterAdd cleanly.
+  assert.deepEqual(
+    requestFilesAfterAddWithReserved([existing40], [makeItem(local5)], [], latestState).map((f) => f.id),
+    ['f1', 'new-local.csv'],
+  );
+});
+
+test('removing one version keeps column overrides while another version of the name stays', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [
+      { id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' },
+      { id: 'f2', file: fakeFile('customers.csv'), name: 'customers.csv', size: 120, insertedAt: 2000, source: 'memory' },
+    ],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  state = databaseReducer(state, {
+    type: 'setOverrides',
+    overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }),
+  });
+
+  // The newer version goes; the older one still owns the same tables.
+  const kept = databaseReducer(state, { type: 'removeFile', id: 'f2' });
+  assert.deepEqual(kept.files.map((file) => file.id), ['f1']);
+  assert.deepEqual(kept.overrides['customers\0customer_name'], { masking: 'mask' });
+
+  // The last version of the name goes: its drafts are cleaned up.
+  const cleaned = databaseReducer(kept, { type: 'removeFile', id: 'f1' });
+  assert.deepEqual(cleaned.overrides, {});
+});
+
+test('sticky history notice survives override, settings, and save changes', () => {
+  const notice = new AppError({ kind: 'forbidden', what: '기록 없음', why: 'why', how: 'how', status: 403 });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'updateNoticeError', error: notice });
+
+  for (const action of [
+    { type: 'setOverrides', overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }) },
+    { type: 'resetOverrides' },
+    { type: 'setSettings', patch: { dbEngine: 'duckdb' } },
+    { type: 'startSaveDb', now: 10 },
+  ] satisfies Array<Parameters<typeof databaseReducer>[1]>) {
+    const next = databaseReducer(state, action);
+    assert.notEqual(next, state, `${action.type} is applied`);
+    assert.equal(next.noticeError, notice, `${action.type} keeps the notice`);
+    assert.equal(next.noticeSticky, true, `${action.type} keeps the notice sticky`);
+  }
+
+  // A file-list change may still clear it, as before.
+  const removed = databaseReducer(state, { type: 'removeFile', id: 'f1' });
+  assert.equal(removed.noticeError, null);
+});
+
+test('a plain notice is cleared by override edits, a reset, and the start of a save', () => {
+  const notice = new AppError({ kind: 'server', what: '잠깐 문제가 있었어요', why: 'why', how: 'how', status: 500 });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = { ...state, noticeError: notice, noticeSticky: false };
+
+  for (const action of [
+    { type: 'setOverrides', overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }) },
+    { type: 'resetOverrides' },
+    { type: 'startSaveDb', now: 10 },
+  ] satisfies Array<Parameters<typeof databaseReducer>[1]>) {
+    const next = databaseReducer(state, action);
+    assert.notEqual(next, state, `${action.type} is applied`);
+    assert.equal(next.noticeError, null, `${action.type} clears the plain notice`);
+    assert.equal(next.noticeSticky, false, `${action.type} leaves the notice not sticky`);
+  }
+});
+
+test('the history notice stays through override edits, a reset, and the start of a save, and a successful save clears it', () => {
+  const notice = new AppError({ kind: 'forbidden', what: '기록 없음', why: 'why', how: 'how', status: 403 });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'updateNoticeError', error: notice });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 10,
+  });
+
+  for (const action of [
+    { type: 'setOverrides', overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }) },
+    { type: 'resetOverrides' },
+    { type: 'startSaveDb', now: 20 },
+  ] satisfies Array<Parameters<typeof databaseReducer>[1]>) {
+    const next = databaseReducer(state, action);
+    assert.equal(next.noticeError, notice, `${action.type} keeps the sticky notice`);
+    assert.equal(next.noticeSticky, true, `${action.type} keeps the notice sticky`);
+  }
+
+  // The save that follows succeeds: its result is not hidden by the notice.
+  const started = databaseReducer(state, { type: 'startSaveDb', now: 20 });
+  const saved = databaseReducer(started, { type: 'dismissNoticeError' });
+  assert.equal(saved.noticeError, null);
+  assert.equal(saved.noticeSticky, false);
 });

@@ -12,6 +12,26 @@ type LoadState =
   | { status: 'ready'; report: DoctorReport }
   | { status: 'error'; error: AppError };
 
+/** What sits under the header: a waiting line, a notice and retry, or the report. */
+function SettingsBody({ state, onRetry }: Readonly<{ state: LoadState; onRetry: () => void }>) {
+  if (state.status === 'loading') {
+    return (
+      <output className={styles.loading}>
+        {settingsCopy.loading}
+      </output>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <ErrorNotice
+        error={state.error}
+        actions={<Button onPress={onRetry}>{settingsCopy.retry}</Button>}
+      />
+    );
+  }
+  return <ReportView report={state.report} onRefresh={onRetry} />;
+}
+
 /**
  * Entry of the "settings" tab: what this computer can do, read from
  * `GET /api/doctor`. Each check becomes one action ("한글(HWP) 파일 읽기:
@@ -54,18 +74,7 @@ export default function SettingsTab({
           <p className={styles.lead}>{settingsCopy.lead}</p>
           <TrustBadge />
         </header>
-        {state.status === 'loading' ? (
-          <p role="status" className={styles.loading}>
-            {settingsCopy.loading}
-          </p>
-        ) : state.status === 'error' ? (
-          <ErrorNotice
-            error={state.error}
-            actions={<Button onPress={load}>{settingsCopy.retry}</Button>}
-          />
-        ) : (
-          <ReportView report={state.report} onRefresh={load} />
-        )}
+        <SettingsBody state={state} onRetry={load} />
 
         <section className={styles.memorySection} aria-labelledby="settings-memory">
           <h3 id="settings-memory" className={styles.heading}>
@@ -117,7 +126,7 @@ function toAppError(error: unknown): AppError {
 }
 
 /** The loaded report, split into actions and others. */
-export function ReportView({ report, onRefresh }: { report: DoctorReport; onRefresh: () => void }) {
+export function ReportView({ report, onRefresh }: Readonly<{ report: DoctorReport; onRefresh: () => void }>) {
   const actions = report.checks.filter((check) => actionCopy[check.name] !== undefined);
   const others = report.checks.filter((check) => actionCopy[check.name] === undefined);
 
@@ -169,7 +178,7 @@ export function ReportView({ report, onRefresh }: { report: DoctorReport; onRefr
   );
 }
 
-function CheckList({ checks }: { checks: readonly DoctorCheck[] }) {
+function CheckList({ checks }: Readonly<{ checks: readonly DoctorCheck[] }>) {
   return (
     <ul className={styles.list}>
       {checks.map((check, index) => (
@@ -179,7 +188,7 @@ function CheckList({ checks }: { checks: readonly DoctorCheck[] }) {
   );
 }
 
-function CheckItem({ check }: { check: DoctorCheck }) {
+function CheckItem({ check }: Readonly<{ check: DoctorCheck }>) {
   const action = actionCopy[check.name];
   const tone = checkTone(check);
   const stateText =

@@ -301,7 +301,8 @@ def test_xlsx_rich_workbook_end_to_end(tmp_path: Path) -> None:
     p1_text = "\n".join(b.text for b in p1.blocks)
     assert "2026년도 예산 집행 현황" in p1_text
     assert "비고: 확정안" in p1_text
-    assert "김담당" in p1_text and "[D6] 집행률 기준치 초과 달성" in p1_text
+    assert "김담당" in p1_text
+    assert "[D6] 집행률 기준치 초과 달성" in p1_text
     hf_text = " ".join(b.text for b in p1.header_footer_blocks)
     assert "공공재정 보고서" in hf_text
     assert "AutoETL XLSX" in hf_text
@@ -312,7 +313,8 @@ def test_xlsx_rich_workbook_end_to_end(tmp_path: Path) -> None:
     assert p2.tables[0].headers == ["지표", "통과여부"]
     assert p2.tables[0].rows == [["품질게이트", "TRUE"]]
     chart_tbl = p2.tables[1]
-    assert chart_tbl.caption is not None and "분기별 실적" in chart_tbl.caption
+    assert chart_tbl.caption is not None
+    assert "분기별 실적" in chart_tbl.caption
     assert chart_tbl.rows == [["Q1", "100"], ["Q2", "150"]]
     assert len(p2.visual_regions) == 1
     assert p2.visual_regions[0].element_kind == ElementKind.FIGURE_IMAGE

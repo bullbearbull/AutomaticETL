@@ -398,4 +398,10 @@ test('formatPlainDatabaseNote replaces internal jargon and maps table_N to filen
     formatPlainDatabaseNote('structured_string · 해시화 · PII 권한 분리 · 외래 키'),
     '구조화된 코드 문자열 · 알아볼 수 없게 바꾸기 · 개인정보 보호 분리 · 연결 열',
   );
+  assert.equal(formatPlainDatabaseNote('외래키'), '연결 열');
+  assert.equal(formatPlainDatabaseNote('외래  키'), '연결 열');
+  assert.equal(formatPlainDatabaseNote('단일칼럼키'), '한 열이 행을 구분함');
+  assert.equal(formatPlainDatabaseNote('단일 칼럼  키'), '한 열이 행을 구분함');
+  assert.equal(formatPlainDatabaseNote('결측없음'), '빈 칸 없음');
+  assert.equal(formatPlainDatabaseNote('결측  없음 · 결측'), '빈 칸 없음 · 빈 칸');
 });

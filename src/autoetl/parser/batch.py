@@ -21,6 +21,7 @@ from autoetl.parser.adapters import (
 )
 from autoetl.parser.chunker import ChunkOptions
 from autoetl.parser.exporters import is_bundle_tables_workbook, render_routing_report_markdown
+from autoetl.parser.pdf.extractor import skipped_page_warnings
 from autoetl.parser.pipeline import (
     inspect_document,
     parse_and_export,
@@ -158,6 +159,15 @@ def _try_resume_cached_item(
         return None
     doc_meta = payload.get("document")
     if not isinstance(doc_meta, dict) or doc_meta.get("sha256") != file_sha:
+        return None
+
+    # 페이지를 건너뛴 번들은 일부 내용이 빠져 있으므로 다시 파싱해 보완한다.
+    warnings = payload.get("warnings")
+    if (
+        not plan_only
+        and isinstance(warnings, list)
+        and skipped_page_warnings(str(item) for item in warnings)
+    ):
         return None
 
     if plan_only:

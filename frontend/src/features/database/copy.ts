@@ -72,6 +72,17 @@ export const maskingKeyCopy = {
     '주의: 이 PC의 비밀 키 파일을 다른 계정도 읽을 수 있게 열려 있어요. 본인만 읽을 수 있도록 파일 권한을 제한해 주세요.',
 } as const;
 
+/**
+ * How a table keys its rows: a made-up id (자동 일련번호, named when the
+ * server gave it a name) or the columns taken from the file.
+ */
+function pkRowCopy(tableName: string, cols: string[], surrogate: string | null): string {
+  const candidates = cols.join(', ');
+  if (surrogate === null) return `${tableName}: ${candidates}`;
+  const label = surrogate === '일련번호' ? '자동 일련번호' : `자동 일련번호(${surrogate})`;
+  return `${tableName}: ${label}를 새로 만들어요 (후보: ${candidates})`;
+}
+
 export const settingsCopy = {
   heading: '세부 설정',
   dbEngine: {
@@ -129,6 +140,46 @@ export const listCopy = {
   unsupportedFormatsHeading: '넣을 수 있는 파일 형식',
 } as const;
 
+/** The Set box text, shared by its label so the visible words come first. */
+const fileSetCopy = { setButton: '기준으로 쓰기(Set)', unsetButton: '기준으로 쓰기 취소' } as const;
+
+/**
+ * Copy for one row of the DB tab's file list (one row per name) and its folded
+ * version history. Main-screen text stays plain; the words 기준 버전과 Set
+ * appear where the row explains what pressing Set does.
+ */
+export const fileHistoryCopy = {
+  versionsTitle: (count: number) => `이 이름으로 넣은 기록 ${count}개`,
+  latestTag: '최신',
+  baselineTag: '기준 버전',
+  insertDate: (dateText: string) => `넣은 시각: ${dateText}`,
+  /**
+   * The Set box's own label. It starts with the text the box shows, so the
+   * visible words are part of the accessible name (WCAG 2.5.3), then names
+   * the version the press applies to.
+   */
+  setLabel: (name: string, dateText: string, isSet: boolean) =>
+    `${isSet ? fileSetCopy.unsetButton : fileSetCopy.setButton} ${name} · 넣은 시각 ${dateText}`,
+  setButton: fileSetCopy.setButton,
+  unsetButton: fileSetCopy.unsetButton,
+  appliedPeriod: (startText: string, endText: string) => `쓰는 기간: ${startText} ~ ${endText}`,
+  appliedFrom: (startText: string) => `쓰는 기간: ${startText}부터`,
+  appliedUnknown: '쓰는 기간: 아직 없어요',
+  expandLabel: (name: string, count: number) =>
+    `${name} 파일에 넣은 기록 ${count}개 펼치기`,
+  collapseLabel: (name: string) => `${name} 파일에 넣은 기록 접기`,
+  announceLatest: (name: string) => `${withParticle(name, '은/는')} 가장 최근에 넣은 버전이에요`,
+  announcePinned: (name: string) => `${withParticle(name, '을/를')} 기준 버전으로 골랐어요`,
+  announceUnpinned: (name: string) => `${withParticle(name, '은/는')} 기준 버전을 풀고 기본 버전을 다시 써요`,
+  setFailed: {
+    what: '기준 버전을 바꾸지 못했어요',
+    why: '이 PC에 기록을 남기는 기능이 꺼져 있거나, 그 사이에 목록이 바뀌었을 수 있어요.',
+    how: '표시를 원래대로 돌려놓았어요. 잠시 뒤 다시 눌러 주세요.',
+  },
+  setUnavailable: '아직 이 PC에 저장하기 전이라 기준 버전으로 고를 수 없어요',
+} as const;
+
+
 export const resultCopy = {
   loadingTitle: '표를 살펴보는 중이에요',
   loadingBody: '열의 성격과 표끼리의 연결을 자동으로 찾고 있어요.',
@@ -181,11 +232,7 @@ export const resultCopy = {
   relations: {
     pkHeading: '각 표의 대표 키(행을 구분하는 열)',
     pkRow: (tableName: string, cols: string[], surrogate: string | null) =>
-      surrogate
-        ? surrogate === '일련번호'
-          ? `${tableName}: 자동 일련번호를 새로 만들어요 (후보: ${cols.join(', ')})`
-          : `${tableName}: 자동 일련번호(${surrogate})를 새로 만들어요 (후보: ${cols.join(', ')})`
-        : `${tableName}: ${cols.join(', ')}`,
+      pkRowCopy(tableName, cols, surrogate),
     fkHeading: '표끼리 연결된 관계',
     fkNone: '표 사이에 연결된 관계가 없어요. 각 표를 따로 저장해요.',
     fkCard: (child: string, childCols: string[], parent: string, parentCols: string[], cardinality: string) =>
@@ -387,6 +434,32 @@ export const databaseErrorCopy = {
     why: '파일에 표 머리글과 행이 들어 있지 않을 수 있어요.',
     how: '첫 줄에 열 이름이 있는 CSV·TSV·엑셀(.xlsx) 파일인지 확인해 주세요.',
   },
+  historyNotSaved: {
+    what: '이 PC에 기록을 남기지 못했어요',
+    why: '파일 이력 폴더를 읽거나 쓸 수 없어요. 이 화면에서 이 PC에 파일을 남기는 기능이 꺼진 모드일 수도 있어요.',
+    how: '이번 화면에서는 그대로 살펴보고 저장할 수 있어요. 새로고침하면 넣은 파일 목록이 사라지니 필요하면 지금 저장해 주세요.',
+  },
+  historySaveFailed: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 파일은 이 PC 이력에 남기지 못했어요`
+        : `파일 ${names.length}개는 이 PC 이력에 남기지 못했어요`,
+    why: '이 PC에 기록을 남기는 중에 문제가 생겼어요.',
+    how: '화면의 파일로는 계속 쓸 수 있어요.',
+  }),
+  historyFilesUnreadable: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 파일을 이 PC에서 불러오지 못했어요`
+        : `이 PC에 남긴 파일 ${names.length}개를 불러오지 못했어요`,
+    why: '이 PC 파일 이력에 있던 원본을 찾을 수 없어요. 목록이 바뀌었거나 저장된 파일이 지워졌을 수 있어요.',
+    how: '아래 파일을 목록에서 빼고 다시 넣어 주세요. 다시 넣으면 이번 내용으로 새 기록을 남겨요.',
+  }),
+  historyNothingToSend: {
+    what: '보낼 수 있는 파일이 없어요',
+    why: '화면에 남은 파일이 이 PC 파일 이력에만 있고, 그 원본을 이 화면에서 읽을 수 없어요.',
+    how: '파일을 다시 넣어 주세요. 다시 넣으면 이번 내용으로 새 기록을 남기고 바로 살펴봐요.',
+  },
   loadFailed: {
     what: 'DB 파일을 만들다 멈췄어요',
     why: '오류 행이 있거나, 표 사이의 연결 조건에 맞지 않는 값이 들어 있을 수 있어요.',
@@ -431,9 +504,9 @@ export function formatPlainDatabaseNote(
     .replace(/외래\s*키/g, '연결 열')
     .replace(/단일\s*칼럼\s*키/g, '한 열이 행을 구분함')
     .replace(/결측\s*없음/g, '빈 칸 없음')
-    .replace(/결측/g, '빈 칸')
-    .replace(/structured_string/g, '구조화된 코드 문자열')
-    .replace(/해시화/g, '알아볼 수 없게 바꾸기')
+    .replaceAll('결측', '빈 칸')
+    .replaceAll('structured_string', '구조화된 코드 문자열')
+    .replaceAll('해시화', '알아볼 수 없게 바꾸기')
     .replace(/PII\s*권한\s*분리/g, '개인정보 보호 분리')
     .replace(/\bPII\b/g, '개인정보');
 }

@@ -25,7 +25,7 @@ export function Details({
   isExpanded,
   onExpandedChange,
   className,
-}: DetailsProps) {
+}: Readonly<DetailsProps>) {
   return (
     <Disclosure
       className={[styles.details, className ?? ''].join(' ').trim()}

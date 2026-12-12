@@ -7,6 +7,6 @@ export interface VisuallyHiddenProps {
 }
 
 /** Hides content visually but keeps it for screen readers. */
-export function VisuallyHidden({ children }: VisuallyHiddenProps) {
+export function VisuallyHidden({ children }: Readonly<VisuallyHiddenProps>) {
   return <span className={styles.root}>{children}</span>;
 }

@@ -132,7 +132,8 @@ def test_decode_pdf_image_stream_dct_and_jpx_passthrough() -> None:
     assert (jpg.width, jpg.height) == (8, 8)
 
     dct_alias = decode_pdf_image_stream(jpeg, filters=["/DCT"], color_space=None, width=8, height=8)
-    assert dct_alias is not None and dct_alias.extension == ".jpg"
+    assert dct_alias is not None
+    assert dct_alias.extension == ".jpg"
 
     jp2 = decode_pdf_image_stream(
         b"fake-jp2", filters=["/JPXDecode"], color_space=None, width=4, height=4
@@ -166,9 +167,11 @@ def test_decode_pdf_image_stream_rgb_gray_cmyk_and_decoded_data() -> None:
         height=2,
         decoded_data=rgb,
     )
-    assert img is not None and img.extension == ".png"
+    assert img is not None
+    assert img.extension == ".png"
     dec = decode_png(img.data)
-    assert dec is not None and dec.pixels == rgb
+    assert dec is not None
+    assert dec.pixels == rgb
 
     gray = bytes([0, 64, 128, 255])
     img_gray = decode_pdf_image_stream(
@@ -177,7 +180,8 @@ def test_decode_pdf_image_stream_rgb_gray_cmyk_and_decoded_data() -> None:
     assert img_gray is not None
     dec_gray = decode_png(img_gray.data)
     assert dec_gray is not None
-    assert dec_gray.channels == 1 and dec_gray.pixels == gray
+    assert dec_gray.channels == 1
+    assert dec_gray.pixels == gray
 
     cmyk = bytes([0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255, 10, 20, 30, 40])
     img_cmyk = decode_pdf_image_stream(
@@ -198,7 +202,9 @@ def test_decode_pdf_image_stream_channel_guess_from_pixel_length() -> None:
     )
     assert img3 is not None
     dec3 = decode_png(img3.data)
-    assert dec3 is not None and dec3.channels == 3 and dec3.pixels == rgb
+    assert dec3 is not None
+    assert dec3.channels == 3
+    assert dec3.pixels == rgb
 
     gray = bytes([1, 2, 3, 4])
     img1 = decode_pdf_image_stream(
@@ -206,7 +212,9 @@ def test_decode_pdf_image_stream_channel_guess_from_pixel_length() -> None:
     )
     assert img1 is not None
     dec1 = decode_png(img1.data)
-    assert dec1 is not None and dec1.channels == 1 and dec1.pixels == gray
+    assert dec1 is not None
+    assert dec1.channels == 1
+    assert dec1.pixels == gray
 
     # RGB 이름이지만 버퍼가 w*h뿐이면 그레이 추정 경로를 탄다.
     img_short = decode_pdf_image_stream(
@@ -214,7 +222,8 @@ def test_decode_pdf_image_stream_channel_guess_from_pixel_length() -> None:
     )
     assert img_short is not None
     dec_short = decode_png(img_short.data)
-    assert dec_short is not None and dec_short.channels == 1
+    assert dec_short is not None
+    assert dec_short.channels == 1
 
     # 어떤 길이 조건에도 맞지 않으면 None(페이지 렌더러 폴백).
     assert (
@@ -354,7 +363,8 @@ def test_decode_png_joins_multiple_idat_chunks() -> None:
         + _chunk(b"IEND", b"")
     )
     dec = decode_png(png)
-    assert dec is not None and dec.pixels == rgb
+    assert dec is not None
+    assert dec.pixels == rgb
 
 
 def test_decode_png_gray_alpha_and_to_grayscale_paths() -> None:
@@ -362,7 +372,8 @@ def test_decode_png_gray_alpha_and_to_grayscale_paths() -> None:
     scanlines = b"\x00" + bytes([10, 255, 200, 0])
     png = _custom_png(2, 1, color_type=4, scanlines=scanlines)
     dec = decode_png(png)
-    assert dec is not None and dec.channels == 2
+    assert dec is not None
+    assert dec.channels == 2
     assert to_grayscale(dec) == bytes([10, 200])
 
     # 1채널은 그대로 반환한다.
@@ -423,7 +434,8 @@ def test_crop_decoded_image_fully_outside_still_yields_one_pixel() -> None:
     assert out is not None
     assert (out.width, out.height) == (1, 1)
     dec = decode_png(out.data)
-    assert dec is not None and dec.pixels == bytes([30, 30, 100])
+    assert dec is not None
+    assert dec.pixels == bytes([30, 30, 100])
 
     # x1==x0이어도 최소 1픽셀 폭을 보장한다.
     degenerate = crop_decoded_image(img, 2, 2, 2, 2)

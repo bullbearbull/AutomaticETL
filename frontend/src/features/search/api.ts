@@ -8,9 +8,20 @@ import {
   isAppError,
   networkError,
 } from '../../lib/errors.ts';
+import { displayText } from '../../lib/strings.ts';
 import { searchErrorCopy } from './copy.ts';
 
 export type RerankerKind = 'none' | 'onnx';
+export type DocumentType = 'general' | 'provision';
+export type DocumentTypeSelection = 'auto' | DocumentType;
+
+export interface DocumentTypeDetectionInfo {
+  docType: DocumentType;
+  articleCount: number;
+  hasSupplement: boolean;
+  hasEnforcementCue: boolean;
+  articleRatio: number;
+}
 
 export interface IndexedDocumentInfo {
   docId: string;
@@ -21,6 +32,11 @@ export interface IndexedDocumentInfo {
   pageCount: number;
   sectionCount: number;
   tableCount: number;
+  docType: DocumentType | null;
+  detection: DocumentTypeDetectionInfo | null;
+  detectedStartDate: string | null;
+  detectedEndDate: string | null;
+  needsReview: boolean;
 }
 
 export interface SectionNodeInfo {
@@ -116,6 +132,7 @@ export interface DocTableQueryResult {
 
 export interface DocIndexBuildRequest {
   files: Array<{ filename: string; content_base64: string }>;
+  doc_type?: DocumentTypeSelection;
 }
 
 export interface DocIndexQueryRequest {
@@ -149,8 +166,10 @@ function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+/** Strings pass through, missing values get the fallback, anything else is shown as text. */
 function str(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : value === undefined || value === null ? fallback : String(value);
+  if (value === undefined || value === null) return fallback;
+  return displayText(value, fallback);
 }
 
 function optStr(value: unknown): string | null {
@@ -169,10 +188,6 @@ function optNum(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function bool(value: unknown): boolean {
-  return Boolean(value);
-}
-
 function strList(value: unknown): string[] {
   return asArray(value).map((item) => str(item)).filter((item) => item.length > 0);
 }
@@ -181,8 +196,27 @@ function rawStrList(value: unknown): string[] {
   return asArray(value).map((item) => str(item));
 }
 
+function parseDocumentType(value: unknown): DocumentType | null {
+  return value === 'general' || value === 'provision' ? value : null;
+}
+
+function normalizeDetection(raw: unknown): DocumentTypeDetectionInfo | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const r = raw as RawRecord;
+  const docType = parseDocumentType(r.doc_type);
+  if (!docType) return null;
+  return {
+    docType,
+    articleCount: Math.max(0, Math.trunc(num(r.article_count, 0))),
+    hasSupplement: r.has_supplement === true,
+    hasEnforcementCue: r.has_enforcement_cue === true,
+    articleRatio: Math.max(0, Math.min(1, num(r.article_ratio, 0))),
+  };
+}
+
 function normalizeDocument(raw: unknown): IndexedDocumentInfo {
   const r = asRecord(raw);
+  const detection = normalizeDetection(r.detection);
   return {
     docId: str(r.doc_id),
     sourcePath: str(r.source_path),
@@ -192,6 +226,11 @@ function normalizeDocument(raw: unknown): IndexedDocumentInfo {
     pageCount: Math.max(1, num(r.page_count, 1)),
     sectionCount: Math.max(0, num(r.section_count, 0)),
     tableCount: Math.max(0, num(r.table_count, 0)),
+    docType: parseDocumentType(r.doc_type) ?? detection?.docType ?? null,
+    detection,
+    detectedStartDate: optStr(r.detected_start_date),
+    detectedEndDate: optStr(r.detected_end_date),
+    needsReview: r.needs_review === true,
   };
 }
 
@@ -292,7 +331,7 @@ export function normalizeQueryResponse(raw: unknown): SearchEvidencePack {
     query: str(r.query),
     mode: str(r.mode, 'fts5_bm25'),
     rerankerModel: optStr(r.reranker_model),
-    floorCalibrated: bool(r.floor_calibrated),
+    floorCalibrated: Boolean(r.floor_calibrated),
     elapsedMs: Math.max(0, num(r.elapsed_ms, 0)),
     totalCandidates: Math.max(0, num(r.total_candidates, r.hits.length)),
     hits: r.hits.map(normalizeHit),
@@ -326,7 +365,7 @@ export function normalizeTableSqlResponse(raw: unknown): DocTableQueryResult {
     columns: rawStrList(r.columns),
     rows: r.rows.map((row) => rawStrList(row)),
     totalMatched: Math.max(0, num(r.total_matched, r.rows.length)),
-    truncated: bool(r.truncated),
+    truncated: Boolean(r.truncated),
     sqlExecuted: str(r.sql_executed),
   };
 }

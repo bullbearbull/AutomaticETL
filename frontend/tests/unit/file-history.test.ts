@@ -299,6 +299,103 @@ test('NFC and surrounding whitespace refer to the same name', () => {
   assert.equal(resolveVersion(pinned, `  ${composed}  `, 'latest')?.id, 'v1');
 });
 
+function dated(
+  id: string,
+  name: string,
+  offsetMs: number,
+  start: string,
+  end: string,
+): FileVersion {
+  return { ...version(id, name, offsetMs), effectiveStartDate: start, effectiveEndDate: end };
+}
+
+test('resolveVersion by asOf picks the version whose range contains the day', () => {
+  const history = historyOf(
+    dated('jan', 'plan.txt', 0, '2024-01-01', '2024-01-31'),
+    dated('feb', 'plan.txt', 10, '2024-02-01', '2024-02-29'),
+  );
+
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-01-15')?.id, 'jan');
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-02-15')?.id, 'feb');
+});
+
+test('resolveVersion by asOf returns null outside every range', () => {
+  const history = historyOf(
+    dated('jan', 'plan.txt', 0, '2024-01-01', '2024-01-31'),
+    dated('feb', 'plan.txt', 10, '2024-02-01', '2024-02-29'),
+  );
+
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2023-12-31'), null);
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-03-01'), null);
+});
+
+test('resolveVersion by asOf treats the end date as inclusive', () => {
+  const history = historyOf(dated('v1', 'plan.txt', 0, '2024-01-01', '2024-01-31'));
+
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-01-01')?.id, 'v1');
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-01-31')?.id, 'v1');
+});
+
+test('resolveVersion by asOf prefers the later start date on overlapping ranges', () => {
+  const history = historyOf(
+    dated('base', 'plan.txt', 20, '2024-01-01', '2024-12-31'),
+    dated('override', 'plan.txt', 10, '2024-06-01', '2024-06-30'),
+  );
+
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-06-15')?.id, 'override');
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-07-15')?.id, 'base');
+});
+
+test('resolveVersion by asOf breaks a start date tie by the later insert', () => {
+  const history = historyOf(
+    dated('early', 'plan.txt', 0, '2024-01-01', '2024-12-31'),
+    dated('late', 'plan.txt', 10, '2024-01-01', '2024-12-31'),
+  );
+
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-01-01')?.id, 'late');
+  assert.equal(resolveVersion(history, 'plan.txt', 'oldest', undefined, '2024-01-01')?.id, 'late');
+});
+
+test('resolveVersion by asOf skips versions without dates', () => {
+  const history = historyOf(
+    version('undated', 'plan.txt', 20),
+    dated('dated', 'plan.txt', 0, '2024-01-01', '2024-12-31'),
+  );
+
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-06-01')?.id, 'dated');
+
+  const onlyUndated = historyOf(version('undated', 'plan.txt', 0));
+  assert.equal(resolveVersion(onlyUndated, 'plan.txt', 'latest', undefined, '2024-06-01'), null);
+
+  const halfDated = historyOf({ ...version('half', 'plan.txt', 0), effectiveStartDate: '2024-01-01' });
+  assert.equal(resolveVersion(halfDated, 'plan.txt', 'latest', undefined, '2024-06-01'), null);
+});
+
+test('resolveVersion prefers the insert date over asOf', () => {
+  const history = historyOf(
+    dated('jan', 'plan.txt', 0, '2024-01-01', '2024-01-31'),
+    dated('feb', 'plan.txt', 10, '2024-02-01', '2024-02-29'),
+  );
+
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', T0, '2024-02-15')?.id, 'jan');
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', T0 + 99, '2024-02-15'), null);
+});
+
+test('resolveVersion prefers asOf over a pin and over the policy', () => {
+  const history = setPinned(
+    historyOf(
+      dated('pinned', 'plan.txt', 0, '2024-01-01', '2024-01-31'),
+      dated('later', 'plan.txt', 10, '2024-02-01', '2024-02-29'),
+    ),
+    'pinned',
+    'plan.txt',
+  );
+
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest')?.id, 'pinned');
+  assert.equal(resolveVersion(history, 'plan.txt', 'latest', undefined, '2024-02-15')?.id, 'later');
+  assert.equal(resolveVersion(history, 'plan.txt', 'oldest', undefined, '2024-02-15')?.id, 'later');
+});
+
 test('formatInsertDate prints zero-padded local time with milliseconds', () => {
   const ms = new Date(2024, 2, 5, 4, 6, 7, 8).getTime();
   assert.equal(formatInsertDate(ms), '2024-03-05 04:06:07.008');
