@@ -43,9 +43,11 @@ from autoetl.docindex.contracts import (
     IndexedProvisionReference,
     IndexedProvisionVersion,
     IndexedTableInfo,
+    ProvisionDateEditResult,
     ProvisionTreeNode,
     SectionContent,
     SectionNode,
+    StartRestoreSource,
     TableQueryResult,
 )
 from autoetl.docindex.doc_type import DocumentType, detect_document_type
@@ -401,6 +403,16 @@ class _ProvisionTimeline:
                     self.review.update((pid, latest_id))
                 if end > latest_end:
                     latest_end, latest_id = end, pid
+
+    def changed_review_ids(self, versions: Sequence[_ProvisionVersion]) -> list[str]:
+        """Compare persisted and recomputed flags in version and provision order."""
+        changed: list[str] = []
+        for version in versions:
+            for row in version.provisions.values():
+                provision_id = str(row["provision_id"])
+                if bool(row["needs_review"]) != (provision_id in self.review):
+                    changed.append(provision_id)
+        return changed
 
 
 _ProvisionPath = tuple[tuple[str, str, int], ...]
@@ -1084,6 +1096,7 @@ class DocumentIndex:
             "p.provision_id, p.lineage_key, p.parent_id, p.kind, "
             "p.effective_start_date, p.effective_end_date, "
             "p.start_source, p.end_source, p.detected_end_date, p.detection_needs_review, "
+            "p.needs_review, "
             "r.years AS end_years "
             "FROM provision_versions v LEFT JOIN provisions p ON p.doc_id = v.doc_id "
             "LEFT JOIN provision_relative_ends r ON r.provision_id = p.provision_id "
@@ -1099,7 +1112,9 @@ class DocumentIndex:
                 versions[version_id].provisions[str(row["lineage_key"])] = row
         return list(versions.values())
 
-    def _relink_provisions_in_tx(self, name_key: str) -> None:
+    def _relink_provisions_in_tx(
+        self, name_key: str, *, report_review_changes: bool = False
+    ) -> list[str]:
         """시행일 순으로 이전 조항, 유효 기간, 검토 표시를 다시 계산한다."""
         versions = self._load_provision_versions(name_key)
         timeline = _ProvisionTimeline(
@@ -1119,6 +1134,7 @@ class DocumentIndex:
                 for pid, prior, start, start_source, end, end_source in timeline.changes
             ],
         )
+        return timeline.changed_review_ids(versions) if report_review_changes else []
 
     def _delete_document_in_tx(self, doc_id: str) -> None:
         """현재 트랜잭션 안에서 문서와 연계된 FTS5·섹션·표 행을 제거한다."""
@@ -1238,19 +1254,32 @@ class DocumentIndex:
             for field, value in ((_START_DATE_FIELD, start_date), (_END_DATE_FIELD, end_date))
             if value is not None
         }
-        return self._edit_provision_dates(provision_id, dates, validate_interval=False)
+        return self._edit_provision_dates(provision_id, dates, validate_interval=False).provision
 
     def edit_provision_dates(
         self, provision_id: str, dates: Mapping[str, str | None]
     ) -> IndexedProvision:
         """지정한 날짜를 고정하거나 null로 자동 계산을 복구하고 유효 기간을 확인한다."""
-        if dates.keys() - {_START_DATE_FIELD, _END_DATE_FIELD}:
-            raise ValueError("시행일과 종료일만 변경할 수 있습니다.")
-        return self._edit_provision_dates(provision_id, dates, validate_interval=True)
+        return self._edit_provision_dates(provision_id, dates, validate_interval=True).provision
+
+    def edit_provision_dates_with_details(
+        self, provision_id: str, dates: Mapping[str, str | None]
+    ) -> ProvisionDateEditResult:
+        """Edit dates and report persisted review changes in timeline order."""
+        return self._edit_provision_dates(
+            provision_id, dates, validate_interval=True, report_review_changes=True
+        )
 
     def _edit_provision_dates(
-        self, provision_id: str, dates: Mapping[str, str | None], *, validate_interval: bool
-    ) -> IndexedProvision:
+        self,
+        provision_id: str,
+        dates: Mapping[str, str | None],
+        *,
+        validate_interval: bool,
+        report_review_changes: bool = False,
+    ) -> ProvisionDateEditResult:
+        if validate_interval and dates.keys() - {_START_DATE_FIELD, _END_DATE_FIELD}:
+            raise ValueError("시행일과 종료일만 변경할 수 있습니다.")
         for value in dates.values():
             if value is not None:
                 _validate_provision_date(value)
@@ -1267,8 +1296,11 @@ class DocumentIndex:
             ).fetchone()
             if previous is None:
                 raise KeyError(provision_id)
+            start_restore_source = None
             if _START_DATE_FIELD in dates:
-                self._set_provision_start_in_tx(previous, dates[_START_DATE_FIELD])
+                start_restore_source = self._set_provision_start_in_tx(
+                    previous, dates[_START_DATE_FIELD]
+                )
             if _END_DATE_FIELD in dates:
                 end_date = dates[_END_DATE_FIELD]
                 self._conn.execute(
@@ -1276,8 +1308,11 @@ class DocumentIndex:
                     "end_source = ? WHERE provision_id = ?",
                     (end_date, "default" if end_date is None else "user", provision_id),
                 )
+            changed_reviews = []
             if dates:
-                self._relink_provisions_in_tx(str(previous["name_key"]))
+                changed_reviews = self._relink_provisions_in_tx(
+                    str(previous["name_key"]), report_review_changes=report_review_changes
+                )
             row = self._conn.execute(
                 f"SELECT {_PROVISION_COLUMNS} FROM provisions WHERE provision_id = ?",
                 (provision_id,),
@@ -1290,10 +1325,14 @@ class DocumentIndex:
                 and edited.effective_end_date < edited.effective_start_date
             ):
                 raise ValueError("조항 종료일은 시행일보다 빠를 수 없습니다.")
-            return edited
+            return ProvisionDateEditResult(edited, changed_reviews, start_restore_source)
 
-    def _set_provision_start_in_tx(self, previous: _NamedRow, start_date: str | None) -> None:
+    def _set_provision_start_in_tx(
+        self, previous: _NamedRow, start_date: str | None
+    ) -> StartRestoreSource | None:
+        """Set the start date and return the baseline used to clear a user pin."""
         provision_id = previous["provision_id"]
+        restored_from: StartRestoreSource | None = None
         if start_date is not None:
             self._conn.execute(
                 "INSERT OR IGNORE INTO provision_start_baselines "
@@ -1303,19 +1342,22 @@ class DocumentIndex:
             )
             source = "user"
         elif previous["start_source"] != "user":
-            return
+            return None
         elif previous["baseline_start"] is not None:
             start_date, source = previous["baseline_start"], previous["baseline_source"]
+            restored_from = "original"
         else:
             # Legacy pins replaced the original date. The version provides the stored fallback.
             start_date = str(previous["version_start"])
             insert_date = _provision_insert_date(int(previous["version_insert_date_ms"]))
             source = "insert" if start_date == insert_date else "auto"
+            restored_from = "version_fallback"
         self._conn.execute(
             "UPDATE provisions SET effective_start_date = ?, start_source = ? "
             "WHERE provision_id = ?",
             (start_date, source, provision_id),
         )
+        return restored_from
 
     def get_outline(self, doc_id: str | None = None) -> list[SectionNode]:
         """문서 전체 또는 특정 문서의 제목 계층 목차(Outline Tree)를 반환한다."""
