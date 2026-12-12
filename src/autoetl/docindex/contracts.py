@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import Field, NonNegativeInt, PositiveInt
@@ -10,6 +11,7 @@ from autoetl.contracts.common import ContractModel
 from autoetl.docindex.doc_type import DocumentType, DocumentTypeDetection
 
 DOCINDEX_CONTRACT_VERSION = "0.1.0"
+StartRestoreSource = Literal["original", "version_fallback"]
 
 
 class IndexedDocument(ContractModel):
@@ -54,6 +56,15 @@ class IndexedProvision(ContractModel):
     end_source: Literal["auto", "user", "default"]
     needs_review: bool
     previous_provision_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ProvisionDateEditResult:
+    """The edited provision, changed review flags, and source of any start restoration."""
+
+    provision: IndexedProvision
+    review_changed_provision_ids: list[str]
+    start_restore_source: StartRestoreSource | None = None
 
 
 class ProvisionTreeNode(IndexedProvision):

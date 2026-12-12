@@ -9,15 +9,20 @@ import json
 import sqlite3
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Event
 from typing import Any
 from xml.sax.saxutils import escape
 
 import pytest
 
+from autoetl.docindex import DocumentIndex
 from autoetl.docindex.contracts import IndexedProvision, IndexedProvisionReference
+from autoetl.parser.pipeline import parse_document
 from autoetl.parser.ui import create_ui_server
+from autoetl.ui import server as ui_server
 from autoetl.ui.server import _MAX_REQUEST_BYTES, LocalParserUiServer
 
 _BUILD = "/api/docindex/build"
@@ -90,9 +95,7 @@ def _post(
     return result
 
 
-def _download_dates(
-    server: LocalParserUiServer, token: str, provision_id: str, tmp_path: Path
-) -> tuple[str, str, str, str]:
+def _download(server: LocalParserUiServer, token: str) -> bytes:
     connection = http.client.HTTPConnection(server.host, server.port, timeout=5)
     try:
         connection.request(
@@ -101,8 +104,15 @@ def _download_dates(
         response = connection.getresponse()
         content = response.read()
         assert response.status == 200
+        return content
     finally:
         connection.close()
+
+
+def _download_dates(
+    server: LocalParserUiServer, token: str, provision_id: str, tmp_path: Path
+) -> tuple[str, str, str, str]:
+    content = _download(server, token)
     downloaded = tmp_path / f"{token}.sqlite"
     downloaded.write_bytes(content)
     with closing(sqlite3.connect(downloaded)) as db:
@@ -130,6 +140,14 @@ def _build(
 def _assert_indexed_fields(payload: dict[str, Any]) -> IndexedProvision:
     fields = {key: payload[key] for key in IndexedProvision.model_fields}
     return IndexedProvision.model_validate(fields)
+
+
+def _article_edit_request(
+    server: LocalParserUiServer, index_id: str, doc_id: str
+) -> dict[str, str]:
+    result = _post(server, _PROVISIONS, {"index_id": index_id, "doc_id": doc_id})
+    article = next(row for row in result["provisions"] if row["label"] == "제2조")
+    return {"index_id": index_id, "provision_id": str(article["provision_id"])}
 
 
 def test_build_automatically_indexes_provisions_and_returns_tree_and_references(
@@ -294,6 +312,42 @@ def test_provision_routes_inherit_loopback_request_guards(server: LocalParserUiS
     )
 
 
+@pytest.mark.parametrize("failure_stage", ["snapshot", "publish"])
+def test_snapshot_failure_still_reports_the_saved_date(
+    server: LocalParserUiServer, monkeypatch: pytest.MonkeyPatch, failure_stage: str
+) -> None:
+    index_id, document = _build(server)
+    selection = {"index_id": index_id, "doc_id": document["doc_id"]}
+    listed = _post(server, _PROVISIONS, selection)
+    article = next(row for row in listed["provisions"] if row["label"] == "제2조")
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError("fictional snapshot failure")
+
+    if failure_stage == "snapshot":
+        monkeypatch.setattr("autoetl.ui.server._snapshot_sqlite", fail)
+    else:
+        snapshots = server._httpd.docindex_store.provision_snapshots
+        monkeypatch.setattr(snapshots, "create", fail)
+    result = _post(
+        server,
+        _DATES,
+        {
+            "index_id": index_id,
+            "provision_id": article["provision_id"],
+            "start_date": "2041-06-07",
+        },
+    )
+
+    assert result["provision"]["effective_start_date"] == "2041-06-07"
+    assert result["download_token"] is None
+    assert isinstance(result["download_error"], str)
+    assert "fictional snapshot failure" not in result["download_error"]
+    stored = _post(server, _PROVISIONS, selection)
+    saved = next(row for row in stored["provisions"] if row["label"] == "제2조")
+    assert _assert_indexed_fields(saved) == IndexedProvision.model_validate(result["provision"])
+
+
 def test_date_edit_download_includes_changes_held_in_the_write_ahead_log(
     server: LocalParserUiServer, tmp_path: Path
 ) -> None:
@@ -324,6 +378,88 @@ def test_date_edit_download_includes_changes_held_in_the_write_ahead_log(
     assert downloaded[:2] == (new_start, "user")
 
 
+def test_concurrent_edits_each_download_their_own_committed_date(
+    server: LocalParserUiServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index_id, document = _build(server)
+    request = _article_edit_request(server, index_id, document["doc_id"])
+    first_copy = Event()
+    second_copy = Event()
+    real_snapshot = ui_server._snapshot_sqlite
+
+    def pause_first_snapshot(source: Path, target: Path) -> None:
+        if first_copy.is_set():
+            second_copy.set()
+        else:
+            first_copy.set()
+            second_copy.wait(timeout=2)
+        real_snapshot(source, target)
+
+    monkeypatch.setattr(ui_server, "_snapshot_sqlite", pause_first_snapshot)
+    start_dates = ("2041-04-01", "2041-09-01")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(_post, server, _DATES, {**request, "start_date": start_dates[0]})
+        assert first_copy.wait(timeout=5)
+        second = pool.submit(_post, server, _DATES, {**request, "start_date": start_dates[1]})
+        results = (first.result(timeout=5), second.result(timeout=5))
+
+    assert results[0]["download_token"] != results[1]["download_token"]
+    for result, expected_start in zip(results, start_dates, strict=True):
+        assert result["provision"]["effective_start_date"] == expected_start
+        snapshot = _download_dates(
+            server, result["download_token"], request["provision_id"], tmp_path
+        )
+        assert snapshot[:2] == (expected_start, "user")
+
+
+@pytest.mark.parametrize("capacity", [1, 2])
+def test_build_never_evicts_an_index_while_its_edit_snapshot_is_pending(
+    server: LocalParserUiServer, monkeypatch: pytest.MonkeyPatch, capacity: int
+) -> None:
+    store = server._httpd.docindex_store
+    monkeypatch.setattr(store, "_max_items", capacity)
+    active_id, active_doc = _build(server)
+    active = _article_edit_request(server, active_id, active_doc["doc_id"])
+    idle_selection = None
+    if capacity == 2:
+        idle_id, idle_doc = _build(server)
+        idle_selection = {"index_id": idle_id, "doc_id": idle_doc["doc_id"]}
+    copying = Event()
+    release = Event()
+    real_snapshot = ui_server._snapshot_sqlite
+
+    def pause_snapshot(source: Path, target: Path) -> None:
+        copying.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("fictional snapshot was not released")
+        real_snapshot(source, target)
+
+    monkeypatch.setattr(ui_server, "_snapshot_sqlite", pause_snapshot)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        edit = pool.submit(_post, server, _DATES, {**active, "start_date": "2041-04-01"})
+        try:
+            assert copying.wait(timeout=5)
+            if idle_selection is None:
+                result = _post(server, _BUILD, {"files": [_docx_file()]}, expected=503)
+                assert "사용 중" in result["error"]
+            else:
+                _post(server, _PROVISIONS, idle_selection)
+                _build(server)
+                _post(server, _PROVISIONS, idle_selection, expected=404)
+        finally:
+            release.set()
+        edited = edit.result(timeout=5)
+
+    assert edited["download_error"] is None
+    selection = {"index_id": active_id, "doc_id": active_doc["doc_id"]}
+    stored = _post(server, _PROVISIONS, selection)
+    saved = next(row for row in stored["provisions"] if row["label"] == "제2조")
+    assert saved["effective_start_date"] == "2041-04-01"
+    if capacity == 1:
+        _build(server)
+        _post(server, _PROVISIONS, selection, expected=404)
+
+
 def test_build_keeps_indexed_documents_when_one_analysis_fails(
     server: LocalParserUiServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,3 +473,93 @@ def test_build_keeps_indexed_documents_when_one_analysis_fails(
     assert document["doc_id"]
     assert "doc_type" not in document
     assert built["summary"]["warnings"]
+
+
+def test_date_edit_reports_review_changes_on_the_preceding_version(
+    server: LocalParserUiServer, tmp_path: Path
+) -> None:
+    index_id, first_doc = _build(server)
+    first_request = _article_edit_request(server, index_id, first_doc["doc_id"])
+    revised_lines = [line.replace("2041년 2월 3일", "2042년 1월 1일") for line in _RULES]
+    revised = _docx_file(revised_lines)
+    path = tmp_path / revised["filename"]
+    path.write_bytes(base64.b64decode(revised["content_base64"]))
+    db_path = server._httpd.docindex_store.get(index_id)
+    assert db_path is not None
+    with DocumentIndex(db_path) as index:
+        revised_id, indexed, *_ = index.index_parsed_document(parse_document(path))
+    assert indexed
+    request = _article_edit_request(server, index_id, revised_id)
+
+    edited = _post(server, _DATES, {**request, "start_date": _START})
+
+    assert edited["provision"]["effective_start_date"] == _START
+    assert edited["review_changed_provision_ids"] == [first_request["provision_id"]]
+    previous = _post(server, _PROVISIONS, {"index_id": index_id, "doc_id": first_doc["doc_id"]})
+    article = next(row for row in previous["provisions"] if row["label"] == "제2조")
+    assert article["effective_end_date"] == "2041-02-02"
+    assert article["needs_review"] is True
+
+    restored = _post(server, _DATES, {**request, "start_date": None})
+
+    assert restored["review_changed_provision_ids"] == [first_request["provision_id"]]
+
+
+@pytest.mark.parametrize(
+    ("source", "start"), [("original", "2041-03-04"), ("version_fallback", _START)]
+)
+def test_start_date_unpin_reports_whether_the_baseline_existed(
+    server: LocalParserUiServer, source: str, start: str
+) -> None:
+    lines = (*_RULES, "다만, 제2조는 2041년 3월 4일부터 시행한다.")
+    index_id, document = _build(server, lines=lines)
+    request = _article_edit_request(server, index_id, document["doc_id"])
+    pinned = _post(server, _DATES, {**request, "start_date": "2041-04-01"})
+    if source == "version_fallback":
+        db_path = server._httpd.docindex_store.get(index_id)
+        assert db_path is not None
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute(
+                "DELETE FROM provision_start_baselines WHERE provision_id = ?",
+                (request["provision_id"],),
+            )
+
+    cleared = _post(server, _DATES, {**request, "start_date": None})
+
+    assert cleared["start_restore_source"] == source
+    assert cleared["provision"]["effective_start_date"] == start
+    assert cleared["provision"]["start_source"] == "auto"
+    assert pinned["start_restore_source"] is None
+    already_auto = _post(server, _DATES, {**request, "start_date": None})
+    assert already_auto["start_restore_source"] is None
+
+
+def test_edit_downloads_do_not_evict_the_zip_or_change_earlier_snapshots(
+    server: LocalParserUiServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index_id, document = _build(server)
+    request = _article_edit_request(server, index_id, document["doc_id"])
+    bundles = server._httpd.bundle_store
+    monkeypatch.setattr(bundles, "_max_items", 1)
+    snapshots = server._httpd.docindex_store.provision_snapshots
+    monkeypatch.setattr(snapshots, "_max_items", 2)
+    bundle_dir = tmp_path / "fictional-bundle"
+    bundle_dir.mkdir()
+    (bundle_dir / "note.txt").write_text("Paper model", encoding="utf-8")
+    zip_token = bundles.put_zip(bundle_dir, "paper-model.zip")
+
+    first = _post(server, _DATES, {**request, "start_date": "2041-04-01"})
+    second = _post(server, _DATES, {**request, "start_date": "2041-09-01"})
+    at_capacity = _post(server, _DATES, {**request, "start_date": "2041-10-01"})
+
+    assert at_capacity["provision"]["effective_start_date"] == "2041-10-01"
+    assert at_capacity["download_token"] is None
+    assert isinstance(at_capacity["download_error"], str)
+    with zipfile.ZipFile(io.BytesIO(_download(server, zip_token))) as archive:
+        assert archive.read("note.txt") == b"Paper model"
+    assert first["download_token"] != second["download_token"]
+    for edited in (first, second):
+        snapshot = _download_dates(
+            server, edited["download_token"], request["provision_id"], tmp_path
+        )
+        assert snapshot[0] == edited["provision"]["effective_start_date"]

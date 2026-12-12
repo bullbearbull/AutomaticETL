@@ -50,9 +50,12 @@ from autoetl.parser.exporters import (
 )
 from autoetl.parser.layout_detector import create_layout_detector
 from autoetl.parser.pipeline import parse_and_export, parse_page_selection, supported_extensions
+from autoetl.ui.provision_snapshots import ProvisionSnapshotStore
 from autoetl.ui.static_files import STATIC_RESPONSE_HEADERS, load_static_bundle, lookup_static_file
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from autoetl.docindex.contracts import ProvisionTreeNode
     from autoetl.docindex.doc_type import DocumentType
     from autoetl.ui.file_history import FileHistoryStore
@@ -121,6 +124,7 @@ _PROVISION_DATE_FIELDS = ("start_date", "end_date")
 _BASE64_DECODE_ERROR = "파일 Base64 디코딩에 실패했다."
 _DOCINDEX_DOWNLOAD_NAME = "autoetl_docindex.sqlite"
 _DOCINDEX_CONTENT_TYPE = "application/vnd.sqlite3"
+_DOCINDEX_NOT_FOUND = "문서 인덱스를 찾을 수 없다(만료되었거나 잘못된 index_id)."
 
 
 def _decode_docindex_file(item: Any, allowed: Sequence[str]) -> tuple[str, bytes]:
@@ -492,39 +496,86 @@ class _BundleStore:
         shutil.rmtree(self._dir, ignore_errors=True)
 
 
+class _DocIndexEntry:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.edit_lock = threading.Lock()
+        self.active_edits = 0
+
+
+class _DocIndexCapacityError(RuntimeError):
+    """The index cache has no slot available outside of active edits."""
+
+
 class _DocIndexStore:
     """로컬 웹 UI의 원문 문서 인덱스(`.sqlite`)와 선택 ONNX 리랭커 인스턴스를 LRU 관리한다."""
 
     def __init__(self, max_items: int = _MAX_CACHED_DOC_INDEXES) -> None:
         self._dir = Path(tempfile.mkdtemp(prefix="autoetl_ui_docindex_"))
+        self.provision_snapshots = ProvisionSnapshotStore()
         self._max_items = max_items
         self._lock = threading.Lock()
-        self._items: OrderedDict[str, Path] = OrderedDict()
+        self._items: OrderedDict[str, _DocIndexEntry] = OrderedDict()
         self._rerankers: OrderedDict[str, Any] = OrderedDict()
 
     def allocate(self) -> tuple[str, Path]:
         token = secrets.token_hex(12)
         return token, self._dir / f"{token}.sqlite"
 
-    def register(self, token: str, db_path: Path) -> None:
+    def register(self, token: str, db_path: Path, bundles: _BundleStore) -> str:
+        """Publish an index and its initial download when a cache slot is available."""
         with self._lock:
-            self._items[token] = db_path
-            while len(self._items) > self._max_items:
-                _old_tok, old_path = self._items.popitem(last=False)
-                old_path.unlink(missing_ok=True)
+            oldest = self._eviction_candidate_locked()
+            download_token = bundles.put_file(
+                db_path, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
+            )
+            if oldest is not None:
+                self._items[oldest].path.unlink(missing_ok=True)
+                del self._items[oldest]
+            self._items[token] = _DocIndexEntry(db_path)
+            return download_token
 
-    def get(self, token: str) -> Path | None:
+    def _eviction_candidate_locked(self) -> str | None:
+        if len(self._items) < self._max_items:
+            return None
+        for token, entry in self._items.items():
+            if entry.active_edits == 0:
+                return token
+        raise _DocIndexCapacityError("모든 문서 인덱스 캐시 항목이 사용 중이다.")
+
+    def _get_entry_locked(self, token: str) -> _DocIndexEntry | None:
         if not token or not all(ch in "0123456789abcdef" for ch in token):
             return None
+        entry = self._items.get(token)
+        if entry is None:
+            return None
+        if not entry.path.is_file():
+            self._items.pop(token, None)
+            return None
+        self._items.move_to_end(token)
+        return entry
+
+    def get(self, token: str) -> Path | None:
         with self._lock:
-            db_path = self._items.get(token)
-            if db_path is None:
-                return None
-            if not db_path.is_file():
-                self._items.pop(token, None)
-                return None
-            self._items.move_to_end(token)
-            return db_path
+            entry = self._get_entry_locked(token)
+            return entry.path if entry is not None else None
+
+    @contextlib.contextmanager
+    def edit(self, token: str) -> Iterator[Path | None]:
+        """Serialize date edits and their snapshots for this index."""
+        with self._lock:
+            entry = self._get_entry_locked(token)
+            if entry is not None:
+                entry.active_edits += 1
+        if entry is None:
+            yield None
+            return
+        try:
+            with entry.edit_lock:
+                yield entry.path
+        finally:
+            with self._lock:
+                entry.active_edits -= 1
 
     def get_onnx_reranker(self, model_path_raw: str) -> Any:
         from autoetl.docindex.reranker import OnnxCrossEncoderReranker
@@ -552,6 +603,7 @@ class _DocIndexStore:
         return reranker
 
     def close(self) -> None:
+        self.provision_snapshots.close()
         with self._lock:
             self._rerankers.clear()
             self._items.clear()
@@ -952,21 +1004,32 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
 
         if path_only.startswith("/api/download/"):
             token = path_only[len("/api/download/") :].strip("/")
+            self._handle_download(token)
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "알 수 없는 경로다."})
+
+    def _handle_download(self, token: str) -> None:
+        snapshot = self.server.docindex_store.provision_snapshots.read(token)
+        if snapshot is None:
             found = self.server.bundle_store.get(token)
             if found is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "요청한 번들을 찾을 수 없다."})
                 return
             file_path, dl_name, content_type = found
-            content_disp = _build_content_disposition(dl_name, file_path, content_type)
-            self._send_bytes(
-                HTTPStatus.OK,
-                file_path.read_bytes(),
-                content_type=content_type,
-                extra_headers={"Content-Disposition": content_disp},
-            )
-            return
-
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": "알 수 없는 경로다."})
+            content = file_path.read_bytes()
+        else:
+            file_path = Path(_DOCINDEX_DOWNLOAD_NAME)
+            dl_name, content_type = _DOCINDEX_DOWNLOAD_NAME, _DOCINDEX_CONTENT_TYPE
+            content = snapshot
+        self._send_bytes(
+            HTTPStatus.OK,
+            content,
+            content_type=content_type,
+            extra_headers={
+                "Content-Disposition": _build_content_disposition(dl_name, file_path, content_type)
+            },
+        )
 
     def _read_json_body(self) -> dict[str, Any] | None:
         content_type = self.headers.get("Content-Type", "")
@@ -1027,10 +1090,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         index_id = str(req.get("index_id", "")).strip()
         db_path = self.server.docindex_store.get(index_id)
         if db_path is None:
-            self._send_json(
-                HTTPStatus.NOT_FOUND,
-                {"error": "문서 인덱스를 찾을 수 없다(만료되었거나 잘못된 index_id)."},
-            )
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": _DOCINDEX_NOT_FOUND})
             return None
         return db_path
 
@@ -1083,10 +1143,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         for doc in outline["documents"]:
             analysis = summary.document_analyses.get(doc["doc_id"])
             documents.append({**doc, **analysis.model_dump(mode="json")} if analysis else doc)
-        download_token = self.server.bundle_store.put_file(
-            db_path, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
+        download_token = self.server.docindex_store.register(
+            index_id, db_path, self.server.bundle_store
         )
-        self.server.docindex_store.register(index_id, db_path)
         return {
             "index_id": index_id,
             "download_token": download_token,
@@ -1117,6 +1176,10 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         index_id, db_path = self.server.docindex_store.allocate()
         try:
             payload = self._build_docindex_response(decoded_files, index_id, db_path, doc_type)
+        except _DocIndexCapacityError as exc:
+            db_path.unlink(missing_ok=True)
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+            return
         except ParserInputError:
             db_path.unlink(missing_ok=True)
             self._send_json(
@@ -1167,24 +1230,27 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, {"doc_id": doc_id, "provisions": flat, "tree": roots})
 
     def _handle_docindex_provision_dates(self, req: dict[str, Any]) -> None:
+        index_id = str(req.get("index_id", "")).strip()
+        with self.server.docindex_store.edit(index_id) as db_path:
+            if db_path is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": _DOCINDEX_NOT_FOUND})
+                return
+            payload = self._edit_docindex_provision_dates(db_path, req)
+        if payload is not None:
+            self._send_json(HTTPStatus.OK, payload)
+
+    def _edit_docindex_provision_dates(
+        self, db_path: Path, req: dict[str, Any]
+    ) -> dict[str, Any] | None:
         from autoetl.docindex import DocumentIndex
 
-        db_path = self._resolve_docindex_db(req)
-        if db_path is None:
-            return
         provision_id = self._docindex_required_id(req, "provision_id")
         if provision_id is None:
-            return
+            return None
         try:
             dates = _requested_provision_dates(req)
             with DocumentIndex(db_path) as index:
-                provision = index.edit_provision_dates(provision_id, dates)
-            with tempfile.TemporaryDirectory(prefix="autoetl_ui_docsnap_") as td:
-                snapshot = Path(td) / _DOCINDEX_DOWNLOAD_NAME
-                _snapshot_sqlite(db_path, snapshot)
-                download_token = self.server.bundle_store.put_file(
-                    snapshot, _DOCINDEX_DOWNLOAD_NAME, content_type=_DOCINDEX_CONTENT_TYPE
-                )
+                edited = index.edit_provision_dates_with_details(provision_id, dates)
         except ValueError:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
@@ -1194,20 +1260,35 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     )
                 },
             )
-            return
+            return None
         except KeyError:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "조항을 찾을 수 없다."})
-            return
+            return None
         except Exception:
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 {"error": "조항 날짜 변경 중 내부 오류가 발생했다."},
             )
-            return
-        self._send_json(
-            HTTPStatus.OK,
-            {"provision": provision.model_dump(mode="json"), "download_token": download_token},
-        )
+            return None
+        return {
+            "provision": edited.provision.model_dump(mode="json"),
+            "review_changed_provision_ids": edited.review_changed_provision_ids,
+            "start_restore_source": edited.start_restore_source,
+            **self._provision_download(db_path),
+        }
+
+    def _provision_download(self, db_path: Path) -> dict[str, str | None]:
+        """Publish a download after the date edit has committed."""
+        try:
+            token = self.server.docindex_store.provision_snapshots.create(
+                lambda target: _snapshot_sqlite(db_path, target)
+            )
+        except Exception:
+            return {
+                "download_token": None,
+                "download_error": "날짜는 저장됐지만 내려받기 파일을 만들 수 없다.",
+            }
+        return {"download_token": token, "download_error": None}
 
     def _handle_docindex_query(self, req: dict[str, Any]) -> None:
         from autoetl.docindex import DocumentToolkit

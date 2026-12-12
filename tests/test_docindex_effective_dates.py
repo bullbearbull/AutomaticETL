@@ -58,6 +58,44 @@ def _parsed_document(*blocks: tuple[ElementKind, str]) -> ParsedDocument:
     )
 
 
+@pytest.mark.parametrize(
+    ("opener", "closer"),
+    [
+        ('"', '"'),
+        ("'", "'"),
+        ("\u201c", "\u201d"),
+        ("\u2018", "\u2019"),
+        ("「", "」"),
+        ("『", "』"),
+    ],
+)
+def test_unquoted_lines_keeps_one_marker_per_nonempty_quoted_line(opener: str, closer: str) -> None:
+    lines = (f"앞 {opener}가", "나", "", f"다{closer} 끝", "다음")
+
+    assert effective_dates._unquoted_lines(lines) == ('앞 "', '"', "", '" 끝', "다음")
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (("앞 「미완성 『인용』 뒤", "다음"), ('앞 「미완성 " 뒤', "다음")),
+        (("「바깥 『안쪽」 끝』",), ('" 끝』',)),
+        (("『앞 「미완성", "다음 \u201d"), ("『앞 「미완성", "다음 \u201d")),
+        (("앞 'a'b 'c' 끝",), ("앞 'a'b \" 끝",)),
+        (("앞 A'x'1 끝",), ("앞 A'x'1 끝",)),
+        (("한'인용'글 \uff15'항목'\uff16 _'목록'_",), ('한"글 \uff15"\uff16 _"_',)),
+        ((r'앞 "인용\" 끝',), ('앞 " 끝',)),
+        (('앞 "한\r둘\u2028셋" 끝\r다음',), ('앞 " 끝', "다음")),
+        (("'' \"\"",), ('" "',)),
+        ((), ()),
+    ],
+)
+def test_unquoted_lines_keeps_leftmost_matching_and_boundary_rules(
+    lines: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    assert effective_dates._unquoted_lines(lines) == expected
+
+
 @pytest.mark.parametrize("date_text", ["2031년 3월 1일", "2031. 3. 1.", "2031-03-01"])
 def test_document_start_from_supplementary_explicit_date(date_text: str) -> None:
     document = [

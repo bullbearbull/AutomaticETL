@@ -8,6 +8,7 @@ from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
+from string import ascii_letters, digits
 from typing import TYPE_CHECKING, Literal
 
 from autoetl.docindex.doc_type import article_heading, document_lines, source_offset
@@ -38,11 +39,9 @@ _ARTICLE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08][^)\uff09\n]*[)\uff09]\s*"
 _RULE_TITLE = re.compile(r"시행일|유효\s*기간")
 _RULE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08]\s*(?:{_RULE_TITLE.pattern})\s*[)\uff09]\s*"
 _DOCUMENT_SUBJECT = r"이\s*(?:법(?:률)?|규정|규칙|조례|시행령)\s*(?:은|는)\s*"
-_QUOTED_TEXT = re.compile(
-    r'"[^"]*"'
-    r"|(?<![A-Za-z0-9])'[^']*'(?![A-Za-z0-9])"
-    r"|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019|「[^」]*」|『[^』]*』"
-)
+_QUOTE_PAIRS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "「": "」", "『": "』"}
+_QUOTE_OPENERS = re.compile(f"[{re.escape(''.join(_QUOTE_PAIRS))}]")
+_ASCII_ALNUM = frozenset(ascii_letters + digits)
 _TARGET_TEXT = (
     rf"{_ARTICLE_TEXT}(?:\s*부터\s*{_ARTICLE_TEXT}\s*까지"
     rf"|(?:\s*(?:및|와|과|·|,)\s*{_ARTICLE_TEXT})*)"
@@ -111,10 +110,43 @@ def _iso(value: date | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _quote_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Find leftmost quotes while looking for each distinct closer only in forward order."""
+    next_closers: dict[str, int] = {}
+    consumed = 0
+    for candidate in _QUOTE_OPENERS.finditer(text):
+        start = candidate.start()
+        if start < consumed:
+            continue
+        opener = candidate[0]
+        apostrophe = opener == "'"
+        if apostrophe and start > 0 and text[start - 1] in _ASCII_ALNUM:
+            continue
+        closer = _QUOTE_PAIRS[opener]
+        end = next_closers.get(closer, start)
+        if 0 <= end <= start:
+            end = text.find(closer, start + 1)
+            next_closers[closer] = end
+        if end < 0:
+            continue
+        following = end + 1
+        if apostrophe and following < len(text) and text[following] in _ASCII_ALNUM:
+            continue
+        consumed = following
+        yield start, consumed
+
+
 def _unquoted_lines(lines: Sequence[str]) -> tuple[str, ...]:
     # Keep a marker on each quoted line so removing a quotation exposes no new clause boundary.
-    text = _QUOTED_TEXT.sub(lambda match: re.sub(r"[^\n]+", '"', match[0]), "\n".join(lines))
-    return tuple(text.splitlines())
+    text = "\n".join(lines)
+    parts: list[str] = []
+    cursor = 0
+    for start, end in _quote_spans(text):
+        parts.append(text[cursor:start])
+        parts.append(re.sub(r"[^\n]+", '"', text[start:end]))
+        cursor = end
+    parts.append(text[cursor:])
+    return tuple("".join(parts).splitlines())
 
 
 def _supplementary_heading_tail(line: str) -> str | None:
