@@ -15,8 +15,12 @@ from autoetl.collect.client import (
     CollectError,
     RateLimiter,
     Transport,
+    ascii_int,
+    check_page_echo,
+    check_page_limit,
     decode_json_object,
     mask_secret_in_error,
+    read_int,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -38,6 +42,8 @@ RESULT = "result"
 BASE_LIST = "baseList"
 OPTION_LIST = "optionList"
 PAGE_COUNT = "max_page_no"
+#: 응답이 되돌려주는 쪽 번호.
+NOW_PAGE_COUNT = "now_page_no"
 ERROR_CODE = "err_cd"
 ERROR_MESSAGE = "err_msg"
 
@@ -86,11 +92,12 @@ class FinlifeRows:
 
 @dataclass(frozen=True)
 class _Page:
-    """응답 한 쪽에서 읽은 행과 전체 쪽 수(`None`이면 모름)."""
+    """응답 한 쪽에서 읽은 행과 전체 쪽 수(`None`이면 모름), 되돌려받은 쪽 번호."""
 
     base: list[dict[str, Any]]
     options: list[dict[str, Any]]
     max_page_no: int | None
+    now_page_no: int | None = None
 
 
 class FinlifeClient:
@@ -120,7 +127,11 @@ class FinlifeClient:
         return f"FinlifeClient(auth_key={self._api_key.masked()})"
 
     def search(self, service: str, group: str, *, finance_cd: str | None = None) -> FinlifeRows:
-        """`service` 목록을 `group` 권역에서 쪽 1부터 끝 쪽까지 모아 돌려준다."""
+        """`service` 목록을 `group` 권역에서 쪽 1부터 끝 쪽까지 모아 돌려준다.
+
+        받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가
+        요청한 값과 다르면 `ApiError`를 낸다.
+        """
         name = _check_service(service)
         code = _check_group(group)
         company = _clean_finance_cd(finance_cd)
@@ -129,10 +140,14 @@ class FinlifeClient:
         page_no = 1
         while True:
             page = self._fetch(name, code, company, page_no)
+            check_page_echo(
+                SERVICE, "now_page_no", page_no, page.now_page_no, has_rows=bool(page.base)
+            )
             base.extend(page.base)
             options.extend(page.options)
             if not page.base or page.max_page_no is None or page_no >= page.max_page_no:
                 return FinlifeRows(base=base, options=options)
+            check_page_limit(SERVICE, page_no + 1, page.max_page_no)
             page_no += 1
 
     def _fetch(self, service: str, group: str, company: str | None, page_no: int) -> _Page:
@@ -255,11 +270,12 @@ def _page_from_body(body: bytes, status: int) -> _Page:
 
 
 def _page(result: Mapping[str, Any], status: int) -> _Page:
-    """`result` 객체에서 행 목록과 전체 쪽 수를 꺼낸다."""
+    """`result` 객체에서 행 목록과 전체 쪽 수, 되돌려받은 쪽 번호를 꺼낸다."""
     return _Page(
         base=_row_list(result.get(BASE_LIST), BASE_LIST, status),
         options=_row_list(result.get(OPTION_LIST), OPTION_LIST, status),
         max_page_no=_page_count(result.get(PAGE_COUNT), status),
+        now_page_no=read_int(result.get(NOW_PAGE_COUNT)),
     )
 
 
@@ -287,11 +303,10 @@ def _page_count(value: object, status: int) -> int | None:
         if value < 0:
             raise _invalid(_BAD_PAGE_COUNT, status)
         return value
-    if isinstance(value, str) and value.isascii() and value.isdigit():
-        try:
-            return int(value)
-        except ValueError:
-            raise _invalid(_BAD_PAGE_COUNT, status) from None
+    if isinstance(value, str):
+        number = ascii_int(value)
+        if number is not None:
+            return number
     raise _invalid(_BAD_PAGE_COUNT, status)
 
 

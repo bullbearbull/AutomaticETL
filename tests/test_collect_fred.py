@@ -11,12 +11,14 @@ from typing import Any
 
 import pytest
 
+from autoetl.collect import client as collect_client
 from autoetl.collect.client import (
     ApiConnectionError,
     ApiError,
     ApiLimitExceeded,
     MissingApiKeyError,
     RateLimiter,
+    TooManyPagesError,
 )
 from autoetl.collect.presets import fred as fred_module
 from autoetl.collect.presets.fred import (
@@ -68,6 +70,10 @@ ROW_DATE = "date"
 ROW_VALUE = "value"
 RATE_LIMIT_MESSAGE = "Too Many Requests"
 MASK = "****"
+#: 쪽 상한을 살피려고 테스트가 줄여 끼우는 쪽 수.
+TWO_PAGES = 2
+#: 응답이 되돌려주는 값이 틀렸는지 보려고 쓰는 지어낸 offset.
+WRONG_OFFSET = 5
 ENCODING = "utf-8-sig"
 FIRST_DATE = "2000-01-01"
 SECOND_DATE = "2001-01-01"
@@ -810,3 +816,51 @@ def test_a_huge_int_json_body_gives_the_same_error_as_a_truncated_one() -> None:
     assert type(caught) is type(expected)
     assert caught.code == expected.code
     assert caught.message == expected.message
+
+
+def _offset_page(rows: list[Any], count: Any, offset: int) -> tuple[int, bytes]:
+    """`offset`을 되돌려 싣는 관측값 한 쪽 응답."""
+    payload: dict[str, Any] = {OBSERVATIONS_KEY: rows, COUNT_KEY: count, OFFSET_PARAM: offset}
+    return _json(payload)
+
+
+def test_pagination_stops_at_the_page_limit_after_two_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    responses = [_offset_page([_row()], 9, 0), _offset_page([_row()], 9, 1)]
+    transport = FakeTransport(responses)
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.observations(SERIES)
+    assert len(transport.urls) == 2
+
+
+def test_pagination_collects_two_pages_under_the_page_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    responses = [_offset_page([_row()], 2, 0), _offset_page([_row()], 2, 1)]
+    transport = FakeTransport(responses)
+    rows = _client(transport).observations(SERIES)
+    assert len(rows) == 2
+    assert len(transport.urls) == 2
+
+
+def test_an_offset_that_does_not_match_is_invalid_response() -> None:
+    responses = [_offset_page([_row()], 9, 0), _offset_page([_row()], 9, WRONG_OFFSET)]
+    transport = FakeTransport(responses)
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.observations(SERIES)
+    assert info.value.code == INVALID_RESPONSE
+    assert OFFSET_PARAM in str(info.value)
+    assert len(transport.urls) == 2
+
+
+def test_an_offset_on_an_empty_page_is_ignored() -> None:
+    responses = [_offset_page([_row()], 9, 0), _offset_page([], 9, WRONG_OFFSET)]
+    transport = FakeTransport(responses)
+    rows = _client(transport).observations(SERIES)
+    assert len(rows) == 1
+    assert len(transport.urls) == 2

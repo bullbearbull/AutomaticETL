@@ -17,8 +17,11 @@ from autoetl.collect.client import (
     CollectError,
     RateLimiter,
     Transport,
+    check_page_echo,
+    check_page_limit,
     decode_json_object,
     mask_secret_in_error,
+    read_int,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -112,10 +115,11 @@ class _ObservationQuery:
 
 @dataclass(frozen=True)
 class _Page:
-    """응답 한 쪽에서 읽은 행과 전체 행 수(`None`이면 모름)."""
+    """응답 한 쪽에서 읽은 행과 전체 행 수(`None`이면 모름), 되돌려받은 offset."""
 
     rows: list[dict[str, Any]]
     count: int | None
+    offset: int | None = None
 
 
 class FredClient:
@@ -388,19 +392,28 @@ def _add_if_present(params: dict[str, str], name: str, value: str | None) -> Non
 
 
 def _pages(fetch: Callable[[int], _Page], max_rows: int | None) -> list[dict[str, Any]]:
-    """`offset` 0부터 쪽을 받아 이어 붙이고, 다 받거나 `max_rows`에 닿으면 멈춘다."""
+    """`offset` 0부터 쪽을 받아 이어 붙이고, 다 받거나 `max_rows`에 닿으면 멈춘다.
+
+    받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 `offset`이
+    요청한 값과 다르면 `ApiError`를 낸다.
+    """
     rows: list[dict[str, Any]] = []
     offset = 0
+    page_no = 1
     while True:
         page = fetch(offset)
+        check_page_echo(SERVICE, "offset", offset, page.offset, has_rows=bool(page.rows))
         rows.extend(page.rows)
         if max_rows is not None and len(rows) >= max_rows:
             return rows[:max_rows]
         if not page.rows:
             return rows
-        offset += len(page.rows)
-        if page.count is None or offset >= page.count:
+        next_offset = offset + len(page.rows)
+        if page.count is None or next_offset >= page.count:
             return rows
+        check_page_limit(SERVICE, page_no + 1)
+        offset = next_offset
+        page_no += 1
 
 
 def _page_from_body(body: bytes, status: int, row_key: str) -> _Page:
@@ -416,6 +429,7 @@ def _page_from_body(body: bytes, status: int, row_key: str) -> _Page:
     return _Page(
         rows=_row_list(payload.get(row_key), row_key, status),
         count=_row_count(payload.get(COUNT_KEY), status),
+        offset=read_int(payload.get(OFFSET_PARAM)),
     )
 
 

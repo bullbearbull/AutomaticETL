@@ -15,8 +15,11 @@ from autoetl.collect.client import (
     CollectError,
     RateLimiter,
     Transport,
+    check_page_limit,
     decode_json_object,
     mask_secret_in_error,
+    pages_for,
+    read_int,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -131,7 +134,10 @@ class EcosClient:
         return self._collect(KEY_STATISTIC_LIST, [])
 
     def _collect(self, service: str, args: Sequence[str]) -> list[dict[str, Any]]:
-        """`ROWS_PER_REQUEST`씩 나눠 `list_total_count`까지 모든 행을 모은다."""
+        """`ROWS_PER_REQUEST`씩 나눠 `list_total_count`까지 모든 행을 모은다.
+
+        받을 쪽이 상한을 넘으면 `TooManyPagesError`를 낸다.
+        """
         rows: list[dict[str, Any]] = []
         start = 1
         while True:
@@ -140,6 +146,8 @@ class EcosClient:
             rows.extend(chunk)
             if total is None or end >= total or not chunk:
                 return rows
+            next_page = end // ROWS_PER_REQUEST + 1
+            check_page_limit(SERVICE, next_page, pages_for(total, ROWS_PER_REQUEST))
             start = end + 1
 
     def _fetch(
@@ -302,12 +310,8 @@ def _text(value: Any) -> str:
 
 
 def _int_field(payload: dict[str, Any], name: str) -> int | None:
-    """JSON 값에서 정수를 꺼낸다. 참·거짓과 ASCII 숫자가 아닌 값은 `None`."""
-    value = payload.get(name)
-    token = value.strip() if isinstance(value, str) else None
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    return int(token) if token and token.isascii() and token.isdigit() else None
+    """JSON 값에서 정수를 꺼낸다. 참·거짓과 짧은 ASCII 숫자가 아닌 값은 `None`."""
+    return read_int(payload.get(name))
 
 
 def _rows(value: Any) -> list[dict[str, Any]]:

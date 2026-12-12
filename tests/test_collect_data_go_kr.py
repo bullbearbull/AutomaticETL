@@ -9,7 +9,15 @@ from typing import Any
 
 import pytest
 
-from autoetl.collect.client import ApiError, ApiLimitExceeded, MissingApiKeyError, RateLimiter
+from autoetl.collect import client as collect_client
+from autoetl.collect.client import (
+    INVALID_RESPONSE,
+    ApiError,
+    ApiLimitExceeded,
+    MissingApiKeyError,
+    RateLimiter,
+    TooManyPagesError,
+)
 from autoetl.collect.presets.data_go_kr import (
     KEY_ENV_VAR,
     RESULT_CODES,
@@ -20,6 +28,11 @@ from autoetl.collect.presets.data_go_kr import (
 
 TEST_KEY = "test-key-1234567890+/="
 PATH = "/1234567/SampleService/getSample"
+#: 쪽 상한을 살피려고 테스트가 줄여 끼우는 쪽 수.
+TWO_PAGES = 2
+#: 쪽 수를 넘어서는지 보는 숫자 글자 — 18자리와 19자리.
+EIGHTEEN_NINES = "9" * 18
+NINETEEN_NINES = "9" * 19
 
 GATEWAY_XML = (
     "<OpenAPI_ServiceResponse><cmmMsgHeader>"
@@ -52,24 +65,24 @@ def _query(url: str) -> dict[str, list[str]]:
     return urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
 
 
-def _xml_page(rows: list[str], total: int | str, code: str = "00") -> bytes:
+def _xml_page(rows: list[str], total: int | str, code: str = "00", page_no: int = 1) -> bytes:
     items = "".join(f"<item>{row}</item>" for row in rows)
     xml = (
         "<response><header>"
         f"<resultCode>{code}</resultCode><resultMsg>OK</resultMsg>"
         "</header><body>"
-        f"<items>{items}</items><numOfRows>10</numOfRows><pageNo>1</pageNo>"
+        f"<items>{items}</items><numOfRows>10</numOfRows><pageNo>{page_no}</pageNo>"
         f"<totalCount>{total}</totalCount>"
         "</body></response>"
     )
     return xml.encode("utf-8")
 
 
-def _json_page(items: object, total: int | str, code: str = "00") -> bytes:
+def _json_page(items: object, total: int | str, code: str = "00", page_no: int = 1) -> bytes:
     payload: dict[str, Any] = {
         "response": {
             "header": {"resultCode": code, "resultMsg": "OK"},
-            "body": {"items": items, "numOfRows": 10, "pageNo": 1, "totalCount": total},
+            "body": {"items": items, "numOfRows": 10, "pageNo": page_no, "totalCount": total},
         }
     }
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -202,9 +215,9 @@ def test_get_items_reads_json_items_given_as_a_list() -> None:
 
 def test_get_items_collects_every_page() -> None:
     pages = [
-        (200, _json_page([{"name": f"가{n}"} for n in range(10)], total=25)),
-        (200, _json_page([{"name": f"나{n}"} for n in range(10)], total=25)),
-        (200, _json_page([{"name": f"다{n}"} for n in range(5)], total=25)),
+        (200, _json_page([{"name": f"가{n}"} for n in range(10)], total=25, page_no=1)),
+        (200, _json_page([{"name": f"나{n}"} for n in range(10)], total=25, page_no=2)),
+        (200, _json_page([{"name": f"다{n}"} for n in range(5)], total=25, page_no=3)),
     ]
     transport = FakeTransport(pages)
     rows = _client(transport).get_items(PATH, {}, num_of_rows=10)
@@ -225,7 +238,10 @@ def test_get_items_stops_on_an_empty_page_before_the_total_count() -> None:
 
 
 def test_get_items_stops_at_max_pages() -> None:
-    pages = [(200, _json_page([{"name": "가"}], total=100)) for _ in range(2)]
+    pages = [
+        (200, _json_page([{"name": "가"}], total=100, page_no=1)),
+        (200, _json_page([{"name": "가"}], total=100, page_no=2)),
+    ]
     transport = FakeTransport(pages)
     _client(transport).get_items(PATH, {}, num_of_rows=1, max_pages=2)
     assert len(transport.urls) == 2
@@ -350,9 +366,9 @@ def test_get_items_returns_empty_for_unknown_items_shape() -> None:
 
 def test_get_items_reads_a_string_total_count() -> None:
     pages = [
-        (200, _json_page([{"name": f"가{n}"} for n in range(10)], total="25")),
-        (200, _json_page([{"name": f"나{n}"} for n in range(10)], total="25")),
-        (200, _json_page([{"name": f"다{n}"} for n in range(5)], total="25")),
+        (200, _json_page([{"name": f"가{n}"} for n in range(10)], total="25", page_no=1)),
+        (200, _json_page([{"name": f"나{n}"} for n in range(10)], total="25", page_no=2)),
+        (200, _json_page([{"name": f"다{n}"} for n in range(5)], total="25", page_no=3)),
     ]
     transport = FakeTransport(pages)
     rows = _client(transport).get_items(PATH, {}, num_of_rows=10)
@@ -471,3 +487,106 @@ def test_a_huge_int_json_body_gives_the_same_error_as_a_truncated_one() -> None:
     assert type(caught) is type(expected)
     assert caught.code == expected.code
     assert caught.message == expected.message
+
+
+def test_get_items_collects_two_pages_under_the_page_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    pages = [
+        (200, _json_page([{"name": f"가{n}"} for n in range(10)], total=20, page_no=1)),
+        (200, _json_page([{"name": f"나{n}"} for n in range(10)], total=20, page_no=2)),
+    ]
+    transport = FakeTransport(pages)
+    rows = _client(transport).get_items(PATH, {}, num_of_rows=10)
+    assert len(rows) == 20
+    assert len(transport.urls) == 2
+
+
+def test_get_items_raises_when_the_page_limit_leaves_pages_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    transport = FakeTransport([(200, _json_page([{"name": "가"}] * 10, total=30, page_no=1))])
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.get_items(PATH, {}, num_of_rows=10)
+    assert len(transport.urls) == 1
+
+
+def test_get_items_stops_at_max_pages_under_the_page_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    pages = [
+        (200, _json_page([{"name": "가"}] * 10, total=30, page_no=1)),
+        (200, _json_page([{"name": "나"}] * 10, total=30, page_no=2)),
+    ]
+    transport = FakeTransport(pages)
+    rows = _client(transport).get_items(PATH, {}, num_of_rows=10, max_pages=TWO_PAGES)
+    assert len(rows) == 20
+    assert len(transport.urls) == 2
+
+
+def test_get_items_rejects_a_page_number_that_does_not_match() -> None:
+    pages = [
+        (200, _json_page([{"name": "가"}], total=30, page_no=1)),
+        (200, _json_page([{"name": "나"}], total=30, page_no=1)),
+    ]
+    transport = FakeTransport(pages)
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.get_items(PATH, {}, num_of_rows=1)
+    assert info.value.code == "invalid-response"
+    assert "pageNo" in str(info.value)
+    assert len(transport.urls) == 2
+
+
+def test_get_items_ignores_a_page_number_on_an_empty_page() -> None:
+    pages = [
+        (200, _json_page([{"name": "가"}], total=30, page_no=1)),
+        (200, _json_page([], total=30, page_no=7)),
+    ]
+    transport = FakeTransport(pages)
+    rows = _client(transport).get_items(PATH, {}, num_of_rows=1)
+    assert len(rows) == 1
+    assert len(transport.urls) == 2
+
+
+def test_get_items_reads_the_page_number_from_xml() -> None:
+    pages = [
+        (200, _xml_page(["<name>가</name>"], total=2, page_no=1)),
+        (200, _xml_page(["<name>나</name>"], total=2, page_no=2)),
+    ]
+    transport = FakeTransport(pages)
+    rows = _client(transport).get_items(PATH, {}, num_of_rows=1)
+    assert [row["name"] for row in rows] == ["가", "나"]
+    assert len(transport.urls) == 2
+
+
+def test_get_items_rejects_an_xml_page_number_that_does_not_match() -> None:
+    pages = [
+        (200, _xml_page(["<name>가</name>"], total=2, page_no=1)),
+        (200, _xml_page(["<name>나</name>"], total=2, page_no=1)),
+    ]
+    transport = FakeTransport(pages)
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.get_items(PATH, {}, num_of_rows=1)
+    assert info.value.code == INVALID_RESPONSE
+    assert len(transport.urls) == 2
+
+
+def test_get_items_stops_after_a_total_count_too_long_to_read() -> None:
+    body = _json_page([{"name": "가"}], total=NINETEEN_NINES, page_no=1)
+    transport = FakeTransport([(200, body)])
+    rows = _client(transport).get_items(PATH, {})
+    assert len(rows) == 1
+    assert len(transport.urls) == 1
+
+
+def test_get_items_raises_for_an_eighteen_digit_total_count() -> None:
+    body = _json_page([{"name": "가"}], total=EIGHTEEN_NINES, page_no=1)
+    client = _client(FakeTransport([(200, body)]))
+    with pytest.raises(TooManyPagesError):
+        client.get_items(PATH, {})

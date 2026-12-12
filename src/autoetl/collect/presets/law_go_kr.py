@@ -14,8 +14,12 @@ from autoetl.collect.client import (
     CollectError,
     RateLimiter,
     Transport,
+    ascii_int,
+    check_page_echo,
+    check_page_limit,
     decode_json_object,
     mask_secret_in_error,
+    pages_for,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -72,10 +76,11 @@ _FILTER_KEY = re.compile(r"[\dA-Za-z]+", re.ASCII)
 
 @dataclass(frozen=True)
 class _Page:
-    """응답 한 쪽에서 읽은 행 목록과 전체 건수."""
+    """응답 한 쪽에서 읽은 행 목록과 전체 건수, 되돌려받은 쪽 번호."""
 
     rows: list[dict[str, Any]]
     total_count: int | None
+    page_no: int | None = None
 
 
 class LawClient:
@@ -118,7 +123,8 @@ class LawClient:
         """`target` 목록을 `page` 1부터 `totalCnt`까지 모아 돌려준다.
 
         `search_scope`는 1(이름)·2(본문)이고 `filters`는 대상별 추가 조건이다.
-        빈 쪽이 오면 멈추고, `max_rows`를 주면 그만큼만 모은다.
+        빈 쪽이 오면 멈추고, `max_rows`를 주면 그만큼만 모은다. 받을 쪽이 상한을 넘으면
+        `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가 요청한 값과 다르면 `ApiError`를 낸다.
         """
         name = _check_target(target)
         size = _check_display(display)
@@ -128,6 +134,7 @@ class LawClient:
         page_no = 1
         while True:
             page = self._fetch(name, {**base, PAGE_PARAM: str(page_no)})
+            check_page_echo(SERVICE, "page", page_no, page.page_no, has_rows=bool(page.rows))
             rows.extend(page.rows)
             if limit is not None and len(rows) >= limit:
                 return rows[:limit]
@@ -135,7 +142,12 @@ class LawClient:
                 return rows
             if page_no * size >= page.total_count:
                 return rows
-            page_no += 1
+            next_page = page_no + 1
+            last_page = pages_for(page.total_count, size)
+            if limit is not None:
+                last_page = min(last_page, pages_for(limit, size))
+            check_page_limit(SERVICE, next_page, last_page)
+            page_no = next_page
 
     def _fetch(self, target: str, params: Mapping[str, str]) -> _Page:
         """한 쪽을 요청하고, 오류의 글에서 OC 값을 가린다."""
@@ -304,11 +316,11 @@ def _page(payload: Mapping[str, Any], target: str, status: int) -> _Page:
     if section is None:
         raise ApiError(SERVICE, INVALID_RESPONSE, "응답에 검색 결과가 없습니다.", status=status)
     total = _int_field(section, TOTAL_COUNT, status)
-    _int_field(section, PAGE_PARAM, status)
+    page_no = _int_field(section, PAGE_PARAM, status)
     if row_key not in section and total is not None and total > 0:
         message = f"응답에서 행 목록({row_key})을 찾지 못했습니다."
         raise ApiError(SERVICE, INVALID_RESPONSE, message, status=status)
-    return _Page(rows=_rows(section.get(row_key), status), total_count=total)
+    return _Page(rows=_rows(section.get(row_key), status), total_count=total, page_no=page_no)
 
 
 def _find_section(payload: Mapping[str, Any], row_key: str) -> dict[str, Any] | None:
@@ -329,9 +341,9 @@ def _int_field(section: Mapping[str, Any], name: str, status: int) -> int | None
     if isinstance(value, int):
         return value
     if isinstance(value, str):
-        token = value.strip()
-        if token.isascii() and token.isdigit():
-            return int(token)
+        number = ascii_int(value.strip())
+        if number is not None:
+            return number
     raise _invalid_number(name, status)
 
 

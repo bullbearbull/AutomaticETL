@@ -12,12 +12,14 @@ from typing import Any
 
 import pytest
 
+from autoetl.collect import client as collect_client
 from autoetl.collect.client import (
     ApiError,
     ApiLimitExceeded,
     ApiResponseTooLargeError,
     MissingApiKeyError,
     RateLimiter,
+    TooManyPagesError,
 )
 from autoetl.collect.presets.opendart import (
     KEY_ENV_VAR,
@@ -29,6 +31,11 @@ from autoetl.collect.presets.opendart import (
 )
 
 TEST_KEY = "test-key-1234567890"
+#: 쪽 상한을 살피려고 테스트가 줄여 끼우는 쪽 수.
+TWO_PAGES = 2
+#: 쪽 수를 넘어서는지 보는 18자리·19자리 숫자 글자.
+EIGHTEEN_NINES = "9" * 18
+NINETEEN_NINES = "9" * 19
 
 CORP_XML = (
     "<result>"
@@ -733,3 +740,97 @@ def test_collect_opendart_keeps_an_existing_company_csv_when_disclosures_fail(
     existing.write_bytes(b"old content")
     _collect_with_a_failing_disclosure_list(tmp_path / "out")
     assert existing.read_bytes() == b"old content"
+
+
+def test_disclosures_collects_two_pages_under_the_page_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    pages = [
+        _json_response(_list_payload(1, TWO_PAGES, [_disclosure("가나다전자")])),
+        _json_response(_list_payload(2, TWO_PAGES, [_disclosure("라마바상사")])),
+    ]
+    transport = FakeTransport({"list.json": pages})
+    rows = _client(transport).disclosures(page_count=1)
+    assert len(rows) == 2
+    assert len(transport.urls) == 2
+
+
+def test_disclosures_raise_when_the_page_limit_leaves_pages_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    pages = [_json_response(_list_payload(1, 3, [_disclosure("가나다전자")]))]
+    transport = FakeTransport({"list.json": pages})
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.disclosures(page_count=1)
+    assert len(transport.urls) == 1
+
+
+def test_a_user_page_cap_under_the_limit_is_not_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    pages = [
+        _json_response(_list_payload(1, 3, [_disclosure("가나다전자")])),
+        _json_response(_list_payload(2, 3, [_disclosure("라마바상사")])),
+    ]
+    transport = FakeTransport({"list.json": pages})
+    rows = _client(transport).disclosures(page_count=1, max_pages=TWO_PAGES)
+    assert len(rows) == 2
+    assert len(transport.urls) == 2
+
+
+def test_a_page_number_that_does_not_match_is_invalid_response() -> None:
+    pages = [
+        _json_response(_list_payload(1, 3, [_disclosure("가나다전자")])),
+        _json_response(_list_payload(1, 3, [_disclosure("라마바상사")])),
+    ]
+    transport = FakeTransport({"list.json": pages})
+    client = _client(transport)
+    with pytest.raises(ApiError) as info:
+        client.disclosures(page_count=1)
+    assert info.value.code == "invalid-response"
+    assert "page_no" in str(info.value)
+    assert len(transport.urls) == 2
+
+
+def test_a_page_number_on_an_empty_page_is_ignored() -> None:
+    pages = [
+        _json_response(_list_payload(1, TWO_PAGES, [_disclosure("가나다전자")])),
+        _json_response(_list_payload(9, TWO_PAGES, [])),
+    ]
+    transport = FakeTransport({"list.json": pages})
+    rows = _client(transport).disclosures(page_count=1)
+    assert len(rows) == 1
+    assert len(transport.urls) == 2
+
+
+def _long_total_payload(total_page: object) -> dict[str, Any]:
+    """긴 숫자 글자를 `total_page`에 실은 공시검색 한 쪽 응답."""
+    return {
+        "status": "000",
+        "message": "정상",
+        "page_no": 1,
+        "page_count": 1,
+        "total_count": 1,
+        "total_page": total_page,
+        "list": [_disclosure("가나다전자")],
+    }
+
+
+def test_a_nineteen_digit_total_page_stops_after_the_first_page() -> None:
+    pages = [_json_response(_long_total_payload(NINETEEN_NINES))]
+    transport = FakeTransport({"list.json": pages})
+    rows = _client(transport).disclosures(page_count=1)
+    assert len(rows) == 1
+    assert len(transport.urls) == 1
+
+
+def test_an_eighteen_digit_total_page_raises_too_many_pages() -> None:
+    pages = [_json_response(_long_total_payload(EIGHTEEN_NINES))]
+    transport = FakeTransport({"list.json": pages})
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.disclosures(page_count=1)

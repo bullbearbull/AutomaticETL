@@ -10,12 +10,14 @@ from typing import Any
 
 import pytest
 
+from autoetl.collect import client as collect_client
 from autoetl.collect.client import (
     ApiConnectionError,
     ApiError,
     ApiLimitExceeded,
     MissingApiKeyError,
     RateLimiter,
+    TooManyPagesError,
 )
 from autoetl.collect.presets import ecos
 from autoetl.collect.presets.ecos import (
@@ -28,6 +30,11 @@ from autoetl.collect.presets.ecos import (
 
 TEST_KEY = "test-key-1234567890"
 QUOTED_KEY = "key%2Fwith%20space"
+#: 쪽 상한을 살피려고 테스트가 줄여 끼우는 쪽 수.
+TWO_PAGES = 2
+#: 쪽 수를 넘어서는지 보는 숫자 글자 — 18자리와 19자리.
+EIGHTEEN_NINES = "9" * 18
+NINETEEN_NINES = "9" * 19
 
 
 def _json(payload: Mapping[str, Any], status: int = 200) -> tuple[int, bytes]:
@@ -628,3 +635,44 @@ def test_search_masks_the_plus_encoded_key_in_the_result_message() -> None:
         client.statistic_search("722Y001", "M", "202401", "202401")
     assert encoded not in str(info.value)
     assert "****" in info.value.message
+
+
+def test_search_collects_two_pages_under_the_page_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ecos, "ROWS_PER_REQUEST", 10)
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    pages = [
+        _json(_search_payload([_row()] * 10, 20)),
+        _json(_search_payload([_row()] * 10, 20)),
+    ]
+    transport = FakeTransport({"StatisticSearch": pages})
+    rows = _client(transport).statistic_search("722Y001", "M", "202401", "202412")
+    assert len(rows) == 20
+    assert len(transport.urls) == 2
+
+
+def test_search_raises_when_the_page_limit_leaves_pages_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ecos, "ROWS_PER_REQUEST", 10)
+    monkeypatch.setattr(collect_client, "MAX_PAGES", TWO_PAGES)
+    transport = FakeTransport({"StatisticSearch": [_json(_search_payload([_row()] * 10, 25))]})
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.statistic_search("722Y001", "M", "202401", "202412")
+    assert len(transport.urls) == 1
+
+
+def test_search_stops_after_a_total_count_too_long_to_read() -> None:
+    payload = {"StatisticSearch": {"list_total_count": NINETEEN_NINES, "row": [_row()]}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    rows = _client(transport).statistic_search("722Y001", "M", "202401", "202412")
+    assert len(rows) == 1
+    assert len(transport.urls) == 1
+
+
+def test_search_raises_for_an_eighteen_digit_total_count() -> None:
+    payload = {"StatisticSearch": {"list_total_count": EIGHTEEN_NINES, "row": [_row()]}}
+    transport = FakeTransport({"StatisticSearch": [_json(payload)]})
+    client = _client(transport)
+    with pytest.raises(TooManyPagesError):
+        client.statistic_search("722Y001", "M", "202401", "202412")
