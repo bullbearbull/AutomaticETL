@@ -599,6 +599,34 @@ export function requestFilesAfterAdd<T extends DatabaseFileViewItem>(
   return pickHistoryVersion([...files, ...newItems], state);
 }
 
+/**
+ * The files a request would send after `newItems` and deferred handoff files both join.
+ * Matches `requestFilesAfterAdd` under Latest, Oldest, and Set pins so unapplied
+ * same-name replacements do not double-count or consume capacity while pinned/oldest.
+ */
+export function requestFilesAfterAddWithReserved<T extends DatabaseFileViewItem>(
+  files: readonly T[],
+  newItems: readonly T[],
+  reservedHandoffFiles: readonly File[],
+  state: HistoryState,
+): DatabaseFileViewItem[] {
+  if (reservedHandoffFiles.length === 0) {
+    return requestFilesAfterAdd(files, newItems, state);
+  }
+  const latestExisting = files.reduce((max, item) => Math.max(max, item.insertedAt), 0);
+  const latestNew = newItems.reduce((max, item) => Math.max(max, item.insertedAt), 0);
+  const baseInsertedAt = Math.max(Date.now(), latestExisting, latestNew) + 1;
+  const pendingItems: DatabaseFileViewItem[] = reservedHandoffFiles.map((file, index) => ({
+    id: `pending-handoff-${index}`,
+    file,
+    name: file.name,
+    size: file.size,
+    insertedAt: baseInsertedAt + index,
+    source: 'memory',
+  }));
+  return pickHistoryVersion([...files, ...newItems, ...pendingItems], state);
+}
+
 /** What a save run needs from the screen; everything else is pure. */
 export interface HistorySaveDeps {
   /** True once the tab is gone; the run then stops between files. */

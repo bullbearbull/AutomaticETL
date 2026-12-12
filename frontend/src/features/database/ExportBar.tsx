@@ -15,12 +15,13 @@ type ExportSummaryInput = {
   invalidColumnCount: number;
   invalidTableCount: number;
   revalidationFailed: boolean;
+  pendingMemoryReset: boolean;
   summary: string;
 };
 
-/** A stale design wins over a broken column, which wins over a failed recheck. */
+/** A stale design wins over a broken column, a failed recheck, or a deferred reset. */
 function exportSummaryText(input: ExportSummaryInput): string {
-  const { isStale, isAnalyzing, firstInvalid, revalidationFailed } = input;
+  const { isStale, isAnalyzing, firstInvalid, revalidationFailed, pendingMemoryReset } = input;
   if (isStale) return isAnalyzing ? exportCopy.reanalyzingNotice : exportCopy.staleNotice;
   if (firstInvalid) {
     return exportCopy.invalidColumnsNotice(
@@ -30,6 +31,7 @@ function exportSummaryText(input: ExportSummaryInput): string {
     );
   }
   if (revalidationFailed && !isAnalyzing) return exportCopy.revalidationFailedNotice;
+  if (pendingMemoryReset) return exportCopy.pendingMemoryResetNotice;
   return input.summary;
 }
 
@@ -74,6 +76,7 @@ export interface ExportBarProps {
   revalidationFailed: boolean;
   isAnalyzing: boolean;
   savingDb: boolean;
+  pendingMemoryReset?: boolean;
   bundleExpired: boolean;
   fileRevision: number;
   editRevision: number;
@@ -102,6 +105,7 @@ export function ExportBar({
   revalidationFailed,
   isAnalyzing,
   savingDb,
+  pendingMemoryReset = false,
   bundleExpired,
   fileRevision,
   editRevision,
@@ -217,6 +221,7 @@ export function ExportBar({
     invalidColumnCount: invalidColumns.length,
     invalidTableCount: invalidTables,
     revalidationFailed,
+    pendingMemoryReset,
     summary: exportCopy.summary(dbEngine, analysis.tables.length, unmaskedCount),
   });
 

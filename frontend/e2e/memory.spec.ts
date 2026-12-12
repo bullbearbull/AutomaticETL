@@ -1,5 +1,6 @@
 import { appCopy, appTabStatusCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
 import {
+  exportCopy as dbExportCopy,
   purposeCopy as dbPurposeCopy,
   settingsCopy as dbSettingsCopy,
 } from '../src/features/database/copy.ts';
@@ -188,4 +189,138 @@ test('clearing remembered settings while Database tab is hidden defers re-analys
   ).toBeChecked();
   await expect(dbPanel.getByRole('button', { name: /DB 파일로 저장하기/ })).toBeEnabled();
   expect(analyzeCalls).toBe(callsBeforeClear + 1);
+});
+
+function createGate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, release: () => resolve() };
+}
+
+test('clearing remembered settings during DB download disables saving until download finishes and defaults apply', async ({
+  page,
+}) => {
+  const started = createGate();
+  const releaseGate = createGate();
+
+  await page.route('**/api/download/**', async (route) => {
+    started.release();
+    await releaseGate.promise;
+    await route.continue().catch(() => undefined);
+  });
+
+  try {
+    await openApp(page);
+    const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+
+    await tabList.getByRole('tab', { name: tabLabels.database }).click();
+    const dbPanel = tabPanel(page, tabLabels.database);
+    await dbPanel.getByText('통계·분석용', { exact: true }).click();
+    await expect(dbPanel.getByRole('radio', { name: /통계·분석용/ })).toBeChecked();
+
+    const chooserPromise = page.waitForEvent('filechooser');
+    await dbPanel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles({
+      name: 'sales.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('id,amount\n1,100\n2,200\n', 'utf-8'),
+    });
+    const saveDbBtn = dbPanel.getByRole('button', { name: dbExportCopy.saveDb });
+    const saveZipBtn = dbPanel.getByRole('button', { name: dbExportCopy.saveZip });
+    await expect(saveDbBtn).toBeEnabled();
+
+    await saveDbBtn.click();
+    await started.promise;
+
+    // Clear remembered settings while DB auto-download is held open.
+    await tabList.getByRole('tab', { name: tabLabels.settings }).click();
+    const settingsPanel = tabPanel(page, tabLabels.settings);
+    await settingsPanel.getByRole('button', { name: appSettingsCopy.memory.clearButton }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: appSettingsCopy.memory.dialogConfirm }).click();
+    await expect(
+      settingsPanel.getByRole('status').filter({ hasText: appSettingsCopy.memory.clearedNotice }),
+    ).toBeVisible();
+
+    // Returning to DB tab while download is still active keeps save buttons disabled and shows notice.
+    await tabList.getByRole('tab', { name: tabLabels.database }).click();
+    await expect(dbPanel.getByText(dbExportCopy.pendingMemoryResetNotice)).toBeVisible();
+    await expect(saveDbBtn).toBeDisabled();
+    await expect(saveZipBtn).toBeDisabled();
+
+    // Releasing the download lets default settings apply, revalidates once, and re-enables saving.
+    const reanalyzeResponse = page.waitForResponse(
+      (res) => res.url().includes('/api/analyze-tables') && res.request().method() === 'POST',
+    );
+    releaseGate.release();
+    await reanalyzeResponse;
+
+    await expect(
+      dbPanel.getByRole('radio', { name: new RegExp(dbPurposeCopy.options[0].label) }),
+    ).toBeChecked();
+    await expect(dbPanel.getByText(dbExportCopy.pendingMemoryResetNotice)).not.toBeVisible();
+    await expect(saveDbBtn).toBeEnabled();
+    await expect(saveZipBtn).toBeEnabled();
+  } finally {
+    releaseGate.release();
+  }
+});
+
+test('adding a DB file aborts an in-flight auto-download request cleanly', async ({ page }) => {
+  const started = createGate();
+  const releaseGate = createGate();
+  const abortedUrls: string[] = [];
+
+  page.on('requestfailed', (req) => {
+    if (req.url().includes('/api/download/')) {
+      abortedUrls.push(req.url());
+    }
+  });
+
+  await page.route('**/api/download/**', async (route) => {
+    started.release();
+    await releaseGate.promise;
+    await route.continue().catch(() => undefined);
+  });
+
+  try {
+    await openApp(page);
+    const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+
+    await tabList.getByRole('tab', { name: tabLabels.database }).click();
+    const dbPanel = tabPanel(page, tabLabels.database);
+
+    const firstChooserPromise = page.waitForEvent('filechooser');
+    await dbPanel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+    await (await firstChooserPromise).setFiles({
+      name: 'sales.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('id,amount\n1,100\n2,200\n', 'utf-8'),
+    });
+    const saveDbBtn = dbPanel.getByRole('button', { name: dbExportCopy.saveDb });
+    await expect(saveDbBtn).toBeEnabled();
+
+    await saveDbBtn.click();
+    await started.promise;
+
+    // Adding a second file while auto-download is in flight must abort the download request.
+    const nextAnalyze = page.waitForResponse(
+      (res) => res.url().includes('/api/analyze-tables') && res.request().method() === 'POST',
+    );
+    const addChooserPromise = page.waitForEvent('filechooser');
+    await dbPanel.getByRole('button', { name: buttonCopy.addFiles }).click();
+    await (await addChooserPromise).setFiles({
+      name: 'extra.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('id,label\n1,ok\n', 'utf-8'),
+    });
+
+    await expect.poll(() => abortedUrls.length).toBeGreaterThanOrEqual(1);
+    await nextAnalyze;
+    await expect(saveDbBtn).toBeEnabled();
+  } finally {
+    releaseGate.release();
+  }
 });

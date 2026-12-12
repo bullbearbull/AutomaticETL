@@ -474,13 +474,15 @@ export function checkHandoffCapacity(
 
 /**
  * Validates combined upload size for a direct upload while reserving capacity for
- * unconsumed incoming handoff files that pass per-file validation on `targetTab`.
+ * unconsumed incoming handoff files that pass per-file validation on `targetTab`,
+ * replacing same-named items just as `mergeIncomingFileItems` does when consumed.
  */
 export function checkCombinedSizeWithReservedHandoff(
-  combined: ReadonlyArray<{ size: number }>,
+  combined: ReadonlyArray<UploadFileMeta>,
   pendingHandoffFiles: readonly File[],
   targetTab: FileTabId,
   maxBytes: number = MAX_UPLOAD_BYTES,
+  combineWithReserved?: (reserved: readonly File[]) => ReadonlyArray<{ size: number }>,
 ): AppError | null {
   const directError = checkTotalUploadBytes(combined, maxBytes);
   if (directError) return directError;
@@ -488,14 +490,20 @@ export function checkCombinedSizeWithReservedHandoff(
     isValidSingleFileForTab(file, targetTab, maxBytes),
   );
   if (reserved.length === 0) return null;
-  const reservedError = checkTotalUploadBytes([...combined, ...reserved], maxBytes);
+  const withReserved = combineWithReserved
+    ? combineWithReserved(reserved)
+    : mergeIncomingFileItems(combined, reserved, (file) => ({
+        name: file.name,
+        size: file.size,
+      })).combined;
+  const reservedError = checkTotalUploadBytes(withReserved, maxBytes);
   if (!reservedError) return null;
   const names = reserved.map((file) => file.name);
   return new AppError({
     kind: reservedError.kind,
     what: reservedError.what,
     why: `다른 탭에서 넘겨받아 대기 중인 파일(${formatFileNameSummary(names)})이 들어갈 자리를 남겨 두어야 해요. ${reservedError.why}`,
-    how: '진행 중인 받기가 끝난 뒤 다시 넣거나, 기존 파일을 줄인 뒤 시도해 주세요.',
+    how: '기존 파일을 일부 지운 뒤 다시 넣어 주세요.',
     detail: names.join('\n'),
   });
 }
@@ -552,7 +560,7 @@ export function prepareTabUploadBatch<T extends { name: string; size: number }>(
       rejected: ReadonlyArray<{ name: string; error: AppError }>,
       acceptedCount: number,
     ) => AppError;
-    checkCombinedSize: (files: ReadonlyArray<{ size: number }>) => AppError | null;
+    checkCombinedSize: (files: ReadonlyArray<T>) => AppError | null;
   },
 ): PreparedUploadBatch<T> {
   const source = options.hasActiveResult ? 'notice' : 'error';

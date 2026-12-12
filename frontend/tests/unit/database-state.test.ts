@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeAnalyzeResponse, normalizeLoadDbResponse } from '../../src/features/database/api.ts';
+import { exportCopy } from '../../src/features/database/copy.ts';
+import {
+  requestFilesAfterAdd,
+  requestFilesAfterAddWithReserved,
+  type HistoryState,
+} from '../../src/features/database/history.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
 import {
   buildRejectedFilesError,
@@ -977,7 +983,7 @@ test('direct 5MB upload reserves space for a download-deferred 10MB handoff and 
   });
   assert.equal(whileDownloading.consumeHandoff, false);
 
-  // Step 3: Direct 5MB upload during download reserves capacity for queued handoff10 -> rejects cleanly!
+  // Step 3: Direct 5MB upload during download reserves capacity for distinct-named handoff10 -> rejects cleanly!
   const directBatch = prepareTabUploadBatch([local5], [existing40], {
     currentTab: 'database',
     hasActiveResult: true,
@@ -992,7 +998,27 @@ test('direct 5MB upload reserves space for a download-deferred 10MB handoff and 
   if (directBatch.kind === 'rejected') {
     assert.ok(directBatch.error.why.includes('handoff.csv'));
     assert.ok(directBatch.error.why.includes('자리를 남겨'));
+    assert.ok(directBatch.error.how.includes('기존 파일을 일부 지운 뒤'));
+    assert.equal(directBatch.error.how.includes('받기가 끝난 뒤'), false);
   }
+
+  // Replacing same-named existing.csv (40 -> 10 pending handoff) leaves room for direct 5MB upload (10 + 5 = 15 <= 50).
+  const replaceBatch = prepareTabUploadBatch([local5], [existing40], {
+    currentTab: 'database',
+    hasActiveResult: true,
+    fromHandoff: false,
+    validateFile: checkDatabaseFile,
+    createItem: (file) => ({ id: 'f2b', file, name: file.name, size: file.size }),
+    buildRejectedError: buildRejectedFilesError,
+    checkCombinedSize: (files) =>
+      checkCombinedSizeWithReservedHandoff(
+        files,
+        [fakeFile('existing.csv', 10)],
+        'database',
+        maxBytes,
+      ),
+  });
+  assert.equal(replaceBatch.kind, 'accepted');
 
   // Step 4: Download ends -> deferred handoff applies immediately (40 + 10 = 50MB) with zero lost files!
   const afterDownload = planPendingDatabaseEffects({
@@ -1080,6 +1106,100 @@ test('editing DB settings during deferred memory reset resets untouched fields t
 
   // When no reset is pending, resolveUserSettingsPatchWithPendingReset keeps plain partial patch.
   assert.deepEqual(resolveUserSettingsPatchWithPendingReset(userPatch, false), userPatch);
+});
+
+test('canSaveDatabase blocks saving while deferred memory reset is pending and export notice copy is populated', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [
+      {
+        id: 'f1',
+        file: fakeFile('customers.csv'),
+        name: 'customers.csv',
+        size: 100,
+        insertedAt: 1000,
+        source: 'memory',
+      },
+    ],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+
+  assert.equal(canSaveDatabase(state), true);
+  assert.equal(canSaveDatabase(state, false), true);
+  assert.equal(canSaveDatabase(state, true), false);
+  assert.ok(exportCopy.pendingMemoryResetNotice.length > 0);
+});
+
+test('requestFilesAfterAddWithReserved aligns capacity reservation with latest, oldest, and Set pin baselines', () => {
+  const existing40 = {
+    id: 'f1',
+    file: fakeFile('existing.csv', 40),
+    name: 'existing.csv',
+    size: 40,
+    insertedAt: 1000,
+    source: 'memory' as const,
+    serverVersionId: 'v1',
+  };
+  const local5 = fakeFile('local.csv', 5);
+  const handoffSameName10 = fakeFile('existing.csv', 10);
+  const handoffSameName48 = fakeFile('existing.csv', 48);
+  const handoffOther10 = fakeFile('handoff.csv', 10);
+  const maxBytes = 50;
+
+  const makeItem = (file: File) => ({
+    id: `new-${file.name}`,
+    file,
+    name: file.name,
+    size: file.size,
+    insertedAt: 2000,
+    source: 'memory' as const,
+  });
+
+  const runDirectWithHistory = (pendingHandoff: readonly File[], historyState: HistoryState) =>
+    prepareTabUploadBatch([local5], [], {
+      currentTab: 'database',
+      hasActiveResult: true,
+      fromHandoff: false,
+      validateFile: checkDatabaseFile,
+      createItem: makeItem,
+      buildRejectedError: buildRejectedFilesError,
+      checkCombinedSize: (newItems) =>
+        checkCombinedSizeWithReservedHandoff(
+          requestFilesAfterAdd([existing40], newItems, historyState),
+          pendingHandoff,
+          'database',
+          maxBytes,
+          (reserved) =>
+            requestFilesAfterAddWithReserved([existing40], newItems, reserved, historyState),
+        ),
+    });
+
+  // 1. Latest (no pin): same-name replacement (40 -> 10) + 5 = 15 <= 50 -> passes.
+  const latestState: HistoryState = { policy: 'latest', pins: {} };
+  assert.equal(runDirectWithHistory([handoffSameName10], latestState).kind, 'accepted');
+  // Unpinned Latest with larger 48MB same-name pending handoff -> 48 + 5 = 53 > 50 -> blocks.
+  assert.equal(runDirectWithHistory([handoffSameName48], latestState).kind, 'rejected');
+
+  // 2. Distinct name (40 + 10 + 5 = 55 > 50) -> still rejected.
+  assert.equal(runDirectWithHistory([handoffOther10], latestState).kind, 'rejected');
+
+  // 3. Oldest & Set-pinned existing.csv (v1=40): incoming 48MB same-name handoff is not sent, so 40 + 5 = 45 <= 50 -> passes.
+  const oldestState: HistoryState = { policy: 'oldest', pins: {} };
+  const pinnedState: HistoryState = { policy: 'latest', pins: { 'existing.csv': 'v1' } };
+  assert.equal(runDirectWithHistory([handoffSameName48], oldestState).kind, 'accepted');
+  assert.equal(runDirectWithHistory([handoffSameName48], pinnedState).kind, 'accepted');
+
+  // Empty reserved handoff list delegates to requestFilesAfterAdd cleanly.
+  assert.deepEqual(
+    requestFilesAfterAddWithReserved([existing40], [makeItem(local5)], [], latestState).map((f) => f.id),
+    ['f1', 'new-local.csv'],
+  );
 });
 
 test('removing one version keeps column overrides while another version of the name stays', () => {

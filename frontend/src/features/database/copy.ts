@@ -364,6 +364,8 @@ export const exportCopy = {
   jumpToInvalidColumn: '그 열로 가기',
   staleNotice: '파일 목록이 바뀌어 다시 분석이 필요해요. 분석이 끝난 뒤 저장할 수 있어요.',
   reanalyzingNotice: '바뀐 파일 목록으로 표를 다시 살펴보는 중이에요…',
+  pendingMemoryResetNotice:
+    '기억한 설정을 지웠어요. 진행 중인 저장·받기가 끝나면 기본 설정을 적용한 뒤 저장할 수 있어요.',
   zipContentsSummary: '설계안 ZIP에 들어가는 파일',
   zipContentsItems: [
     'analysis_report.md — 전체 분석 보고서',

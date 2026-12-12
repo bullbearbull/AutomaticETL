@@ -417,8 +417,8 @@ test('consumePendingHandoff clears only matching handoffId and preserves newer q
 });
 
 test('checkCombinedSizeWithReservedHandoff reserves capacity for valid pending handoff files', () => {
-  const existing40 = { size: 40 };
-  const local5 = { size: 5 };
+  const existing40 = { name: 'existing.csv', size: 40 };
+  const local5 = { name: 'local.csv', size: 5 };
   const handoff10 = fakeBlobFile('handoff.csv', '1234567890');
   const invalidPdf = fakeBlobFile('doc.pdf', '123456789012345'); // invalid extension for database
   const oversizedCsv = fakeBlobFile('huge.csv', 'x'.repeat(51)); // > maxBytes (50)
@@ -434,9 +434,20 @@ test('checkCombinedSizeWithReservedHandoff reserves capacity for valid pending h
     null,
   );
 
+  // Replacing same-named existing.csv (40 -> 10 pending handoff) + 5MB direct upload = 15 <= 50: allowed.
+  assert.equal(
+    checkCombinedSizeWithReservedHandoff(
+      [existing40, local5],
+      [fakeBlobFile('existing.csv', '1234567890')],
+      'database',
+      50,
+    ),
+    null,
+  );
+
   // Direct upload alone exceeds 50MB (40 + 15 > 50): direct size error without reservation hint.
   const directErr = checkCombinedSizeWithReservedHandoff(
-    [existing40, { size: 15 }],
+    [existing40, { name: 'extra.csv', size: 15 }],
     [handoff10],
     'database',
     50,
@@ -444,7 +455,7 @@ test('checkCombinedSizeWithReservedHandoff reserves capacity for valid pending h
   assert.ok(directErr);
   assert.equal(directErr.why.includes('대기 중인 파일'), false);
 
-  // Direct upload fits (40 + 5 <= 50), but combined with valid 10MB pending handoff exceeds 50MB: blocked with handoff hint.
+  // Direct upload fits (40 + 5 <= 50), but combined with distinct-named 10MB pending handoff exceeds 50MB: blocked with handoff hint.
   const reservedErr = checkCombinedSizeWithReservedHandoff(
     [existing40, local5],
     [handoff10],
@@ -455,6 +466,8 @@ test('checkCombinedSizeWithReservedHandoff reserves capacity for valid pending h
   assert.equal(reservedErr.kind, 'tooLarge');
   assert.ok(reservedErr.why.includes('handoff.csv'));
   assert.ok(reservedErr.why.includes('자리를 남겨'));
+  assert.ok(reservedErr.how.includes('기존 파일을 일부 지운 뒤'));
+  assert.equal(reservedErr.how.includes('받기가 끝난 뒤'), false);
 
   // Per-file-rejected pending handoff files (non-DB or oversized) do not reserve space.
   assert.equal(
