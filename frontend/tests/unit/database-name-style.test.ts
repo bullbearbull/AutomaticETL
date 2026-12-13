@@ -270,6 +270,47 @@ test('a name style switch renames tables and the edits follow their table id', (
   ]);
 });
 
+test('without a table id the edits follow the previous table name instead of being dropped', () => {
+  // The old analysis gives this table no `table_id` (missing or blank), so the
+  // stable id cannot be used, but the new analysis still has one table of this
+  // name and the user's manual override must survive the re-analysis.
+  const previous = normalizeAnalyzeResponse({
+    session_id: 'sess-1',
+    tables: [{ source: { table_id: '  ', table_name: '고객명단', display_name: '고객명단.csv' } }],
+    load_plan: {
+      table_plans: [
+        {
+          source_table: '고객명단',
+          target_table: '고객명단',
+          column_mappings: [{ source_column: '고객이름', target_table: '고객명단', target_column: '고객이름' }],
+        },
+      ],
+    },
+  });
+  const next = normalizeAnalyzeResponse({
+    session_id: 'sess-1',
+    tables: [{ source: { table_id: 't0', table_name: '고객명단', display_name: '고객명단.csv' } }],
+    load_plan: {
+      table_plans: [
+        {
+          source_table: '고객명단',
+          target_table: '고객명단',
+          column_mappings: [{ source_column: '고객이름', target_table: '고객명단', target_column: '고객이름' }],
+        },
+      ],
+    },
+  });
+  const drafts = setOverrideDraft({}, '고객명단', '고객이름', { targetColumn: 'member_name' });
+
+  const rekeyed = rekeyOverridesForAnalysis(drafts, previous, next);
+  assert.deepEqual(rekeyed[overrideKey('고객명단', '고객이름')], { targetColumn: 'member_name' });
+
+  // And the override is still sent, so the save keeps the user's name.
+  assert.deepEqual(buildSchemaOverrideSpec(rekeyed, DEFAULT_DATABASE_SETTINGS, next).columns, [
+    { table: '고객명단', source_column: '고객이름', target_column: 'member_name' },
+  ]);
+});
+
 test('an override naming the new English name does not collide with the auto name', () => {
   // The user typed `name` for 이름. After switching to English the same user
   // text now equals the engine's name, so it must not count as a collision.

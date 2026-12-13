@@ -59,14 +59,45 @@ export function overrideKey(table: string, sourceColumn: string): string {
   return `${table}\0${sourceColumn}`;
 }
 
-function tableIdOf(analysis: AnalyzeResult, table: string): string {
-  return analysis.tables.find((t) => t.source.tableName === table)?.source.tableId || table;
+/** The table id the old analysis gave `table`, or null when it has none or is blank. */
+function oldTableId(analysis: AnalyzeResult, table: string): string | null {
+  const found = analysis.tables.find((t) => t.source.tableName === table);
+  if (!found) return null;
+  const { tableId } = found.source;
+  return typeof tableId === 'string' && tableId.trim() !== '' ? tableId : null;
+}
+
+/** The single table `result` has with this name, or null when none or several match. */
+function uniqueTableNamed(result: AnalyzeResult, table: string): string | null {
+  const matches = result.tables.filter((t) => t.source.tableName === table);
+  return matches.length === 1 ? matches[0]!.source.tableName : null;
+}
+
+/**
+ * The name `result` uses for the old table `table`, or null when the old table
+ * cannot be followed. A stable `tableId` is preferred; without one (older or
+ * blank ids) the table is followed by its previous name when exactly one table
+ * still has it, so a rename keeps the user's edits.
+ */
+function followedTableName(
+  table: string,
+  nameById: ReadonlyMap<string, string>,
+  previous: AnalyzeResult,
+  result: AnalyzeResult,
+): string | null {
+  const id = oldTableId(previous, table);
+  if (id !== null) {
+    return nameById.get(id) ?? null;
+  }
+  return uniqueTableNamed(result, table);
 }
 
 /**
  * Moves draft keys from one table name set to another through `tableId`, so a
  * name style switch (`고객명단` → `customer_name_dan`) keeps every user edit.
- * Drafts whose table is not in `result` are left as they are.
+ * A draft whose old table has no usable id is re-keyed by its previous name when
+ * exactly one table in `result` has that name; otherwise it is kept under its
+ * old key rather than dropped, so the payload builder can still match it.
  */
 export function rekeyOverridesForAnalysis(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
@@ -78,8 +109,8 @@ export function rekeyOverridesForAnalysis(
   const rekeyed: Record<string, ColumnOverrideDraft> = {};
   for (const [key, draft] of Object.entries(drafts)) {
     const { table, column } = draftColumnOf(key);
-    const nextTable = column ? nameById.get(tableIdOf(previous, table)) : undefined;
-    if (nextTable === undefined) {
+    const nextTable = column ? followedTableName(table, nameById, previous, result) : null;
+    if (nextTable === null) {
       rekeyed[key] = draft;
       continue;
     }
