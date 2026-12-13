@@ -13,6 +13,8 @@ export type Purpose = 'oltp' | 'analytics' | 'archive';
 export type DbEngine = 'sqlite' | 'duckdb';
 export type MaskingPolicy = 'none' | 'mask' | 'hash';
 export type OrphanPolicy = 'quarantine' | 'reject_all';
+/** How the engine names DB tables and columns: the file's own names, or English ones. */
+export type NameStyle = 'original' | 'english';
 
 export interface ColumnOverrideSpec {
   table: string;
@@ -32,6 +34,25 @@ export interface SchemaOverrideSpec {
 export interface AnalyzeTablesOptions {
   purpose: Purpose;
   decompose_strings: boolean;
+  /** `original` keeps the file's own (Korean) names; omitted means the engine default. */
+  name_style?: NameStyle;
+}
+
+/**
+ * The `options` body both `/api/analyze-tables` and `/api/etl/load-db` take.
+ * `original` is the engine default, so it is left out of the request and only
+ * `english` is sent.
+ */
+export function analysisOptions(options: {
+  purpose: Purpose;
+  decomposeStrings: boolean;
+  nameStyle: NameStyle;
+}): AnalyzeTablesOptions {
+  const base: AnalyzeTablesOptions = {
+    purpose: options.purpose,
+    decompose_strings: options.decomposeStrings,
+  };
+  return options.nameStyle === 'english' ? { ...base, name_style: 'english' } : base;
 }
 
 export interface AnalyzeUploadFile {

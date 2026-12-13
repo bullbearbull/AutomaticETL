@@ -103,7 +103,8 @@ test('auto-analyzes CSVs, re-validates inline edits, and masks PII via ConfirmDi
   const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
   const gradeInput = result.getByRole('textbox', { name: 'grade의 DB 열 이름' });
   await gradeInput.fill('2bad');
-  await expect(result.getByText(validationCopy.invalidIdentifier)).toBeVisible();
+  // The reason stands next to the cell, so the user does not have to hunt for it.
+  await expect(result.getByText(validationCopy.identifierPatternReason)).toBeVisible();
 
   let revalCount = 0;
   page.on('request', (req) => {

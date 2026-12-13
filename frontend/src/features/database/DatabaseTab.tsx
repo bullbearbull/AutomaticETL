@@ -13,6 +13,7 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { formatBytes, MAX_UPLOAD_BYTES, readFileAsBase64 } from '../../lib/files.ts';
 import {
   addHistoryFile,
+  analysisOptions,
   analyzeTables,
   buildDbDownloadFilename,
   exportMaskingKeyFile,
@@ -152,6 +153,17 @@ export type DatabaseTabProps = Pick<
 >;
 
 const REVALIDATE_DEBOUNCE_MS = 400;
+
+/**
+ * The settings to remember: the same patch without `nameStyle`, which is a
+ * view of the files on screen rather than a stored default. Null when nothing
+ * else changed, so a name style press writes nothing to this PC's memory.
+ */
+function persistedSettingsPatch(patch: Partial<DatabaseSettings>): Partial<DatabaseSettings> | null {
+  const remembered: Partial<DatabaseSettings> = { ...patch };
+  delete remembered.nameStyle;
+  return Object.keys(remembered).length > 0 ? remembered : null;
+}
 
 /**
  * The stored versions of a listing, flat and with the applied dates the rows
@@ -788,10 +800,7 @@ export default function DatabaseTab({
           const result = await analyzeTables(
             {
               files: encodedFiles,
-              options: {
-                purpose: settings.purpose,
-                decompose_strings: settings.decomposeStrings,
-              },
+              options: analysisOptions(settings),
               ...(spec.columns.length > 0 ||
               spec.orphan_policy !== 'quarantine' ||
               !spec.include_audit_columns ||
@@ -933,10 +942,7 @@ export default function DatabaseTab({
       const result = await analyzeTables(
         {
           session_id: analysisSnapshot.sessionId,
-          options: {
-            purpose: settings.purpose,
-            decompose_strings: settings.decomposeStrings,
-          },
+          options: analysisOptions(settings),
           overrides: spec,
         },
         { signal: controller.signal },
@@ -1316,7 +1322,9 @@ export default function DatabaseTab({
   const handleSettingsChange = (patch: Partial<DatabaseSettings>) => {
     const hasPendingReset = hasPendingMemoryReset();
     const statePatch = resolveUserSettingsPatchWithPendingReset(patch, hasPendingReset);
-    const applied = applyDatabaseSettings(statePatch, patch);
+    // `name_style` is a view of the same files, not a remembered default: it
+    // starts at `original` on every open so the Korean names show first.
+    const applied = applyDatabaseSettings(statePatch, persistedSettingsPatch(patch));
     const nextApplied = resolveAppliedMemoryResetAfterUserEdit(
       appliedMemoryReset.current,
       memoryResetVersion,
@@ -1583,10 +1591,7 @@ export default function DatabaseTab({
         {
           session_id: sessionId,
           db_engine: cur.settings.dbEngine,
-          options: {
-            purpose: cur.settings.purpose,
-            decompose_strings: cur.settings.decomposeStrings,
-          },
+          options: analysisOptions(cur.settings),
           overrides: spec,
           notes: cur.settings.notes,
         },
@@ -1796,10 +1801,7 @@ export default function DatabaseTab({
           const refreshed = await analyzeTables(
             {
               files: encodedFiles,
-              options: {
-                purpose: latest.settings.purpose,
-                decompose_strings: latest.settings.decomposeStrings,
-              },
+              options: analysisOptions(latest.settings),
               overrides: buildSchemaOverrideSpec(overridesToUse, latest.settings, latest.analysis),
             },
             { signal: controller.signal },
@@ -1870,8 +1872,19 @@ export default function DatabaseTab({
     let cur = stateRef.current;
     if (!cur.analysis) return;
     if (hasInvalidTargetColumnNames(cur.overrides, cur.analysis)) {
-      pushFeedback(validationCopy.fixIdentifiersFirst, false);
       setActiveTab('schema');
+      // Point at the cell that blocks the save, where the reason is shown.
+      const first = findInvalidTargetColumns(cur.overrides, cur.analysis)[0];
+      if (first) {
+        dispatch({ type: 'selectTable', tableName: first.table });
+        focusColSeq.current += 1;
+        setFocusColumnRequest({
+          table: first.table,
+          sourceColumn: first.sourceColumn,
+          seq: focusColSeq.current,
+        });
+      }
+      pushFeedback(validationCopy.fixIdentifiersFirst, false);
       return;
     }
     if (!canSaveDatabase(cur, hasPendingMemoryReset())) return;

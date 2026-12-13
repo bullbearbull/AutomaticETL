@@ -1,10 +1,11 @@
 import type { AppError } from '../../lib/errors.ts';
-import type { AnalyzeResult, DbEngine, LoadDbResult, OrphanPolicy, Purpose } from './api.ts';
+import type { AnalyzeResult, DbEngine, LoadDbResult, NameStyle, OrphanPolicy, Purpose } from './api.ts';
 import { statusText } from './copy.ts';
 import {
   findInvalidTargetColumns,
   hasInvalidTargetColumnNames,
   pruneOverridesForTables,
+  rekeyOverridesForAnalysis,
   tablesOwnedByFile,
   type ColumnOverrideDraft,
 } from './overrides.ts';
@@ -44,6 +45,8 @@ export type DatabaseFileViewItem = DatabaseFileItem;
 export interface DatabaseSettings {
   purpose: Purpose;
   decomposeStrings: boolean;
+  /** `original` shows the file's own table·column names; `english` the engine's English names. */
+  nameStyle: NameStyle;
   dbEngine: DbEngine;
   orphanPolicy: OrphanPolicy;
   includeAuditColumns: boolean;
@@ -54,6 +57,7 @@ export interface DatabaseSettings {
 export const DEFAULT_DATABASE_SETTINGS: DatabaseSettings = {
   purpose: 'oltp',
   decomposeStrings: true,
+  nameStyle: 'original',
   dbEngine: 'sqlite',
   orphanPolicy: 'quarantine',
   includeAuditColumns: true,
@@ -234,6 +238,7 @@ export function didAnalysisSettingsChange(
   return (
     (patch.purpose !== undefined && patch.purpose !== current.purpose) ||
     (patch.decomposeStrings !== undefined && patch.decomposeStrings !== current.decomposeStrings) ||
+    (patch.nameStyle !== undefined && patch.nameStyle !== current.nameStyle) ||
     (patch.orphanPolicy !== undefined && patch.orphanPolicy !== current.orphanPolicy) ||
     (patch.includeAuditColumns !== undefined &&
       patch.includeAuditColumns !== current.includeAuditColumns) ||
@@ -625,6 +630,9 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return {
         ...state,
         analysis: action.result,
+        // A name style switch renames the tables (`고객명단` → `customer_name_dan`);
+        // the user's edits follow their table through the stable table id.
+        overrides: rekeyOverridesForAnalysis(state.overrides, state.analysis, action.result),
         analyzedFileRevision: action.fileRevision,
         analyzedRevision: action.analysisRevision ?? state.analysisRevision,
         selectedTable: resolveSelectedTable(state.selectedTable, action.result),
