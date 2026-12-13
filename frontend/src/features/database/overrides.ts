@@ -59,6 +59,35 @@ export function overrideKey(table: string, sourceColumn: string): string {
   return `${table}\0${sourceColumn}`;
 }
 
+function tableIdOf(analysis: AnalyzeResult, table: string): string {
+  return analysis.tables.find((t) => t.source.tableName === table)?.source.tableId || table;
+}
+
+/**
+ * Moves draft keys from one table name set to another through `tableId`, so a
+ * name style switch (`고객명단` → `customer_name_dan`) keeps every user edit.
+ * Drafts whose table is not in `result` are left as they are.
+ */
+export function rekeyOverridesForAnalysis(
+  drafts: Readonly<Record<string, ColumnOverrideDraft>>,
+  previous: AnalyzeResult | null,
+  result: AnalyzeResult,
+): Record<string, ColumnOverrideDraft> {
+  if (!previous) return { ...drafts };
+  const nameById = new Map(result.tables.map((t) => [t.source.tableId, t.source.tableName]));
+  const rekeyed: Record<string, ColumnOverrideDraft> = {};
+  for (const [key, draft] of Object.entries(drafts)) {
+    const { table, column } = draftColumnOf(key);
+    const nextTable = column ? nameById.get(tableIdOf(previous, table)) : undefined;
+    if (nextTable === undefined) {
+      rekeyed[key] = draft;
+      continue;
+    }
+    rekeyed[overrideKey(nextTable, column)] = draft;
+  }
+  return rekeyed;
+}
+
 export function getOverrideDraft(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
   table: string,
@@ -67,12 +96,37 @@ export function getOverrideDraft(
   return drafts[overrideKey(table, sourceColumn)] ?? {};
 }
 
+/** Counts string length in UTF-8 bytes, matching the backend's 63-byte limit. */
+export function identifierByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+export type TargetColumnProblem =
+  | { reason: 'empty' }
+  | { reason: 'pattern' }
+  | { reason: 'tooLong'; byteLength: number };
+
+/**
+ * Says what is wrong with an edited DB column name, or null when it may be
+ * saved. An empty name is allowed: it means "keep the automatic name".
+ */
+export function targetColumnProblem(value: string): TargetColumnProblem | null {
+  const trimmed = value.trim();
+  if (trimmed === '') return { reason: 'empty' };
+  if (!IDENTIFIER_PATTERN.test(trimmed)) return { reason: 'pattern' };
+  const byteLength = identifierByteLength(trimmed);
+  return byteLength > IDENTIFIER_MAX_BYTES ? { reason: 'tooLong', byteLength } : null;
+}
+
 /** Empty string means "keep automatic name"; non-empty must match the backend name rule. */
 export function isValidTargetColumnName(value: string): boolean {
-  const trimmed = value.trim();
-  if (trimmed === '') return true;
-  if (!IDENTIFIER_PATTERN.test(trimmed)) return false;
-  return new TextEncoder().encode(trimmed).length <= IDENTIFIER_MAX_BYTES;
+  const problem = targetColumnProblem(value);
+  return problem === null || problem.reason === 'empty';
+}
+
+/** The server's effective name of a column; SQLite keeps it in lower case. */
+function normalizeEffectiveName(value: string): string {
+  return value.normalize('NFC').toLowerCase();
 }
 
 function editableColumnSet(analysis: AnalyzeResult): Map<string, Set<string>> {
@@ -94,6 +148,24 @@ export interface InvalidTargetColumnInfo {
   value: string;
 }
 
+/** Reads a `<table>\<source column>` key written by `overrideKey`. */
+function draftColumnOf(key: string): { table: string; column: string } {
+  const sep = key.indexOf('\0');
+  return sep > 0 ? { table: key.slice(0, sep), column: key.slice(sep + 1) } : { table: key, column: '' };
+}
+
+/**
+ * The DB name shown and sent for a column: the user's edit when they typed one,
+ * otherwise the engine's own name for that column (`original` keeps the Korean
+ * name, `english` gives the English one).
+ */
+export function effectiveTargetColumn(
+  draft: ColumnOverrideDraft,
+  autoTargetColumn: string,
+): string {
+  return draft.targetColumn?.trim() || autoTargetColumn;
+}
+
 /**
  * Lists every active edited DB column name that violates the backend name rule,
  * enriched with the user-facing file `displayName`.
@@ -109,15 +181,13 @@ export function findInvalidTargetColumns(
   const invalid: InvalidTargetColumnInfo[] = [];
   for (const [key, draft] of Object.entries(drafts)) {
     if (draft.targetColumn === undefined || isValidTargetColumnName(draft.targetColumn)) continue;
-    const sep = key.indexOf('\0');
-    if (sep <= 0) continue;
-    const table = key.slice(0, sep);
-    const sourceColumn = key.slice(sep + 1);
-    if (editableMap && !editableMap.get(table)?.has(sourceColumn)) continue;
+    const { table, column } = draftColumnOf(key);
+    if (!column) continue;
+    if (editableMap && !editableMap.get(table)?.has(column)) continue;
     invalid.push({
       table,
       displayName: displayNameMap.get(table) ?? table,
-      sourceColumn,
+      sourceColumn: column,
       value: draft.targetColumn,
     });
   }
@@ -126,7 +196,8 @@ export function findInvalidTargetColumns(
 
 /**
  * Returns duplicate effective target column names within a single table
- * (excluding invalid or empty names).
+ * (excluding invalid or empty names). Names are compared the way the server
+ * stores them: normalized and in lower case, so `Name` and `name` collide.
  */
 export function findDuplicateTargetColumns(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
@@ -136,21 +207,17 @@ export function findDuplicateTargetColumns(
   if (!analysis) return [];
   const plan = analysis.loadPlan.tablePlans.find((tp) => tp.sourceTable === tableName);
   if (!plan) return [];
-  const counts = new Map<string, number>();
+  const counts = new Map<string, { name: string; count: number }>();
   for (const item of classifyTableMappings(plan.columnMappings)) {
-    if (item.kind === 'editable') {
-      const draft = getOverrideDraft(drafts, tableName, item.mapping.sourceColumn);
-      const trimmedDraft = draft.targetColumn?.trim() ?? '';
-      const effective = trimmedDraft !== '' ? trimmedDraft : item.mapping.targetColumn.trim();
-      if (!effective || !isValidTargetColumnName(effective)) continue;
-      counts.set(effective, (counts.get(effective) ?? 0) + 1);
-    } else {
-      const autoName = item.mapping.targetColumn.trim();
-      if (!autoName || !isValidTargetColumnName(autoName)) continue;
-      counts.set(autoName, (counts.get(autoName) ?? 0) + 1);
-    }
+    const draft = getOverrideDraft(drafts, tableName, item.mapping.sourceColumn);
+    const effective = effectiveTargetColumn(draft, item.mapping.targetColumn);
+    if (!effective || !isValidTargetColumnName(effective)) continue;
+    const key = normalizeEffectiveName(effective);
+    const entry = counts.get(key);
+    if (entry) entry.count += 1;
+    else counts.set(key, { name: effective, count: 1 });
   }
-  return [...counts.entries()].filter(([, n]) => n > 1).map(([name]) => name);
+  return [...counts.values()].filter((entry) => entry.count > 1).map((entry) => entry.name);
 }
 
 /**
@@ -164,7 +231,10 @@ export function hasInvalidTargetColumnNames(
   return findInvalidTargetColumns(drafts, analysis).length > 0;
 }
 
-/** Returns a new draft map with the specified field updated; removes empty drafts. */
+/**
+ * Returns a new draft map with the specified field updated; removes empty drafts.
+ * A blank DB name is not stored: it means "keep the automatic name".
+ */
 export function setOverrideDraft(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
   table: string,
@@ -174,6 +244,9 @@ export function setOverrideDraft(
   const key = overrideKey(table, sourceColumn);
   const current = drafts[key] ?? {};
   const next: ColumnOverrideDraft = { ...current, ...patch };
+  if (next.targetColumn !== undefined && next.targetColumn.trim() === '') {
+    delete next.targetColumn;
+  }
   if (next.targetColumn === undefined && next.unique === undefined && next.masking === undefined) {
     const copy = { ...drafts };
     delete copy[key];
@@ -196,13 +269,11 @@ export function countActiveOverrides(
       draft.unique !== undefined ||
       draft.masking !== undefined;
     if (!hasValue) continue;
-    const sep = key.indexOf('\0');
-    const table = sep > 0 ? key.slice(0, sep) : '';
+    const { table, column } = draftColumnOf(key);
     if (tableName !== undefined && table !== tableName) continue;
     if (editableMap) {
-      if (sep <= 0) continue;
-      const col = key.slice(sep + 1);
-      if (!editableMap.get(table)?.has(col)) continue;
+      if (!column) continue;
+      if (!editableMap.get(table)?.has(column)) continue;
     }
     total += 1;
   }
@@ -280,16 +351,14 @@ export function buildSchemaOverrideSpec(
 
   const columns: ColumnOverrideSpec[] = [];
   for (const [key, draft] of Object.entries(drafts)) {
-    const sep = key.indexOf('\0');
-    if (sep <= 0) continue;
-    const table = key.slice(0, sep);
-    const sourceColumn = key.slice(sep + 1);
+    const { table, column: sourceColumn } = draftColumnOf(key);
     if (!sourceColumn) continue;
     if (validColumnsByTable) {
       const known = validColumnsByTable.get(table);
       if (!known?.has(sourceColumn)) continue;
     }
 
+    // An override is the user's choice and always wins.
     const trimmedTarget = draft.targetColumn?.trim();
     const validTarget =
       trimmedTarget !== undefined && trimmedTarget !== '' && isValidTargetColumnName(trimmedTarget)
