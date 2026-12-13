@@ -1,9 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Label, Radio, RadioGroup } from 'react-aria-components';
 import type { TabProps } from '../../app/TabContent.tsx';
 import { Button, ConfirmDialog, Details, ErrorNotice, TrustBadge } from '../../components/index.ts';
 import { AppError, isAppError, isAbortError } from '../../lib/errors.ts';
+import {
+  announcePickedPolicy,
+  initialPolicyView,
+  isHistoryPolicy,
+  loadPolicyResult,
+  pickPolicy,
+  revertedPolicy,
+  savedPolicy,
+  type HistoryPolicy,
+  type HistoryPolicyModel,
+} from '../../lib/historyPolicy.ts';
 import { clearTabMemory } from '../../lib/tabMemory.ts';
-import { checkTone, fetchDoctorReport, type DoctorCheck, type DoctorReport } from './api.ts';
+import {
+  checkTone,
+  fetchDoctorReport,
+  fetchHistoryPolicy,
+  historyPolicyFailure,
+  saveHistoryPolicy,
+  type DoctorCheck,
+  type DoctorReport,
+} from './api.ts';
 import { actionCopy, settingsCopy } from './copy.ts';
 import styles from './SettingsTab.module.css';
 
@@ -34,8 +54,10 @@ function SettingsBody({ state, onRetry }: Readonly<{ state: LoadState; onRetry: 
 
 /**
  * Entry of the "settings" tab: what this computer can do, read from
- * `GET /api/doctor`. Each check becomes one action ("한글(HWP) 파일 읽기:
- * 가능"); the server's own words go under 자세히.
+ * `GET /api/doctor`, and the baseline version a same-name file uses, read
+ * from and saved to the shared file history (`GET /api/history`,
+ * `POST /api/history/policy`). Each check becomes one action ("한글(HWP) 파일
+ * 읽기: 가능"); the server's own words go under 자세히.
  */
 export default function SettingsTab({
   onClearTabMemory,
@@ -43,6 +65,9 @@ export default function SettingsTab({
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [memoryCleared, setMemoryCleared] = useState(false);
+  const [policy, setPolicy] = useState<HistoryPolicyModel>(
+    initialPolicyView,
+  );
   const controllerRef = useRef<AbortController | null>(null);
 
   const load = useCallback(() => {
@@ -75,6 +100,8 @@ export default function SettingsTab({
           <TrustBadge />
         </header>
         <SettingsBody state={state} onRetry={load} />
+
+        <BaselinePolicySection model={policy} onModel={setPolicy} />
 
         <section className={styles.memorySection} aria-labelledby="settings-memory">
           <h3 id="settings-memory" className={styles.heading}>
@@ -119,6 +146,199 @@ export default function SettingsTab({
   );
 }
 
+const BASELINE_SECTION_ID = 'settings-baseline';
+
+/** The tab state the choice applies: only the same-name policy part. */
+type PolicyModel = HistoryPolicyModel;
+type PolicyParams = Readonly<{ model: PolicyModel; onModel: (next: PolicyModel) => void }>;
+
+/** Reads the saved baseline (`GET /api/history`) once the section opens. */
+function usePolicyLoad(params: PolicyParams): void {
+  const latest = useRef(params);
+  latest.current = params;
+  useEffect(() => {
+    const controller = new AbortController();
+    const answered = { done: false };
+    const settle = (read: (model: PolicyModel) => PolicyModel) => {
+      if (answered.done || controller.signal.aborted) return;
+      answered.done = true;
+      latest.current.onModel(read(latest.current.model));
+    };
+    fetchHistoryPolicy({ signal: controller.signal }).then(
+      (listing) => settle((model) => loadPolicyResult(model, listing)),
+      (error: unknown) => {
+        if (isAbortError(error)) return;
+        settle((model) => loadPolicyResult(model, { error: historyPolicyFailure(error).kind }));
+      },
+    );
+    return () => controller.abort();
+    // Read once: the section is mounted for the whole time the tab is open.
+  }, []);
+}
+
+/**
+ * Saves one press. The screen shows the chosen value at once; the answer
+ * keeps it, or a refusal shows the reason (403·409 stop the choice). The
+ * latest model is read from a ref, so two quick presses never save one value
+ * over an answer for the other.
+ */
+function usePolicySave(params: PolicyParams): (wanted: HistoryPolicy) => void {
+  const latest = useRef(params);
+  latest.current = params;
+  const saveSeq = useRef(0);
+  const closed = useRef(false);
+  useEffect(() => () => {
+    closed.current = true;
+  }, []);
+  return (wanted: HistoryPolicy) => {
+    const current = latest.current;
+    const next = pickPolicy(current.model, wanted);
+    if (next === current.model) return;
+    current.onModel(next);
+    saveSeq.current += 1;
+    const seq = saveSeq.current;
+    saveHistoryPolicy(wanted).then(
+      (kept) => {
+        if (closed.current) return;
+        // The DB tab lists the new baseline at once, one announce per press.
+        announcePickedPolicy(kept);
+        if (seq !== saveSeq.current) return;
+        latest.current.onModel(savedPolicy(latest.current.model, kept));
+      },
+      (error: unknown) => {
+        if (closed.current || seq !== saveSeq.current) return;
+        latest.current.onModel(revertedPolicy(latest.current.model, wanted, historyPolicyFailure(error)));
+      },
+    );
+  };
+}
+
+/**
+ * The same-name baseline choice: the version a name without a Set version
+ * uses (`latest` is the server's default). A press saves at once
+ * (`POST /api/history/policy`) and tells the DB tab, so its list shows the
+ * same baseline; a 403·409 switches the choice off with the reason.
+ */
+function BaselinePolicySection(params: PolicyParams) {
+  const { model } = params;
+  usePolicyLoad(params);
+  const choose = usePolicySave(params);
+  const describedById = useId();
+  const hintId = (value: HistoryPolicy) => `${describedById}-${value}`;
+  const saveFailed = model.attempt?.status === 'failed' && model.attempt.unavailable;
+  const choosing = model.loading || model.attempt?.status === 'saving';
+  return (
+    <section className={styles.baselineSection} aria-labelledby={BASELINE_SECTION_ID}>
+      <h3 id={BASELINE_SECTION_ID} className={styles.heading}>
+        {settingsCopy.baseline.heading}
+      </h3>
+      <p className={styles.summary}>{settingsCopy.baseline.description}</p>
+
+      <RadioGroup
+        value={model.shown}
+        isDisabled={model.state === null || model.unavailable || choosing}
+        aria-describedby={describedById}
+        onChange={pickChoice(choose)}
+        className={styles.policyGroup}
+      >
+        <Label className={styles.visuallyHidden}>{settingsCopy.baseline.heading}</Label>
+        <div className={styles.policyOptions}>
+          {settingsCopy.baseline.options.map((option) => (
+            // A radio cannot carry this screen's own class: React Aria replaces
+            // the radio's inline style on every state change. So the box the
+            // user sees sits around it, with the radio and the look side by
+            // side, and the radio covers the whole box for a press anywhere.
+            <span
+              key={option.value}
+              className={styles.policySlot}
+              data-policy-option={option.value}
+              data-selected={model.shown === option.value || undefined}
+              data-disabled={model.state === null || model.unavailable || choosing || undefined}
+            >
+              <span className={styles.policyHit}>
+                <Radio
+                  value={option.value}
+                  aria-label={option.label}
+                  aria-describedby={`${describedById} ${hintId(option.value)}`}
+                />
+              </span>
+              <span className={styles.policyIndicator} aria-hidden="true" />
+              <span className={styles.policyText}>
+                <span className={styles.policyLabel}>{option.label}</span>
+                <span id={hintId(option.value)} className={styles.policyHint}>
+                  {option.hint}
+                </span>
+              </span>
+            </span>
+          ))}
+        </div>
+      </RadioGroup>
+      <span id={describedById} className={styles.summary}>
+        {settingsCopy.baseline.fixedNote}
+      </span>
+
+      <PolicyStatus model={model} />
+      {saveFailed ? <ErrorNotice error={cannotSaveNotice(model.kept)} /> : null}
+      <Details summary={settingsCopy.baseline.detailsSummary} className={styles.policyDetails}>
+        <p className={styles.summary}>{settingsCopy.baseline.fixedDetails}</p>
+      </Details>
+    </section>
+  );
+}
+
+/** The label the options show for `value`, so notes name the choice as the user sees it. */
+function policyLabel(value: HistoryPolicy): string {
+  const option = settingsCopy.baseline.options.find((entry) => entry.value === value);
+  return option?.label ?? '';
+}
+
+/** The radio group reports a string; only the two known values reach the save. */
+function pickChoice(choose: (wanted: HistoryPolicy) => void): (value: string) => void {
+  return (value: string) => {
+    if (isHistoryPolicy(value)) choose(value);
+  };
+}
+
+/** The refusal notice; `kept` is the value the server still holds. */
+function cannotSaveNotice(kept: HistoryPolicy | null) {
+  const copy = settingsCopy.baseline.cannotSave;
+  return {
+    what: copy.what,
+    why: copy.why,
+    how: copy.how,
+    ...(kept === null ? {} : { detail: copy.kept(policyLabel(kept)) }),
+  };
+}
+
+/** The line under the options: loading, saving, the saved change, or the refusal's kept value. */
+function PolicyStatus({ model }: Readonly<{ model: PolicyModel }>) {
+  if (model.loading) {
+    return <output className={styles.policyStatus}>{settingsCopy.baseline.loading}</output>;
+  }
+  if (model.attempt?.status === 'saving') {
+    return <output className={styles.policyStatus}>{settingsCopy.baseline.saving}</output>;
+  }
+  if (model.note?.kind === 'kept') {
+    return (
+      <output className={styles.policyNotice}>
+        {settingsCopy.baseline.kept(policyLabel(model.note.policy))}
+      </output>
+    );
+  }
+  if (model.note?.kind === 'cannotSave') {
+    return (
+      <output className={styles.policyNotice}>
+        {settingsCopy.baseline.cannotSave.kept(policyLabel(model.note.policy))}
+      </output>
+    );
+  }
+  if (model.loadError !== null) {
+    return <output className={styles.policyNotice}>{settingsCopy.baseline.loadFailed}</output>;
+  }
+  return null;
+}
+
+/** The report could not be read: the server's own text goes under 자세히. */
 function toAppError(error: unknown): AppError {
   if (isAppError(error)) return error;
   const copy = settingsCopy.error;
