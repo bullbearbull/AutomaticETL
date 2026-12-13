@@ -136,7 +136,8 @@ export type SearchAction =
     }
   | { type: 'cancelSearch'; now: number }
   | { type: 'selectHit'; sectionId: string }
-  | { type: 'markCopied'; fileRevision: number };
+  | { type: 'markCopied'; fileRevision: number }
+  | { type: 'updateDownloadToken'; downloadToken: string | null; fileRevision: number };
 
 function mergeFileLists(
   existing: readonly SearchFileItem[],
@@ -416,6 +417,12 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
     case 'markCopied':
       if (action.fileRevision !== state.fileRevision) return state;
       return { ...state, copied: true };
+    case 'updateDownloadToken':
+      if (action.fileRevision !== state.fileRevision || !state.index) return state;
+      return {
+        ...state,
+        index: { ...state.index, downloadToken: action.downloadToken },
+      };
     default:
       return state;
   }
@@ -440,11 +447,17 @@ export function isReusableExpiredRebuild(
 /** Step 1 until search/browsing starts, Step 2 while searching/refining, Step 3 after copying an excerpt/table. */
 export function stepFor(
   state: SearchState,
-  activeTab: 'results' | 'outline' | 'tables' = 'results',
+  activeTab: 'results' | 'outline' | 'tables' | 'provisions' = 'results',
 ): StepNumber {
   if (!state.index || isIndexStale(state)) return 1;
   if (state.copied) return 3;
-  if (state.searching || state.searchResult !== null || activeTab === 'outline' || activeTab === 'tables') {
+  if (
+    state.searching ||
+    state.searchResult !== null ||
+    activeTab === 'outline' ||
+    activeTab === 'tables' ||
+    activeTab === 'provisions'
+  ) {
     return 2;
   }
   return 1;

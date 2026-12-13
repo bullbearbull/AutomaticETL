@@ -77,6 +77,11 @@ export const listCopy = {
       : `${pagesText} · 목차 ${sectionsCount}개`,
   documentOption: (name: string, meta: string) => `${name}, ${meta}`,
   unsupportedFormatsHeading: '넣을 수 있는 문서 형식',
+  provisions: {
+    heading: '조항별 시행 문서',
+    openButton: '조항 보기',
+    openLabel: (name: string) => `${name} 조항 보기`,
+  },
   docAnalysis: {
     typeNames: {
       general: '일반 문서',
@@ -217,6 +222,7 @@ export const resultCopy = {
       hitCount !== null ? `찾은 내용 (${hitCount})` : '찾은 내용',
     outline: (sectionCount: number) => `목차 (${sectionCount})`,
     tables: (tableCount: number) => `문서 속 표 (${tableCount})`,
+    provisions: (docCount: number) => (docCount > 1 ? `조항 트리 (${docCount})` : '조항 트리'),
   },
   results: {
     promptTitle: '검색어를 입력해 필요한 내용을 찾아보세요',
@@ -316,7 +322,14 @@ export const evidenceCopy = {
     section: '목차 항목',
     reason: '찾은 이유',
     tableSize: '크기',
+    provision: '조항',
+    categoryPath: '분류 경로',
+    effectivePeriod: '시행 기간',
+    version: '문서 버전',
+    reviewStatus: '검토 상태',
   },
+  reviewNeeded: '확인 필요',
+  reviewOk: '확인 완료',
   tableSizeValue: (rows: number, cols: number) => `${rows.toLocaleString('ko-KR')}행 × ${cols}열`,
   reasonText: (matchInfo: HitMatchInfo, outlineBoost: number, rerankScore: number | null) => {
     const parts: string[] = [];
@@ -352,8 +365,78 @@ export const evidenceCopy = {
   copyFailed: '복사하지 못했어요. 아래 원문을 직접 골라 복사해 주세요.',
   detailsSummary: '자세히',
   outlineHeading: '보고 있는 목차 항목',
+  provisionHeading: '보고 있는 조항',
+  copyProvision: '이 조항 복사하기',
   tableHeading: '보고 있는 표 정보',
   tableTip: '표 왼쪽 위의 [엑셀용으로 복사하기]를 누르면 엑셀이나 Numbers에 칸이 나뉘어 붙어요.',
+} as const;
+
+export const provisionCopy = {
+  docSelectLabel: '볼 조항 문서 고르기',
+  treeLabel: '조항 트리',
+  treeHeading: '조항 목차',
+  loading: '조항 구조를 불러오는 중이에요…',
+  emptyTitle: '표시할 조항이 없어요',
+  emptyBody: '조항 구조를 찾지 못했거나 조항이 비어 있는 문서예요.',
+  pickHint: '왼쪽 조항 트리에서 조항을 고르면 본문과 시행 기간을 볼 수 있어요.',
+  openEnded: '끝나는 날 없음',
+  undated: '미정',
+  badgeReview: '확인 필요',
+  badgeUser: '직접 정함',
+  expandItem: (heading: string) => `${heading} 펼치기`,
+  collapseItem: (heading: string) => `${heading} 접기`,
+  sources: {
+    start: {
+      auto: '자동 감지',
+      user: '직접 정함',
+      insert: '넣은 날 기준',
+    },
+    end: {
+      auto: '자동 감지',
+      user: '직접 정함',
+      default: '끝나는 날 없음',
+    },
+  },
+  versions: {
+    summary: (count: number) => `문서 버전 ${count}개`,
+    label: '문서 버전 (넣은 시각)',
+    badge: (index: number, total: number, timeText: string) => `버전 ${index}/${total} · ${timeText}`,
+    single: (timeText: string) => timeText,
+    missing: '넣은 시각 정보 없음',
+  },
+  references: {
+    heading: '참조하는 조항',
+    externalBadge: '다른 법 참조',
+    jumpLabel: (label: string) => `${label} 조항으로 이동`,
+    jumpedAnnouncement: (heading: string) => `${heading} 조항으로 이동했어요.`,
+  },
+  dates: {
+    heading: '시행 기간',
+    startLabel: '시행 시작일',
+    endLabel: '시행 종료일',
+    startPlaceholder: 'YYYY-MM-DD (예: 2041-03-01)',
+    endPlaceholder: '끝나는 날 없음 (YYYY-MM-DD)',
+    saveButton: '날짜 저장하기',
+    resetButton: '자동으로 되돌리기',
+    resetStartLabel: '시행 시작일 자동으로 되돌리기',
+    resetEndLabel: '시행 종료일 자동으로 되돌리기',
+    saving: '날짜를 저장하는 중이에요…',
+    saved: '시행 날짜를 저장했어요.',
+    resetDone: '자동으로 감지한 날짜로 되돌렸어요.',
+    savedWithoutDownload: '시행 날짜는 저장했어요. 다만 내려받기용 파일 사본은 지금 만들지 못했어요.',
+    refreshFailedWarning:
+      '시행 날짜는 저장했지만 전체 조항 목록을 새로 불러오지 못했어요. 다시 열어 확인해 주세요.',
+    errors: {
+      startRequired: '시행 시작일을 YYYY-MM-DD 형식으로 적어 주세요.',
+      invalidFormat: '날짜는 YYYY-MM-DD 형식으로 올바르게 적어 주세요. (예: 2041-03-01)',
+      endRequired: '시행 종료일을 YYYY-MM-DD 형식으로 적어 주세요.',
+      endRequiredUserHint:
+        '시행 종료일을 YYYY-MM-DD 형식으로 적거나 [자동으로 되돌리기]를 눌러 주세요.',
+      endBeforeStart: '시행 종료일은 시행 시작일보다 빠를 수 없어요.',
+      serverRejected:
+        '입력한 날짜를 저장하지 못했어요. 날짜 형식과 시작·종료 순서를 확인해 주세요.',
+    },
+  },
 } as const;
 
 export const searchErrorCopy = {
@@ -396,6 +479,26 @@ export const searchErrorCopy = {
     what: '넣은 문서를 읽지 못했어요',
     why: '문서 내용이 비어 있거나 읽는 중 오류가 났어요.',
     how: '다른 문서를 넣어 보거나 아래 자세히에서 원인을 확인해 주세요.',
+  },
+  indexCacheBusy: {
+    what: '잠시 문서 보기가 붐벼서 요청을 처리하지 못했어요',
+    why: '열어 둔 문서 작업이 모두 사용 중이라 새 작업을 시작할 수 없었어요.',
+    how: '잠시 뒤 다시 시도해 주세요.',
+  },
+  provisionsDocNotFound: {
+    what: '선택한 문서의 조항을 찾지 못했어요',
+    why: '문서 준비 정보에서 해당 문서를 찾지 못했어요.',
+    how: '문서를 다시 준비한 뒤 [조항 보기]를 눌러 주세요.',
+  },
+  provisionNotFound: {
+    what: '수정한 조항을 찾지 못했어요',
+    why: '문서가 바뀌었거나 해당 조항 번호가 현재 문서 목록에 없어요.',
+    how: '조항 목록을 다시 불러온 뒤 시도해 주세요.',
+  },
+  invalidProvisionDates: {
+    what: '입력한 시행 날짜를 저장하지 못했어요',
+    why: '날짜 형식이 YYYY-MM-DD가 아니거나 시행 종료일이 시행 시작일보다 빨라요.',
+    how: '날짜 형식과 시작일·종료일 순서를 확인한 뒤 다시 저장해 주세요.',
   },
 } as const;
 

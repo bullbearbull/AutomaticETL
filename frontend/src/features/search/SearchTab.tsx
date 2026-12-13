@@ -18,23 +18,37 @@ import {
 } from '../../lib/tabMemory.ts';
 import {
   buildDocIndex,
+  fetchDocProvisions,
   queryDocIndex,
   queryDocTableSql,
   readDocSection,
+  updateProvisionDates,
   type DocIndexBuildResult,
+  type DocProvisionsResult,
   type DocSectionContent,
   type DocTableQueryResult,
   type DocumentTypeSelection,
+  type ProvisionDateEditRequest,
 } from './api.ts';
-import { searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
+import { provisionCopy, searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
 import { DocumentList } from './DocumentList.tsx';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import {
+  baseFileName,
   buildRejectedSearchFilesError,
   checkCombinedUploadSize,
   checkSearchFile,
 } from './formats.ts';
 import { partitionHitsByRelevance } from './highlight.ts';
+import type { ProvisionDateFeedback } from './ProvisionTreePanel.tsx';
+import {
+  collectReplayableDateOverrides,
+  collectVersionTimestamps,
+  indexProvisionsById,
+  patchProvisionInResult,
+  updateSavedDateOverrides,
+  type SavedProvisionDateOverride,
+} from './provisions.ts';
 import { ResultPanel, type SearchSubTabId } from './ResultPanel.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
 import {
@@ -75,6 +89,274 @@ function hasUnappliedSearchSettings(
 function visibleTablesForScope(index: DocIndexBuildResult | null, docFilterId: string) {
   if (!index) return [];
   return docFilterId ? index.tables.filter((t) => t.docId === docFilterId) : index.tables;
+}
+
+function isAbortedFailure(signal: AbortSignal, error: unknown): boolean {
+  return signal.aborted || (isAppError(error) && error.kind === 'aborted');
+}
+
+async function runWithExpiredIndexRetry<T>(args: {
+  initialIndex: DocIndexBuildResult;
+  fileRevision: number;
+  signal: AbortSignal;
+  isStaleRun: () => boolean;
+  rebuildAfterExpired: (fileRev: number, expiredId: string) => Promise<DocIndexBuildResult | null>;
+  run: (index: DocIndexBuildResult) => Promise<T>;
+}): Promise<{ value: T; usedIndex: DocIndexBuildResult } | null> {
+  try {
+    return { value: await args.run(args.initialIndex), usedIndex: args.initialIndex };
+  } catch (error) {
+    if (isAbortedFailure(args.signal, error)) return null;
+    if (!(isAppError(error) && error.kind === 'expired')) throw error;
+    const rebuilt = await args.rebuildAfterExpired(args.fileRevision, args.initialIndex.indexId);
+    if (args.signal.aborted || args.isStaleRun() || !rebuilt) return null;
+    return { value: await args.run(rebuilt), usedIndex: rebuilt };
+  }
+}
+
+async function replayManualDateOverrides(
+  built: DocIndexBuildResult,
+  overrides: ReadonlyMap<string, SavedProvisionDateOverride>,
+  signal: AbortSignal,
+): Promise<{
+  retained: Map<string, SavedProvisionDateOverride>;
+  downloadToken?: string | null;
+}> {
+  const { retained, replayList } = collectReplayableDateOverrides(overrides, built.documents);
+  let latestToken: string | null | undefined;
+  for (const item of replayList) {
+    if (signal.aborted) break;
+    try {
+      const res = await updateProvisionDates(
+        { index_id: built.indexId, provision_id: item.provisionId, ...item.patch },
+        { signal },
+      );
+      latestToken = res.downloadToken;
+    } catch (error) {
+      if (isAbortedFailure(signal, error)) throw error;
+      if (isAppError(error) && error.status === 404 && error.kind !== 'expired') {
+        retained.delete(item.provisionId);
+      }
+    }
+  }
+  return { retained, downloadToken: latestToken };
+}
+
+function resolveTargetSectionId(
+  index: DocIndexBuildResult,
+  docId: string,
+  selectedSectionId: string | null,
+  hasSectionContent: boolean,
+  resetExisting: boolean,
+): string | null {
+  const sections = docId ? index.sections.filter((s) => s.docId === docId) : index.sections;
+  const firstSec = sections[0];
+  if (!firstSec) return null;
+  const keepCurrent =
+    !resetExisting &&
+    hasSectionContent &&
+    sections.some((s) => s.sectionId === selectedSectionId);
+  return keepCurrent ? null : firstSec.sectionId;
+}
+
+function resolveTargetTableUid(
+  index: DocIndexBuildResult,
+  docId: string,
+  selectedTableUid: string | null,
+  hasTableState: boolean,
+  resetExisting: boolean,
+): string | null {
+  const tables = docId ? index.tables.filter((t) => t.docId === docId) : index.tables;
+  const firstTbl = tables[0];
+  if (!firstTbl) return null;
+  const hasSelectedInScope =
+    selectedTableUid !== null && tables.some((t) => t.tableUid === selectedTableUid);
+  return resetExisting || !hasTableState || !hasSelectedInScope ? firstTbl.tableUid : null;
+}
+
+function resolveTargetProvisionDocId(
+  index: DocIndexBuildResult,
+  scopeDocId: string,
+  currentProvisionDocId: string | null,
+  loadedDocId: string | null,
+  resetExisting: boolean,
+): string | null {
+  const provisionDocs = index.documents.filter((d) => d.docType === 'provision');
+  const scopeMatches = Boolean(scopeDocId) && provisionDocs.some((d) => d.docId === scopeDocId);
+  const currentMatches =
+    currentProvisionDocId !== null && provisionDocs.some((d) => d.docId === currentProvisionDocId);
+  let targetDocId: string | null = provisionDocs[0]?.docId ?? null;
+  if (scopeMatches) targetDocId = scopeDocId;
+  else if (!resetExisting && currentMatches) targetDocId = currentProvisionDocId;
+  if (!targetDocId) return null;
+  return resetExisting || loadedDocId !== targetDocId ? targetDocId : null;
+}
+
+function pickNextProvisionId(
+  result: DocProvisionsResult,
+  preferredId: string | null | undefined,
+): string | null {
+  if (preferredId && result.provisions.some((item) => item.provisionId === preferredId)) {
+    return preferredId;
+  }
+  return result.tree[0]?.provisionId ?? result.provisions[0]?.provisionId ?? null;
+}
+
+function resolveProvisionEditOutcomeFeedback(
+  refreshed: DocProvisionsResult | null,
+  downloadError: string | null,
+  intent: 'save' | 'resetStart' | 'resetEnd',
+): { text: string; tone: ProvisionDateFeedback['tone']; clearProvisionsError: boolean } {
+  if (!refreshed) {
+    return {
+      text: provisionCopy.dates.refreshFailedWarning,
+      tone: 'warning',
+      clearProvisionsError: true,
+    };
+  }
+  if (downloadError) {
+    return {
+      text: provisionCopy.dates.savedWithoutDownload,
+      tone: 'warning',
+      clearProvisionsError: false,
+    };
+  }
+  return {
+    text: intent === 'save' ? provisionCopy.dates.saved : provisionCopy.dates.resetDone,
+    tone: 'ok',
+    clearProvisionsError: false,
+  };
+}
+
+function deriveProvisionSelection(
+  index: DocIndexBuildResult | null,
+  provisionData: DocProvisionsResult | null,
+  selectedProvisionId: string | null,
+) {
+  const provisionDocs = index ? index.documents.filter((d) => d.docType === 'provision') : [];
+  if (!provisionData) {
+    return {
+      provisionDocs,
+      selectedProvision: null,
+      selectedProvisionDocName: null,
+      provisionVersions: [] as number[],
+    };
+  }
+  const byId = indexProvisionsById(provisionData.tree, provisionData.provisions);
+  const firstProvision = provisionData.tree[0] ?? provisionData.provisions[0] ?? null;
+  const lookedUp = selectedProvisionId ? byId.get(selectedProvisionId) : undefined;
+  const selectedProvision = lookedUp ?? firstProvision;
+  const doc = index?.documents.find((d) => d.docId === provisionData.docId) ?? null;
+  const selectedProvisionDocName = doc ? baseFileName(doc.sourcePath) || doc.title : null;
+  return {
+    provisionDocs,
+    selectedProvision,
+    selectedProvisionDocName,
+    provisionVersions: collectVersionTimestamps(provisionData.provisions),
+  };
+}
+
+function patchDocProvisionsIfMatching(
+  prev: DocProvisionsResult | null,
+  docId: string,
+  edited: DocProvisionsResult['provisions'][number],
+): DocProvisionsResult | null {
+  return prev?.docId === docId ? patchProvisionInResult(prev, edited) : prev;
+}
+
+function formatProvisionSaveError(error: unknown): string {
+  const appErr = toAppError(error);
+  return appErr.status === 400 ? provisionCopy.dates.errors.serverRejected : appErr.what;
+}
+
+function isActiveRevisionRun(
+  mySeq: number,
+  currentSeq: number,
+  startFileRev: number,
+  currentFileRev: number,
+): boolean {
+  return mySeq === currentSeq && startFileRev === currentFileRev;
+}
+
+async function applyReplayOverridesIfNeeded(
+  built: DocIndexBuildResult,
+  overridesRef: { current: Map<string, SavedProvisionDateOverride> },
+  signal: AbortSignal,
+): Promise<DocIndexBuildResult> {
+  if (overridesRef.current.size === 0) return built;
+  const replayed = await replayManualDateOverrides(built, overridesRef.current, signal);
+  overridesRef.current = replayed.retained;
+  return replayed.downloadToken === undefined
+    ? built
+    : { ...built, downloadToken: replayed.downloadToken };
+}
+
+function deriveSearchTabViewState(args: {
+  state: SearchState;
+  activeTab: SearchSubTabId;
+  sectionContent: DocSectionContent | null;
+  selectedSectionId: string | null;
+  selectedTableUid: string | null;
+  tableResult: DocTableQueryResult | null;
+  provisionDocId: string | null;
+  provisionData: DocProvisionsResult | null;
+  selectedProvisionId: string | null;
+  savingProvisionDocId: string | null;
+}) {
+  const { state } = args;
+  const stale = isIndexStale(state);
+  const status = statusFor(state);
+  const showWorkspace = state.files.length > 0 || state.index !== null || state.error !== null;
+  const { primary: primaryHits } =
+    state.partitionedHits ??
+    (state.searchResult
+      ? partitionHitsByRelevance(state.searchResult.hits, state.searchResult.query)
+      : { primary: [] });
+  const selectedHit =
+    primaryHits.find((h) => h.sectionId === state.selectedHitId) ??
+    state.searchResult?.hits.find((h) => h.sectionId === state.selectedHitId) ??
+    primaryHits[0] ??
+    null;
+  const visibleTables = visibleTablesForScope(state.index, state.docFilterId);
+  const selectedTable =
+    visibleTables.find((t) => t.tableUid === args.selectedTableUid) ?? visibleTables[0] ?? null;
+  const matchedSectionContent =
+    args.sectionContent &&
+    (!args.selectedSectionId || args.sectionContent.section.sectionId === args.selectedSectionId)
+      ? args.sectionContent
+      : null;
+  const matchedTableResult =
+    selectedTable && args.tableResult?.tableUid === selectedTable.tableUid
+      ? args.tableResult
+      : null;
+  const { provisionDocs, selectedProvision, selectedProvisionDocName, provisionVersions } =
+    deriveProvisionSelection(state.index, args.provisionData, args.selectedProvisionId);
+  const effectiveSubTab: SearchSubTabId =
+    args.activeTab === 'provisions' && provisionDocs.length === 0 ? 'results' : args.activeTab;
+  const savingActiveProvisionDates =
+    args.savingProvisionDocId !== null && args.savingProvisionDocId === args.provisionDocId;
+  const hasEvidencePrimaryAction =
+    (effectiveSubTab === 'results' && selectedHit !== null) ||
+    (effectiveSubTab === 'outline' && matchedSectionContent !== null) ||
+    (effectiveSubTab === 'provisions' && selectedProvision !== null);
+
+  return {
+    stale,
+    status,
+    showWorkspace,
+    selectedHit,
+    selectedTable,
+    matchedSectionContent,
+    matchedTableResult,
+    provisionDocs,
+    selectedProvision,
+    selectedProvisionDocName,
+    provisionVersions,
+    effectiveSubTab,
+    savingActiveProvisionDates,
+    hasEvidencePrimaryAction,
+    showEvidence: Boolean(state.index || state.error),
+  };
 }
 
 export type SearchTabProps = Pick<
@@ -128,6 +410,14 @@ export default function SearchTab({
   const [tableResult, setTableResult] = useState<DocTableQueryResult | null>(null);
   const [tableError, setTableError] = useState<AppError | null>(null);
   const [loadingTable, setLoadingTable] = useState(false);
+  const [provisionDocId, setProvisionDocId] = useState<string | null>(null);
+  const [provisionData, setProvisionData] = useState<DocProvisionsResult | null>(null);
+  const [loadingProvisions, setLoadingProvisions] = useState(false);
+  const [provisionsError, setProvisionsError] = useState<AppError | null>(null);
+  const [selectedProvisionId, setSelectedProvisionId] = useState<string | null>(null);
+  const [savingProvisionDocId, setSavingProvisionDocId] = useState<string | null>(null);
+  const [provisionDateFeedback, setProvisionDateFeedback] =
+    useState<ProvisionDateFeedback | null>(null);
   const [modelPathError, setModelPathError] = useState<string | null>(null);
   const [lastSearchedSettings, setLastSearchedSettings] = useState<SearchSettings | null>(null);
 
@@ -137,10 +427,17 @@ export default function SearchTab({
   const docFilterSeq = useRef(0);
   const sectionSeq = useRef(0);
   const tableSeq = useRef(0);
+  const provisionSeq = useRef(0);
+  const provisionEditSeq = useRef(0);
+  const provisionFeedbackSeq = useRef(0);
+  const provisionDocIdRef = useRef<string | null>(null);
+  const manualDateOverridesRef = useRef<Map<string, SavedProvisionDateOverride>>(new Map());
   const buildController = useRef<AbortController | null>(null);
   const searchController = useRef<AbortController | null>(null);
   const sectionController = useRef<AbortController | null>(null);
   const tableController = useRef<AbortController | null>(null);
+  const provisionController = useRef<AbortController | null>(null);
+  const provisionEditController = useRef<AbortController | null>(null);
   const expiredRebuildRef = useRef<ExpiredRebuild | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -178,6 +475,8 @@ export default function SearchTab({
       searchController.current?.abort();
       sectionController.current?.abort();
       tableController.current?.abort();
+      provisionController.current?.abort();
+      provisionEditController.current?.abort();
     },
     [],
   );
@@ -198,9 +497,18 @@ export default function SearchTab({
 
   useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
+  const setActiveProvisionDocId = (docId: string | null) => {
+    provisionDocIdRef.current = docId;
+    setProvisionDocId(docId);
+  };
+
   const resetSubViews = () => {
     sectionController.current?.abort();
     tableController.current?.abort();
+    provisionController.current?.abort();
+    provisionEditController.current?.abort();
+    provisionSeq.current += 1;
+    provisionEditSeq.current += 1;
     setSelectedSectionId(null);
     setSectionContent(null);
     setLoadingSection(false);
@@ -209,6 +517,18 @@ export default function SearchTab({
     setTableResult(null);
     setTableError(null);
     setLoadingTable(false);
+    setActiveProvisionDocId(null);
+    setProvisionData(null);
+    setLoadingProvisions(false);
+    setProvisionsError(null);
+    setSelectedProvisionId(null);
+    setSavingProvisionDocId(null);
+    setProvisionDateFeedback(null);
+  };
+
+  const pushProvisionDateFeedback = (text: string, tone: ProvisionDateFeedback['tone']) => {
+    provisionFeedbackSeq.current += 1;
+    setProvisionDateFeedback({ text, tone, seq: provisionFeedbackSeq.current });
   };
 
   const buildIndexForFiles = async (
@@ -226,6 +546,8 @@ export default function SearchTab({
       searchController.current?.abort();
       sectionController.current?.abort();
       tableController.current?.abort();
+      provisionController.current?.abort();
+      provisionEditController.current?.abort();
     }
     const controller = new AbortController();
     buildController.current = controller;
@@ -259,9 +581,17 @@ export default function SearchTab({
         });
         return null;
       }
+      const indexForState = await applyReplayOverridesIfNeeded(
+        built,
+        manualDateOverridesRef,
+        controller.signal,
+      );
+      if (!isActiveRevisionRun(seq, buildSeq.current, fileRevision, stateRef.current.fileRevision)) {
+        return null;
+      }
       dispatch({
         type: 'buildSucceeded',
-        result: built,
+        result: indexForState,
         fileRevision,
         docType: effectiveDocType,
         now: Date.now(),
@@ -271,7 +601,7 @@ export default function SearchTab({
         ? stateRef.current.docFilterId
         : (options.preferredDocFilterId ?? stateRef.current.docFilterId);
       const nextFilter =
-        candidateFilter && built.documents.some((d) => d.docId === candidateFilter)
+        candidateFilter && indexForState.documents.some((d) => d.docId === candidateFilter)
           ? candidateFilter
           : '';
       if (nextFilter && nextFilter !== stateRef.current.docFilterId) {
@@ -281,11 +611,11 @@ export default function SearchTab({
         const activeQuery = stateRef.current.query.trim();
         void executeSearch(activeQuery, nextFilter, {
           preserveTab: true,
-          forceReadyIndex: built,
+          forceReadyIndex: indexForState,
           forceFileRevision: fileRevision,
         });
       }
-      return built;
+      return indexForState;
     } catch (error) {
       if (controller.signal.aborted || (isAppError(error) && error.kind === 'aborted')) return null;
       if (seq !== buildSeq.current || stateRef.current.fileRevision !== fileRevision) return null;
@@ -409,6 +739,7 @@ export default function SearchTab({
         dispatch({ type: 'dismissValidationError' });
         break;
       case 'clearAll':
+        manualDateOverridesRef.current.clear();
         dispatch({ type: 'clearAll' });
         break;
     }
@@ -426,6 +757,7 @@ export default function SearchTab({
     if (remaining.length === 0) {
       buildController.current?.abort();
       searchController.current?.abort();
+      manualDateOverridesRef.current.clear();
       setLastSearchedSettings(null);
       setEvidenceOpen(false);
       pendingFocus.current = 'start';
@@ -691,36 +1023,177 @@ export default function SearchTab({
     }
   };
 
+  const loadProvisions = async (
+    docId: string,
+    options: {
+      keepSelectedId?: string | null;
+      silentLoading?: boolean;
+      forceIndex?: DocIndexBuildResult;
+      forceFileRev?: number;
+    } = {},
+  ): Promise<DocProvisionsResult | null> => {
+    const cur = stateRef.current;
+    const activeIndex = options.forceIndex ?? cur.index;
+    const startFileRev = options.forceFileRev ?? cur.fileRevision;
+    if (!activeIndex || (!options.forceIndex && isIndexStale(cur))) return null;
+
+    const mySeq = ++provisionSeq.current;
+    provisionController.current?.abort();
+    const controller = new AbortController();
+    provisionController.current = controller;
+    setActiveProvisionDocId(docId);
+    if (!options.silentLoading) {
+      setProvisionsError(null);
+      setProvisionData((prev) => (prev?.docId === docId ? prev : null));
+      setLoadingProvisions(true);
+    }
+
+    try {
+      const attempt = await runWithExpiredIndexRetry({
+        initialIndex: activeIndex,
+        fileRevision: startFileRev,
+        signal: controller.signal,
+        isStaleRun: () => mySeq !== provisionSeq.current,
+        rebuildAfterExpired,
+        run: (idx) => fetchDocProvisions({ index_id: idx.indexId, doc_id: docId }, { signal: controller.signal }),
+      });
+      if (!attempt || mySeq !== provisionSeq.current || stateRef.current.fileRevision !== startFileRev) {
+        return null;
+      }
+      setProvisionsError(null);
+      setProvisionData(attempt.value);
+      setSelectedProvisionId((prev) =>
+        pickNextProvisionId(attempt.value, options.keepSelectedId ?? prev),
+      );
+      return attempt.value;
+    } catch (error) {
+      if (isAbortedFailure(controller.signal, error)) return null;
+      setProvisionsError(toAppError(error));
+      return null;
+    } finally {
+      if (mySeq === provisionSeq.current) setLoadingProvisions(false);
+    }
+  };
+
+  const handleSaveProvisionDates = async (
+    provisionId: string,
+    patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'>,
+    intent: 'save' | 'resetStart' | 'resetEnd',
+  ) => {
+    const cur = stateRef.current;
+    const activeDocId = provisionData?.docId ?? provisionDocId;
+    if (!cur.index || isIndexStale(cur) || !activeDocId) return;
+
+    const startFileRev = cur.fileRevision;
+    const myEditSeq = ++provisionEditSeq.current;
+    provisionEditController.current?.abort();
+    const controller = new AbortController();
+    provisionEditController.current = controller;
+    setSavingProvisionDocId(activeDocId);
+    setProvisionDateFeedback(null);
+
+    try {
+      const attempt = await runWithExpiredIndexRetry({
+        initialIndex: cur.index,
+        fileRevision: startFileRev,
+        signal: controller.signal,
+        isStaleRun: () => myEditSeq !== provisionEditSeq.current,
+        rebuildAfterExpired,
+        run: (idx) =>
+          updateProvisionDates(
+            { index_id: idx.indexId, provision_id: provisionId, ...patch },
+            { signal: controller.signal },
+          ),
+      });
+      if (
+        !attempt ||
+        !isActiveRevisionRun(myEditSeq, provisionEditSeq.current, startFileRev, stateRef.current.fileRevision)
+      ) {
+        return;
+      }
+
+      const edited = attempt.value;
+      dispatch({
+        type: 'updateDownloadToken',
+        downloadToken: edited.downloadToken,
+        fileRevision: startFileRev,
+      });
+      manualDateOverridesRef.current = updateSavedDateOverrides(
+        manualDateOverridesRef.current,
+        activeDocId,
+        edited.provision,
+      );
+
+      if (provisionDocIdRef.current !== activeDocId) return;
+      setProvisionData((prev) => patchDocProvisionsIfMatching(prev, activeDocId, edited.provision));
+
+      const refreshed = await loadProvisions(activeDocId, {
+        keepSelectedId: edited.provision.provisionId,
+        silentLoading: true,
+        forceIndex: attempt.usedIndex,
+        forceFileRev: startFileRev,
+      });
+      const stillCurrent =
+        isActiveRevisionRun(myEditSeq, provisionEditSeq.current, startFileRev, stateRef.current.fileRevision) &&
+        provisionDocIdRef.current === activeDocId;
+      if (!stillCurrent) return;
+
+      const outcome = resolveProvisionEditOutcomeFeedback(refreshed, edited.downloadError, intent);
+      if (outcome.clearProvisionsError) setProvisionsError(null);
+      pushProvisionDateFeedback(outcome.text, outcome.tone);
+    } catch (error) {
+      if (isAbortedFailure(controller.signal, error) || myEditSeq !== provisionEditSeq.current) return;
+      if (provisionDocIdRef.current !== activeDocId) return;
+      pushProvisionDateFeedback(formatProvisionSaveError(error), 'error');
+    } finally {
+      if (myEditSeq === provisionEditSeq.current) setSavingProvisionDocId(null);
+    }
+  };
+
   const syncActiveSubView = (tab: SearchSubTabId, docId: string, resetExisting: boolean) => {
     const cur = stateRef.current;
     if (!cur.index || isIndexStale(cur)) return;
 
     if (tab === 'outline') {
-      const sections = docId
-        ? cur.index.sections.filter((s) => s.docId === docId)
-        : cur.index.sections;
-      const firstSec = sections[0];
-      if (
-        firstSec &&
-        (resetExisting || !sectionContent || !sections.some((s) => s.sectionId === selectedSectionId))
-      ) {
-        void loadSection(firstSec.sectionId);
-      }
+      const targetSectionId = resolveTargetSectionId(
+        cur.index,
+        docId,
+        selectedSectionId,
+        Boolean(sectionContent),
+        resetExisting,
+      );
+      if (targetSectionId) void loadSection(targetSectionId);
     } else if (tab === 'tables') {
-      const tables = docId
-        ? cur.index.tables.filter((t) => t.docId === docId)
-        : cur.index.tables;
-      const firstTbl = tables[0];
-      const hasSelectedInScope =
-        selectedTableUid !== null && tables.some((t) => t.tableUid === selectedTableUid);
-      if (
-        firstTbl &&
-        (resetExisting || (!tableResult && !tableError) || !hasSelectedInScope)
-      ) {
+      const targetTableUid = resolveTargetTableUid(
+        cur.index,
+        docId,
+        selectedTableUid,
+        Boolean(tableResult || tableError),
+        resetExisting,
+      );
+      if (targetTableUid) {
         setTableSql(DEFAULT_TABLE_SQL);
-        void runTableSql(firstTbl.tableUid, DEFAULT_TABLE_SQL);
+        void runTableSql(targetTableUid, DEFAULT_TABLE_SQL);
+      }
+    } else if (tab === 'provisions') {
+      const targetDocId = resolveTargetProvisionDocId(
+        cur.index,
+        docId,
+        provisionDocId,
+        provisionData?.docId ?? null,
+        resetExisting,
+      );
+      if (targetDocId) {
+        setProvisionDateFeedback(null);
+        void loadProvisions(targetDocId);
       }
     }
+  };
+
+  const handleOpenProvisions = (docId: string) => {
+    setProvisionDateFeedback(null);
+    setActiveTab('provisions');
+    void loadProvisions(docId);
   };
 
   const handleTabChange = (tab: SearchSubTabId) => {
@@ -745,11 +1218,20 @@ export default function SearchTab({
     }
   };
 
-  const stale = isIndexStale(state);
-  const status = statusFor(state);
   const renderFileRevision = state.fileRevision;
-  const showWorkspace = state.files.length > 0 || state.index !== null || state.error !== null;
-  const hasUnappliedSettings = hasUnappliedSearchSettings(state, stale, lastSearchedSettings);
+  const view = deriveSearchTabViewState({
+    state,
+    activeTab,
+    sectionContent,
+    selectedSectionId,
+    selectedTableUid,
+    tableResult,
+    provisionDocId,
+    provisionData,
+    selectedProvisionId,
+    savingProvisionDocId,
+  });
+  const hasUnappliedSettings = hasUnappliedSearchSettings(state, view.stale, lastSearchedSettings);
 
   useEffect(() => {
     if (appliedMemoryReset.current === memoryResetVersion) return;
@@ -788,6 +1270,13 @@ export default function SearchTab({
     });
   };
 
+  const handleSwitchToFastSearch = () => {
+    updateSearchSettings({ reranker: 'none' });
+    dispatch({ type: 'dismissNoticeError' });
+  };
+
+  const handleReSearch = () => void executeSearch(state.query || queryInput);
+
   const settingsPanel = (
     <SettingsPanel
       settings={state.settings}
@@ -798,38 +1287,11 @@ export default function SearchTab({
       onExpandedChange={setSettingsOpen}
       disabled={state.buildPhase === 'building'}
       modelPathError={modelPathError}
-      onSwitchToFastSearch={() => {
-        updateSearchSettings({ reranker: 'none' });
-        dispatch({ type: 'dismissNoticeError' });
-      }}
+      onSwitchToFastSearch={handleSwitchToFastSearch}
       hasUnappliedChanges={hasUnappliedSettings}
-      onReSearch={() => void executeSearch(state.query || queryInput)}
+      onReSearch={handleReSearch}
     />
   );
-
-  const { primary: primaryHits } =
-    state.partitionedHits ??
-    (state.searchResult
-      ? partitionHitsByRelevance(state.searchResult.hits, state.searchResult.query)
-      : { primary: [] });
-  const selectedHit =
-    primaryHits.find((h) => h.sectionId === state.selectedHitId) ??
-    state.searchResult?.hits.find((h) => h.sectionId === state.selectedHitId) ??
-    primaryHits[0] ??
-    null;
-
-  const visibleTables = visibleTablesForScope(state.index, state.docFilterId);
-  const selectedTable =
-    visibleTables.find((t) => t.tableUid === selectedTableUid) ?? visibleTables[0] ?? null;
-
-  const matchedSectionContent =
-    sectionContent && (!selectedSectionId || sectionContent.section.sectionId === selectedSectionId)
-      ? sectionContent
-      : null;
-  const matchedTableResult =
-    selectedTable && tableResult?.tableUid === selectedTable.tableUid
-      ? tableResult
-      : null;
 
   const activeHandoff = resolveActiveHandoff(handoffState, {
     error: state.error,
@@ -837,9 +1299,80 @@ export default function SearchTab({
     skippedFilesNotice: state.skippedFilesNotice,
   });
 
-  const hasEvidencePrimaryAction =
-    (activeTab === 'results' && selectedHit !== null) ||
-    (activeTab === 'outline' && matchedSectionContent !== null);
+  const handleOpenTableFromPanel = (tableUid: string) => {
+    const cur = stateRef.current;
+    const target = cur.index?.tables.find((t) => t.tableUid === tableUid);
+    if (cur.docFilterId && target && target.docId !== cur.docFilterId) {
+      const shouldRerun = shouldRerunSearchOnScopeChange(cur);
+      const rerunQuery = cur.query;
+      searchSeq.current += 1;
+      searchController.current?.abort();
+      dispatch({ type: 'setDocFilter', docId: target.docId });
+      resetSubViews();
+      setActiveTab('tables');
+      setTableSql(DEFAULT_TABLE_SQL);
+      void runTableSql(tableUid, DEFAULT_TABLE_SQL);
+      if (shouldRerun) {
+        void executeSearch(rerunQuery, target.docId, { preserveTab: true });
+      }
+      return;
+    }
+    setActiveTab('tables');
+    setTableError(null);
+    setTableSql(DEFAULT_TABLE_SQL);
+    void runTableSql(tableUid, DEFAULT_TABLE_SQL);
+  };
+
+  const handleDismissNotice = () => {
+    if (handoffState?.source === 'notice') setHandoffState(null);
+    dispatch({ type: 'dismissNoticeError' });
+  };
+
+  const handleDismissSkippedNotice = () => {
+    if (handoffState?.source === 'skipped') setHandoffState(null);
+    dispatch({ type: 'dismissSkippedNotice' });
+  };
+
+  const handleSelectHit = (sectionId: string) => {
+    dispatch({ type: 'selectHit', sectionId });
+    setEvidenceOpen(true);
+  };
+
+  const handleSelectTable = (tableUid: string) => {
+    setTableError(null);
+    setTableSql(DEFAULT_TABLE_SQL);
+    void runTableSql(tableUid, DEFAULT_TABLE_SQL);
+  };
+
+  const handleRunTableSql = (sql?: string) => {
+    const targetUid = view.selectedTable?.tableUid;
+    if (targetUid) void runTableSql(targetUid, sql ?? tableSql);
+  };
+
+  const handleResetTable = () => {
+    const targetUid = view.selectedTable?.tableUid;
+    setTableSql(DEFAULT_TABLE_SQL);
+    if (targetUid) void runTableSql(targetUid, DEFAULT_TABLE_SQL);
+  };
+
+  const handleSelectProvisionDoc = (docId: string) => {
+    setProvisionDateFeedback(null);
+    void loadProvisions(docId);
+  };
+
+  const handleRetryProvisions = () => {
+    const targetDoc = provisionDocId ?? view.provisionDocs[0]?.docId;
+    if (targetDoc) void loadProvisions(targetDoc);
+  };
+
+  const handleSelectProvision = (id: string) => {
+    setProvisionDateFeedback(null);
+    setSelectedProvisionId(id);
+  };
+
+  const activeProvisionDocForList =
+    view.effectiveSubTab === 'provisions' ? provisionDocId : null;
+  const handoffHandler = onHandoffFiles ? handleHandoffOffer : undefined;
 
   return (
     <div
@@ -849,9 +1382,9 @@ export default function SearchTab({
         lastFocused.current = event.target;
       }}
     >
-      <StepIndicator current={stepFor(state, activeTab)} />
+      <StepIndicator current={stepFor(state, view.effectiveSubTab)} />
 
-      {showWorkspace ? (
+      {view.showWorkspace ? (
         <Workspace
           evidenceOpen={evidenceOpen}
           onEvidenceOpenChange={setEvidenceOpen}
@@ -864,6 +1397,8 @@ export default function SearchTab({
               docFilterId={state.docFilterId}
               onDocFilterChange={handleDocFilterChange}
               selectedDocType={state.indexedDocType}
+              activeProvisionDocId={activeProvisionDocForList}
+              onOpenProvisions={handleOpenProvisions}
               settings={settingsPanel}
               disabled={state.buildPhase === 'building'}
             />
@@ -872,24 +1407,18 @@ export default function SearchTab({
             <ResultPanel
               headingRef={resultHeading}
               buildPhase={state.buildPhase}
-              isStale={stale}
+              isStale={view.stale}
               hasFiles={state.files.length > 0}
               index={state.index}
               docFilterId={state.docFilterId}
               error={state.error}
               noticeError={state.noticeError}
-              onDismissNotice={() => {
-                if (handoffState?.source === 'notice') setHandoffState(null);
-                dispatch({ type: 'dismissNoticeError' });
-              }}
+              onDismissNotice={handleDismissNotice}
               skippedFilesNotice={state.skippedFilesNotice}
-              onDismissSkippedNotice={() => {
-                if (handoffState?.source === 'skipped') setHandoffState(null);
-                dispatch({ type: 'dismissSkippedNotice' });
-              }}
+              onDismissSkippedNotice={handleDismissSkippedNotice}
               handoffOffers={activeHandoff.offers}
               handoffSource={activeHandoff.source}
-              onHandoff={onHandoffFiles ? handleHandoffOffer : undefined}
+              onHandoff={handoffHandler}
               onPickOther={(files) => addFiles(files, 'result')}
               onRetryBuild={() => void buildIndexForFiles(state.files, state.fileRevision)}
               queryInput={queryInput}
@@ -899,76 +1428,56 @@ export default function SearchTab({
               searchResult={state.searchResult}
               partitionedHits={state.partitionedHits}
               selectedHitId={state.selectedHitId}
-              onSelectHit={(sectionId) => {
-                dispatch({ type: 'selectHit', sectionId });
-                setEvidenceOpen(true);
-              }}
-              activeTab={activeTab}
+              onSelectHit={handleSelectHit}
+              activeTab={view.effectiveSubTab}
               onTabChange={handleTabChange}
               selectedSectionId={selectedSectionId}
-              sectionContent={matchedSectionContent}
+              sectionContent={view.matchedSectionContent}
               loadingSection={loadingSection}
               onSelectSection={(sectionId) => void loadSection(sectionId)}
-              selectedTableUid={selectedTable?.tableUid ?? null}
+              selectedTableUid={view.selectedTable?.tableUid ?? null}
               tableSql={tableSql}
               onTableSqlChange={setTableSql}
-              tableResult={matchedTableResult}
+              tableResult={view.matchedTableResult}
               tableError={tableError}
               loadingTable={loadingTable}
-              onSelectTable={(tableUid) => {
-                setTableError(null);
-                setTableSql(DEFAULT_TABLE_SQL);
-                void runTableSql(tableUid, DEFAULT_TABLE_SQL);
-              }}
-              onOpenTable={(tableUid) => {
-                const cur = stateRef.current;
-                const target = cur.index?.tables.find((t) => t.tableUid === tableUid);
-                if (cur.docFilterId && target && target.docId !== cur.docFilterId) {
-                  const shouldRerun = shouldRerunSearchOnScopeChange(cur);
-                  const rerunQuery = cur.query;
-                  searchSeq.current += 1;
-                  searchController.current?.abort();
-                  dispatch({ type: 'setDocFilter', docId: target.docId });
-                  resetSubViews();
-                  setActiveTab('tables');
-                  setTableSql(DEFAULT_TABLE_SQL);
-                  void runTableSql(tableUid, DEFAULT_TABLE_SQL);
-                  if (shouldRerun) {
-                    void executeSearch(rerunQuery, target.docId, { preserveTab: true });
-                  }
-                  return;
-                }
-                setActiveTab('tables');
-                setTableError(null);
-                setTableSql(DEFAULT_TABLE_SQL);
-                void runTableSql(tableUid, DEFAULT_TABLE_SQL);
-              }}
-              onRunTableSql={(sql) => {
-                const targetUid = selectedTable?.tableUid;
-                if (targetUid) void runTableSql(targetUid, sql ?? tableSql);
-              }}
-              onResetTable={() => {
-                const targetUid = selectedTable?.tableUid;
-                setTableSql(DEFAULT_TABLE_SQL);
-                if (targetUid) void runTableSql(targetUid, DEFAULT_TABLE_SQL);
-              }}
+              onSelectTable={handleSelectTable}
+              onOpenTable={handleOpenTableFromPanel}
+              onRunTableSql={handleRunTableSql}
+              onResetTable={handleResetTable}
+              selectedProvisionDocId={provisionDocId}
+              onSelectProvisionDoc={handleSelectProvisionDoc}
+              provisionData={provisionData}
+              loadingProvisions={loadingProvisions}
+              provisionsError={provisionsError}
+              onRetryProvisions={handleRetryProvisions}
+              selectedProvisionId={view.selectedProvision?.provisionId ?? selectedProvisionId}
+              onSelectProvision={handleSelectProvision}
+              savingProvisionDates={view.savingActiveProvisionDates}
+              provisionDateFeedback={provisionDateFeedback}
+              onSaveProvisionDates={(id, patch, intent) =>
+                void handleSaveProvisionDates(id, patch, intent)
+              }
               onCopied={() =>
                 dispatch({ type: 'markCopied', fileRevision: renderFileRevision })
               }
-              hasEvidencePrimaryAction={hasEvidencePrimaryAction}
+              hasEvidencePrimaryAction={view.hasEvidencePrimaryAction}
             />
           }
           evidence={
-            state.index || state.error ? (
+            view.showEvidence ? (
               <EvidencePanel
                 index={state.index}
                 error={state.error}
                 fileRevision={renderFileRevision}
-                activeTab={activeTab}
+                activeTab={view.effectiveSubTab}
                 searchResult={state.searchResult}
-                selectedHit={selectedHit}
-                sectionContent={matchedSectionContent}
-                selectedTable={selectedTable}
+                selectedHit={view.selectedHit}
+                sectionContent={view.matchedSectionContent}
+                selectedTable={view.selectedTable}
+                selectedProvision={view.selectedProvision}
+                selectedProvisionDocName={view.selectedProvisionDocName}
+                provisionVersions={view.provisionVersions}
                 onCopied={(copiedFileRev) =>
                   dispatch({ type: 'markCopied', fileRevision: copiedFileRev })
                 }
@@ -989,10 +1498,10 @@ export default function SearchTab({
 
       <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
         <StatusBar
-          message={status.message}
-          tone={status.tone}
-          startedAt={status.startedAt}
-          endedAt={status.endedAt}
+          message={view.status.message}
+          tone={view.status.tone}
+          startedAt={view.status.startedAt}
+          endedAt={view.status.endedAt}
         />
       </div>
     </div>

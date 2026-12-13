@@ -6,6 +6,7 @@ import type {
   DocSectionContent,
   EvidenceHitInfo,
   IndexedTableInfo,
+  ProvisionNodeInfo,
   SearchEvidencePack,
 } from './api.ts';
 import { evidenceCopy, listCopy } from './copy.ts';
@@ -18,6 +19,12 @@ import {
   formatCitationCopyText,
 } from './highlight.ts';
 import { HighlightedText } from './HighlightedText.tsx';
+import {
+  formatProvisionCitationText,
+  formatProvisionHeading,
+  formatProvisionPeriod,
+  formatProvisionVersion,
+} from './provisions.ts';
 import type { SearchSubTabId } from './ResultPanel.tsx';
 import styles from './EvidencePanel.module.css';
 
@@ -30,6 +37,9 @@ export interface EvidencePanelProps {
   selectedHit: EvidenceHitInfo | null;
   sectionContent: DocSectionContent | null;
   selectedTable: IndexedTableInfo | null;
+  selectedProvision?: ProvisionNodeInfo | null;
+  selectedProvisionDocName?: string | null;
+  provisionVersions?: readonly number[];
   onCopied: (fileRevision: number) => void;
 }
 
@@ -51,6 +61,9 @@ export function EvidencePanel({
   selectedHit,
   sectionContent,
   selectedTable,
+  selectedProvision = null,
+  selectedProvisionDocName = null,
+  provisionVersions = [],
   onCopied,
 }: Readonly<EvidencePanelProps>) {
   const [showFull, setShowFull] = useState(false);
@@ -62,7 +75,12 @@ export function EvidencePanel({
   useEffect(() => {
     setShowFull(false);
     setCopyMessage(null);
-  }, [selectedHit?.sectionId, sectionContent?.section.sectionId, activeTab]);
+  }, [
+    selectedHit?.sectionId,
+    sectionContent?.section.sectionId,
+    selectedProvision?.provisionId,
+    activeTab,
+  ]);
 
   if (error && !index) {
     return (
@@ -265,6 +283,83 @@ export function EvidencePanel({
             className={styles.copyBtn}
           >
             {evidenceCopy.copySection}
+          </Button>
+          <output className={styles.copyFeedback}>
+            {copyMessage ? (
+              <>
+                <Icon
+                  name={copyMessage.ok ? 'check' : 'warning'}
+                  className={copyMessage.ok ? styles.okIcon : styles.warnIcon}
+                />
+                <span>{copyMessage.text}</span>
+              </>
+            ) : null}
+          </output>
+        </section>
+      </div>
+    );
+  }
+
+  if (activeTab === 'provisions' && selectedProvision) {
+    const fileName = selectedProvisionDocName || selectedProvision.docId;
+    const heading = formatProvisionHeading(selectedProvision);
+    const period = formatProvisionPeriod(selectedProvision);
+    const citationText = formatProvisionCitationText({
+      fileName,
+      heading,
+      period,
+      text: cleanPreviewText(selectedProvision.text),
+    });
+
+    return (
+      <div className={styles.root}>
+        <section className={styles.section}>
+          <h3 className={styles.title}>{evidenceCopy.provisionHeading}</h3>
+          <dl className={styles.facts}>
+            <div>
+              <dt>{evidenceCopy.labels.file}</dt>
+              <dd>{fileName}</dd>
+            </div>
+            <div>
+              <dt>{evidenceCopy.labels.provision}</dt>
+              <dd>{heading}</dd>
+            </div>
+            {selectedProvision.categoryPath.length > 0 ? (
+              <div>
+                <dt>{evidenceCopy.labels.categoryPath}</dt>
+                <dd>{selectedProvision.categoryPath.join(' › ')}</dd>
+              </div>
+            ) : null}
+            <div>
+              <dt>{evidenceCopy.labels.effectivePeriod}</dt>
+              <dd className="tabular-nums">{period}</dd>
+            </div>
+            {selectedProvision.versionInsertDateMs > 0 ? (
+              <div>
+                <dt>{evidenceCopy.labels.version}</dt>
+                <dd className="tabular-nums">
+                  {formatProvisionVersion(
+                    selectedProvision.versionInsertDateMs,
+                    provisionVersions,
+                  )}
+                </dd>
+              </div>
+            ) : null}
+            <div>
+              <dt>{evidenceCopy.labels.reviewStatus}</dt>
+              <dd>
+                {selectedProvision.needsReview
+                  ? evidenceCopy.reviewNeeded
+                  : evidenceCopy.reviewOk}
+              </dd>
+            </div>
+          </dl>
+          <Button
+            variant="primary"
+            onPress={() => void copyWithFeedback(citationText, fileName, heading)}
+            className={styles.copyBtn}
+          >
+            {evidenceCopy.copyProvision}
           </Button>
           <output className={styles.copyFeedback}>
             {copyMessage ? (

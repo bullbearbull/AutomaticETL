@@ -17,6 +17,8 @@ export interface DocumentListProps {
   docFilterId: string;
   onDocFilterChange: (docId: string) => void;
   selectedDocType?: DocumentTypeSelection | null;
+  activeProvisionDocId?: string | null;
+  onOpenProvisions?: (docId: string) => void;
   settings: ReactNode;
   disabled?: boolean;
 }
@@ -51,11 +53,14 @@ export function DocumentList({
   docFilterId,
   onDocFilterChange,
   selectedDocType = 'auto',
+  activeProvisionDocId = null,
+  onOpenProvisions,
   settings,
   disabled = false,
 }: Readonly<DocumentListProps>) {
   const filesHeadingId = useId();
   const docsHeadingId = useId();
+  const provisionHeadingId = useId();
   const dropRef = useRef<HTMLDivElement>(null);
   const { dropProps, isDropTarget } = useDrop({
     ref: dropRef,
@@ -69,6 +74,7 @@ export function DocumentList({
     },
   });
 
+  const provisionDocs = index ? index.documents.filter((doc) => doc.docType === 'provision') : [];
   const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
   const scopeItems = index
     ? [
@@ -183,6 +189,34 @@ export function DocumentList({
               </ListBoxItem>
             )}
           </ListBox>
+        </div>
+      ) : null}
+
+      {provisionDocs.length > 0 && onOpenProvisions ? (
+        <div className={styles.provisionSection}>
+          <h2 id={provisionHeadingId} className={styles.heading}>
+            {listCopy.provisions.heading}
+          </h2>
+          <ul aria-labelledby={provisionHeadingId} className={styles.provisionList}>
+            {provisionDocs.map((doc) => {
+              const name = baseFileName(doc.sourcePath) || doc.title || doc.docId;
+              const isActive = doc.docId === activeProvisionDocId;
+              return (
+                <li key={doc.docId} className={styles.provisionRow}>
+                  <span className={styles.provisionName}>{name}</span>
+                  <Button
+                    variant={isActive ? 'secondary' : 'quiet'}
+                    isDisabled={disabled}
+                    onPress={() => onOpenProvisions(doc.docId)}
+                    aria-label={listCopy.provisions.openLabel(name)}
+                    className={styles.provisionBtn}
+                  >
+                    {listCopy.provisions.openButton}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       ) : null}
 
