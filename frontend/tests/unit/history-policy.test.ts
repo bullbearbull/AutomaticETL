@@ -4,7 +4,6 @@ import {
   PICKED_POLICY_EVENT,
   announcePickedPolicy,
   claimPickedPolicy,
-  historyPolicyFrom,
   historyPolicyIdle,
   initialPolicyView,
   isHistoryPolicy,
@@ -12,7 +11,6 @@ import {
   parseHistoryPolicy,
   pickedPolicyFrom,
   pickPolicy,
-  rememberPickedPolicy,
   revertedPolicy,
   savedPolicy,
   type HistoryPolicy,
@@ -22,33 +20,6 @@ import {
 /** The tab state the settings section applies: the same-name policy only. */
 type PolicyState = { policy: HistoryPolicy };
 type Model = HistoryPolicyModel<PolicyState>;
-
-/** A tiny browser storage double, so the tests never touch the real localStorage. */
-class MemoryStorage {
-  readonly values = new Map<string, string>();
-
-  getItem(key: string): string | null {
-    return this.values.get(key) ?? null;
-  }
-
-  setItem(key: string, value: string): void {
-    this.values.set(key, value);
-  }
-
-  removeItem(key: string): void {
-    this.values.delete(key);
-  }
-}
-
-class BrokenStorage extends MemoryStorage {
-  override getItem(): string | null {
-    throw new Error('SecurityError');
-  }
-
-  override setItem(): void {
-    throw new Error('SecurityError');
-  }
-}
 
 /** The section after the saved value was read as `policy`. */
 function loaded(policy: HistoryPolicy): Model {
@@ -91,6 +62,23 @@ test('a failed read keeps the value, says why, and leaves the options usable', (
   // The value the options show is the one the DB tab uses as well.
   assert.equal(model.shown, 'latest');
 });
+
+test('a failed read leaves the shown value pressable', () => {
+  const model = loadPolicyResult(initialPolicyView<PolicyState>(), { error: 'network' });
+  // A press needs a state to apply; without one the options stay off.
+  assert.deepEqual(model.state, { policy: 'latest' });
+  const pressed = pickPolicy(model, 'oldest');
+  assert.equal(pressed.attempt?.request.wanted, 'oldest');
+});
+
+for (const kind of ['forbidden', 'conflict'] as const) {
+  test(`a ${kind} read switches the choice off`, () => {
+    const model = loadPolicyResult(initialPolicyView<PolicyState>(), { error: kind });
+    assert.equal(model.unavailable, true);
+    assert.equal(model.state, null);
+    assert.equal(pickPolicy(model, 'oldest'), model);
+  });
+}
 
 test('a press shows the new value at once and starts its save', () => {
   const model = pickPolicy(loaded('latest'), 'oldest');
@@ -167,26 +155,7 @@ test('a value is only listed when the tab is idle', () => {
   assert.equal(historyPolicyIdle({ savingDb: false, phase: 'ready', autoDownloading: true }), false);
 });
 
-test('a saved value waits for a DB tab that opens later', () => {
-  const storage = new MemoryStorage();
-  assert.equal(historyPolicyFrom(storage), null);
-  rememberPickedPolicy('oldest', storage);
-  assert.equal(historyPolicyFrom(storage), 'oldest');
-  rememberPickedPolicy('latest', storage);
-  assert.equal(historyPolicyFrom(storage), 'latest');
-});
-
-test('blocked storage and a corrupt value only fall back to the server', () => {
-  const broken = new BrokenStorage();
-  rememberPickedPolicy('oldest', broken);
-  assert.equal(historyPolicyFrom(broken), null);
-  const corrupt = new MemoryStorage();
-  corrupt.setItem('autoetl.historyPolicy.v1', 'newest');
-  assert.equal(historyPolicyFrom(corrupt), null);
-});
-
-test('an announce carries the saved value and records it for later tabs', () => {
-  const storage = new MemoryStorage();
+test('an announce carries the saved value to the mounted tabs', () => {
   const seen: Array<{ type: string; policy: HistoryPolicy | null }> = [];
   // A stand-in for `window`: the listener is written the way a tab adds one.
   const target = new EventTarget();
@@ -194,9 +163,8 @@ test('an announce carries the saved value and records it for later tabs', () => 
     seen.push({ type: event.type, policy: pickedPolicyFrom(event) }),
   );
 
-  announcePickedPolicy('oldest', { target, storage });
+  announcePickedPolicy('oldest', { target });
   assert.deepEqual(seen, [{ type: PICKED_POLICY_EVENT, policy: 'oldest' }]);
-  assert.equal(historyPolicyFrom(storage), 'oldest');
 });
 
 test('an event without a known value is ignored', () => {

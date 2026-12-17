@@ -226,6 +226,7 @@ function BaselinePolicySection(params: PolicyParams) {
   const describedById = useId();
   const hintId = (value: HistoryPolicy) => `${describedById}-${value}`;
   const saveFailed = model.attempt?.status === 'failed' && model.attempt.unavailable;
+  const readStopped = model.loadError !== null && model.unavailable;
   const choosing = model.loading || model.attempt?.status === 'saving';
   return (
     <section className={styles.baselineSection} aria-labelledby={BASELINE_SECTION_ID}>
@@ -279,6 +280,7 @@ function BaselinePolicySection(params: PolicyParams) {
 
       <PolicyStatus model={model} />
       {saveFailed ? <ErrorNotice error={cannotSaveNotice(model.kept)} /> : null}
+      {readStopped ? <ErrorNotice error={settingsCopy.baseline.unavailable} /> : null}
       <Details summary={settingsCopy.baseline.detailsSummary} className={styles.policyDetails}>
         <p className={styles.summary}>{settingsCopy.baseline.fixedDetails}</p>
       </Details>
@@ -332,7 +334,7 @@ function PolicyStatus({ model }: Readonly<{ model: PolicyModel }>) {
       </output>
     );
   }
-  if (model.loadError !== null) {
+  if (model.loadError !== null && !model.unavailable) {
     return <output className={styles.policyNotice}>{settingsCopy.baseline.loadFailed}</output>;
   }
   return null;

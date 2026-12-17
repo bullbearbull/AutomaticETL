@@ -8,12 +8,11 @@
  * - the choice section's whole state as a view model (`HistoryPolicyModel`
  *   with `initialPolicyView`, `pickPolicy`, `savedPolicy`, `revertedPolicy`,
  *   `loadPolicyResult`), so the screen only renders it,
- * - what the DB tab does with a value another tab saved
- *   (`historyPolicyFrom`, `claimPickedPolicy`),
- * - the browser `announcePickedPolicy` call that tells the other tabs, and the
- *   value a tab that opens later starts from (`rememberPickedPolicy`).
+ * - what the DB tab does with a value another tab saved (`claimPickedPolicy`),
+ * - the browser `announcePickedPolicy` call that tells the other tabs. A DB
+ *   tab that opens later reads the value from `GET /api/history` itself.
  *
- * Everything but the two browser calls runs in a unit test without a DOM.
+ * Everything but the browser call runs in a unit test without a DOM.
  */
 /** Which version of a same-name file is used when the name has no Set version. */
 export type HistoryPolicy = 'latest' | 'oldest';
@@ -105,6 +104,11 @@ function withPolicy<S extends PolicyState>(state: S | null, policy: HistoryPolic
   return state === null ? ({ policy } as S) : { ...state, policy };
 }
 
+/** True for the failures that mean the file history does not work here (403·409). */
+export function policyFailureStopsChoice(kind: PolicyFailureKind): boolean {
+  return kind === 'forbidden' || kind === 'conflict';
+}
+
 /**
  * The section before the saved value arrives: nothing can be pressed yet, and
  * no state is applied (`state` is null), so the DB tab never lists a value
@@ -142,12 +146,17 @@ export function loadPolicyResult<S extends PolicyState>(
   result: PolicyLoadResult,
 ): HistoryPolicyModel<S> {
   if ('error' in result) {
+    // 403·409 mean the file history does not work here, so the choice stays
+    // off. Any other failure leaves the shown value pressable: a press saves
+    // a new value even though the old one could not be read.
+    const unavailable = policyFailureStopsChoice(result.error);
     return {
       ...model,
+      state: unavailable ? model.state : withPolicy(model.state, model.shown),
       loading: false,
       kept: null,
       loadError: result.error,
-      unavailable: false,
+      unavailable,
       attempt: null,
       note: null,
     };
@@ -232,44 +241,18 @@ export function revertedPolicy<S extends PolicyState>(
   };
 }
 
-function browserStorage(): Storage | null {
-  try {
-    return typeof globalThis.localStorage === 'object' ? globalThis.localStorage : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The part of browser storage this module reads and writes. */
-export type PolicyStorage = Pick<Storage, 'getItem' | 'setItem'>;
-
-/** Where a saved value waits for a DB tab that opens later. */
-const PICKED_POLICY_STORAGE_KEY = 'autoetl.historyPolicy.v1';
-
 /** The browser event that tells the mounted tabs a value was saved. */
 export const PICKED_POLICY_EVENT = 'autoetl:history-policy';
-
-/** Records a saved value for a tab that opens later (best effort). */
-export function rememberPickedPolicy(policy: HistoryPolicy, storage?: PolicyStorage | null): void {
-  const target = storage === undefined ? browserStorage() : storage;
-  if (!target) return;
-  try {
-    target.setItem(PICKED_POLICY_STORAGE_KEY, policy);
-  } catch {
-    // Blocked storage only means the next tab reads the value from the server.
-  }
-}
 
 /**
  * Tells the other tabs mounted in this page that the value was saved, so the
  * DB tab lists the new baseline at once. A page without `window` (a unit
- * test) only records the value.
+ * test without a target) does nothing.
  */
 export function announcePickedPolicy(
   policy: HistoryPolicy,
-  options: { target?: { dispatchEvent: (event: Event) => boolean } | null; storage?: PolicyStorage | null } = {},
+  options: { target?: { dispatchEvent: (event: Event) => boolean } | null } = {},
 ): void {
-  rememberPickedPolicy(policy, options.storage);
   const target = options.target === undefined ? globalThis.window : options.target;
   if (!target) return;
   try {
@@ -289,23 +272,7 @@ export function pickedPolicyFrom(event: Event): HistoryPolicy | null {
 }
 
 /**
- * The value a newly opened DB tab starts from: the one the settings tab
- * saved in this browser, or null when nothing was saved.
- */
-export function historyPolicyFrom(storage?: PolicyStorage | null): HistoryPolicy | null {
-  const target = storage === undefined ? browserStorage() : storage;
-  if (!target) return null;
-  try {
-    const raw = target.getItem(PICKED_POLICY_STORAGE_KEY);
-    return isHistoryPolicy(raw) ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The value a DB tab applies when a settings tab announces one: a value on an
- * event, or the saved value read at open. An announce for the value the tab
+ * The value a DB tab applies when a settings tab announces one. An announce for the value the tab
  * already has changes nothing, so applying it never re-lists a second time.
  */
 export function claimPickedPolicy(

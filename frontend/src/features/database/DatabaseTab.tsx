@@ -34,7 +34,6 @@ import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
   PICKED_POLICY_EVENT,
   claimPickedPolicy,
-  historyPolicyFrom,
   historyPolicyIdle,
   pickedPolicyFrom,
 } from '../../lib/historyPolicy.ts';
@@ -290,12 +289,7 @@ export default function DatabaseTab({
   const downloadSeq = useRef(0);
   const downloadBusyRef = useRef(false);
   const pendingNameEditRef = useRef(false);
-  // The settings tab records the same-name policy it saved, so the rows start
-  // from that value even before the stored list is read.
-  const historyRef = useRef<HistoryState>({
-    policy: historyPolicyFrom() ?? initialHistoryState.policy,
-    pins: initialHistoryState.pins,
-  });
+  const historyRef = useRef<HistoryState>(initialHistoryState);
   const historyUnavailableRef = useRef<number | null>(null);
   const pendingRestoreRef = useRef<HistoryListing | null>(null);
   /** The history state from before the pending listing was recorded. */

@@ -140,3 +140,39 @@ test('choosing the first version changes the DB tab baseline at once and stays a
   await expect(policyOption(baselineGroup(page), earliest)).toBeChecked();
   await expectNoAxeViolations(page);
 });
+
+test('the choice stays off with the reason when the file history cannot be read here', async ({
+  page,
+}) => {
+  // The server refuses the history with 409 when its folder cannot be used.
+  await page.route('**/api/history', (route) =>
+    route.fulfill({ status: 409, json: { error: '파일 이력 폴더를 쓸 수 없다.' } }),
+  );
+  await openApp(page);
+  await openSettingsTab(page);
+  const group = baselineGroup(page);
+  await expect(page.getByText(baseline.unavailable.what)).toBeVisible();
+  await expect(policyOption(group, newest)).toBeDisabled();
+  await expect(policyOption(group, earliest)).toBeDisabled();
+  await expect(page.getByText(baseline.loadFailed)).toHaveCount(0);
+  await expectNoAxeViolations(page);
+});
+
+test('a refused save shows the reason, keeps the old value, and switches the choice off', async ({
+  page,
+}) => {
+  await page.route('**/api/history/policy', (route) =>
+    route.fulfill({ status: 403, json: { error: '원격 접속에서는 바꿀 수 없다.' } }),
+  );
+  await openApp(page);
+  await openSettingsTab(page);
+  const group = baselineGroup(page);
+  await expect(policyOption(group, newest)).toBeChecked();
+  await expect(policyOption(group, newest)).toBeEnabled();
+
+  await choosePolicy(group, 'oldest');
+  await expect(page.getByText(baseline.cannotSave.what)).toBeVisible();
+  await expect(page.getByText(baseline.cannotSave.kept(newest)).first()).toBeVisible();
+  await expect(policyOption(group, newest)).toBeDisabled();
+  await expectNoAxeViolations(page);
+});
