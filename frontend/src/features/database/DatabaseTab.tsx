@@ -500,25 +500,27 @@ export default function DatabaseTab({
     const wanted = pickedPolicyRef.current;
     pickedPolicyRef.current = null;
     if (wanted === null) return;
-    const current = historyRef.current;
-    if (current.policy === wanted) return;
-    const next = { ...current, policy: wanted };
-    const files = stateRef.current.files;
-    const changed = baselineIdsChanged(files, current, next);
+    if (historyRef.current.policy === wanted) return;
+    // Only the policy is taken from the answer: a pin set while the read was
+    // in flight lives in `historyRef.current` and must stay. The baseline is
+    // compared against the files on screen when the answer arrives.
+    const applyPolicy = (policy: HistoryState['policy']) => {
+      const before = historyRef.current;
+      const settled = { ...before, policy };
+      const changed = baselineIdsChanged(stateRef.current.files, before, settled);
+      historyRef.current = settled;
+      setPinsRevision((value) => value + 1);
+      if (changed) analyzeForNewBaseline();
+    };
     void fetchHistoryListing()
       .then((listing) => {
         if (closedRef.current) return;
         // The server's own value wins over the one the event carried.
-        const settled = listing.policy === wanted ? next : { ...current, policy: listing.policy };
-        const settledChanged = baselineIdsChanged(files, current, settled);
-        historyRef.current = settled;
-        setPinsRevision((value) => value + 1);
-        if (settledChanged) analyzeForNewBaseline();
+        applyPolicy(listing.policy);
       })
       .catch(() => {
-        historyRef.current = next;
-        setPinsRevision((value) => value + 1);
-        if (changed) analyzeForNewBaseline();
+        if (closedRef.current) return;
+        applyPolicy(wanted);
       });
   };
 

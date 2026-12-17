@@ -187,8 +187,12 @@ function usePolicySave(params: PolicyParams): (wanted: HistoryPolicy) => void {
   latest.current = params;
   const saveSeq = useRef(0);
   const closed = useRef(false);
-  useEffect(() => () => {
-    closed.current = true;
+  useEffect(() => {
+    // Development StrictMode runs this setup twice; the second run reopens it.
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
   }, []);
   return (wanted: HistoryPolicy) => {
     const current = latest.current;

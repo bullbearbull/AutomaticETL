@@ -111,12 +111,22 @@ test('a saved value tells the DB tab, and the DB tab lists it again', () => {
   assert.match(listener, /pickedPolicyFrom\(event\)/, 'the event carries the new value');
   assert.match(listener, /listingWorkRef\.current = refreshHistoryBaseline/);
   const refresh = slice(databaseTab, 'const refreshHistoryBaseline = () =>', 'const pushHistoryFiles');
-  assert.match(refresh, /policy: wanted/, 'the tab state takes the saved value');
+  assert.match(refresh, /applyPolicy\(wanted\)/, 'the tab state takes the saved value');
+  assert.match(refresh, /applyPolicy\(listing\.policy\)/, 'or the value the server reports');
+  // Only the policy changes, on the history as it is when the answer arrives,
+  // so a pin set while the read was in flight stays.
+  const apply = slice(refresh, 'const applyPolicy', 'void fetchHistoryListing');
+  assert.match(apply, /const before = historyRef\.current;/);
+  assert.match(apply, /\{ \.\.\.before, policy \}/);
+  assert.match(apply, /baselineIdsChanged\(stateRef\.current\.files, before, settled\)/);
   assert.match(refresh, /fetchHistoryListing\(/, 'and the stored value is read again');
 });
 
 test('a refused save shows the reason and switches the choice off', () => {
   const section = slice(settingsTab, 'function usePolicySave', 'function policyLabel');
+  // StrictMode runs the setup twice: the second setup must reopen the hook,
+  // or every answer after the first mount is ignored.
+  assert.match(section, /closed\.current = false;/);
   assert.match(section, /revertedPolicy\(/, 'a refused save changes the section');
   assert.match(settingsTab, /saveFailed \? <ErrorNotice/);
   assert.match(settingsTab, /isDisabled=\{model\.state === null \|\| model\.unavailable/);

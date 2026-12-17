@@ -181,3 +181,15 @@ test('a DB tab applies an announced value only when it differs', () => {
   assert.equal(claimPickedPolicy('oldest', 'oldest'), null);
   assert.equal(claimPickedPolicy('latest', null), null);
 });
+
+test('after a refused save the next save remembers the value the server still holds', () => {
+  const first = pickPolicy(loaded('latest'), 'oldest');
+  const refused = revertedPolicy(first, 'oldest', { kind: 'network', unavailable: false });
+  assert.equal(refused.kept, 'latest');
+  // Back to latest: the server never stored oldest, so latest is the previous value.
+  const second = pickPolicy(refused, 'latest');
+  assert.equal(second.attempt?.request.previous, 'latest');
+  const refusedAgain = revertedPolicy(second, 'latest', { kind: 'network', unavailable: false });
+  assert.equal(refusedAgain.kept, 'latest');
+  assert.deepEqual(refusedAgain.note, { kind: 'cannotSave', policy: 'latest', unavailable: false });
+});

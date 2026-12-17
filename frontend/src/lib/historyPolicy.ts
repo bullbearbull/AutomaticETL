@@ -183,7 +183,9 @@ export function pickPolicy<S extends PolicyState>(
   wanted: HistoryPolicy,
 ): HistoryPolicyModel<S> {
   if (model.loading || model.unavailable || model.shown === wanted) return model;
-  const previous = model.shown;
+  // After a refused save `shown` holds the value that was never stored; the
+  // value the server still holds is `kept`.
+  const previous = model.kept ?? model.shown;
   return {
     shown: wanted,
     state: withPolicy(model.state, wanted),
