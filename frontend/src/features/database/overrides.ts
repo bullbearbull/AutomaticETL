@@ -264,7 +264,8 @@ export function hasInvalidTargetColumnNames(
 
 /**
  * Returns a new draft map with the specified field updated; removes empty drafts.
- * A blank DB name is not stored: it means "keep the automatic name".
+ * A blank DB name is kept as typed so the box can be emptied while editing;
+ * it means "keep the automatic name" everywhere it is read.
  */
 export function setOverrideDraft(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
@@ -275,9 +276,6 @@ export function setOverrideDraft(
   const key = overrideKey(table, sourceColumn);
   const current = drafts[key] ?? {};
   const next: ColumnOverrideDraft = { ...current, ...patch };
-  if (next.targetColumn !== undefined && next.targetColumn.trim() === '') {
-    delete next.targetColumn;
-  }
   if (next.targetColumn === undefined && next.unique === undefined && next.masking === undefined) {
     const copy = { ...drafts };
     delete copy[key];

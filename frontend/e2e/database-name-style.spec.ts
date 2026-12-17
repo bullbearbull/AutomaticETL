@@ -172,4 +172,12 @@ test('says the reason next to the cell that blocks the save', async ({ page }) =
   await nameInput.fill('고객번호');
   await expect(result.getByRole('alert')).toHaveCount(0);
   await expectNoAxeViolations(page);
+
+  // Emptying the box keeps it empty while typing, with no reason shown:
+  // an empty name means the automatic one.
+  await nameInput.fill('');
+  await expect(nameInput).toHaveValue('');
+  await expect(result.getByRole('alert')).toHaveCount(0);
+  await nameInput.pressSequentially('id');
+  await expect(nameInput).toHaveValue('id');
 });

@@ -191,7 +191,12 @@ test('overrides the user typed under each name style survive toggling back and f
   assert.equal(effectiveTargetColumn(koreanDraft, '아이디'), 'customer_id');
 
   // A blank edit keeps the engine's own name, in either style.
-  assert.deepEqual(setOverrideDraft({}, '고객', '이름', { targetColumn: '  ' }), {});
+  // The emptied box keeps its blank draft while the user types, and the name
+  // the DB gets is still the engine's own.
+  const blank = setOverrideDraft({}, '고객', '이름', { targetColumn: '  ' });
+  const blankDraft = blank['고객\0이름'];
+  assert.ok(blankDraft);
+  assert.equal(effectiveTargetColumn(blankDraft, 'name'), 'name');
   assert.equal(effectiveTargetColumn({}, 'name'), 'name');
 
   // Switching on and off only swaps the analysis; the drafts are untouched.

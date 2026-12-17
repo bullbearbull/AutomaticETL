@@ -27,7 +27,6 @@ import {
   countActiveOverrides,
   findDuplicateTargetColumns,
   getOverrideDraft,
-  effectiveTargetColumn,
   targetColumnProblem,
   type ColumnOverrideDraft,
 } from './overrides.ts';
@@ -585,8 +584,11 @@ export function ResultPanel({
                   }
 
                   const draft = getOverrideDraft(overrides, currentTable.source.tableName, col);
-                  const inputValue = effectiveTargetColumn(draft, targetCol);
-                  const nameProblem = targetColumnProblem(inputValue);
+                  // An emptied box stays empty while the user types; empty means
+                  // "keep the automatic name", so it is not a problem to show.
+                  const inputValue = draft.targetColumn ?? targetCol;
+                  const typedProblem = targetColumnProblem(inputValue);
+                  const nameProblem = typedProblem?.reason === 'empty' ? null : typedProblem;
                   const errorId = `${nameHintBaseId}-${idx}`;
 
                   const profile = profileMap.get(col);
