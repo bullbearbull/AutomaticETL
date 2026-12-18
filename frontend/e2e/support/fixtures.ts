@@ -8,8 +8,9 @@
  *
  * Tests read `requests` to check which URLs the page asked for.
  *
- * Each test also starts with an empty history folder, so a file an earlier
- * test stored never shows up in this one.
+ * Each test also starts with an empty history folder and the default
+ * same-name baseline, so nothing an earlier test stored or chose shows up in
+ * this one.
  */
 import { test as base, expect } from '@playwright/test';
 import type { Dialog } from '@playwright/test';
@@ -39,6 +40,12 @@ export const test = base.extend<{ pageLog: PageLog }>({
       const response = await request.post('/api/history/delete-all', { data: {} });
       if (!response.ok()) {
         throw new Error(`history delete-all failed: ${response.status()} ${await response.text()}`);
+      }
+      // Deleting the files keeps the same-name baseline setting, so it goes
+      // back to the server default (`latest`) as well.
+      const policy = await request.post('/api/history/policy', { data: { policy: 'latest' } });
+      if (!policy.ok()) {
+        throw new Error(`history policy reset failed: ${policy.status()} ${await policy.text()}`);
       }
 
       const log: PageLog = { requests: [], cspViolations: [] };

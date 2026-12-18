@@ -33,6 +33,12 @@ import {
 } from './api.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
+  PICKED_POLICY_EVENT,
+  claimPickedPolicy,
+  historyPolicyIdle,
+  pickedPolicyFrom,
+} from '../../lib/historyPolicy.ts';
+import {
   checkCombinedSizeWithReservedHandoff,
   planHandoffFollowup,
   prepareTabUploadBatch,
@@ -303,6 +309,15 @@ export default function DatabaseTab({
   const closedRef = useRef(false);
   /** The latest periods read; an older answer is dropped. */
   const historyPeriodsSeq = useRef(0);
+  /** The same-name policy another tab saved and this tab has not listed yet. */
+  const pickedPolicyRef = useRef<'latest' | 'oldest' | null>(null);
+  /**
+   * Runs the listing work once. The tab lists while it waits for one to run
+   * (opening, a policy another tab saved) whenever an analysis, a save or the
+   * DB download is in flight; when that ends, the listing starts.
+   */
+  const listingWorkRef = useRef<(() => void) | null>(null);
+  const [pendingListing, setPendingListing] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement | null>(null);
@@ -488,6 +503,40 @@ export default function DatabaseTab({
   };
 
   /**
+   * Re-reads the tab default for same-name files after the settings tab saved
+   * another value: the rows show the baseline the new value names, and when
+   * that is another file the analysis runs again with it. A failed read keeps
+   * the value this tab has.
+   */
+  const refreshHistoryBaseline = () => {
+    const wanted = pickedPolicyRef.current;
+    pickedPolicyRef.current = null;
+    if (wanted === null) return;
+    if (historyRef.current.policy === wanted) return;
+    // Only the policy is taken from the answer: a pin set while the read was
+    // in flight lives in `historyRef.current` and must stay. The baseline is
+    // compared against the files on screen when the answer arrives.
+    const applyPolicy = (policy: HistoryState['policy']) => {
+      const before = historyRef.current;
+      const settled = { ...before, policy };
+      const changed = baselineIdsChanged(stateRef.current.files, before, settled);
+      historyRef.current = settled;
+      setPinsRevision((value) => value + 1);
+      if (changed) analyzeForNewBaseline();
+    };
+    void fetchHistoryListing()
+      .then((listing) => {
+        if (closedRef.current) return;
+        // The server's own value wins over the one the event carried.
+        applyPolicy(listing.policy);
+      })
+      .catch(() => {
+        if (closedRef.current) return;
+        applyPolicy(wanted);
+      });
+  };
+
+  /**
    * Stores each added file as a new version on this PC. Same-name files add a
    * version instead of replacing one. Every accepted file is saved to
    * completion, even when more files arrive meanwhile; the save indicator is
@@ -586,60 +635,128 @@ export default function DatabaseTab({
     return true;
   };
 
-  /** Lists the stored history on first open and shows its versions again. */
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetchHistoryListing({ signal: controller.signal })
+  /**
+   * Applies the stored list: the pins, the same-name policy, the versions the
+   * rows show, and (on the first open) the stored files again. A list read
+   * after the settings tab saved a policy only changes the baseline, because
+   * the files and their analysis are already on screen.
+   */
+  const applyHistoryListing = (listing: HistoryListing, restore: boolean) => {
+    const historyBefore = historyRef.current;
+    historyRef.current = {
+      ...historyBefore,
+      pins: pinsFromListing(listing),
+      policy: listing.policy,
+    };
+    setHistoryListing(flattenListing(listing));
+    setPinsRevision((value) => value + 1);
+    // A list read after another tab saved a policy only changes the baseline;
+    // the files and their analysis are already on screen.
+    if (!restore) return;
+    const restored = restoredFiles(listing);
+    const plan = planHistoryRestore({
+      restoredCount: restored.length,
+      fileCount: stateRef.current.files.length,
+      savingDb: stateRef.current.savingDb,
+    });
+    if (plan === 'none') return;
+    if (plan === 'defer') {
+      // The running save finishes first; `takePendingRestore` merges after it.
+      // The history it compares a baseline change against is kept so a
+      // listing that changes the baseline is analyzed again even when it
+      // adds no file.
+      pendingHistoryBeforeRef.current = historyBefore;
+      pendingRestoreRef.current = listing;
+      return;
+    }
+    if (plan === 'restore') {
+      pendingHistoryBeforeRef.current = null;
+      restoreThenAnalyze(restored);
+      return;
+    }
+    // Files picked while the list was loading keep their analysis as long
+    // as it runs; the merged list then replaces it so nothing is dropped.
+    pendingRestoreRef.current = listing;
+    // The merge is measured against the history from before the listing
+    // arrived, whether it starts right away or only when the analysis that
+    // is still running ends. A plan that keeps it (`keepPendingHistoryBefore`)
+    // is the only one that reaches this point.
+    if (keepPendingHistoryBefore(plan)) pendingHistoryBeforeRef.current = historyBefore;
+    if (takePendingRestore(historyBefore)) pendingHistoryBeforeRef.current = null;
+  };
+
+  /**
+   * Runs the listing work waiting for the tab, unless the tab is busy. A
+   * listing read while an analysis, a save or the DB download runs would be
+   * replaced by that run's result, so the tab takes it only when idle.
+   */
+  const startListingWork = () => {
+    const work = listingWorkRef.current;
+    if (work === null) return;
+    const cur = stateRef.current;
+    const idle = historyPolicyIdle({
+      savingDb: cur.savingDb,
+      phase: cur.phase,
+      autoDownloading: autoDownloadingRef.current,
+    });
+    if (!idle) return;
+    listingWorkRef.current = null;
+    setPendingListing(false);
+    work();
+  };
+
+  /** Reads the stored list and applies it; `restore` also puts its files back on screen. */
+  const readHistoryListing = (restore: boolean) => {
+    void fetchHistoryListing()
       .then((listing) => {
-        const historyBefore = historyRef.current;
-        historyRef.current = {
-          ...historyBefore,
-          pins: pinsFromListing(listing),
-          policy: listing.policy,
-        };
-        setHistoryListing(flattenListing(listing));
-        setPinsRevision((value) => value + 1);
-        const restored = restoredFiles(listing);
-        const plan = planHistoryRestore({
-          restoredCount: restored.length,
-          fileCount: stateRef.current.files.length,
-          savingDb: stateRef.current.savingDb,
-        });
-        if (plan === 'none' || controller.signal.aborted) return;
-        if (plan === 'defer') {
-          // The running save finishes first; `takePendingRestore` merges after it.
-          // The history it compares a baseline change against is kept so a
-          // listing that changes the baseline is analyzed again even when it
-          // adds no file.
-          pendingHistoryBeforeRef.current = historyBefore;
-          pendingRestoreRef.current = listing;
-          return;
-        }
-        if (plan === 'restore') {
-          pendingHistoryBeforeRef.current = null;
-          restoreThenAnalyze(restored);
-          return;
-        }
-        // Files picked while the list was loading keep their analysis as long
-        // as it runs; the merged list then replaces it so nothing is dropped.
-        pendingRestoreRef.current = listing;
-        // The merge is measured against the history from before the listing
-        // arrived, whether it starts right away or only when the analysis that
-        // is still running ends. A plan that keeps it (`keepPendingHistoryBefore`)
-        // is the only one that reaches this point.
-        if (keepPendingHistoryBefore(plan)) pendingHistoryBeforeRef.current = historyBefore;
-        if (takePendingRestore(historyBefore)) pendingHistoryBeforeRef.current = null;
+        if (closedRef.current) return;
+        applyHistoryListing(listing, restore);
       })
       .catch(() => {
         // A failed list only means there is nothing to restore; the first add
         // or analyze that hits the same failure shows the short notice.
       });
-    return () => controller.abort();
+  };
+
+  /** Lists the stored history on first open and shows its versions again. */
+  useEffect(() => {
+    const cur = stateRef.current;
+    const idle = historyPolicyIdle({
+      savingDb: cur.savingDb,
+      phase: cur.phase,
+      autoDownloading: autoDownloadingRef.current,
+    });
+    if (idle) {
+      readHistoryListing(true);
+      return;
+    }
+    listingWorkRef.current = () => readHistoryListing(true);
+    setPendingListing(true);
+    // The first render reads the state above; the idle effect below runs it.
+    startListingWork();
+  }, []);
+
+  // A same-name policy another tab (the settings tab) saved re-reads the
+  // list, so the rows show the baseline that value names. Two values that
+  // arrive before the tab is idle keep the last one: that read reports it.
+  useEffect(() => {
+    const onPicked = (event: Event) => {
+      const policy = pickedPolicyFrom(event);
+      if (closedRef.current || policy === null) return;
+      if (claimPickedPolicy(historyRef.current.policy, policy) === null) return;
+      pickedPolicyRef.current = policy;
+      listingWorkRef.current = refreshHistoryBaseline;
+      startListingWork();
+      if (listingWorkRef.current !== null) setPendingListing(true);
+    };
+    window.addEventListener(PICKED_POLICY_EVENT, onPicked);
+    return () => window.removeEventListener(PICKED_POLICY_EVENT, onPicked);
   }, []);
 
   // A stored list that arrived during an analysis, a save, or the DB
-  // auto-download is merged as soon as the tab is idle again, so no file the
-  // screen already accepted is lost.
+  // auto-download is merged (and a listing another tab asked for is read) as
+  // soon as the tab is idle again, so no file the screen already accepted is
+  // lost.
   useEffect(() => {
     const ready = restoreReady({
       savingDb: state.savingDb,
@@ -648,7 +765,8 @@ export default function DatabaseTab({
     });
     if (!ready) return;
     takePendingRestore();
-  }, [state.savingDb, state.phase, autoDownloadingDb]);
+    startListingWork();
+  }, [state.savingDb, state.phase, autoDownloadingDb, pendingListing]);
 
   const pushFeedback = (text: string, ok: boolean) => {
     feedbackSeq.current += 1;
@@ -1015,6 +1133,30 @@ export default function DatabaseTab({
     debounceTimer.current = window.setTimeout(() => {
       void runSessionRevalidate(overrides, settings, requestAnalysisRevision);
     }, REVALIDATE_DEBOUNCE_MS);
+  };
+
+  /**
+   * Analyzes the files again after another tab's same-name policy made another
+   * version the baseline: the call matches the Set press, which drops the
+   * analysis of the previous baseline first.
+   */
+  const analyzeForNewBaseline = () => {
+    // Changing the active baseline replaces the saved DB context, so stop any
+    // active auto-download or manual redownload without aborting DB saves.
+    cancelActiveDownloads();
+    setActiveTab((tab) => (tab === 'saved' ? 'schema' : tab));
+    dispatchSynced({ type: 'invalidateForBaseline', now: Date.now() });
+    const cur = stateRef.current;
+    void runUploadAnalyze(
+      cur.files,
+      cur.settings,
+      cur.overrides,
+      cur.analysis ? 'revalidate' : 'initial',
+      cur.fileRevision,
+      null,
+      [],
+      cur.analysisRevision,
+    ).catch(() => undefined);
   };
 
   const consumedHandoffId = useRef<number | null>(null);
