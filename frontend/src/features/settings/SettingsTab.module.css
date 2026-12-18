@@ -168,6 +168,157 @@
   border-top: var(--border-width) solid var(--color-divider);
 }
 
+/* The same-name baseline choice: two plain options, then the fixed-version note. */
+.baselineSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-4);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.policyGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.policyOptions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/*
+ * One option. The box that looks like an option is this wrapper; React Aria's
+ * radio (a label holding a hidden input) is stretched over it, so a press
+ * anywhere on the box chooses it.
+ */
+.policySlot {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--target-min);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border-input);
+  border-radius: var(--radius-control);
+  background: var(--color-bg);
+}
+
+.policySlot:hover {
+  border-color: var(--color-text);
+}
+
+.policySlot[data-selected] {
+  border-color: var(--color-text);
+  border-width: var(--border-width-strong);
+  background: var(--color-bg-subtle);
+}
+
+.policySlot[data-disabled] {
+  opacity: 0.6;
+}
+
+.policySlot:has([data-focus-visible]) {
+  outline: var(--border-width-strong) solid var(--color-text);
+  outline-offset: var(--space-1);
+}
+
+/*
+ * The radio covers the box, so a press anywhere chooses. It has no box of
+ * its own: a minimum size would be its own box, and its input is not drawn.
+ */
+.policyHit {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+}
+
+.policyHit > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+.policyHit input {
+  opacity: 0;
+  cursor: pointer;
+}
+
+.policySlot[data-disabled] .policyHit input {
+  cursor: not-allowed;
+}
+
+.policyIndicator {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.2em;
+  border: var(--border-width) solid var(--color-border-input);
+  border-radius: 50%;
+  background: var(--color-bg);
+}
+
+.policySlot[data-selected] .policyIndicator {
+  border-color: var(--color-text);
+  border-width: var(--space-1);
+}
+
+.policyText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.policyLabel {
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  font-weight: var(--font-weight-strong);
+}
+
+.policyHint {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+}
+
+.policyStatus,
+.policyNotice {
+  display: block;
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.policyError {
+  margin: 0;
+}
+
+.policyDetails {
+  min-width: 0;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .memoryActions {
   display: flex;
   flex-wrap: wrap;
