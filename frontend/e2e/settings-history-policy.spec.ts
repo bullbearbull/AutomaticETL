@@ -183,8 +183,12 @@ test('a baseline change that arrives while stored versions are still loading is 
   await expect(dbPanel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
   await expect(nameRow(dbPanel).getByText(fileHistoryCopy.latestTag)).toHaveCount(0);
 
-  // The analysis that the screen ends on carries the first version only.
-  await expect.poll(() => sent.length, { timeout: 20_000 }).toBeGreaterThan(0);
+  // The analysis that the screen ends on carries the first version only. An
+  // analysis started before the change may still be answered first, so wait
+  // for the one that follows it instead of reading whichever came last.
+  await expect
+    .poll(() => (sent.at(-1) ?? []).join(''), { timeout: 20_000 })
+    .toContain('first\n');
   const last = sent.at(-1) ?? [];
   expect(last).toHaveLength(1);
   expect(last[0]).toContain('first\n');
