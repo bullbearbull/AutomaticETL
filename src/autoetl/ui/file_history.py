@@ -880,6 +880,8 @@ class FileHistoryStore:
 
         The emptied index is saved first; only then are files removed, and a failed
         removal leaves an orphan instead of an index entry without an original.
+        Copies of a broken index set aside by `_quarantine_index` are removed too, since
+        they still list the original file names.
 
         A symlinked or redirected `files` folder makes the whole call fail before the
         index is touched, so nothing outside the history folder is ever removed.
@@ -902,6 +904,10 @@ class FileHistoryStore:
                         shutil.rmtree(entry, ignore_errors=True)
                     else:
                         entry.unlink(missing_ok=True)
+            for broken in self._root.glob(f"{_INDEX_FILE}.broken-*"):
+                with suppress(OSError):
+                    if broken.is_symlink() or not broken.is_dir():
+                        broken.unlink(missing_ok=True)
 
     def usage(self) -> HistoryUsage:
         """Report the storage folder, stored file count, and total size in bytes."""
