@@ -1,0 +1,182 @@
+/* The settings tab's stored file history section. */
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-4);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  font-weight: var(--font-weight-strong);
+}
+
+.description,
+.status,
+.empty,
+.notice {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.status {
+  display: block;
+  padding: var(--space-2) 0;
+}
+
+.usage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.usageLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+
+.usageLabel {
+  color: var(--color-text-secondary);
+}
+
+.details {
+  min-width: 0;
+}
+
+.fields {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+}
+
+.fields div {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fields dt {
+  flex: none;
+  min-width: 5.5em;
+  color: var(--color-text-secondary);
+}
+
+.fields dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.path {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.copyNotice {
+  display: block;
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--color-divider);
+  border-radius: var(--radius-control);
+  background: var(--color-bg);
+}
+
+.groupName {
+  margin: 0;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  font-weight: var(--font-weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.versionList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.version {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.versionMeta {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+}
+
+.pinned {
+  flex: none;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-control);
+  background: var(--color-bg-subtle);
+  color: var(--color-text);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+}
+
+.deleteButton {
+  flex: none;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  margin-left: auto;
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-tiny);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+}
+
+.notice {
+  display: block;
+}
+
+.dialogText {
+  margin: 0;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.dialogText + .dialogText {
+  margin-top: var(--space-2);
+}
