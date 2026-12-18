@@ -13,7 +13,6 @@ import {
   historyRetryFailure,
   historyUnavailableNotice,
   historyVersionTooLargeError,
-  initialHistoryState,
   isSameStoredVersion,
   keepPendingHistoryBefore,
   mergeRestoredFiles,
@@ -28,8 +27,8 @@ import {
   sentFilesAfterAdd,
   sentFilesAfterAddWithReserved,
   unreadableVersionError,
-  type HistoryState,
 } from '../../src/features/database/history.ts';
+import { initialHistoryState, type HistoryState } from '../../src/lib/historyList.ts';
 import { databaseReducer, initialDatabaseState, type DatabaseFileItemWithHistory } from '../../src/features/database/state.ts';
 import { normalizeAnalyzeResponse } from '../../src/features/database/api.ts';
 import { AppError } from '../../src/lib/errors.ts';

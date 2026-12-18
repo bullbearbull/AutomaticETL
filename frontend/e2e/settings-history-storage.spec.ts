@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
-import { fileHistoryCopy, startCopy } from '../src/features/database/copy.ts';
+import { startCopy } from '../src/features/database/copy.ts';
+import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
 import { settingsCopy as settingsTabCopy } from '../src/features/settings/copy.ts';
 import { formatStorageSize } from '../src/features/settings/historyStorage.ts';
 import { historyStorageCopy } from '../src/features/settings/historyStorageCopy.ts';

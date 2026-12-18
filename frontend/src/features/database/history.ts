@@ -5,10 +5,12 @@ import {
   resolveVersion,
   type FileHistory,
 } from '../../lib/fileHistory.ts';
-import { databaseErrorCopy, fileHistoryCopy } from './copy.ts';
+import { databaseErrorCopy } from './copy.ts';
+import { fileHistoryCopy } from '../../copy/fileHistory.ts';
 import { AppError, isAppError } from '../../lib/errors.ts';
 import { formatBytes, MAX_UPLOAD_BYTES } from '../../lib/files.ts';
-import { isHistoryUnavailable, type HistoryListing } from './api.ts';
+import { isHistoryUnavailable, type HistoryListing } from '../../lib/historyApi.ts';
+import type { HistoryState } from '../../lib/historyList.ts';
 import type { DatabaseFileViewItem } from './state.ts';
 
 /**
@@ -23,15 +25,6 @@ import type { DatabaseFileViewItem } from './state.ts';
  * `baselineIdsChanged`, `requestFilesAfterAdd` and `saveHistoryFiles` (with
  * its dependencies injected) run in a unit test without a DOM.
  */
-
-export interface HistoryState {
-  /** Tab default when no version of the name is pinned. */
-  policy: 'latest' | 'oldest';
-  /** Name → pinned version id, as `GET /api/history` reports it. */
-  pins: Readonly<Record<string, string>>;
-}
-
-export const initialHistoryState: HistoryState = { policy: 'latest', pins: {} };
 
 /** A version the request reads back from the server. */
 export type HistoryFetch = { name: string; insertDateMs: number; versionId: string };

@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
-import { databaseErrorCopy, fileHistoryCopy, resultCopy, settingsCopy, startCopy } from '../src/features/database/copy.ts';
+import { databaseErrorCopy, resultCopy, settingsCopy, startCopy } from '../src/features/database/copy.ts';
+import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
 import { openApp } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
 

@@ -7,7 +7,7 @@ import {
   isHistoryUnavailable,
   normalizeHistoryListing,
   pinHistoryVersion,
-} from '../../src/features/database/api.ts';
+} from '../../src/lib/historyApi.ts';
 import { AppError } from '../../src/lib/errors.ts';
 
 function jsonResponse(status: number, body: unknown): Response {

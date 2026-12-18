@@ -13,6 +13,11 @@ export { ErrorNotice, type ErrorNoticeContent, type ErrorNoticeProps } from './E
 export { HandoffButtons, type HandoffButtonsProps } from './ErrorNotice/HandoffButtons.tsx';
 export { UploadNotices, type UploadNoticesProps } from './ErrorNotice/UploadNotices.tsx';
 export { FileDropZone, type FileDropZoneProps } from './FileDropZone/FileDropZone.tsx';
+export {
+  FileHistoryList,
+  type FileHistoryListCopy,
+  type FileHistoryListProps,
+} from './FileHistoryList/FileHistoryList.tsx';
 export { Icon, type IconName, type IconProps } from './Icon/Icon.tsx';
 export { MarkdownView, type MarkdownViewProps } from './MarkdownView/MarkdownView.tsx';
 export { StartScreen, type StartScreenProps } from './StartScreen/StartScreen.tsx';

@@ -1,6 +1,8 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
-import { Button, Icon, VisuallyHidden } from '../../components/index.ts';
-import type { HistoryRow, HistoryRowVersion } from './historyList.ts';
+import { Button } from '../Button/Button.tsx';
+import { Icon } from '../Icon/Icon.tsx';
+import { VisuallyHidden } from '../VisuallyHidden/VisuallyHidden.tsx';
+import type { HistoryRow, HistoryRowVersion } from '../../lib/historyList.ts';
 import styles from './FileHistoryList.module.css';
 
 /** The text each row shows; the tab owns the wording (`copy.ts`). */
@@ -36,14 +38,14 @@ export interface FileHistoryListProps {
   removeButton: string;
   /** The last list change, read out by screen readers. */
   liveMessage: string | null;
-  /** True while the DB is saving: no version may leave or change then. */
+  /** True while the tab is busy (the DB tab: saving): no version may leave or change then. */
   disabled?: boolean;
   copy: FileHistoryListCopy;
 }
 
 /**
- * The DB tab's "넣은 파일" list, one row per file name:
- * - the version analyze/save use, with a 최신 tag and its insert time,
+ * A tab's "넣은 파일" list, one row per file name:
+ * - the version the tab's requests use, with a 최신 tag and its insert time,
  * - the name's versions folded under it, newest first, each with a Set box,
  * - a note for a version that is only on screen and cannot be set yet.
  *
