@@ -212,10 +212,10 @@ test('overrides the user typed under each name style survive toggling back and f
   assert.deepEqual(findInvalidTargetColumns(state.overrides, englishAnalysis()), []);
 });
 
-test('a name style switch renames tables and the edits follow their table id', () => {
+test('a name style switch renames tables and the edits follow their file', () => {
   const korean = normalizeAnalyzeResponse({
     session_id: 'sess-1',
-    tables: [{ source: { table_id: 't0', table_name: '고객명단', display_name: '고객명단.csv' } }],
+    tables: [{ source: { table_id: 't0', table_name: '고객명단', display_name: '고객명단.csv', source_path: '고객명단.csv' } }],
     load_plan: {
       table_plans: [
         {
@@ -228,7 +228,7 @@ test('a name style switch renames tables and the edits follow their table id', (
   });
   const english = normalizeAnalyzeResponse({
     session_id: 'sess-1',
-    tables: [{ source: { table_id: 't0', table_name: 'customer_name_dan', display_name: '고객명단.csv' } }],
+    tables: [{ source: { table_id: 't0', table_name: 'customer_name_dan', display_name: '고객명단.csv', source_path: '고객명단.csv' } }],
     load_plan: {
       table_plans: [
         {
@@ -275,10 +275,10 @@ test('a name style switch renames tables and the edits follow their table id', (
   ]);
 });
 
-test('without a table id the edits follow the previous table name instead of being dropped', () => {
-  // The old analysis gives this table no `table_id` (missing or blank), so the
-  // stable id cannot be used, but the new analysis still has one table of this
-  // name and the user's manual override must survive the re-analysis.
+test('without a table id or file path the edits stay on the same table name', () => {
+  // The old analysis gives this table no `table_id` (missing or blank) and no
+  // `source_path`, but the new analysis still has one table of this name and
+  // the user's manual override must survive the re-analysis.
   const previous = normalizeAnalyzeResponse({
     session_id: 'sess-1',
     tables: [{ source: { table_id: '  ', table_name: '고객명단', display_name: '고객명단.csv' } }],
@@ -314,6 +314,44 @@ test('without a table id the edits follow the previous table name instead of bei
   assert.deepEqual(buildSchemaOverrideSpec(rekeyed, DEFAULT_DATABASE_SETTINGS, next).columns, [
     { table: '고객명단', source_column: '고객이름', target_column: 'member_name' },
   ]);
+});
+
+/** One plan per file: each table has an `id` and a `phone` column. */
+function filesAnalysis(files: readonly string[]) {
+  return normalizeAnalyzeResponse({
+    session_id: 'sess-1',
+    tables: files.map((file, index) => ({
+      source: { table_id: `t${index}`, table_name: file, display_name: `${file}.csv`, source_path: `${file}.csv` },
+    })),
+    load_plan: {
+      table_plans: files.map((file) => ({
+        source_table: file,
+        target_table: file,
+        column_mappings: [
+          { source_column: 'id', target_table: file, target_column: 'id' },
+          { source_column: 'phone', target_table: file, target_column: 'phone' },
+        ],
+      })),
+    },
+  });
+}
+
+test('adding a file that sorts first keeps each edit on its own file', () => {
+  // The server numbers table ids by position, so after adding a.csv the id t0
+  // that b.csv had now belongs to a.csv. The mask the user set on b must stay
+  // on b, or the save would leave b's phone column unprotected.
+  const before = filesAnalysis(['b']);
+  const after = filesAnalysis(['a', 'b']);
+  const drafts = setOverrideDraft({}, 'b', 'phone', { masking: 'mask' });
+
+  const rekeyed = rekeyOverridesForAnalysis(drafts, before, after);
+  assert.deepEqual(rekeyed, { [overrideKey('b', 'phone')]: { masking: 'mask' } });
+  assert.deepEqual(buildSchemaOverrideSpec(rekeyed, DEFAULT_DATABASE_SETTINGS, after).columns, [
+    { table: 'b', source_column: 'phone', masking: 'mask' },
+  ]);
+
+  // Removing the file again keeps it there too.
+  assert.deepEqual(rekeyOverridesForAnalysis(rekeyed, after, before), rekeyed);
 });
 
 test('an override naming the new English name does not collide with the auto name', () => {

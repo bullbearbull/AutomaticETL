@@ -59,45 +59,34 @@ export function overrideKey(table: string, sourceColumn: string): string {
   return `${table}\0${sourceColumn}`;
 }
 
-/** The table id the old analysis gave `table`, or null when it has none or is blank. */
-function oldTableId(analysis: AnalyzeResult, table: string): string | null {
-  const found = analysis.tables.find((t) => t.source.tableName === table);
-  if (!found) return null;
-  const { tableId } = found.source;
-  return typeof tableId === 'string' && tableId.trim() !== '' ? tableId : null;
-}
-
-/** The single table `result` has with this name, or null when none or several match. */
-function uniqueTableNamed(result: AnalyzeResult, table: string): string | null {
-  const matches = result.tables.filter((t) => t.source.tableName === table);
-  return matches.length === 1 ? matches[0]!.source.tableName : null;
+/** Which file (and sheet) a table was read from; stable when other files are added or removed. */
+function sourceIdentity(source: AnalyzeResult['tables'][number]['source']): string {
+  return `${source.sourcePath}\0${source.sheetName ?? ''}`;
 }
 
 /**
  * The name `result` uses for the old table `table`, or null when the old table
- * cannot be followed. A stable `tableId` is preferred; without one (older or
- * blank ids) the table is followed by its previous name when exactly one table
- * still has it, so a rename keeps the user's edits.
+ * cannot be followed. Tables are matched by the file and sheet they came from,
+ * not by `tableId`: the server numbers ids by position (`t0`, `t1`, ...), so
+ * adding or removing a file would move an edit onto another file's table.
  */
 function followedTableName(
   table: string,
-  nameById: ReadonlyMap<string, string>,
   previous: AnalyzeResult,
   result: AnalyzeResult,
 ): string | null {
-  const id = oldTableId(previous, table);
-  if (id !== null) {
-    return nameById.get(id) ?? null;
-  }
-  return uniqueTableNamed(result, table);
+  const old = previous.tables.find((t) => t.source.tableName === table);
+  if (!old) return null;
+  const identity = sourceIdentity(old.source);
+  const matches = result.tables.filter((t) => sourceIdentity(t.source) === identity);
+  return matches.length === 1 ? matches[0]!.source.tableName : null;
 }
 
 /**
- * Moves draft keys from one table name set to another through `tableId`, so a
- * name style switch (`고객명단` → `customer_name_dan`) keeps every user edit.
- * A draft whose old table has no usable id is re-keyed by its previous name when
- * exactly one table in `result` has that name; otherwise it is kept under its
- * old key rather than dropped, so the payload builder can still match it.
+ * Moves draft keys from one table name set to another by the file and sheet
+ * each table came from, so a name style switch (`고객명단` → `customer_name_dan`)
+ * keeps every user edit. A draft whose table cannot be followed is kept under
+ * its old key rather than dropped, so the payload builder can still match it.
  */
 export function rekeyOverridesForAnalysis(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
@@ -105,11 +94,10 @@ export function rekeyOverridesForAnalysis(
   result: AnalyzeResult,
 ): Record<string, ColumnOverrideDraft> {
   if (!previous) return { ...drafts };
-  const nameById = new Map(result.tables.map((t) => [t.source.tableId, t.source.tableName]));
   const rekeyed: Record<string, ColumnOverrideDraft> = {};
   for (const [key, draft] of Object.entries(drafts)) {
     const { table, column } = draftColumnOf(key);
-    const nextTable = column ? followedTableName(table, nameById, previous, result) : null;
+    const nextTable = column ? followedTableName(table, previous, result) : null;
     if (nextTable === null) {
       rekeyed[key] = draft;
       continue;
@@ -240,7 +228,10 @@ export function findDuplicateTargetColumns(
   if (!plan) return [];
   const counts = new Map<string, { name: string; count: number }>();
   for (const item of classifyTableMappings(plan.columnMappings)) {
-    const draft = getOverrideDraft(drafts, tableName, item.mapping.sourceColumn);
+    // Only the editable row takes the user's name; generated rows that share its
+    // source column (surrogate key, split parts) keep their own DB name.
+    const draft =
+      item.kind === 'editable' ? getOverrideDraft(drafts, tableName, item.mapping.sourceColumn) : {};
     const effective = effectiveTargetColumn(draft, item.mapping.targetColumn);
     if (!effective || !isValidTargetColumnName(effective)) continue;
     const key = normalizeEffectiveName(effective);
