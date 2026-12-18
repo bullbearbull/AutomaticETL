@@ -40,9 +40,12 @@ jobs:
             echo "ANTHROPIC_API_KEY 시크릿이 설정되지 않아 자동 코드 리뷰를 건너뜁니다."
             exit 0
           fi
-          uv run --no-project --no-build --python 3.12 \
-            --with-requirements .github/pr-review/scripts/requirements.txt \
-            python .github/pr-review/scripts/review.py
+          # 패키지 목록에 적힌 버전과 해시가 맞는 파일만 설치합니다.
+          uv venv --python 3.12 "${RUNNER_TEMP}/pr-review-venv"
+          uv pip install --python "${RUNNER_TEMP}/pr-review-venv" \
+            --require-hashes --no-build \
+            -r .github/pr-review/scripts/requirements.txt
+          "${RUNNER_TEMP}/pr-review-venv/bin/python" .github/pr-review/scripts/review.py
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
