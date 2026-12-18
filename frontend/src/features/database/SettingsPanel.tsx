@@ -28,7 +28,8 @@ function maskingKeyDescription(hasKey: boolean, keyStatusUnavailable: boolean): 
 
 /**
  * Folded advanced settings for the DB tab (`세부 설정`). All defaults match
- * the backend engine defaults (`sqlite`, `quarantine`, `decomposeStrings=true`).
+ * the backend engine defaults (`sqlite`, `quarantine`, `decomposeStrings=true`,
+ * `nameStyle=original`).
  */
 export function SettingsPanel({
   settings,
@@ -118,6 +119,13 @@ export function SettingsPanel({
             onChange={(val) => onChange({ decomposeStrings: val })}
             label={settingsCopy.decomposeStrings.label}
             description={settingsCopy.decomposeStrings.description}
+          />
+          <ToggleOption
+            checked={settings.nameStyle === 'english'}
+            disabled={disabled}
+            onChange={(val) => onChange({ nameStyle: val ? 'english' : 'original' })}
+            label={settingsCopy.nameStyle.label}
+            description={settingsCopy.nameStyle.description}
           />
           <ToggleOption
             checked={settings.includeAuditColumns}

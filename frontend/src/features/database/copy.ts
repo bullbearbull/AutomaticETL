@@ -1,5 +1,6 @@
 import { withParticle } from '../../lib/korean.ts';
 import type { DbEngine, MaskingPolicy, OrphanPolicy, Purpose } from './api.ts';
+import { IDENTIFIER_MAX_BYTES, type TargetColumnProblem } from './overrides.ts';
 
 /**
  * Copy for the "엑셀·CSV로 DB 만들기" tab.
@@ -95,6 +96,10 @@ export const settingsCopy = {
   decomposeStrings: {
     label: '코드 속 숨은 정보 분리하기',
     description: '코드나 번호 문자열 안에 의미가 나뉘어 있으면 자동으로 풀어내 분석에 써요.',
+  },
+  nameStyle: {
+    label: '영어 이름으로 바꾸기',
+    description: '한글 표·열 이름을 알맞은 영어 이름으로 바꿔 저장해요.',
   },
   orphanPolicy: {
     label: '오류 행 처리',
@@ -298,10 +303,24 @@ export const resultCopy = {
 } as const;
 
 export const validationCopy = {
-  invalidIdentifier:
-    '문자로 시작해 문자·숫자·밑줄(_)만 쓸 수 있어요 (예: customer_id, 고객번호). 최대 63바이트까지 가능해요.',
-  fixIdentifiersFirst: 'DB 열 이름에 고칠 곳이 있어요. 빨간색으로 표시된 열 이름을 먼저 확인해 주세요.',
+  identifierPatternReason:
+    '문자로 시작해 문자·숫자·밑줄(_)만 쓸 수 있어요. 예: customer_id, 고객번호',
+  identifierTooLongReason: (byteLength: number, maxBytes: number) =>
+    `${byteLength}바이트라 너무 길어요. 최대 ${maxBytes}바이트까지 쓸 수 있어요.`,
+  fixIdentifiersFirst:
+    'DB 열 이름에 고칠 곳이 있어요. 열 이름 옆에 적힌 이유를 보고 빨간색으로 표시된 열 이름을 먼저 고쳐 주세요.',
 } as const;
+
+/**
+ * The reason an edited DB name cannot be saved, said next to its input:
+ * the broken character rule, or the name length in bytes.
+ */
+export function targetColumnProblemText(problem: TargetColumnProblem): string {
+  if (problem.reason === 'tooLong') {
+    return validationCopy.identifierTooLongReason(problem.byteLength, IDENTIFIER_MAX_BYTES);
+  }
+  return validationCopy.identifierPatternReason;
+}
 
 export const piiDialogCopy = {
   title: (count: number) => `개인정보로 보이는 열 ${count}개가 아직 가려지지 않았어요`,

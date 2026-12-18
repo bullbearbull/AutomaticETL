@@ -20,14 +20,14 @@ import {
   physicalTypeLabel,
   purposeCopy,
   resultCopy,
-  validationCopy,
+  targetColumnProblemText,
 } from './copy.ts';
 import {
   classifyTableMappings,
   countActiveOverrides,
   findDuplicateTargetColumns,
   getOverrideDraft,
-  isValidTargetColumnName,
+  targetColumnProblem,
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import {
@@ -584,8 +584,11 @@ export function ResultPanel({
                   }
 
                   const draft = getOverrideDraft(overrides, currentTable.source.tableName, col);
+                  // An emptied box stays empty while the user types; empty means
+                  // "keep the automatic name", so it is not a problem to show.
                   const inputValue = draft.targetColumn ?? targetCol;
-                  const validName = isValidTargetColumnName(inputValue);
+                  const typedProblem = targetColumnProblem(inputValue);
+                  const nameProblem = typedProblem?.reason === 'empty' ? null : typedProblem;
                   const errorId = `${nameHintBaseId}-${idx}`;
 
                   const profile = profileMap.get(col);
@@ -619,8 +622,8 @@ export function ResultPanel({
                             value={inputValue}
                             disabled={savingDb}
                             aria-label={resultCopy.targetColumnInputLabel(col)}
-                            aria-invalid={!validName || undefined}
-                            aria-describedby={!validName ? errorId : undefined}
+                            aria-invalid={nameProblem ? true : undefined}
+                            aria-describedby={nameProblem ? errorId : undefined}
                             onChange={(e) =>
                               onUpdateColumnName(currentTable.source.tableName, col, e.target.value)
                             }
@@ -628,11 +631,11 @@ export function ResultPanel({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') onCommitColumnName();
                             }}
-                            className={`${styles.nameInput} ${!validName ? styles.nameInputInvalid : ''}`}
+                            className={`${styles.nameInput} ${nameProblem ? styles.nameInputInvalid : ''}`}
                           />
-                          {!validName ? (
-                            <span id={errorId} className={styles.nameError}>
-                              {validationCopy.invalidIdentifier}
+                          {nameProblem ? (
+                            <span id={errorId} role="alert" className={styles.nameError}>
+                              {targetColumnProblemText(nameProblem)}
                             </span>
                           ) : null}
                         </div>

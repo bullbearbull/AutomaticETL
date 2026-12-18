@@ -209,6 +209,9 @@ test('hasInvalidTargetColumnNames scopes validation to editable columns in curre
   assert.deepEqual(findDuplicateTargetColumns(collisionDrafts, withAutoColsAnalysis, 'orders'), ['orders_id']);
   const decompCollisionDrafts = setOverrideDraft({}, 'orders', 'item_code', { targetColumn: 'item_code_year' });
   assert.deepEqual(findDuplicateTargetColumns(decompCollisionDrafts, withAutoColsAnalysis, 'orders'), ['item_code_year']);
+  // A rename applies to the editable row only: the split row keeps its own name.
+  const renamedDrafts = setOverrideDraft({}, 'orders', 'item_code', { targetColumn: 'code' });
+  assert.deepEqual(findDuplicateTargetColumns(renamedDrafts, withAutoColsAnalysis, 'orders'), []);
 });
 
 test('tablesOwnedByFile prefers sourcePath over prefix matching on displayName', () => {
