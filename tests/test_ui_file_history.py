@@ -864,6 +864,58 @@ def test_delete_all_ignores_original_deletion_failures(
     assert _stored_files(root) == [root / "files" / info["stored_file"]]
 
 
+def test_delete_all_removes_broken_index_copies(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    root.mkdir()
+    for payload in (b"{not json", b"[]"):
+        (root / "index.json").write_bytes(payload)
+        FileHistoryStore(root).list()
+    assert len(list(root.glob("index.json.broken-*"))) == 2
+    unrelated = root / "notes.txt"
+    unrelated.write_bytes(b"not part of the history")
+
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"one")
+    store.set_policy("oldest")
+
+    store.delete_all()
+
+    # The set-aside copies listed the old file names, so they go with everything else.
+    assert list(root.glob("index.json.broken-*")) == []
+    assert _stored_files(root) == []
+    assert store.list()["names"] == []
+    assert store.list()["policy"] == "oldest"
+    assert unrelated.read_bytes() == b"not part of the history"
+
+
+def test_delete_all_ignores_broken_copy_deletion_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "history"
+    root.mkdir()
+    (root / "index.json").write_bytes(b"{not json")
+    store = FileHistoryStore(root)
+    store.add("a.txt", b"one")
+    broken = list(root.glob("index.json.broken-*"))
+    assert len(broken) == 1
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.name.startswith("index.json.broken-"):
+            raise OSError("locked")
+        original_unlink(self, missing_ok=missing_ok)
+
+    original_unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    store.delete_all()
+
+    # The index and originals are emptied even though the copy could not be removed.
+    assert store.list()["names"] == []
+    assert FileHistoryStore(root).list()["names"] == []
+    assert _stored_files(root) == []
+    assert list(root.glob("index.json.broken-*")) == broken
+
+
 def test_index_is_valid_json_with_documented_shape(tmp_path: Path) -> None:
     root = tmp_path / "history"
     store = FileHistoryStore(root)
