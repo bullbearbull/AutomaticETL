@@ -556,32 +556,56 @@ describe('DB tab history', () => {
     );
   });
 
-  test('an NFD pin is cleared when its version fails, so the tab default picks again', async () => {
+  test('an NFC pin is honored for an NFD name, and a failed pinned version falls back', async () => {
     // The server lists the name composed (NFC); the screen shows it decomposed
-    // (NFD). The pin is stored under the listing's spelling.
+    // (NFD). The pin is stored under the listing's spelling and names the
+    // OLDER version, so it is only followed when the two spellings meet: the
+    // tab default (latest) would pick the newer, held version without a read.
     const name = 'caf\u00e9.csv'.normalize('NFD');
-    const files = [item('a1', name, 1_000), item('a2', name, 2_000, '', 'server')];
-    const state: HistoryState = { ...initialHistoryState, pins: { 'caf\u00e9.csv': 'v-a2' } };
+    assert.notEqual(name, 'caf\u00e9.csv');
+    const files = [item('a1', name, 1_000, '', 'server'), item('a2', name, 2_000)];
+    const state: HistoryState = { ...initialHistoryState, pins: { 'caf\u00e9.csv': 'v-a1' } };
     const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
     const asked: string[] = [];
 
     const collected = await collectRequestFiles(files, state, (version) => {
       asked.push(version.versionId);
-      return version.versionId === 'v-a1'
-        ? Promise.resolve(csv(name, '1,a1'))
-        : Promise.reject(missing);
+      return Promise.reject(missing);
     });
 
-    // The pinned newest version fails; the pin is cleared by name key even
-    // though its key is spelled NFC, so the tab default picks the older
-    // version. Were the pin left, the re-pick would resolve to the failed
-    // version under its NFC key and fail again on every pass.
-    assert.deepEqual(asked, ['v-a2']);
+    // The pinned version is read first. It fails, so the name is picked again
+    // among the versions left, and the newer held version is sent.
+    assert.deepEqual(asked, ['v-a1']);
     assert.equal(collected.type, 'ready');
     if (collected.type !== 'ready') return;
     assert.deepEqual(
       collected.files.map((file) => file.id),
-      ['a1'],
+      ['a2'],
+    );
+  });
+
+  test('an NFD pin is honored for an NFC name, and a failed pinned version falls back', async () => {
+    // The mirror of the case above: the listing reported the name decomposed
+    // (NFD), so the pin key is NFD while the screen's file name is NFC.
+    const nfc = 'caf\u00e9.csv';
+    const nfd = nfc.normalize('NFD');
+    assert.notEqual(nfd, nfc);
+    const files = [item('a1', nfc, 1_000, '', 'server'), item('a2', nfc, 2_000)];
+    const state: HistoryState = { ...initialHistoryState, pins: { [nfd]: 'v-a1' } };
+    const missing = new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 404 });
+    const asked: string[] = [];
+
+    const collected = await collectRequestFiles(files, state, (version) => {
+      asked.push(version.versionId);
+      return Promise.reject(missing);
+    });
+
+    assert.deepEqual(asked, ['v-a1']);
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    assert.deepEqual(
+      collected.files.map((file) => file.id),
+      ['a2'],
     );
   });
 
