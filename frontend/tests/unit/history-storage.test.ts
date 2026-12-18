@@ -4,6 +4,7 @@ import { AppError } from '../../src/lib/errors.ts';
 import { formatInsertDate } from '../../src/lib/fileHistory.ts';
 import {
   announceHistoryChanged,
+  canClearAll,
   closeDeleteDialog,
   countPinnedVersions,
   countVersions,
@@ -164,6 +165,17 @@ test('the delete-all confirm shows the count and size to delete and any pins', (
   const unpinnedDialog = deleteAllDialog(noPins, sampleUsage);
   assert.equal(unpinnedDialog.content.pinNote, null);
   assert.equal(deletedNoticeFor(unpinnedDialog), historyStorageCopy.deletedAllNotice(false));
+});
+
+test('delete all stays available while stored files remain without a listed version', () => {
+  const empty = makeListing([]);
+  const noFiles: HistoryUsage = { ...sampleUsage, file_count: 0, total_bytes: 0 };
+  assert.equal(canClearAll(empty, noFiles), false);
+  // A version whose original could not be removed leaves the list but keeps
+  // its file: only delete all can reclaim that space.
+  assert.equal(canClearAll(empty, { ...noFiles, file_count: 1, total_bytes: 2048 }), true);
+  assert.equal(canClearAll(empty, { ...noFiles, total_bytes: 2048 }), true);
+  assert.equal(canClearAll(makeListing([makeGroup({ versions: [makeVersion()] })]), noFiles), true);
 });
 
 test('confirm produces the delete request and cancel deletes nothing', () => {

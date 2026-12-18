@@ -62,7 +62,8 @@ function SettingsBody({ state, onRetry }: Readonly<{ state: LoadState; onRetry: 
  */
 export default function SettingsTab({
   onClearTabMemory,
-}: Readonly<Pick<TabProps, 'onClearTabMemory'>> = {}) {
+  isActive,
+}: Readonly<Pick<TabProps, 'onClearTabMemory' | 'isActive'>> = {}) {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [memoryCleared, setMemoryCleared] = useState(false);
@@ -103,7 +104,7 @@ export default function SettingsTab({
         <SettingsBody state={state} onRetry={load} />
 
         <BaselinePolicySection model={policy} onModel={setPolicy} />
-        <HistoryStorageSection />
+        <HistoryStorageSection isActive={isActive} />
 
         <section className={styles.memorySection} aria-labelledby="settings-memory">
           <h3 id="settings-memory" className={styles.heading}>

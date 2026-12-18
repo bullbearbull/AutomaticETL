@@ -110,6 +110,15 @@ export function isPinnedVersion(group: HistoryNameGroup, versionId: string): boo
   return group.versions.some((version) => version.version_id === versionId);
 }
 
+/**
+ * Whether "delete all" has anything to clear. The usage counts the stored
+ * files too: a version whose original could not be removed leaves the list but
+ * keeps its file, and only "delete all" can reclaim that space.
+ */
+export function canClearAll(listing: HistoryListing, usage: HistoryUsage): boolean {
+  return countVersions(listing) > 0 || usage.file_count > 0 || usage.total_bytes > 0;
+}
+
 /** How many names hold a Set pin that points at a version it still has. */
 export function countPinnedVersions(listing: HistoryListing): number {
   let total = 0;

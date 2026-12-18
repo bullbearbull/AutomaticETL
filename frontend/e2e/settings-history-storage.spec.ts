@@ -273,6 +273,36 @@ test('a refused delete turns the buttons off, keeps the list, and shows the reas
   await expectNoAxeViolations(page);
 });
 
+test('files stored while the settings tab is in the background show when it is opened again', async ({
+  page,
+}) => {
+  await openApp(page);
+  await openSettingsTab(page);
+  const section = historySection(page);
+  await expect(section.getByText(historyStorageCopy.empty)).toBeVisible();
+  const deleteAll = section.getByRole('button', { name: historyStorageCopy.deleteAllButton, exact: true });
+  await expect(deleteAll).toBeDisabled();
+
+  // The settings tab stays mounted while a file is stored from the DB tab.
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  const panel = tabPanel(page, tabLabels.database);
+  await expect(panel.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+  const stored = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/history/add');
+  const chooser = page.waitForEvent('filechooser');
+  await panel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  await (await chooser).setFiles([EARLIER]);
+  expect((await stored).ok()).toBe(true);
+
+  // Coming back reads the usage and the list again.
+  await openSettingsTab(page);
+  await expect(
+    section.getByText(historyStorageCopy.usage(1, formatStorageSize(EARLIER.buffer.length))),
+  ).toBeVisible();
+  await expect(section.locator('[data-history-storage-version]')).toHaveCount(1);
+  await expect(deleteAll).toBeEnabled();
+});
+
 test('a failed delete shows the failure notice and leaves the buttons usable', async ({
   page,
   request,

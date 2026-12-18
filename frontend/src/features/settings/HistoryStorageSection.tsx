@@ -10,6 +10,7 @@ import { isAbortError, isAppError } from '../../lib/errors.ts';
 import { formatInsertDate } from '../../lib/fileHistory.ts';
 import {
   announceHistoryChanged,
+  canClearAll,
   closeDeleteDialog,
   countVersions,
   deleteAllDialog,
@@ -64,7 +65,7 @@ function loadErrorNotice(
  * ConfirmDialog (focus starts on its first button, Esc cancels) and tells the
  * other tabs with `autoetl:history-changed` once the server accepts it.
  */
-export function HistoryStorageSection() {
+export function HistoryStorageSection({ isActive = true }: Readonly<{ isActive?: boolean }> = {}) {
   const [phase, setPhase] = useState<LoadPhase>('loading');
   const [usage, setUsage] = useState<HistoryUsage | null>(null);
   const [listing, setListing] = useState<HistoryListing | null>(null);
@@ -121,6 +122,16 @@ export function HistoryStorageSection() {
     load();
     return () => controllerRef.current?.abort();
   }, [load]);
+
+  // The settings tab stays mounted while another tab is open, and files added
+  // there are stored meanwhile: coming back reads the usage and list again.
+  // A delete or its confirmation in progress is left alone.
+  const wasActiveRef = useRef(isActive);
+  useEffect(() => {
+    const cameBack = isActive && !wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (cameBack && !busy && dialog === null) load();
+  }, [isActive, load, busy, dialog]);
 
   const runDelete = useCallback(
     async (target: DeleteDialog) => {
@@ -314,7 +325,11 @@ function ReadyContent({
         </div>
       )}
       <div className={styles.actions}>
-        <Button variant="secondary" isDisabled={disabled || total === 0} onPress={onDeleteAll}>
+        <Button
+          variant="secondary"
+          isDisabled={disabled || !canClearAll(listing, usage)}
+          onPress={onDeleteAll}
+        >
           {copy.deleteAllButton}
         </Button>
       </div>
