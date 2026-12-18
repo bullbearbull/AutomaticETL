@@ -92,6 +92,7 @@ import {
   initialHistoryState,
   keepPendingHistoryBefore,
   mergeRestoredFiles,
+  missingPinnedVersions,
   modelId,
   historySaveFailedNotice,
   pinsFromListing,
@@ -585,8 +586,8 @@ export default function DatabaseTab({
         historyFailedIdsRef.current.clear();
         setHistoryUnavailableNotice(status);
       },
-      failed: (names, ids) => {
-        for (const id of ids) historyFailedIdsRef.current.add(id);
+      failed: (names, retryIds) => {
+        for (const id of retryIds) historyFailedIdsRef.current.add(id);
         dispatchSynced({ type: 'updateNoticeError', error: historySaveFailedNotice(names) });
       },
     }).finally(() => {
@@ -1237,12 +1238,18 @@ export default function DatabaseTab({
   const syncPinsFromServer = (name: string, listing: HistoryListing) => {
     const before = historyRef.current;
     const next: HistoryState = { ...before, pins: pinsFromListing(listing), policy: listing.policy };
+    // A version another window pinned joins the list, so the pin shows and
+    // the request sends that version.
+    const missing = missingPinnedVersions(stateRef.current.files, listing);
+    if (missing.length > 0) dispatchSynced({ type: 'restoreHistory', items: missing });
     historyRef.current = next;
     pinAnswerSeq.current += 1;
     pinAnswers.current.set(name, pinAnswerSeq.current);
     setHistoryListing(flattenListing(listing));
     setPinsRevision((value) => value + 1);
-    if (baselineIdsChanged(stateRef.current.files, before, next)) analyzeForNewBaseline(true);
+    if (missing.length > 0 || baselineIdsChanged(stateRef.current.files, before, next)) {
+      analyzeForNewBaseline(true);
+    }
   };
 
   const consumedHandoffId = useRef<number | null>(null);

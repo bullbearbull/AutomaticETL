@@ -114,6 +114,38 @@ test('turning Set off leaves a pin another window set meanwhile', async ({ page 
   await expectNoAxeViolations(page);
 });
 
+test('a version another window stored and pinned is sent when Set off is declined', async ({ page }) => {
+  const panel = await openDatabaseTab(page);
+  await addTwoVersions(panel, page);
+  const row = nameRow(panel);
+  await row.getByRole('button', { name: fileHistoryCopy.expandLabel('report.csv', 2) }).click();
+  const earlierSet = row.getByRole('listitem').nth(1).getByRole('checkbox');
+  await earlierSet.check();
+  await expect(earlierSet).toBeChecked();
+  await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeEnabled({ timeout: 20_000 });
+
+  // Another window stores a third version this screen never loaded, and pins it.
+  const added = await page.request.post('/api/history/add', {
+    data: { filename: 'report.csv', content_base64: Buffer.from('id,name\n1,third\n').toString('base64') },
+  });
+  expect(added.ok()).toBe(true);
+  const third = ((await added.json()) as { version: { version_id: string } }).version.version_id;
+  const pinned = await page.request.post('/api/history/pin', {
+    data: { name: 'report.csv', version_id: third },
+  });
+  expect(pinned.ok()).toBe(true);
+
+  const sent = watchAnalyze(page);
+  await earlierSet.click();
+
+  await expect(panel.getByText(fileHistoryCopy.setChanged.what)).toBeVisible();
+  // The third version joins the list with its pin, and the next analysis sends it.
+  await expect(row.getByRole('listitem')).toHaveCount(3);
+  await expect(row.getByRole('listitem').nth(0).getByRole('checkbox')).toBeChecked();
+  await expect.poll(() => sent.at(-1)?.join('') ?? '', { timeout: 20_000 }).toContain('third');
+  await expect(panel.getByRole('button', { name: exportCopy.saveDb })).toBeEnabled({ timeout: 20_000 });
+});
+
 test('a Set answer that is lost after the server applied it shows the server pin', async ({ page }) => {
   const panel = await openDatabaseTab(page);
   await addTwoVersions(panel, page);

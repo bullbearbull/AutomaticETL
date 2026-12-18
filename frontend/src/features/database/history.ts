@@ -528,6 +528,25 @@ export function mergeRestoredFiles(
 }
 
 /**
+ * The pinned stored versions of `listing` that are not on screen. Another
+ * window can pin a version this screen never loaded; without its placeholder
+ * the pin names nothing here, and a request falls back to another version of
+ * the name.
+ */
+export function missingPinnedVersions(
+  existing: readonly DatabaseFileViewItem[],
+  listing: HistoryListing,
+): DatabaseFileViewItem[] {
+  const pinned = new Set(Object.values(pinsFromListing(listing)));
+  return restoredFiles(listing).filter(
+    (file) =>
+      file.serverVersionId !== undefined &&
+      pinned.has(file.serverVersionId) &&
+      !existing.some((known) => isSameStoredVersion(known, file)),
+  );
+}
+
+/**
  * What the screen does with the stored list when it arrives.
  *
  * - `restore`: nothing is on screen, so the stored versions show and their
@@ -672,19 +691,22 @@ export interface HistorySaveDeps {
   /** A 403/409: the server cannot keep history for this client. */
   unavailable: (status: number | null) => void;
   /**
-   * Files this run could not store for any other reason (500, network), by
-   * name for the notice and by the screen's file id. The run ends with one
-   * short notice that names them; it does not retry them itself: the next DB
-   * save tries them once more (`filesToStoreAgain`). Files stored later in
-   * the same save are still reported through `saved`.
+   * Files this run could not store for any other reason (500, network). The
+   * run ends with one short notice that names them; it does not retry them
+   * itself. `retryIds` holds the screen's file ids of those the server surely
+   * did not store (their content could not be read, or the server answered
+   * with an error status): the next DB save tries them once more
+   * (`filesToStoreAgain`). A file whose answer never arrived (network) may be
+   * stored already, so it is not sent again. Files stored later in the same
+   * save are still reported through `saved`.
    */
-  failed?: (names: readonly string[], ids: readonly string[]) => void;
+  failed?: (names: readonly string[], retryIds: readonly string[]) => void;
 }
 
 /**
- * The files a DB save stores again: those an earlier run could not store
- * (500, network) that are still on screen with their content and still have
- * no stored version.
+ * The files a DB save stores again: those the server surely did not store in
+ * an earlier run (see `HistorySaveDeps.failed`) that are still on screen with
+ * their content and still have no stored version.
  */
 export function filesToStoreAgain(
   files: readonly DatabaseFileViewItem[],
@@ -696,7 +718,12 @@ export function filesToStoreAgain(
 }
 
 /** What saving one file does next: keep going, or end the run. */
-type SaveStep = { step: 'next' | 'stop'; failed: boolean };
+type SaveStep = {
+  step: 'next' | 'stop';
+  failed: boolean;
+  /** For a failed file: true when the server surely did not store it. */
+  retry?: boolean;
+};
 
 /**
  * Reads and stores one file. Returns `'stop'` when the tab closed or the
@@ -712,7 +739,7 @@ async function saveOneHistoryFile(
   try {
     contentBase64 = await deps.read(item.file);
   } catch {
-    return { step: 'next', failed: true };
+    return { step: 'next', failed: true, retry: true };
   }
   if (deps.isClosed()) return { step: 'stop', failed: false };
   try {
@@ -724,7 +751,9 @@ async function saveOneHistoryFile(
       deps.unavailable(isAppError(error) ? error.status ?? null : null);
       return { step: 'stop', failed: false };
     }
-    return { step: 'next', failed: true };
+    // An error status means the server answered without storing the file; with
+    // no answer (network) the file may be stored already.
+    return { step: 'next', failed: true, retry: isAppError(error) && error.status !== undefined };
   }
   return { step: 'next', failed: false };
 }
@@ -745,15 +774,15 @@ export async function saveHistoryFiles(
   deps: HistorySaveDeps,
 ): Promise<void> {
   const failed: string[] = [];
-  const failedIds: string[] = [];
+  const retryIds: string[] = [];
   for (const item of items) {
     if (deps.isClosed()) break;
     const outcome = await saveOneHistoryFile(item, deps);
     if (outcome.failed) {
       failed.push(item.name);
-      failedIds.push(item.id);
+      if (outcome.retry) retryIds.push(item.id);
     }
     if (outcome.step === 'stop') break;
   }
-  if (failed.length > 0) deps.failed?.(failed, failedIds);
+  if (failed.length > 0) deps.failed?.(failed, retryIds);
 }

@@ -14,6 +14,7 @@ import {
   isSameStoredVersion,
   keepPendingHistoryBefore,
   mergeRestoredFiles,
+  missingPinnedVersions,
   pickHistoryVersion,
   pinsFromListing,
   planHistoryRestore,
@@ -807,6 +808,55 @@ describe('DB tab history save recovery', () => {
   });
 });
 
+describe('a version another window pinned joins the screen', () => {
+  const listing = listingOf([
+    {
+      name: 'report.csv',
+      pinned: 'v3',
+      versions: [
+        { versionId: 'v1', name: 'report.csv', insertDateMs: 1_000 },
+        { versionId: 'v2', name: 'report.csv', insertDateMs: 2_000 },
+        { versionId: 'v3', name: 'report.csv', insertDateMs: 3_000 },
+      ],
+    },
+    { name: 'orders.csv', versions: [{ versionId: 'v9', name: 'orders.csv', insertDateMs: 9_000 }] },
+  ]);
+
+  test('only the pinned version this screen lacks is added', () => {
+    const shown = item('history-v1', 'report.csv', 1_000, 'stored', 'server');
+    shown.serverVersionId = 'v1';
+    const missing = missingPinnedVersions([shown], listing);
+    // Unpinned versions this screen never loaded (v2, v9) stay off the screen.
+    assert.deepEqual(
+      missing.map((file) => file.serverVersionId),
+      ['v3'],
+    );
+    const state: HistoryState = { policy: 'latest', pins: pinsFromListing(listing) };
+    assert.equal(pickHistoryVersion([shown, ...missing], state)[0]?.serverVersionId, 'v3');
+  });
+
+  test('a pinned version already on screen is not added again', () => {
+    const shown = item('history-v3', 'report.csv', 3_000, 'stored', 'server');
+    shown.serverVersionId = 'v3';
+    assert.deepEqual(missingPinnedVersions([shown], listing), []);
+  });
+
+  test('the DB tab adds the missing pinned version before it compares baselines', () => {
+    const source = readFileSync(
+      new URL('../../src/features/database/DatabaseTab.tsx', import.meta.url),
+      'utf8',
+    );
+    const sync = source.slice(
+      source.indexOf('const syncPinsFromServer = '),
+      source.indexOf('const consumedHandoffId = '),
+    );
+    assert.match(
+      sync,
+      /missingPinnedVersions\(stateRef\.current\.files, listing\)[^]*type: 'restoreHistory', items: missing[^]*missing\.length > 0 \|\| baselineIdsChanged/,
+    );
+  });
+});
+
 describe('DB tab history restore while a list is loading', () => {
   test('files picked before the list arrives keep the stored versions', () => {
     const picked = item('f1', 'report.csv', 1_500, '1,new');
@@ -1150,12 +1200,14 @@ describe('DB tab history saves', () => {
     assert.equal(saved[0]?.versionId, 'v-content:b.csv');
   });
 
-  test('a server failure also reports the screen ids of the failed files', async () => {
+  test('a server error status also reports the screen ids of the failed files', async () => {
     const failedIds: string[][] = [];
     const { deps } = saveDeps({
       failed: (_names, ids) => failedIds.push([...ids]),
       add: async (request) => {
-        if (request.contentBase64 !== 'content:b.csv') throw new Error('network down');
+        if (request.contentBase64 !== 'content:b.csv') {
+          throw new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c', status: 500 });
+        }
         return { insertDateMs: 9_000, versionId: 'v-b' };
       },
     });
@@ -1167,6 +1219,36 @@ describe('DB tab history saves', () => {
     );
 
     assert.deepEqual(failedIds, [['a1', 'a2']]);
+  });
+
+  test('a file whose answer never arrived is named but not tried again', async () => {
+    // The server may have stored it before the answer was lost; sending it
+    // again would store a second, newer version of the same content.
+    const failed: Array<{ names: string[]; ids: string[] }> = [];
+    const { deps } = saveDeps({
+      failed: (names, ids) => failed.push({ names: [...names], ids: [...ids] }),
+      add: async (request) => {
+        if (request.contentBase64 === 'content:a.csv') throw new Error('network down');
+        // An answer without a version is as unknown as a lost one.
+        throw new AppError({ kind: 'server', what: 'a', why: 'b', how: 'c' });
+      },
+    });
+
+    await saveHistoryFiles([item('a1', 'a.csv', 1_000), item('b1', 'b.csv', 1_100)], deps);
+
+    assert.deepEqual(failed, [{ names: ['a.csv', 'b.csv'], ids: [] }]);
+  });
+
+  test('a file whose content could not be read is tried again', async () => {
+    const failedIds: string[][] = [];
+    const { deps } = saveDeps({
+      failed: (_names, ids) => failedIds.push([...ids]),
+      read: () => Promise.reject(new Error('read failed')),
+    });
+
+    await saveHistoryFiles([item('a1', 'a.csv', 1_000)], deps);
+
+    assert.deepEqual(failedIds, [['a1']]);
   });
 });
 
@@ -1644,6 +1726,6 @@ describe('DB tab stores failed history files again on the next DB save', () => {
     );
     assert.match(retry, /if \(historyUnavailableRef\.current !== null\) return;/);
     assert.match(retry, /historyFailedIdsRef\.current\.clear\(\);/);
-    assert.match(source, /for \(const id of ids\) historyFailedIdsRef\.current\.add\(id\);/);
+    assert.match(source, /for \(const id of retryIds\) historyFailedIdsRef\.current\.add\(id\);/);
   });
 });
