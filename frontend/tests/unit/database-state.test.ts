@@ -1352,3 +1352,53 @@ test('the history notice stays through override edits, a reset, and the start of
   assert.equal(saved.noticeError, null);
   assert.equal(saved.noticeSticky, false);
 });
+
+test('a transient notice that arrives during an analysis outlasts that analysis', () => {
+  const transient = new AppError({ kind: 'request', what: '이 PC 이력에 남기지 못했어요', why: 'why', how: 'how' });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 1000 });
+  // The history save fails while the analysis of the same files still runs.
+  state = databaseReducer(state, { type: 'showTransientNoticeError', error: transient });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 1500,
+  });
+  assert.equal(state.noticeError, transient);
+  assert.equal(state.noticeSticky, false);
+
+  // The user's next change clears it, and a later analysis does not bring it back.
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'revalidate', now: 2000 });
+  assert.equal(state.noticeError, null);
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 2500,
+  });
+  assert.equal(state.noticeError, null);
+  assert.equal(state.noticeHeldThroughAnalysis, null);
+});
+
+test('a held transient notice does not keep a different notice through an analysis', () => {
+  const transient = new AppError({ kind: 'request', what: '이 PC 이력에 남기지 못했어요', why: 'why', how: 'how' });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'showTransientNoticeError', error: transient });
+  state = databaseReducer(state, { type: 'dismissNoticeError' });
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 1000 });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 1500,
+  });
+  assert.equal(state.noticeError, null);
+  assert.equal(state.noticeHeldThroughAnalysis, null);
+});

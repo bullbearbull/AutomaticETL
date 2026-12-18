@@ -4,12 +4,12 @@ import type { AppError } from '../lib/errors.ts';
 import { confirmLeaving } from '../lib/leaveGuard.ts';
 import {
   checkHandoffCapacity,
+  combineHandoffFiles,
   consumePendingHandoff,
   enqueueHandoff,
   hasPendingTabHandoffs,
   isFileTabId,
   isValidSingleFileForTab,
-  mergeIncomingFileItems,
   type FileTabId,
   type TabHandoff,
   type UploadFileMeta,
@@ -102,11 +102,7 @@ export function App() {
     const queued = (pendingHandoffsRef.current[targetTab]?.files ?? []).filter((file) =>
       isValidSingleFileForTab(file, targetTab),
     );
-    const { combined: existingAndPending } = mergeIncomingFileItems(
-      existing,
-      queued,
-      (file): UploadFileMeta => ({ name: file.name, size: file.size }),
-    );
+    const existingAndPending = combineHandoffFiles(targetTab, existing, queued);
     const capacityError = checkHandoffCapacity(targetTab, existingAndPending, files);
     if (capacityError) {
       setHandoffBlockedNotice(capacityError);

@@ -1670,3 +1670,23 @@ describe('DB tab history revalidation after a pending restore', () => {
     );
   });
 });
+
+describe('DB tab reports what a handoff would add to', () => {
+  const source = readFileSync(
+    new URL('../../src/features/database/DatabaseTab.tsx', import.meta.url),
+    'utf8',
+  );
+
+  test('each name is reported once, with whether a same-name file joins it', () => {
+    const report = source.slice(
+      source.indexOf('onUploadFilesChangeRef.current = onUploadFilesChange;'),
+      source.indexOf('useEffect(() => {', source.indexOf('}, [state.files, pinsRevision]);')),
+    );
+    assert.match(report, /pickHistoryVersion\(state\.files, history\)/);
+    assert.match(
+      report,
+      /keptOnSameName: history\.policy === 'oldest' \|\| pinnedIdOf\(history, f\.name\) !== null/,
+    );
+    assert.match(report, /\}, \[state\.files, pinsRevision\]\);/);
+  });
+});

@@ -230,6 +230,30 @@ test('a history save failure shows a short notice that clears on the next settin
   await expect(panel.getByText(failure.what)).toHaveCount(0);
 });
 
+test('a history save failure during the analysis is still shown when the result is ready', async ({ page }) => {
+  const panel = await openDatabaseTab(page);
+
+  // The store fails at once, and the analysis answers only after that.
+  let addFailed = () => {};
+  const failedFirst = new Promise<void>((resolve) => {
+    addFailed = resolve;
+  });
+  await page.route('**/api/history/add', async (route) => {
+    await route.fulfill({ status: 500, json: { error: '이력을 저장하지 못했다.' } });
+    addFailed();
+  });
+  await page.route('**/api/analyze-tables', async (route) => {
+    await failedFirst;
+    await route.fulfill({ response: await route.fetch() });
+  });
+
+  await pickFiles(panel, page, [FIRST_CSV]);
+  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+
+  const failure = databaseErrorCopy.historySaveFailed(['report.csv']);
+  await expect(panel.getByText(failure.what)).toBeVisible();
+});
+
 test('a history save failure does not replace the notice that history cannot be kept here', async ({ page }) => {
   const refuse = { status: 403, json: { error: '원격 접속에서는 파일 이력을 남길 수 없다.' } };
   const fail = { status: 500, json: { error: '이력을 저장하지 못했다.' } };

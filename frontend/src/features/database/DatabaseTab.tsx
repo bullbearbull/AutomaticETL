@@ -94,6 +94,7 @@ import {
   mergeRestoredFiles,
   modelId,
   historySaveFailedNotice,
+  pickHistoryVersion,
   pinsFromListing,
   planHistoryRestore,
   restoreReady,
@@ -343,9 +344,19 @@ export default function DatabaseTab({
 
   const onUploadFilesChangeRef = useRef(onUploadFilesChange);
   onUploadFilesChangeRef.current = onUploadFilesChange;
+  // A handoff from another tab is checked against what a request sends: the
+  // baseline of each name, and whether a new file of that name would join it
+  // rather than take its place (`combineHandoffFiles`).
   useEffect(() => {
-    onUploadFilesChangeRef.current?.(state.files.map((f) => ({ name: f.name, size: f.size })));
-  }, [state.files]);
+    const history = historyRef.current;
+    onUploadFilesChangeRef.current?.(
+      pickHistoryVersion(state.files, history).map((f) => ({
+        name: f.name,
+        size: f.size,
+        keptOnSameName: history.policy === 'oldest' || pinnedIdOf(history, f.name) !== null,
+      })),
+    );
+  }, [state.files, pinsRevision]);
 
   useEffect(() => {
     setDownloadState((prev) =>
