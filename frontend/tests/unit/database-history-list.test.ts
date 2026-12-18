@@ -16,6 +16,9 @@ import {
   versionOrdinal,
   type ListHistory,
   type ListingHistoryVersion,
+  pinsAfterListing,
+  sendPinPress,
+  serverPinOf,
 } from '../../src/features/database/historyList.ts';
 import type { HistoryState } from '../../src/features/database/history.ts';
 import type { DatabaseFileItemWithHistory } from '../../src/features/database/state.ts';
@@ -396,5 +399,100 @@ describe('the server answer and the spoken text', () => {
       announceFor({ kind: 'pin', name: 'report.csv', set: false }),
       'report.csv는 기준 버전을 풀고 기본 버전을 다시 써요',
     );
+  });
+});
+
+describe('a stored list that arrives after a Set answer', () => {
+  const answered: HistoryState = { policy: 'latest', pins: { '보고서.csv': 'v-new' } };
+
+  test('the name a newer Set answer pinned keeps that pin', () => {
+    // The list was asked for before the Set answer, so it still names the old pin.
+    const pins = pinsAfterListing({ '보고서.csv': 'v-old' }, answered, new Set(['보고서.csv']));
+    assert.deepEqual(pins, { '보고서.csv': 'v-new' });
+  });
+
+  test('the name a newer Set answer cleared stays cleared', () => {
+    const cleared: HistoryState = { policy: 'latest', pins: {} };
+    const pins = pinsAfterListing({ '보고서.csv': 'v-old' }, cleared, new Set(['보고서.csv']));
+    assert.deepEqual(pins, {});
+  });
+
+  test('every other name takes the pin the list reports', () => {
+    const pins = pinsAfterListing(
+      { '보고서.csv': 'v-old', 'orders.csv': 'o-2' },
+      { policy: 'latest', pins: { '보고서.csv': 'v-new', 'orders.csv': 'o-1' } },
+      new Set(['보고서.csv']),
+    );
+    assert.deepEqual(pins, { '보고서.csv': 'v-new', 'orders.csv': 'o-2' });
+  });
+
+  test('with no newer answer the list wins for every name', () => {
+    const pins = pinsAfterListing({ '보고서.csv': 'v-old' }, answered, new Set());
+    assert.deepEqual(pins, { '보고서.csv': 'v-old' });
+  });
+
+  test('two spellings of the pressed name are the same name', () => {
+    const nfd = '보고서.csv'.normalize('NFD');
+    assert.notEqual(nfd, '보고서.csv');
+    const pins = pinsAfterListing({ [nfd]: 'v-old' }, answered, new Set([nfd]));
+    assert.deepEqual(pins, { '보고서.csv': 'v-new' });
+  });
+});
+
+describe('a Set press when another window changed the pin', () => {
+  type Listing = { names: Array<{ name: string; pinned: string | null }> };
+  function deps(listing: Listing) {
+    const pinned: Array<{ name: string; versionId: string | null }> = [];
+    let listed = 0;
+    return {
+      pinned,
+      listed: () => listed,
+      deps: {
+        list: async () => {
+          listed += 1;
+          return listing;
+        },
+        pin: async (request: { name: string; versionId: string | null }) => {
+          pinned.push(request);
+          return { pinned: request.versionId };
+        },
+      },
+    };
+  }
+
+  test('an unpin is not sent when the server pins another version than the one shown', async () => {
+    const other = { names: [{ name: 'report.csv', pinned: 'v-other' }] };
+    const run = deps(other);
+    const outcome = await sendPinPress({ name: 'report.csv', versionId: null, shown: 'v-mine' }, run.deps);
+    assert.deepEqual(outcome, { kind: 'changed', listing: other });
+    assert.deepEqual(run.pinned, []);
+  });
+
+  test('an unpin is sent when the server still pins the version shown', async () => {
+    const run = deps({ names: [{ name: 'report.csv', pinned: 'v-mine' }] });
+    const outcome = await sendPinPress({ name: 'report.csv', versionId: null, shown: 'v-mine' }, run.deps);
+    assert.deepEqual(outcome, { kind: 'answer', pinned: null });
+    assert.deepEqual(run.pinned, [{ name: 'report.csv', versionId: null }]);
+  });
+
+  test('an unpin is not sent when another window already cleared the pin', async () => {
+    const cleared = { names: [{ name: 'report.csv', pinned: null }] };
+    const run = deps(cleared);
+    const outcome = await sendPinPress({ name: 'report.csv', versionId: null, shown: 'v-mine' }, run.deps);
+    assert.equal(outcome.kind, 'changed');
+    assert.deepEqual(run.pinned, []);
+  });
+
+  test('a pin is sent without reading the list first', async () => {
+    const run = deps({ names: [] });
+    const outcome = await sendPinPress({ name: 'report.csv', versionId: 'v-2', shown: null }, run.deps);
+    assert.deepEqual(outcome, { kind: 'answer', pinned: 'v-2' });
+    assert.equal(run.listed(), 0);
+  });
+
+  test('the server pin is found for either spelling of the name', () => {
+    const nfd = '보고서.csv'.normalize('NFD');
+    assert.equal(serverPinOf({ names: [{ name: nfd, pinned: 'v-1' }] }, '보고서.csv'), 'v-1');
+    assert.equal(serverPinOf({ names: [] }, '보고서.csv'), null);
   });
 });

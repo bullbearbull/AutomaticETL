@@ -105,6 +105,13 @@ export interface DatabaseState {
   skippedFilesNotice: AppError | null;
   /** True when live revalidation on the current file set failed. */
   revalidationFailed: boolean;
+  /**
+   * True from a baseline change (`invalidateForBaseline`) until an analysis of
+   * the new baseline succeeds. Meanwhile `analysis` describes the previous
+   * baseline, whose columns must not decide which column drafts a request
+   * sends (see `analysisForDrafts`).
+   */
+  baselinePending: boolean;
   savingDb: boolean;
   loadOutcome: LoadDbResult | null;
   /** Number of PII columns left unmasked when `loadOutcome` was saved. */
@@ -134,6 +141,7 @@ export const initialDatabaseState: DatabaseState = {
   noticeSticky: false,
   skippedFilesNotice: null,
   revalidationFailed: false,
+  baselinePending: false,
   savingDb: false,
   loadOutcome: null,
   savedUnmaskedCount: 0,
@@ -223,6 +231,17 @@ function resolveSelectedTable(previous: string | null, analysis: AnalyzeResult):
 /** True when `analysis` is absent or came from an older `fileRevision` than `files`. */
 export function isAnalysisStale(state: DatabaseState): boolean {
   return state.analysis === null || state.analyzedFileRevision !== state.fileRevision;
+}
+
+/**
+ * The analysis whose columns decide which column drafts a new upload analysis
+ * sends. While a baseline change waits for its analysis, the analysis on
+ * screen describes the previous baseline: a draft for a column only the new
+ * baseline has would be dropped, so no analysis is used and every draft is
+ * sent, as the Set press itself does.
+ */
+export function analysisForDrafts(state: DatabaseState): AnalyzeResult | null {
+  return state.baselinePending ? null : state.analysis;
 }
 
 /** True when `analysis` is absent or does not match current `files`, `overrides`, or analysis settings. */
@@ -457,6 +476,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         error: null,
         errorBeforeValidation: null,
         revalidationFailed: false,
+        baselinePending: true,
         noticeError: state.noticeSticky ? state.noticeError : null,
         noticeSticky: state.noticeSticky,
         loadOutcome: null,
@@ -639,6 +659,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         phase: 'ready',
         error: null,
         errorBeforeValidation: null,
+        baselinePending: false,
         // A notice the user has not dismissed stays: a successful analysis
         // must not hide that this screen could not keep the files on this PC.
         noticeError: action.preserveNoticeError || state.noticeSticky ? state.noticeError : null,
