@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { tabLabels } from '../../src/copy/common.ts';
 import { buildRejectedFilesError, checkDatabaseFile } from '../../src/features/database/formats.ts';
@@ -9,6 +10,7 @@ import {
   buildCombinedSizeRejection,
   checkCombinedSizeWithReservedHandoff,
   checkHandoffCapacity,
+  combineHandoffFiles,
   consumeHandoffTarget,
   consumePendingHandoff,
   createHandoffState,
@@ -479,4 +481,55 @@ test('checkCombinedSizeWithReservedHandoff reserves capacity for valid pending h
     ),
     null,
   );
+});
+
+test('a DB handoff counts every file its history stores, as the DB tab does', () => {
+  const incoming = fakeBlobFile('report.csv', '123456'); // 6 bytes
+  // Under latest, a new file of the same name takes the old baseline's place.
+  assert.equal(
+    checkHandoffCapacity('database', [{ name: 'report.csv', size: 6, keptOnSameName: false }], [incoming], 10),
+    null,
+  );
+  // Under oldest or a pin, the old baseline stays in the request, so both count.
+  const kept = checkHandoffCapacity(
+    'database',
+    [{ name: 'report.csv', size: 6, keptOnSameName: true }],
+    [incoming],
+    10,
+  );
+  assert.ok(kept);
+  assert.equal(kept.kind, 'tooLarge');
+  // Two incoming files of one name are both stored, so both count.
+  assert.ok(
+    checkHandoffCapacity('database', [], [incoming, fakeBlobFile('report.csv', '654321')], 10),
+  );
+  // Names match as the DB history matches them (NFC, trimmed).
+  const decomposed = '보고서.csv'.normalize('NFD');
+  assert.deepEqual(
+    combineHandoffFiles('database', [{ name: '보고서.csv', size: 4 }], [fakeBlobFile(decomposed, '12')]).map(
+      (file) => file.size,
+    ),
+    [2],
+  );
+  // Files queued earlier stay counted when another file of the name follows.
+  const queued = combineHandoffFiles('database', [], [incoming]);
+  assert.equal(
+    combineHandoffFiles('database', queued, [fakeBlobFile('report.csv', '12')]).reduce(
+      (sum, file) => sum + file.size,
+      0,
+    ),
+    8,
+  );
+  // Other tabs still replace a file of the same name.
+  assert.deepEqual(
+    combineHandoffFiles('search', [{ name: 'a.xlsx', size: 9 }], [fakeBlobFile('a.xlsx', '12')]).map(
+      (file) => file.size,
+    ),
+    [2],
+  );
+});
+
+test('the app counts files queued for a tab the way that tab adds them', () => {
+  const app = readFileSync(new URL('../../src/app/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /const existingAndPending = combineHandoffFiles\(targetTab, existing, queued\);/);
 });

@@ -479,6 +479,17 @@ export const databaseErrorCopy = {
     why: '이 PC 파일 이력에 있던 원본을 찾을 수 없어요. 목록이 바뀌었거나 저장된 파일이 지워졌을 수 있어요.',
     how: '아래 파일을 목록에서 빼고 다시 넣어 주세요. 다시 넣으면 이번 내용으로 새 기록을 남겨요.',
   }),
+  historyVersionTooLarge: (names: readonly string[], sizeText: string, limitText: string) => {
+    const what =
+      names.length === 1
+        ? `${names[0]} 파일의 저장된 버전이 너무 커서 불러오지 못했어요`
+        : `이 PC에 남긴 파일 ${names.length}개의 저장된 버전이 너무 커서 불러오지 못했어요`;
+    const why =
+      names.length === 1
+        ? `그 버전의 크기가 ${sizeText}로, 한 번에 살펴볼 수 있는 ${limitText} 한도를 넘어요.`
+        : `그중 가장 큰 버전이 ${sizeText}로, 한 번에 살펴볼 수 있는 ${limitText} 한도를 넘어요.`;
+    return { what, why, how: '더 작은 버전을 고르거나, 파일을 나눠 다시 넣어 주세요.' };
+  },
   historyNothingToSend: {
     what: '보낼 수 있는 파일이 없어요',
     why: '화면에 남은 파일이 이 PC 파일 이력에만 있고, 그 원본을 이 화면에서 읽을 수 없어요.',

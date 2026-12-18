@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import { normalizeAnalyzeResponse, normalizeLoadDbResponse } from '../../src/features/database/api.ts';
 import { exportCopy } from '../../src/features/database/copy.ts';
 import {
-  requestFilesAfterAdd,
   requestFilesAfterAddWithReserved,
+  sentFilesAfterAdd,
+  sentFilesAfterAddWithReserved,
   type HistoryState,
 } from '../../src/features/database/history.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
@@ -1229,18 +1230,19 @@ test('requestFilesAfterAddWithReserved aligns capacity reservation with latest, 
       validateFile: checkDatabaseFile,
       createItem: makeItem,
       buildRejectedError: buildRejectedFilesError,
-      checkCombinedSize: (newItems) =>
+      checkCombinedSizeForItems: (_combined, newItems) =>
         checkCombinedSizeWithReservedHandoff(
-          requestFilesAfterAdd([existing40], newItems, historyState),
+          sentFilesAfterAdd([existing40], newItems, historyState),
           pendingHandoff,
           'database',
           maxBytes,
           (reserved) =>
-            requestFilesAfterAddWithReserved([existing40], newItems, reserved, historyState),
+            sentFilesAfterAddWithReserved([existing40], newItems, reserved, historyState),
         ),
     });
 
-  // 1. Latest (no pin): same-name replacement (40 -> 10) + 5 = 15 <= 50 -> passes.
+  // 1. Latest (no pin): the pending same-name file (10) is the new baseline and
+  // is stored in the history, with the direct 5MB file: 10 + 5 = 15 <= 50 -> passes.
   const latestState: HistoryState = { policy: 'latest', pins: {} };
   assert.equal(runDirectWithHistory([handoffSameName10], latestState).kind, 'accepted');
   // Unpinned Latest with larger 48MB same-name pending handoff -> 48 + 5 = 53 > 50 -> blocks.
@@ -1249,15 +1251,25 @@ test('requestFilesAfterAddWithReserved aligns capacity reservation with latest, 
   // 2. Distinct name (40 + 10 + 5 = 55 > 50) -> still rejected.
   assert.equal(runDirectWithHistory([handoffOther10], latestState).kind, 'rejected');
 
-  // 3. Oldest & Set-pinned existing.csv (v1=40): incoming 48MB same-name handoff is not sent, so 40 + 5 = 45 <= 50 -> passes.
+  // 3. Oldest & Set-pinned existing.csv (v1=40): the pending same-name handoff
+  // is not the analyze baseline, but it will be stored in the history, so the
+  // reserved check counts it too: 40 + 5 + 48 = 93 > 50 -> blocks.
   const oldestState: HistoryState = { policy: 'oldest', pins: {} };
   const pinnedState: HistoryState = { policy: 'latest', pins: { 'existing.csv': 'v1' } };
-  assert.equal(runDirectWithHistory([handoffSameName48], oldestState).kind, 'accepted');
-  assert.equal(runDirectWithHistory([handoffSameName48], pinnedState).kind, 'accepted');
+  assert.equal(runDirectWithHistory([handoffSameName48], oldestState).kind, 'rejected');
+  assert.equal(runDirectWithHistory([handoffSameName48], pinnedState).kind, 'rejected');
+
+  // A small same-name handoff (5) still fits under Oldest: 40 + 5 + 5 = 50 <= 50.
+  const handoffSameName5 = fakeFile('existing.csv', 5);
+  assert.equal(runDirectWithHistory([handoffSameName5], oldestState).kind, 'accepted');
 
   // Empty reserved handoff list delegates to requestFilesAfterAdd cleanly.
   assert.deepEqual(
     requestFilesAfterAddWithReserved([existing40], [makeItem(local5)], [], latestState).map((f) => f.id),
+    ['f1', 'new-local.csv'],
+  );
+  assert.deepEqual(
+    sentFilesAfterAddWithReserved([existing40], [makeItem(local5)], [], latestState).map((f) => f.id),
     ['f1', 'new-local.csv'],
   );
 });
@@ -1290,6 +1302,39 @@ test('removing one version keeps column overrides while another version of the n
   // The last version of the name goes: its drafts are cleaned up.
   const cleaned = databaseReducer(kept, { type: 'removeFile', id: 'f1' });
   assert.deepEqual(cleaned.overrides, {});
+});
+
+test('a transient notice is cleared by the next action and never replaces the sticky history notice', () => {
+  const transient = new AppError({ kind: 'request', what: '이 PC 이력에 남기지 못했어요', why: 'why', how: 'how' });
+  const historyNotice = new AppError({
+    kind: 'forbidden',
+    what: '이 PC에 기록을 남기지 못했어요',
+    why: 'why',
+    how: 'how',
+    status: 403,
+  });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'showTransientNoticeError', error: transient });
+  assert.equal(state.noticeError, transient);
+  assert.equal(state.noticeSticky, false);
+
+  const edited = databaseReducer(state, {
+    type: 'setOverrides',
+    overrides: setOverrideDraft({}, 'customers', 'customer_name', { masking: 'mask' }),
+  });
+  assert.equal(edited.noticeError, null);
+
+  // The 403/409 notice already on screen stays, whichever comes first.
+  const sticky = databaseReducer(state, { type: 'updateNoticeError', error: historyNotice });
+  const afterTransient = databaseReducer(sticky, { type: 'showTransientNoticeError', error: transient });
+  assert.equal(afterTransient.noticeError, historyNotice);
+  assert.equal(afterTransient.noticeSticky, true);
+  const afterUpdated = databaseReducer(state, { type: 'updateNoticeError', error: historyNotice });
+  assert.equal(afterUpdated.noticeError, historyNotice);
+  assert.equal(afterUpdated.noticeSticky, true);
 });
 
 test('sticky history notice survives override, settings, and save changes', () => {
@@ -1366,4 +1411,54 @@ test('the history notice stays through override edits, a reset, and the start of
   const saved = databaseReducer(started, { type: 'dismissNoticeError' });
   assert.equal(saved.noticeError, null);
   assert.equal(saved.noticeSticky, false);
+});
+
+test('a transient notice that arrives during an analysis outlasts that analysis', () => {
+  const transient = new AppError({ kind: 'request', what: '이 PC 이력에 남기지 못했어요', why: 'why', how: 'how' });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 1000 });
+  // The history save fails while the analysis of the same files still runs.
+  state = databaseReducer(state, { type: 'showTransientNoticeError', error: transient });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 1500,
+  });
+  assert.equal(state.noticeError, transient);
+  assert.equal(state.noticeSticky, false);
+
+  // The user's next change clears it, and a later analysis does not bring it back.
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'revalidate', now: 2000 });
+  assert.equal(state.noticeError, null);
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 2500,
+  });
+  assert.equal(state.noticeError, null);
+  assert.equal(state.noticeHeldThroughAnalysis, null);
+});
+
+test('a held transient notice does not keep a different notice through an analysis', () => {
+  const transient = new AppError({ kind: 'request', what: '이 PC 이력에 남기지 못했어요', why: 'why', how: 'how' });
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'showTransientNoticeError', error: transient });
+  state = databaseReducer(state, { type: 'dismissNoticeError' });
+  state = databaseReducer(state, { type: 'startAnalyze', mode: 'initial', now: 1000 });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    now: 1500,
+  });
+  assert.equal(state.noticeError, null);
+  assert.equal(state.noticeHeldThroughAnalysis, null);
 });

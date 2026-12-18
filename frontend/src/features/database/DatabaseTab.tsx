@@ -84,6 +84,8 @@ import { PurposeSelector } from './PurposeSelector.tsx';
 import {
   baselineIdsChanged,
   collectRequestFiles,
+  collectedFailedIds,
+  collectedRejectedEntries,
   filesToStoreAgain,
   historyPinChangedNotice,
   historyPinFailedNotice,
@@ -95,16 +97,17 @@ import {
   missingPinnedVersions,
   modelId,
   historySaveFailedNotice,
+  pickHistoryVersion,
   pinsFromListing,
   planHistoryRestore,
-  requestFilesAfterAdd,
-  requestFilesAfterAddWithReserved,
   restoreReady,
   restoredFiles,
   savedBaselineChanged,
   saveHistoryFiles,
-  unreadableVersionError,
+  sentFilesAfterAdd,
+  sentFilesAfterAddWithReserved,
   type HistoryState,
+  type TooLargeVersion,
   type UnreadableVersion,
 } from './history.ts';
 import {
@@ -204,6 +207,7 @@ type RequestFiles = {
   files: readonly DatabaseFileItemWithHistory[];
   unreadable: readonly string[];
   failed: readonly UnreadableVersion[];
+  tooLarge: readonly TooLargeVersion[];
   unavailableStatus: number | null;
 };
 
@@ -358,9 +362,19 @@ export default function DatabaseTab({
 
   const onUploadFilesChangeRef = useRef(onUploadFilesChange);
   onUploadFilesChangeRef.current = onUploadFilesChange;
+  // A handoff from another tab is checked against what a request sends: the
+  // baseline of each name, and whether a new file of that name would join it
+  // rather than take its place (`combineHandoffFiles`).
   useEffect(() => {
-    onUploadFilesChangeRef.current?.(state.files.map((f) => ({ name: f.name, size: f.size })));
-  }, [state.files]);
+    const history = historyRef.current;
+    onUploadFilesChangeRef.current?.(
+      pickHistoryVersion(state.files, history).map((f) => ({
+        name: f.name,
+        size: f.size,
+        keptOnSameName: history.policy === 'oldest' || pinnedIdOf(history, f.name) !== null,
+      })),
+    );
+  }, [state.files, pinsRevision]);
 
   useEffect(() => {
     setDownloadState((prev) =>
@@ -588,7 +602,7 @@ export default function DatabaseTab({
       },
       failed: (names, retryIds) => {
         for (const id of retryIds) historyFailedIdsRef.current.add(id);
-        dispatchSynced({ type: 'updateNoticeError', error: historySaveFailedNotice(names) });
+        dispatchSynced({ type: 'showTransientNoticeError', error: historySaveFailedNotice(names) });
       },
     }).finally(() => {
       // The new versions now have the server's applied period.
@@ -880,20 +894,19 @@ export default function DatabaseTab({
     if (collected.type === 'empty') {
       // Only the versions that could not be read leave the list; another
       // version of the same name stays.
-      if (collected.unreadable.length > 0) {
+      const rejected = collectedRejectedEntries(collected);
+      if (rejected.length > 0) {
         dispatchSynced({
           type: 'dropFailedFiles',
-          ids: collected.failed.map((version) => version.id),
-          notice: buildRejectedFilesError(
-            collected.unreadable.map((name) => ({ name, error: unreadableVersionError([name]) })),
-            0,
-          ),
+          ids: collectedFailedIds(collected),
+          notice: buildRejectedFilesError(rejected, 0),
         });
       }
       return {
         files: [],
         unreadable: collected.unreadable,
         failed: collected.failed,
+        tooLarge: collected.tooLarge,
         unavailableStatus: null,
       };
     }
@@ -905,25 +918,26 @@ export default function DatabaseTab({
         files: collected.files,
         unreadable: collected.unreadable,
         failed: collected.failed,
+        tooLarge: collected.tooLarge,
         unavailableStatus: collected.unavailableStatus,
       };
     }
-    if (collected.unreadable.length > 0) {
-      // A version the server could not read is named in the same skipped
-      // notice a rejected upload uses, and only that version leaves the list.
+    const rejected = collectedRejectedEntries(collected);
+    if (rejected.length > 0) {
+      // A version the server could not read, or one over the size limit, is
+      // named in the same skipped notice a rejected upload uses, and only that
+      // version leaves the list.
       dispatchSynced({
         type: 'dropFailedFiles',
-        ids: collected.failed.map((version) => version.id),
-        notice: buildRejectedFilesError(
-          collected.unreadable.map((name) => ({ name, error: unreadableVersionError([name]) })),
-          collected.files.length,
-        ),
+        ids: collectedFailedIds(collected),
+        notice: buildRejectedFilesError(rejected, collected.files.length),
       });
     }
     return {
       files: collected.files,
       unreadable: collected.unreadable,
       failed: collected.failed,
+      tooLarge: collected.tooLarge,
       unavailableStatus: null,
     };
   };
@@ -956,13 +970,11 @@ export default function DatabaseTab({
     try {
       const collected = await collectForRequest(items, controller.signal);
       let skippedInRun: Array<{ name: string; error: AppError }> = [...initialSkipped];
-      if (collected.unreadable.length > 0) {
-        // The unreadable versions are already dropped; the remaining ones are
-        // named in the same notice a rejected upload uses.
-        skippedInRun = [
-          ...skippedInRun,
-          ...collected.unreadable.map((name) => ({ name, error: unreadableVersionError([name]) })),
-        ];
+      const collectedRejected = collectedRejectedEntries(collected);
+      if (collectedRejected.length > 0) {
+        // The unreadable and too-large versions are already dropped; the
+        // remaining ones are named in the same notice a rejected upload uses.
+        skippedInRun = [...skippedInRun, ...collectedRejected];
       }
       let activeItems: readonly DatabaseFileItemWithHistory[] = collected.files;
       if (controller.signal.aborted) return false;
@@ -972,6 +984,7 @@ export default function DatabaseTab({
           collected.unreadable,
           new AppError({ kind: 'unreadable', ...databaseErrorCopy.noTablesFound }),
           collected.unavailableStatus,
+          collected.tooLarge,
         );
       }
       const spec = buildSchemaOverrideSpec(overrides, settings, previousAnalysis);
@@ -1267,11 +1280,11 @@ export default function DatabaseTab({
         ? incomingHandoff.files
         : [];
 
-    // The size check measures what a request would actually send: the baseline
-    // version per name after the new files join (`requestFilesAfterAdd`). Under
-    // `oldest` or a pin, a same-name new file is not sent, so it is not counted.
-    // Only the files that passed validation (`newItems`) are counted, so one
-    // rejected file does not make the whole batch too large.
+    // The size check measures every file the server would receive for this add:
+    // all new files are stored in the history and the baseline picked per name
+    // after they join is analyzed (`sentFilesAfterAdd`). Only the files that
+    // passed validation (`newItems`) are counted, so one rejected file does not
+    // make the whole batch too large.
     const createItem = (file: File): DatabaseFileItemWithHistory => {
       nextId.current += 1;
       return {
@@ -1290,9 +1303,9 @@ export default function DatabaseTab({
       validateFile: checkDatabaseFile,
       createItem,
       buildRejectedError: buildRejectedFilesError,
-      checkCombinedSize: (newItems) =>
+      checkCombinedSizeForItems: (_combined, newItems) =>
         checkCombinedSizeWithReservedHandoff(
-          requestFilesAfterAdd(
+          sentFilesAfterAdd(
             stateRef.current.files,
             newItems as readonly DatabaseFileItemWithHistory[],
             historyRef.current,
@@ -1301,7 +1314,7 @@ export default function DatabaseTab({
           'database',
           MAX_UPLOAD_BYTES,
           (reserved) =>
-            requestFilesAfterAddWithReserved(
+            sentFilesAfterAddWithReserved(
               stateRef.current.files,
               newItems as readonly DatabaseFileItemWithHistory[],
               reserved,
@@ -2052,7 +2065,12 @@ export default function DatabaseTab({
           const request = await collectForRequest(latest.files, controller.signal);
           if (controller.signal.aborted) return;
           if (request.files.length === 0) {
-            throw historyRetryFailure(request.unreadable, toAppError(error), request.unavailableStatus);
+            throw historyRetryFailure(
+              request.unreadable,
+              toAppError(error),
+              request.unavailableStatus,
+              request.tooLarge,
+            );
           }
           const encodedFiles = await Promise.all(
             request.files.map(async (item) => ({

@@ -4,6 +4,7 @@
  */
 import { tabLabels } from '../copy/common.ts';
 import { AppError, fileTooLargeError, unsupportedFileError } from './errors.ts';
+import { nameKey } from './fileHistory.ts';
 import { checkFile, fileExtension, formatBytes, MAX_UPLOAD_BYTES } from './files.ts';
 
 export type FileTabId = 'extract' | 'database' | 'search';
@@ -431,6 +432,39 @@ export function buildCombinedSizeRejection(
 export interface UploadFileMeta {
   name: string;
   size: number;
+  /**
+   * DB tab only: true when a new file of the same name would not take this
+   * file's place in the request (the tab keeps the oldest version, or the
+   * name is pinned), so both are sent.
+   */
+  keptOnSameName?: boolean;
+}
+
+/**
+ * The files `targetTab` would send once `incoming` joins `existing`, for the
+ * handoff size check. Other tabs replace a file of the same name. The DB tab
+ * stores every new file in its history, so each incoming file counts, and an
+ * existing file of the same name still counts when it stays in the request
+ * (`keptOnSameName`); incoming files are marked so, since a later handoff of
+ * the same name stores them too.
+ */
+export function combineHandoffFiles(
+  targetTab: FileTabId,
+  existing: ReadonlyArray<UploadFileMeta>,
+  incoming: readonly File[],
+): UploadFileMeta[] {
+  if (targetTab !== 'database') {
+    return mergeIncomingFileItems(existing, incoming, (file) => ({ name: file.name, size: file.size }))
+      .combined;
+  }
+  const incomingNames = new Set(incoming.map((file) => nameKey(file.name)));
+  const kept = existing.filter(
+    (file) => file.keptOnSameName === true || !incomingNames.has(nameKey(file.name)),
+  );
+  return [
+    ...kept,
+    ...incoming.map((file) => ({ name: file.name, size: file.size, keptOnSameName: true })),
+  ];
 }
 
 export function isValidSingleFileForTab(
@@ -455,10 +489,7 @@ export function checkHandoffCapacity(
   if (targetTab === 'extract' || incoming.length === 0) return null;
   const validIncoming = incoming.filter((file) => isValidSingleFileForTab(file, targetTab, maxBytes));
   if (validIncoming.length === 0) return null;
-  const { combined } = mergeIncomingFileItems(existing, validIncoming, (file) => ({
-    name: file.name,
-    size: file.size,
-  }));
+  const combined = combineHandoffFiles(targetTab, existing, validIncoming);
   const baseError = checkTotalUploadBytes(combined, maxBytes);
   if (!baseError) return null;
   const names = validIncoming.map((file) => file.name);
@@ -560,7 +591,15 @@ export function prepareTabUploadBatch<T extends { name: string; size: number }>(
       rejected: ReadonlyArray<{ name: string; error: AppError }>,
       acceptedCount: number,
     ) => AppError;
-    checkCombinedSize: (files: ReadonlyArray<T>) => AppError | null;
+    checkCombinedSize?: (files: ReadonlyArray<T>) => AppError | null;
+    /**
+     * Use when the check needs every accepted incoming item: `combined` has
+     * same-name items collapsed to the last one, `newItems` keeps them all.
+     */
+    checkCombinedSizeForItems?: (
+      combined: ReadonlyArray<T>,
+      newItems: ReadonlyArray<T>,
+    ) => AppError | null;
   },
 ): PreparedUploadBatch<T> {
   const source = options.hasActiveResult ? 'notice' : 'error';
@@ -579,7 +618,9 @@ export function prepareTabUploadBatch<T extends { name: string; size: number }>(
   }
 
   const { newItems, combined } = mergeIncomingFileItems(existing, validIncoming, options.createItem);
-  const totalError = options.checkCombinedSize(combined);
+  const totalError = options.checkCombinedSizeForItems
+    ? options.checkCombinedSizeForItems(combined, newItems)
+    : (options.checkCombinedSize?.(combined) ?? null);
   if (totalError) {
     const { error, handoffState } = buildCombinedSizeRejection(totalError, validIncoming, rejected, {
       currentTab: options.currentTab,

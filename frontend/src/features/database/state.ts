@@ -101,6 +101,13 @@ export interface DatabaseState {
    * on screen until the user dismisses it.
    */
   noticeSticky: boolean;
+  /**
+   * A short notice (`showTransientNoticeError`) that arrived while an analysis
+   * may still be running. That analysis was not the user's next action, so
+   * its success keeps the notice while `noticeError` is still this one; the
+   * user's next change then clears it as usual.
+   */
+  noticeHeldThroughAnalysis: AppError | null;
   /** Non-blocking alert for skipped files out of a mixed upload; persists across analyze. */
   skippedFilesNotice: AppError | null;
   /** True when live revalidation on the current file set failed. */
@@ -139,6 +146,7 @@ export const initialDatabaseState: DatabaseState = {
   errorBeforeValidation: null,
   noticeError: null,
   noticeSticky: false,
+  noticeHeldThroughAnalysis: null,
   skippedFilesNotice: null,
   revalidationFailed: false,
   baselinePending: false,
@@ -177,6 +185,8 @@ export type DatabaseAction =
   | { type: 'dismissValidationError' }
   | { type: 'dismissNoticeError' }
   | { type: 'updateNoticeError'; error: AppError }
+  /** A short notice cleared by the next action; never replaces a sticky notice. */
+  | { type: 'showTransientNoticeError'; error: AppError }
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<DatabaseSettings> }
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
@@ -427,6 +437,26 @@ function sameStoredVersion(
   return kept.some((file) => isSameStoredVersion(file, item));
 }
 
+/**
+ * The notice a successful analysis leaves. A notice the user has not
+ * dismissed stays: a successful analysis must not hide that this screen could
+ * not keep the files on this PC (`noticeSticky`), nor a short notice that
+ * arrived while this analysis ran (`noticeHeldThroughAnalysis`).
+ */
+function noticeAfterAnalysis(
+  state: DatabaseState,
+  preserveNoticeError: boolean | undefined,
+): Pick<DatabaseState, 'noticeError' | 'noticeSticky' | 'noticeHeldThroughAnalysis'> {
+  const held =
+    state.noticeHeldThroughAnalysis !== null && state.noticeError === state.noticeHeldThroughAnalysis;
+  const keep = preserveNoticeError === true || state.noticeSticky || held;
+  return {
+    noticeError: keep ? state.noticeError : null,
+    noticeSticky: keep ? state.noticeSticky : false,
+    noticeHeldThroughAnalysis: null,
+  };
+}
+
 export function databaseReducer(state: DatabaseState, action: DatabaseAction): DatabaseState {
   switch (action.type) {
     case 'mergeFiles':
@@ -580,6 +610,15 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return { ...state, noticeError: null, noticeSticky: false };
     case 'updateNoticeError':
       return { ...state, noticeError: action.error, noticeSticky: true };
+    case 'showTransientNoticeError':
+      // The notice that this PC cannot keep history stays until dismissed.
+      if (state.noticeSticky) return state;
+      return {
+        ...state,
+        noticeError: action.error,
+        noticeSticky: false,
+        noticeHeldThroughAnalysis: action.error,
+      };
     case 'dismissSkippedNotice':
       return { ...state, skippedFilesNotice: null };
     case 'setSettings': {
@@ -649,6 +688,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       }
       return {
         ...state,
+        ...noticeAfterAnalysis(state, action.preserveNoticeError),
         analysis: action.result,
         // A name style switch renames the tables (`고객명단` → `customer_name_dan`);
         // the user's edits follow their table through the stable table id.
@@ -660,10 +700,6 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         error: null,
         errorBeforeValidation: null,
         baselinePending: false,
-        // A notice the user has not dismissed stays: a successful analysis
-        // must not hide that this screen could not keep the files on this PC.
-        noticeError: action.preserveNoticeError || state.noticeSticky ? state.noticeError : null,
-        noticeSticky: action.preserveNoticeError || state.noticeSticky ? state.noticeSticky : false,
         revalidationFailed: false,
         bundleExpired: false,
         endedAt: action.now,
