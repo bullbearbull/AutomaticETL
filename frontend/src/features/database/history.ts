@@ -440,6 +440,15 @@ export function historyPinFailedNotice(): AppError {
   return new AppError({ kind: 'request', ...fileHistoryCopy.setFailed });
 }
 
+/**
+ * Short notice for an unpin this screen did not send: another window pinned
+ * another version of the name meanwhile, so that pin is kept and the list
+ * shows it.
+ */
+export function historyPinChangedNotice(): AppError {
+  return new AppError({ kind: 'request', ...fileHistoryCopy.setChanged });
+}
+
 /** Error for stored versions the server could not return, naming each one. */
 export function unreadableVersionError(names: readonly string[]): AppError {
   return new AppError({ kind: 'unreadable', ...databaseErrorCopy.historyFilesUnreadable(names) });
@@ -519,6 +528,25 @@ export function mergeRestoredFiles(
 }
 
 /**
+ * The pinned stored versions of `listing` that are not on screen. Another
+ * window can pin a version this screen never loaded; without its placeholder
+ * the pin names nothing here, and a request falls back to another version of
+ * the name.
+ */
+export function missingPinnedVersions(
+  existing: readonly DatabaseFileViewItem[],
+  listing: HistoryListing,
+): DatabaseFileViewItem[] {
+  const pinned = new Set(Object.values(pinsFromListing(listing)));
+  return restoredFiles(listing).filter(
+    (file) =>
+      file.serverVersionId !== undefined &&
+      pinned.has(file.serverVersionId) &&
+      !existing.some((known) => isSameStoredVersion(known, file)),
+  );
+}
+
+/**
  * What the screen does with the stored list when it arrives.
  *
  * - `restore`: nothing is on screen, so the stored versions show and their
@@ -578,6 +606,26 @@ export function baselineIdsChanged(
   const prev = baselineIds(files, before);
   const next = baselineIds(files, after);
   return prev.length !== next.length || prev.some((id, index) => id !== next[index]);
+}
+
+/**
+ * True when storing files moved the baseline to another version. The server's
+ * insert time replaces the one the screen picked (`markFilesSaved`), so a
+ * file can become the newest or the oldest of its name only once it is
+ * stored. A version is compared by its stored id once it has one, so a saved
+ * file and the placeholder of the same stored version are the same baseline.
+ */
+export function savedBaselineChanged(
+  before: readonly DatabaseFileViewItem[],
+  after: readonly DatabaseFileViewItem[],
+  state: HistoryState,
+): boolean {
+  const afterById = new Map(after.map((file) => [file.id, file]));
+  const keyOf = (file: DatabaseFileViewItem) =>
+    (afterById.get(file.id) ?? file).serverVersionId ?? file.id;
+  const prev = pickHistoryVersion(before, state).map(keyOf);
+  const next = pickHistoryVersion(after, state).map(keyOf);
+  return prev.length !== next.length || prev.some((key, index) => key !== next[index]);
 }
 
 /**
@@ -644,15 +692,38 @@ export interface HistorySaveDeps {
   unavailable: (status: number | null) => void;
   /**
    * Files this run could not store for any other reason (500, network). The
-   * run ends with one short notice that names them; it does not retry, and a
-   * later add starts a new, independent save run. Files stored later in the
-   * same save are still reported through `saved`.
+   * run ends with one short notice that names them; it does not retry them
+   * itself. `retryIds` holds the screen's file ids of those the server surely
+   * did not store (their content could not be read, or the server answered
+   * with an error status): the next DB save tries them once more
+   * (`filesToStoreAgain`). A file whose answer never arrived (network) may be
+   * stored already, so it is not sent again. Files stored later in the same
+   * save are still reported through `saved`.
    */
-  failed?: (names: readonly string[]) => void;
+  failed?: (names: readonly string[], retryIds: readonly string[]) => void;
+}
+
+/**
+ * The files a DB save stores again: those the server surely did not store in
+ * an earlier run (see `HistorySaveDeps.failed`) that are still on screen with
+ * their content and still have no stored version.
+ */
+export function filesToStoreAgain(
+  files: readonly DatabaseFileViewItem[],
+  failedIds: ReadonlySet<string>,
+): DatabaseFileViewItem[] {
+  return files.filter(
+    (file) => failedIds.has(file.id) && file.serverVersionId === undefined && hasContent(file),
+  );
 }
 
 /** What saving one file does next: keep going, or end the run. */
-type SaveStep = { step: 'next' | 'stop'; failed: boolean };
+type SaveStep = {
+  step: 'next' | 'stop';
+  failed: boolean;
+  /** For a failed file: true when the server surely did not store it. */
+  retry?: boolean;
+};
 
 /**
  * Reads and stores one file. Returns `'stop'` when the tab closed or the
@@ -668,7 +739,7 @@ async function saveOneHistoryFile(
   try {
     contentBase64 = await deps.read(item.file);
   } catch {
-    return { step: 'next', failed: true };
+    return { step: 'next', failed: true, retry: true };
   }
   if (deps.isClosed()) return { step: 'stop', failed: false };
   try {
@@ -680,7 +751,9 @@ async function saveOneHistoryFile(
       deps.unavailable(isAppError(error) ? error.status ?? null : null);
       return { step: 'stop', failed: false };
     }
-    return { step: 'next', failed: true };
+    // An error status means the server answered without storing the file; with
+    // no answer (network) the file may be stored already.
+    return { step: 'next', failed: true, retry: isAppError(error) && error.status !== undefined };
   }
   return { step: 'next', failed: false };
 }
@@ -701,11 +774,15 @@ export async function saveHistoryFiles(
   deps: HistorySaveDeps,
 ): Promise<void> {
   const failed: string[] = [];
+  const retryIds: string[] = [];
   for (const item of items) {
     if (deps.isClosed()) break;
     const outcome = await saveOneHistoryFile(item, deps);
-    if (outcome.failed) failed.push(item.name);
+    if (outcome.failed) {
+      failed.push(item.name);
+      if (outcome.retry) retryIds.push(item.id);
+    }
     if (outcome.step === 'stop') break;
   }
-  if (failed.length > 0) deps.failed?.(failed);
+  if (failed.length > 0) deps.failed?.(failed, retryIds);
 }

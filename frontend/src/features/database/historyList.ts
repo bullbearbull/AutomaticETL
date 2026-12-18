@@ -286,6 +286,66 @@ export function applyServerPin(
   return pinnedStateFor(state, name, pinned);
 }
 
+/** The version the server reports as pinned for `name` (any spelling), or null. */
+export function serverPinOf(
+  listing: { names: ReadonlyArray<{ name: string; pinned: string | null }> },
+  name: string,
+): string | null {
+  const key = nameKey(name);
+  return listing.names.find((group) => nameKey(group.name) === key)?.pinned ?? null;
+}
+
+/** What one Set press got from the server. */
+export type PinPressOutcome<L> =
+  | { kind: 'answer'; pinned: string | null }
+  /** The unpin was not sent: the server pins another version than the one shown. */
+  | { kind: 'changed'; listing: L };
+
+/**
+ * Sends one Set press. An unpin is sent only while the server still pins the
+ * version this screen shows (`shown`): another window may have pinned another
+ * version of the name meanwhile, and clearing the name would clear that
+ * choice too. Then the press sends nothing and returns the list it read.
+ */
+export async function sendPinPress<L extends { names: ReadonlyArray<{ name: string; pinned: string | null }> }>(
+  press: { name: string; versionId: string | null; shown: string | null },
+  deps: {
+    list: () => Promise<L>;
+    pin: (request: { name: string; versionId: string | null }) => Promise<{ pinned: string | null }>;
+  },
+): Promise<PinPressOutcome<L>> {
+  if (press.versionId === null) {
+    const listing = await deps.list();
+    if (serverPinOf(listing, press.name) !== press.shown) return { kind: 'changed', listing };
+  }
+  const answer = await deps.pin({ name: press.name, versionId: press.versionId });
+  return { kind: 'answer', pinned: answer.pinned };
+}
+
+/**
+ * The pins a stored list puts on screen. A Set answer that arrived after the
+ * list was asked for is newer than the list, so the pressed name keeps the
+ * pin that answer left (`current`), set or cleared; every other name takes
+ * the list's pin. `answeredSince` holds the names (any spelling) whose Set
+ * answer arrived after the list was asked for.
+ */
+export function pinsAfterListing(
+  listingPins: Readonly<Record<string, string>>,
+  current: HistoryState,
+  answeredSince: ReadonlySet<string>,
+): Readonly<Record<string, string>> {
+  const newer = new Set([...answeredSince].map((name) => nameKey(name)));
+  const pins: Record<string, string> = {};
+  for (const [name, versionId] of Object.entries(normalizedPins(listingPins))) {
+    if (!newer.has(name)) pins[name] = versionId;
+  }
+  for (const name of newer) {
+    const pinned = pinnedIdOf(current, name);
+    if (pinned !== null) pins[name] = pinned;
+  }
+  return pins;
+}
+
 /**
  * The stored version id of every model id on screen, for the rows and Set
  * presses: a saved file carries its own id, and a restored placeholder (whose

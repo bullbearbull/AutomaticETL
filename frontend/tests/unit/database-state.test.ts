@@ -15,6 +15,7 @@ import {
 } from '../../src/features/database/formats.ts';
 import {
   activityFor,
+  analysisForDrafts,
   canSaveDatabase,
   databaseReducer,
   DEFAULT_DATABASE_SETTINGS,
@@ -675,6 +676,65 @@ test('a baseline change moves the file revision on, so the old analysis is stale
   });
   assert.equal(isAnalysisStale(state), false);
   assert.equal(canSaveDatabase(state), true);
+});
+
+test('column drafts are not measured against the previous baseline until the new one is analyzed', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 100,
+  });
+  const before = state;
+  assert.equal(analysisForDrafts(state), before.analysis);
+
+  state = databaseReducer(state, { type: 'invalidateForBaseline', now: 200 });
+  // The old analysis stays on screen, but it no longer decides the drafts.
+  assert.equal(state.analysis, before.analysis);
+  assert.equal(analysisForDrafts(state), null);
+
+  // A late answer for the previous file revision settles nothing.
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: sampleAnalyze(),
+    fileRevision: before.fileRevision,
+    analysisRevision: before.analysisRevision,
+    now: 250,
+  });
+  assert.equal(analysisForDrafts(state), null);
+
+  // Files added before the new baseline is analyzed keep it pending.
+  state = databaseReducer(state, {
+    type: 'mergeFiles',
+    items: [{ id: 'f2', file: fakeFile('orders.csv'), name: 'orders.csv', size: 100, insertedAt: 2000, source: 'memory' }],
+  });
+  assert.equal(analysisForDrafts(state), null);
+
+  const settled = sampleAnalyze();
+  state = databaseReducer(state, {
+    type: 'analyzeSucceeded',
+    result: settled,
+    fileRevision: state.fileRevision,
+    analysisRevision: state.analysisRevision,
+    now: 300,
+  });
+  assert.equal(analysisForDrafts(state), settled);
+});
+
+test('removing every file ends a pending baseline change', () => {
+  let state = databaseReducer(initialDatabaseState, {
+    type: 'mergeFiles',
+    items: [{ id: 'f1', file: fakeFile('customers.csv'), name: 'customers.csv', size: 100, insertedAt: 1000, source: 'memory' }],
+  });
+  state = databaseReducer(state, { type: 'invalidateForBaseline', now: 200 });
+  assert.equal(state.baselinePending, true);
+  state = databaseReducer(state, { type: 'removeFile', id: 'f1' });
+  assert.equal(state.baselinePending, false);
 });
 
 test('a baseline change drops the save result and the export state of the old baseline', () => {
