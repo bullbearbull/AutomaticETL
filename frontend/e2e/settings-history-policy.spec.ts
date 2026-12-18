@@ -141,6 +141,124 @@ test('choosing the first version changes the DB tab baseline at once and stays a
   await expectNoAxeViolations(page);
 });
 
+test('a baseline change that arrives while stored versions are still loading is what the analysis sends', async ({
+  page,
+}) => {
+  await storeTwoVersions(page);
+
+  // After a reload the screen holds no contents: each baseline is read back
+  // from the server first. Hold those reads so the change below arrives while
+  // the automatic read and analysis are still waiting.
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const reads: string[] = [];
+  await page.route('**/api/history/get', async (route) => {
+    reads.push(route.request().postData() ?? '');
+    await held;
+    await route.continue();
+  });
+  const sent = watchAnalyze(page);
+
+  await page.reload();
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  const dbPanel = tabPanel(page, tabLabels.database);
+  await expect(nameRow(dbPanel)).toHaveCount(1, { timeout: 20_000 });
+  await expect.poll(() => reads.length, { timeout: 20_000 }).toBeGreaterThan(0);
+  expect(sent).toHaveLength(0);
+
+  // No file is added: only the stored list changes, through the settings tab.
+  await openSettingsTab(page);
+  const saved = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/history/policy',
+  );
+  await choosePolicy(baselineGroup(page), 'oldest');
+  expect((await saved).ok()).toBe(true);
+  await expect(page.getByText(baseline.kept(earliest))).toBeVisible();
+
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  release();
+  await expect(dbPanel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+  await expect(nameRow(dbPanel).getByText(fileHistoryCopy.latestTag)).toHaveCount(0);
+
+  // The analysis that the screen ends on carries the first version only.
+  await expect.poll(() => sent.length, { timeout: 20_000 }).toBeGreaterThan(0);
+  const last = sent.at(-1) ?? [];
+  expect(last).toHaveLength(1);
+  expect(last[0]).toContain('first\n');
+  expect(last.some((file) => file.includes('updated\n'))).toBe(false);
+});
+
+test('a stored list that changes only the baseline during an analysis analyzes again with the new baseline', async ({
+  page,
+  request,
+}) => {
+  // The server already keeps the first version as the baseline, but this tab
+  // only learns it from the stored list, which is held below.
+  expect((await request.post('/api/history/policy', { data: { policy: 'oldest' } })).ok()).toBe(true);
+
+  let releaseListing: () => void = () => {};
+  const listingHeld = new Promise<void>((resolve) => {
+    releaseListing = resolve;
+  });
+  await page.route('**/api/history', async (route) => {
+    await listingHeld;
+    await route.continue();
+  });
+  let releaseAnalyze: () => void = () => {};
+  const analyzeHeld = new Promise<void>((resolve) => {
+    releaseAnalyze = resolve;
+  });
+  await page.route('**/api/analyze-tables', async (route) => {
+    await analyzeHeld;
+    await route.continue();
+  });
+  const sent = watchAnalyze(page);
+
+  await openApp(page);
+  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+  await tabList.getByRole('tab', { name: tabLabels.database }).click();
+  const panel = tabPanel(page, tabLabels.database);
+  await expect(panel.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+
+  // Both versions are added and stored while the list is held; the tab still
+  // uses its own default (newest) and its analysis waits.
+  for (const [index, file] of [EARLIER, LATER].entries()) {
+    const stored = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/history/add',
+    );
+    const chooser = page.waitForEvent('filechooser');
+    const button = index === 0 ? buttonCopy.pickFiles : buttonCopy.addFiles;
+    await panel.getByRole('button', { name: button }).click();
+    await (await chooser).setFiles([file as FilePayload]);
+    expect((await stored).ok()).toBe(true);
+  }
+  await expect
+    .poll(() => sent.some((files) => files.some((file) => file.includes('updated\n'))), {
+      timeout: 20_000,
+    })
+    .toBe(true);
+
+  // The list arrives during that analysis. It adds no file (both are on
+  // screen already) but names another baseline.
+  const listed = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/history');
+  releaseListing();
+  expect((await listed).ok()).toBe(true);
+  releaseAnalyze();
+
+  // The analysis that the screen ends on carries the first version only.
+  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+  await expect(nameRow(panel).getByText(fileHistoryCopy.latestTag)).toHaveCount(0);
+  await expect
+    .poll(() => (sent.at(-1) ?? []).some((file) => file.includes('first\n')), { timeout: 20_000 })
+    .toBe(true);
+  const last = sent.at(-1) ?? [];
+  expect(last).toHaveLength(1);
+  expect(last.some((file) => file.includes('updated\n'))).toBe(false);
+});
+
 test('the choice stays off with the reason when the file history cannot be read here', async ({
   page,
 }) => {

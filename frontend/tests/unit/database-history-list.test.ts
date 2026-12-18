@@ -193,10 +193,20 @@ describe('the Set box pins one version per name', () => {
   });
 
   test('two spellings of one name share the pin', () => {
-    const nfd = 'report.csv'.normalize('NFD');
-    const pins = pinnedStateFor(state({}, ), 'report.csv', 'srv-a');
+    // An ASCII name has one spelling only, so use a Korean name whose NFD form
+    // differs from its NFC form.
+    const nfc = '보고서.csv'.normalize('NFC');
+    const nfd = '보고서.csv'.normalize('NFD');
+    assert.notEqual(nfd, nfc);
+    const pins = pinnedStateFor(state(), nfc, 'srv-a');
     assert.equal(pinnedIdOf(pins, nfd), 'srv-a');
     assert.deepEqual(pinnedStateFor(pins, nfd, null).pins, {});
+
+    // A pin the listing reported under the NFD spelling is replaced, not kept
+    // beside the new one, so the name still has exactly one pin.
+    const listed = state({ [nfd]: 'srv-a' });
+    assert.deepEqual(pinnedStateFor(listed, nfc, 'srv-b').pins, { [nfc]: 'srv-b' });
+    assert.deepEqual(pinnedStateFor(listed, nfc, null).pins, {});
   });
 
   test('a pin on a decomposed (NFD) name picks the same row baseline and sent version', () => {
