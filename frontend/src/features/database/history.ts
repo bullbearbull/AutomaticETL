@@ -7,6 +7,7 @@ import {
 } from '../../lib/fileHistory.ts';
 import { databaseErrorCopy, fileHistoryCopy } from './copy.ts';
 import { AppError, isAppError } from '../../lib/errors.ts';
+import { formatBytes, MAX_UPLOAD_BYTES } from '../../lib/files.ts';
 import { isHistoryUnavailable, type HistoryListing } from './api.ts';
 import type { DatabaseFileViewItem } from './state.ts';
 
@@ -140,6 +141,14 @@ export interface UnreadableVersion {
   id: string;
 }
 
+/**
+ * A version left out before reading because the size the history list reports
+ * is over the upload limit. It is never fetched from the server.
+ */
+export interface TooLargeVersion extends UnreadableVersion {
+  size: number;
+}
+
 export type CollectedFiles =
   | {
       type: 'ready';
@@ -147,6 +156,8 @@ export type CollectedFiles =
       unreadable: string[];
       /** The same versions as `unreadable`, with the on-screen id each one has. */
       failed: UnreadableVersion[];
+      /** Versions over the size limit, with the listed size that held them back. */
+      tooLarge: TooLargeVersion[];
       /**
        * Set when the server cannot keep or serve history here (403/409). The
        * caller shows the notice and keeps working with the `files` above.
@@ -162,6 +173,8 @@ export type CollectedFiles =
       unreadable: string[];
       /** The same versions as `unreadable`, with the on-screen id each one has. */
       failed: UnreadableVersion[];
+      /** Versions over the size limit, with the listed size that held them back. */
+      tooLarge: TooLargeVersion[];
     };
 
 /**
@@ -240,13 +253,19 @@ function fallbackAfterUnavailable(
 type ReadOutcome =
   | { kind: 'content'; file: DatabaseFileViewItem }
   | { kind: 'failed'; file: DatabaseFileViewItem }
+  | { kind: 'tooLarge'; file: DatabaseFileViewItem }
   | { kind: 'unavailable'; status: number };
 
-/** Reads one placeholder's content; failures are reported, not thrown (abort is). */
+/**
+ * Reads one placeholder's content; failures are reported, not thrown (abort is).
+ * A placeholder whose listed size is over `maxBytes` is never fetched.
+ */
 async function readPlaceholder(
   file: DatabaseFileViewItem,
   fetchContent: (version: HistoryFetch) => Promise<File>,
+  maxBytes: number,
 ): Promise<ReadOutcome> {
+  if (file.size > maxBytes) return { kind: 'tooLarge', file };
   try {
     const content = await fetchContent(fetchOf(file));
     return { kind: 'content', file: { ...file, file: content, size: content.size } };
@@ -259,13 +278,17 @@ async function readPlaceholder(
   }
 }
 
-/** Names and ids of the versions that could not be read. */
-type FailedLists = Pick<Extract<CollectedFiles, { type: 'ready' }>, 'unreadable' | 'failed'>;
+/** Names and ids of the versions that could not be read or were too large. */
+type FailedLists = Pick<Extract<CollectedFiles, { type: 'ready' }>, 'unreadable' | 'failed' | 'tooLarge'>;
 
-function failedLists(failed: readonly DatabaseFileViewItem[]): FailedLists {
+function failedLists(
+  failed: readonly DatabaseFileViewItem[],
+  tooLarge: readonly DatabaseFileViewItem[],
+): FailedLists {
   return {
     unreadable: failed.map((file) => file.name),
     failed: failed.map((file) => ({ name: file.name, id: file.id })),
+    tooLarge: tooLarge.map((file) => ({ name: file.name, id: file.id, size: file.size })),
   };
 }
 
@@ -273,6 +296,7 @@ function failedLists(failed: readonly DatabaseFileViewItem[]): FailedLists {
 interface ReadPass {
   ready: DatabaseFileViewItem[];
   failed: DatabaseFileViewItem[];
+  tooLarge: DatabaseFileViewItem[];
   unavailableStatus: number | null;
 }
 
@@ -284,19 +308,21 @@ interface ReadPass {
 async function readCandidates(
   picked: readonly DatabaseFileViewItem[],
   fetchContent: (version: HistoryFetch) => Promise<File>,
+  maxBytes: number,
 ): Promise<ReadPass> {
-  const pass: ReadPass = { ready: [], failed: [], unavailableStatus: null };
+  const pass: ReadPass = { ready: [], failed: [], tooLarge: [], unavailableStatus: null };
   for (const file of picked) {
     if (hasContent(file)) {
       pass.ready.push(file);
       continue;
     }
-    const outcome = await readPlaceholder(file, fetchContent);
+    const outcome = await readPlaceholder(file, fetchContent, maxBytes);
     if (outcome.kind === 'unavailable') {
       pass.unavailableStatus = outcome.status;
       return pass;
     }
     if (outcome.kind === 'failed') pass.failed.push(outcome.file);
+    else if (outcome.kind === 'tooLarge') pass.tooLarge.push(outcome.file);
     else pass.ready.push(outcome.file);
   }
   return pass;
@@ -341,31 +367,41 @@ export async function collectRequestFiles(
   files: readonly DatabaseFileViewItem[],
   state: HistoryState,
   fetchContent: (version: HistoryFetch) => Promise<File>,
+  maxBytes: number = MAX_UPLOAD_BYTES,
 ): Promise<CollectedFiles> {
   const ready: DatabaseFileViewItem[] = [];
   const failed: DatabaseFileViewItem[] = [];
+  const tooLarge: DatabaseFileViewItem[] = [];
   // Names already settled (sent or read): a later failure of another name must
   // not pick them again, or one name would be sent twice in the same request.
   const settled = new Set<string>();
   let recheckState = state;
   let picked = pickHistoryVersion(files, state);
   while (picked.length > 0) {
-    const pass = await readCandidates(picked, fetchContent);
+    const pass = await readCandidates(picked, fetchContent, maxBytes);
     ready.push(...pass.ready);
     failed.push(...pass.failed);
+    tooLarge.push(...pass.tooLarge);
     for (const file of pass.ready) settled.add(nameKey(file.name));
     if (pass.unavailableStatus !== null) {
       return {
         type: 'ready',
         files: fallbackAfterUnavailable(ready, files, state),
-        ...failedLists(failed),
+        ...failedLists(failed, tooLarge),
         unavailableStatus: pass.unavailableStatus,
       };
     }
     // Only the names that failed in this pass are picked again.
-    const retryNames = new Set(pass.failed.map((file) => nameKey(file.name)));
+    const unseen = [...pass.failed, ...pass.tooLarge];
+    const retryNames = new Set(unseen.map((file) => nameKey(file.name)));
     recheckState = withoutPins(recheckState, retryNames);
-    const recheck = repickAfterFailures(files, failed, retryNames, recheckState, settled);
+    const recheck = repickAfterFailures(
+      files,
+      [...failed, ...tooLarge],
+      retryNames,
+      recheckState,
+      settled,
+    );
     picked = recheck.read;
     // A re-picked version is sent once per name, even when the name is picked
     // again in a later pass.
@@ -375,10 +411,10 @@ export async function collectRequestFiles(
       settled.add(nameKey(file.name));
     }
   }
-  if (ready.length === 0 && failed.length > 0) {
-    return { type: 'empty', ...failedLists(failed) };
+  if (ready.length === 0 && (failed.length > 0 || tooLarge.length > 0)) {
+    return { type: 'empty', ...failedLists(failed, tooLarge) };
   }
-  return { type: 'ready', files: ready, ...failedLists(failed), unavailableStatus: null };
+  return { type: 'ready', files: ready, ...failedLists(failed, tooLarge), unavailableStatus: null };
 }
 
 /**
@@ -446,6 +482,45 @@ export function unreadableVersionError(names: readonly string[]): AppError {
 }
 
 /**
+ * Error for stored versions left out before reading because the size the
+ * history list reports is over the limit. Names the files and the size limit.
+ */
+export function historyVersionTooLargeError(
+  versions: readonly { name: string; size: number }[],
+  maxBytes: number = MAX_UPLOAD_BYTES,
+): AppError {
+  const names = versions.map((version) => version.name);
+  const largest = versions.reduce((max, version) => Math.max(max, version.size), 0);
+  return new AppError({
+    kind: 'tooLarge',
+    ...databaseErrorCopy.historyVersionTooLarge(names, formatBytes(largest), formatBytes(maxBytes)),
+  });
+}
+
+/** One skipped-file entry per version the request could not use, with its reason. */
+export function collectedRejectedEntries(collected: {
+  unreadable: readonly string[];
+  tooLarge: readonly TooLargeVersion[];
+}): Array<{ name: string; error: AppError }> {
+  const entries = collected.unreadable.map((name) => ({
+    name,
+    error: unreadableVersionError([name]),
+  }));
+  for (const version of collected.tooLarge) {
+    entries.push({ name: version.name, error: historyVersionTooLargeError([version]) });
+  }
+  return entries;
+}
+
+/** The on-screen ids of every version the request left out (unreadable or too large). */
+export function collectedFailedIds(collected: {
+  failed: readonly UnreadableVersion[];
+  tooLarge: readonly TooLargeVersion[];
+}): string[] {
+  return [...collected.failed, ...collected.tooLarge].map((version) => version.id);
+}
+
+/**
  * The error that ends a request that can send nothing.
  *
  * - Versions the server could not return are named, so the user knows which
@@ -462,8 +537,10 @@ export function historyRetryFailure(
   unreadable: readonly string[],
   fallback: AppError,
   unavailableStatus: number | null = null,
+  tooLarge: readonly TooLargeVersion[] = [],
 ): AppError {
   if (unreadable.length > 0) return unreadableVersionError(unreadable);
+  if (tooLarge.length > 0) return historyVersionTooLargeError(tooLarge);
   if (unavailableStatus !== null) {
     return new AppError({
       kind: unavailableStatus === 403 ? 'forbidden' : 'request',
@@ -599,6 +676,25 @@ export function requestFilesAfterAdd<T extends DatabaseFileViewItem>(
   return pickHistoryVersion([...files, ...newItems], state);
 }
 
+/** Placeholder items for handoff files that have not joined the screen yet. */
+function handoffPlaceholders<T extends DatabaseFileViewItem>(
+  files: readonly T[],
+  newItems: readonly T[],
+  reservedHandoffFiles: readonly File[],
+): DatabaseFileViewItem[] {
+  const latestExisting = files.reduce((max, item) => Math.max(max, item.insertedAt), 0);
+  const latestNew = newItems.reduce((max, item) => Math.max(max, item.insertedAt), 0);
+  const baseInsertedAt = Math.max(Date.now(), latestExisting, latestNew) + 1;
+  return reservedHandoffFiles.map((file, index) => ({
+    id: `pending-handoff-${index}`,
+    file,
+    name: file.name,
+    size: file.size,
+    insertedAt: baseInsertedAt + index,
+    source: 'memory',
+  }));
+}
+
 /**
  * The files a request would send after `newItems` and deferred handoff files both join.
  * Matches `requestFilesAfterAdd` under Latest, Oldest, and Set pins so unapplied
@@ -613,18 +709,56 @@ export function requestFilesAfterAddWithReserved<T extends DatabaseFileViewItem>
   if (reservedHandoffFiles.length === 0) {
     return requestFilesAfterAdd(files, newItems, state);
   }
-  const latestExisting = files.reduce((max, item) => Math.max(max, item.insertedAt), 0);
-  const latestNew = newItems.reduce((max, item) => Math.max(max, item.insertedAt), 0);
-  const baseInsertedAt = Math.max(Date.now(), latestExisting, latestNew) + 1;
-  const pendingItems: DatabaseFileViewItem[] = reservedHandoffFiles.map((file, index) => ({
-    id: `pending-handoff-${index}`,
-    file,
-    name: file.name,
-    size: file.size,
-    insertedAt: baseInsertedAt + index,
-    source: 'memory',
-  }));
+  const pendingItems = handoffPlaceholders(files, newItems, reservedHandoffFiles);
   return pickHistoryVersion([...files, ...newItems, ...pendingItems], state);
+}
+
+/** The same file object appears once, in the order the lists give it. */
+function uniqueFiles(...lists: ReadonlyArray<readonly DatabaseFileViewItem[]>): DatabaseFileViewItem[] {
+  const seen = new Set<DatabaseFileViewItem>();
+  const result: DatabaseFileViewItem[] = [];
+  for (const list of lists) {
+    for (const file of list) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      result.push(file);
+    }
+  }
+  return result;
+}
+
+/**
+ * Every file the server receives for an add: each new item is stored in the
+ * history (`POST /api/history/add`) and the baseline picked after they join is
+ * sent for analysis (`POST /api/analyze-tables`). A file in both lists is
+ * counted once.
+ */
+export function sentFilesAfterAdd<T extends DatabaseFileViewItem>(
+  files: readonly T[],
+  newItems: readonly T[],
+  state: HistoryState,
+): DatabaseFileViewItem[] {
+  const analyzed = pickHistoryVersion([...files, ...newItems], state);
+  return uniqueFiles(analyzed, newItems);
+}
+
+/**
+ * Every file the server receives once `reservedHandoffFiles` also join after
+ * this add: the new items and the handoff files stored in the history, plus the
+ * baseline picked among all of them for analysis.
+ */
+export function sentFilesAfterAddWithReserved<T extends DatabaseFileViewItem>(
+  files: readonly T[],
+  newItems: readonly T[],
+  reservedHandoffFiles: readonly File[],
+  state: HistoryState,
+): DatabaseFileViewItem[] {
+  if (reservedHandoffFiles.length === 0) {
+    return sentFilesAfterAdd(files, newItems, state);
+  }
+  const pendingItems = handoffPlaceholders(files, newItems, reservedHandoffFiles);
+  const analyzed = pickHistoryVersion([...files, ...newItems, ...pendingItems], state);
+  return uniqueFiles(analyzed, newItems, pendingItems);
 }
 
 /** What a save run needs from the screen; everything else is pure. */

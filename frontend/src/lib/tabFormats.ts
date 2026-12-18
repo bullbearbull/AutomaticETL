@@ -560,7 +560,15 @@ export function prepareTabUploadBatch<T extends { name: string; size: number }>(
       rejected: ReadonlyArray<{ name: string; error: AppError }>,
       acceptedCount: number,
     ) => AppError;
-    checkCombinedSize: (files: ReadonlyArray<T>) => AppError | null;
+    checkCombinedSize?: (files: ReadonlyArray<T>) => AppError | null;
+    /**
+     * Use when the check needs every accepted incoming item: `combined` has
+     * same-name items collapsed to the last one, `newItems` keeps them all.
+     */
+    checkCombinedSizeForItems?: (
+      combined: ReadonlyArray<T>,
+      newItems: ReadonlyArray<T>,
+    ) => AppError | null;
   },
 ): PreparedUploadBatch<T> {
   const source = options.hasActiveResult ? 'notice' : 'error';
@@ -579,7 +587,9 @@ export function prepareTabUploadBatch<T extends { name: string; size: number }>(
   }
 
   const { newItems, combined } = mergeIncomingFileItems(existing, validIncoming, options.createItem);
-  const totalError = options.checkCombinedSize(combined);
+  const totalError = options.checkCombinedSizeForItems
+    ? options.checkCombinedSizeForItems(combined, newItems)
+    : (options.checkCombinedSize?.(combined) ?? null);
   if (totalError) {
     const { error, handoffState } = buildCombinedSizeRejection(totalError, validIncoming, rejected, {
       currentTab: options.currentTab,

@@ -4,11 +4,14 @@ import { describe, test } from 'node:test';
 import {
   baselineIdsChanged,
   collectRequestFiles,
+  collectedFailedIds,
+  collectedRejectedEntries,
   fallbackFiles,
   fallbackToMemoryFiles,
   historyFromFiles,
   historyRetryFailure,
   historyUnavailableNotice,
+  historyVersionTooLargeError,
   initialHistoryState,
   isSameStoredVersion,
   keepPendingHistoryBefore,
@@ -19,6 +22,8 @@ import {
   requestFilesAfterAdd,
   restoreReady,
   saveHistoryFiles,
+  sentFilesAfterAdd,
+  sentFilesAfterAddWithReserved,
   unreadableVersionError,
   type HistoryState,
 } from '../../src/features/database/history.ts';
@@ -1182,8 +1187,8 @@ describe('DB tab history wiring', () => {
 /*
  * The upload size check runs inside `addFiles` in the tab component, so the
  * rule is checked as source text, as the wiring rules above are: the check is
- * fed `requestFilesAfterAdd(files, incoming)`, one baseline version per name
- * after the new files join, instead of every version on screen.
+ * fed `sentFilesAfterAdd(files, newItems)`, every file the server receives for
+ * the add (all new files stored in the history plus the analyze baseline).
  */
 describe('DB tab upload size check', () => {
   const source = readFileSync(
@@ -1191,15 +1196,19 @@ describe('DB tab upload size check', () => {
     'utf8',
   );
 
-  test('the size check measures the request the add would send', () => {
+  test('the size check measures every file the server receives for the add', () => {
     assert.match(
       source,
-      /requestFilesAfterAdd\(\s*stateRef\.current\.files,\s*newItems as readonly DatabaseFileItemWithHistory\[\],\s*historyRef\.current,\s*\)/,
+      /sentFilesAfterAdd\(\s*stateRef\.current\.files,\s*newItems as readonly DatabaseFileItemWithHistory\[\],\s*historyRef\.current,\s*\)/,
+    );
+    assert.match(
+      source,
+      /sentFilesAfterAddWithReserved\(\s*stateRef\.current\.files,\s*newItems as readonly DatabaseFileItemWithHistory\[\],\s*reserved,\s*historyRef\.current,\s*\)/,
     );
     // The check must never see the whole `incoming` batch, which includes the
     // files validation turned down.
-    assert.doesNotMatch(source, /requestFilesAfterAdd\(\s*stateRef\.current\.files,\s*incoming/);
-    assert.match(source, /checkCombinedSize: \(newItems\) =>/);
+    assert.doesNotMatch(source, /sentFilesAfterAdd\(\s*stateRef\.current\.files,\s*incoming/);
+    assert.match(source, /checkCombinedSizeForItems: \(_combined, newItems\) =>/);
     assert.match(source, /prepareTabUploadBatch\(incoming, \[\],/);
   });
 
@@ -1221,69 +1230,116 @@ describe('DB tab upload size check', () => {
     assert.ok(checkTotalUploadBytes([older, newer], limit) !== null);
   });
 
-  test('a same-name new file under `oldest` is not counted, but is under `latest`', () => {
-    const limit = MAX_TOTAL_UPLOAD_BYTES;
-    // Every version is 0.35 of the limit: the request sends two of them, while
-    // every version on screen plus every new file sums to three.
-    const part = Math.floor(limit * 0.35);
-    const incomingId = 'new-1';
-    const createItem = (file: File): DatabaseFileItemWithHistory => ({
-      id: incomingId,
-      file,
-      name: file.name,
-      size: file.size,
-      insertedAt: 3_000,
-      source: 'memory',
-    });
-    const existing: DatabaseFileItemWithHistory = {
-      id: 'a1',
-      file: new File([new Uint8Array(part)], 'customers.csv'),
-      name: 'customers.csv',
-      size: part,
-      insertedAt: 1_000,
-      source: 'memory',
-    };
-    const other: DatabaseFileItemWithHistory = {
-      id: 'b1',
-      file: new File([new Uint8Array(1)], 'orders.csv'),
-      name: 'orders.csv',
-      size: part,
-      insertedAt: 2_000,
-      source: 'memory',
-    };
-    const incomingFile = new File([new Uint8Array(part)], 'customers.csv');
+  test('two same-name files added together are both counted toward the limit', () => {
+    const limit = 100;
+    // Each file is under the single-file limit, but together they exceed the
+    // combined limit once the history store is counted.
+    const first = item('new-1', 'report.csv', 1_000);
+    first.size = 60;
+    const second = item('new-2', 'report.csv', 2_000);
+    second.size = 60;
 
-    // `oldest` and a pin on the older version keep it, so the new file is not
-    // sent and the request stays within the limit.
+    // The analyze request sends only the newest baseline of the name.
+    const analyzed = requestFilesAfterAdd([], [first, second], initialHistoryState);
+    assert.deepEqual(
+      analyzed.map((file) => file.id),
+      ['new-2'],
+    );
+    assert.equal(checkTotalUploadBytes(analyzed, limit), null);
+
+    // Both files are also stored in the history, so both are sent.
+    const sent = sentFilesAfterAdd([], [first, second], initialHistoryState);
+    assert.deepEqual(
+      sent.map((file) => file.id),
+      ['new-2', 'new-1'],
+    );
+    assert.ok(checkTotalUploadBytes(sent, limit) !== null);
+  });
+
+  test('a batch of same-name files over the limit is rejected before they join', () => {
+    const incoming = [new File(['a'], 'report.csv'), new File(['b'], 'report.csv')];
+    let next = 0;
+    const batch = prepareTabUploadBatch(incoming, [], {
+      currentTab: 'database',
+      hasActiveResult: false,
+      fromHandoff: false,
+      validateFile: () => null,
+      createItem: (file: File): DatabaseFileItemWithHistory => {
+        next += 1;
+        return {
+          id: `new-${next}`,
+          file,
+          name: file.name,
+          size: 60,
+          insertedAt: next * 1_000,
+          source: 'memory',
+        };
+      },
+      buildRejectedError: buildRejectedFilesError,
+      checkCombinedSizeForItems: (_combined, newItems) =>
+        checkTotalUploadBytes(sentFilesAfterAdd([], newItems, initialHistoryState), 100),
+    });
+
+    assert.equal(batch.kind, 'rejected');
+    if (batch.kind !== 'rejected') return;
+    assert.equal(batch.error.kind, 'tooLarge');
+  });
+
+  test('a same-name new file under `oldest` is counted too because the history stores it', () => {
+    const limit = 100;
+    const existing = item('a1', 'customers.csv', 1_000);
+    existing.size = 35;
+    const other = item('b1', 'orders.csv', 2_000);
+    other.size = 35;
+    const newest = item('new-1', 'customers.csv', 3_000);
+    newest.size = 35;
+
+    // `oldest` and a pin keep the older baseline for analysis, but the new
+    // same-name file is still stored in the history, so it is counted.
     const oldest: HistoryState = { ...initialHistoryState, policy: 'oldest' };
-    const newest = createItem(incomingFile);
-    const sentOldest = requestFilesAfterAdd([existing, other], [newest], oldest);
+    const sentOldest = sentFilesAfterAdd([existing, other], [newest], oldest);
     assert.deepEqual(
       sentOldest.map((file) => file.id),
-      ['a1', 'b1'],
+      ['a1', 'b1', 'new-1'],
     );
-    assert.equal(checkTotalUploadBytes(sentOldest, limit), null);
+    assert.ok(checkTotalUploadBytes(sentOldest, limit) !== null);
+
     const pinned: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'a1' } };
     assert.deepEqual(
-      requestFilesAfterAdd([existing], [newest], pinned).map((file) => file.id),
-      ['a1'],
+      sentFilesAfterAdd([existing, other], [newest], pinned).map((file) => file.id),
+      ['a1', 'b1', 'new-1'],
     );
 
-    // `latest` sends the new same-name version instead: with the older version
-    // still counted, the same add would have been rejected.
-    const sentLatest = requestFilesAfterAdd([existing, other], [newest], initialHistoryState);
+    // Under `latest` the new file is both the baseline and the history entry:
+    // it is counted once.
+    const sentLatest = sentFilesAfterAdd([existing, other], [newest], initialHistoryState);
     assert.deepEqual(
       sentLatest.map((file) => file.id),
-      [incomingId, 'b1'],
+      ['new-1', 'b1'],
     );
-    assert.equal(sentLatest[0]?.size, part);
-    // The old behaviour counted every version on screen plus every new file:
-    // that sum exceeds the limit even though the request never sends it. The
-    // request the fix builds stays within the limit.
-    const overcounted = [existing, other, newest];
-    assert.equal(overcounted.reduce((sum, file) => sum + file.size, 0), part * 3);
-    assert.ok(checkTotalUploadBytes(overcounted, limit) !== null);
     assert.equal(checkTotalUploadBytes(sentLatest, limit), null);
+  });
+
+  test('reserved handoff files are counted once they will be stored in the history', () => {
+    const limit = 100;
+    const existing = item('a1', 'customers.csv', 1_000);
+    existing.size = 70;
+    const handoff = new File([new Uint8Array(40)], 'customers.csv');
+    const oldest: HistoryState = { ...initialHistoryState, policy: 'oldest' };
+
+    // The handoff file is not the `oldest` baseline, but it will be stored in
+    // the history, so the reserved check counts it with the baseline.
+    const reserved = sentFilesAfterAddWithReserved([existing], [], [handoff], oldest);
+    assert.deepEqual(
+      reserved.map((file) => file.size),
+      [70, 40],
+    );
+    assert.ok(checkTotalUploadBytes(reserved, limit) !== null);
+    // No reserved handoff files: the same as the direct add.
+    assert.deepEqual(
+      sentFilesAfterAddWithReserved([existing], [], [], oldest).map((file) => file.id),
+      ['a1'],
+    );
   });
 
   test('a rejected same-batch file does not make the accepted files too large', () => {
@@ -1325,6 +1381,130 @@ describe('DB tab upload size check', () => {
       batch.rejected.map((entry) => entry.name),
       ['big.csv'],
     );
+  });
+});
+
+describe('DB tab history version size limit', () => {
+  function placeholder(id: string, name: string, insertedAt: number, size: number): DatabaseFileItemWithHistory {
+    return {
+      id: `history-${id}`,
+      file: new File([], name, { type: 'text/csv' }),
+      name,
+      size,
+      insertedAt,
+      source: 'server',
+      serverVersionId: id,
+    };
+  }
+
+  test('a listed version over the limit is reported with its size and never fetched', async () => {
+    const huge = placeholder('v1', 'big.csv', 1_000, 60 * 1024 * 1024);
+    const asked: string[] = [];
+    const collected = await collectRequestFiles([huge], initialHistoryState, (version) => {
+      asked.push(version.versionId);
+      return Promise.resolve(new File(['x'], 'big.csv'));
+    });
+
+    assert.deepEqual(asked, []);
+    assert.equal(collected.type, 'empty');
+    if (collected.type !== 'empty') return;
+    assert.deepEqual(collected.tooLarge, [
+      { name: 'big.csv', id: huge.id, size: 60 * 1024 * 1024 },
+    ]);
+    assert.deepEqual(collected.unreadable, []);
+    assert.equal(collected.failed.length, 0);
+  });
+
+  test('the listed size is checked against the limit before fetching', async () => {
+    const maxBytes = 1_000;
+    const atLimit = placeholder('v1', 'at.csv', 1_000, maxBytes);
+    const over = placeholder('v2', 'over.csv', 2_000, maxBytes + 1);
+    const asked: string[] = [];
+    const collected = await collectRequestFiles(
+      [atLimit, over],
+      initialHistoryState,
+      (version) => {
+        asked.push(version.versionId);
+        return Promise.resolve(new File(['ok'], version.name));
+      },
+      maxBytes,
+    );
+
+    assert.deepEqual(asked, ['v1']);
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    assert.deepEqual(
+      collected.files.map((file) => file.name),
+      ['at.csv'],
+    );
+    assert.deepEqual(
+      collected.tooLarge.map((version) => version.name),
+      ['over.csv'],
+    );
+  });
+
+  test('when the pinned version is over the limit, another version of the name is sent instead', async () => {
+    const huge = placeholder('v1', 'customers.csv', 1_000, 60 * 1024 * 1024);
+    const small = placeholder('v2', 'customers.csv', 2_000, 1_000);
+    const state: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'v1' } };
+    const asked: string[] = [];
+    const collected = await collectRequestFiles([huge, small], state, (version) => {
+      asked.push(version.versionId);
+      return Promise.resolve(new File(['ok'], version.name));
+    });
+
+    assert.deepEqual(asked, ['v2']);
+    assert.equal(collected.type, 'ready');
+    if (collected.type !== 'ready') return;
+    assert.deepEqual(
+      collected.files.map((file) => file.serverVersionId),
+      ['v2'],
+    );
+    assert.deepEqual(
+      collected.tooLarge.map((version) => version.id),
+      [huge.id],
+    );
+  });
+
+  test('the too-large reason names the file and the size limit', () => {
+    const version = { name: 'big.csv', id: 'history-v1', size: 60 * 1024 * 1024 };
+    const entries = collectedRejectedEntries({ unreadable: [], tooLarge: [version] });
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.name, 'big.csv');
+    const error = entries[0]?.error;
+    assert.ok(error !== undefined);
+    assert.equal(error.kind, 'tooLarge');
+    assert.ok(error.what.includes('big.csv'));
+    assert.ok(error.why.includes('50MB'));
+    assert.deepEqual(
+      collectedFailedIds({ failed: [{ name: 'a.csv', id: 'history-a' }], tooLarge: [version] }),
+      ['history-a', 'history-v1'],
+    );
+    const smallLimit = historyVersionTooLargeError([version], 100);
+    assert.ok(smallLimit.why.includes('100B'));
+  });
+
+  test('a request with nothing to send reports the too-large version', () => {
+    const version = { name: 'big.csv', id: 'history-v1', size: 60 * 1024 * 1024 };
+    const fallback = new AppError({ kind: 'unreadable', what: 'a', why: 'b', how: 'c' });
+    const error = historyRetryFailure([], fallback, null, [version]);
+    assert.equal(error.kind, 'tooLarge');
+    assert.ok(error.what.includes('big.csv'));
+  });
+});
+
+describe('DB tab history save failure notice', () => {
+  const source = readFileSync(
+    new URL('../../src/features/database/DatabaseTab.tsx', import.meta.url),
+    'utf8',
+  );
+
+  test('a history save failure sends the transient notice, not the sticky one', () => {
+    assert.match(
+      source,
+      /failed: \(names\) =>\s*dispatchSynced\(\{ type: 'showTransientNoticeError', error: historySaveFailedNotice\(names\) \}\)/,
+    );
+    assert.doesNotMatch(source, /updateNoticeError', error: historySaveFailedNotice/);
   });
 });
 

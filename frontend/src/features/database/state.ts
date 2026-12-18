@@ -169,6 +169,8 @@ export type DatabaseAction =
   | { type: 'dismissValidationError' }
   | { type: 'dismissNoticeError' }
   | { type: 'updateNoticeError'; error: AppError }
+  /** A short notice cleared by the next action; never replaces a sticky notice. */
+  | { type: 'showTransientNoticeError'; error: AppError }
   | { type: 'dismissSkippedNotice' }
   | { type: 'setSettings'; patch: Partial<DatabaseSettings> }
   | { type: 'setOverrides'; overrides: Record<string, ColumnOverrideDraft> }
@@ -560,6 +562,10 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       return { ...state, noticeError: null, noticeSticky: false };
     case 'updateNoticeError':
       return { ...state, noticeError: action.error, noticeSticky: true };
+    case 'showTransientNoticeError':
+      // The notice that this PC cannot keep history stays until dismissed.
+      if (state.noticeSticky) return state;
+      return { ...state, noticeError: action.error, noticeSticky: false };
     case 'dismissSkippedNotice':
       return { ...state, skippedFilesNotice: null };
     case 'setSettings': {

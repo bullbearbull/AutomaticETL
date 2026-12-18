@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
-import { databaseErrorCopy, fileHistoryCopy, resultCopy, startCopy } from '../src/features/database/copy.ts';
+import { databaseErrorCopy, fileHistoryCopy, resultCopy, settingsCopy, startCopy } from '../src/features/database/copy.ts';
 import { openApp } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
 
@@ -198,4 +198,56 @@ test('a screen that only has stored versions ends in an error asking for the fil
     reloaded.getByRole('heading', { level: 2, name: resultCopy.errorTitle }),
   ).toBeVisible({ timeout: 20_000 });
   await expect(reloaded.getByText(databaseErrorCopy.historyNothingToSend.what).first()).toBeVisible();
+});
+
+test('a history save failure shows a short notice that clears on the next settings change', async ({ page }) => {
+  const panel = await openDatabaseTab(page);
+
+  // Hold the failing store until the analysis has finished, so the notice
+  // arrives on a ready screen.
+  let releaseAdd = () => {};
+  const addHeld = new Promise<void>((resolve) => {
+    releaseAdd = resolve;
+  });
+  await page.route('**/api/history/add', async (route) => {
+    await addHeld;
+    await route.fulfill({ status: 500, json: { error: '이력을 저장하지 못했다.' } });
+  });
+
+  const ready = () =>
+    expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+  await pickFiles(panel, page, [FIRST_CSV]);
+  await ready();
+  releaseAdd();
+
+  const failure = databaseErrorCopy.historySaveFailed(['report.csv']);
+  await expect(panel.getByText(failure.what)).toBeVisible();
+  await expect(panel.getByRole('button', { name: resultCopy.dismissNotice })).toBeVisible();
+
+  // A plain notice goes away with the next change that starts an analysis.
+  await panel.getByRole('button', { name: settingsCopy.heading }).click();
+  await panel.getByLabel(settingsCopy.orphanPolicy.label).selectOption('reject_all');
+  await expect(panel.getByText(failure.what)).toHaveCount(0);
+});
+
+test('a history save failure does not replace the notice that history cannot be kept here', async ({ page }) => {
+  const refuse = { status: 403, json: { error: '원격 접속에서는 파일 이력을 남길 수 없다.' } };
+  const fail = { status: 500, json: { error: '이력을 저장하지 못했다.' } };
+  await page.route('**/api/history/add', (route) => {
+    const body = JSON.parse(route.request().postData() ?? '{}') as { filename?: string };
+    return route.fulfill(body.filename === 'second.csv' ? refuse : fail);
+  });
+
+  const panel = await openDatabaseTab(page);
+  await pickFiles(panel, page, [FIRST_CSV, csvPayload('second.csv', 'id,name\n1,second\n')]);
+
+  // The first file fails to store (500) and the second is refused (403): the
+  // 403 notice is shown once and the save failure leaves it alone.
+  const failure = databaseErrorCopy.historySaveFailed(['report.csv']);
+  await expect(panel.getByText(databaseErrorCopy.historyNotSaved.what)).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+  await expect(panel.getByText(failure.what)).toHaveCount(0);
+  await expect(panel.getByText(databaseErrorCopy.historyNotSaved.what)).toBeVisible();
 });
