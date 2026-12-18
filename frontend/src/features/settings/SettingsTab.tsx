@@ -25,6 +25,7 @@ import {
   type DoctorReport,
 } from './api.ts';
 import { actionCopy, settingsCopy } from './copy.ts';
+import { HistoryStorageSection } from './HistoryStorageSection.tsx';
 import styles from './SettingsTab.module.css';
 
 type LoadState =
@@ -102,6 +103,7 @@ export default function SettingsTab({
         <SettingsBody state={state} onRetry={load} />
 
         <BaselinePolicySection model={policy} onModel={setPolicy} />
+        <HistoryStorageSection />
 
         <section className={styles.memorySection} aria-labelledby="settings-memory">
           <h3 id="settings-memory" className={styles.heading}>
