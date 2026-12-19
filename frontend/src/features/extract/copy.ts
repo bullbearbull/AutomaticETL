@@ -134,6 +134,11 @@ export const listCopy = {
   heading: (count: number) => `파일 ${count}개`,
   /** What a screen reader says for one file in the list. */
   option: (name: string, meta: string) => `${name}, ${meta}`,
+  stored: '기준 버전이 되면 읽어요',
+  /** The picker shown when more than one name has its own result. */
+  viewingFileLabel: '결과로 볼 파일',
+  removeButton: '빼기',
+  removeFile: (name: string) => `${withParticle(name, '을/를')} 목록에서 빼기`,
   queued: '기다리는 중',
   reading: '읽는 중',
   unsupported: '읽을 수 없어요',
@@ -296,6 +301,27 @@ export const extractErrorCopy = {
     why: '암호로 잠근 파일은 안의 내용을 꺼낼 수 없어요.',
     how: '원래 프로그램에서 암호를 푼 뒤 다시 저장해 넣어 주세요.',
   },
+  historyNotSaved: {
+    what: '이 PC에 기록을 남기지 못했어요',
+    why: '파일 이력 폴더를 읽거나 쓸 수 없어요. 이 화면에서 이 PC에 파일을 남기는 기능이 꺼진 모드일 수도 있어요.',
+    how: '이번 화면에서는 그대로 살펴보고 저장할 수 있어요. 새로고침하면 넣은 파일 목록이 사라지니 필요하면 지금 저장해 주세요.',
+  },
+  historySaveFailed: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 파일은 이 PC 이력에 남기지 못했어요`
+        : `파일 ${names.length}개는 이 PC 이력에 남기지 못했어요`,
+    why: '이 PC에 기록을 남기는 중에 문제가 생겼어요.',
+    how: '화면의 파일로는 계속 살펴보고 저장할 수 있어요.',
+  }),
+  historyFilesUnreadable: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 파일을 이 PC에서 불러오지 못했어요`
+        : `이 PC에 남긴 파일 ${names.length}개를 불러오지 못했어요`,
+    why: '이 PC 파일 이력에 있던 원본을 찾을 수 없어요. 목록이 바뀌었거나 저장된 파일이 지워졌을 수 있어요.',
+    how: '아래 파일을 목록에서 빼고 다시 넣어 주세요. 다시 넣으면 이번 내용으로 새 기록을 남겨요.',
+  }),
   tooLargeJustOver: (limitText: string) =>
     `이 파일은 ${withParticle(limitText, '을/를')} 조금 넘어요. 한 번에 넣을 수 있는 크기는 ${limitText}까지예요.`,
   detail: {

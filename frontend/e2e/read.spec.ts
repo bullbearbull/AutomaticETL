@@ -1,5 +1,5 @@
 import { buttonCopy, dropZoneCopy, errorCopy, errorTemplateCopy, workspaceCopy } from '../src/copy/common.ts';
-import { extractErrorCopy, listCopy, resultCopy, statusText } from '../src/features/extract/copy.ts';
+import { extractErrorCopy, resultCopy, statusText } from '../src/features/extract/copy.ts';
 import {
   dropFiles,
   expectDocxRead,
@@ -52,7 +52,7 @@ test('an old .xls file gets an error notice and is never sent', async ({ page, p
     errorCopy.unsupportedFile.xlsWhy,
     errorCopy.unsupportedFile.xlsHow,
   ]);
-  await expect(page.getByRole('region', { name: workspaceCopy.list, exact: true }).getByText(listCopy.unsupported)).toBeVisible();
+  await expect(page.getByRole('region', { name: workspaceCopy.list, exact: true }).locator('[data-file-history-row]')).toHaveCount(1);
   await expect(resultRegion(page).getByRole('heading', { name: XLS_NAME })).toBeVisible();
 
   expect(pageLog.requests.filter((url) => new URL(url).pathname === '/api/parse')).toEqual([]);
@@ -90,7 +90,7 @@ test('[다른 파일 넣기] on an error entry replaces that failed file cleanly
 
   await expectDocxRead(page, 'fixed.docx');
   const list = page.getByRole('region', { name: workspaceCopy.list, exact: true });
-  await expect(list.getByRole('option')).toHaveCount(1);
-  await expect(list.getByRole('option')).toContainText('fixed.docx');
+  await expect(list.locator('[data-file-history-row]')).toHaveCount(1);
+  await expect(list.locator('[data-file-history-row]')).toContainText('fixed.docx');
   await expect(statusLine(page, statusText.doneOne('fixed.docx', 1, 0))).toBeVisible();
 });

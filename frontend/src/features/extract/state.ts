@@ -5,10 +5,14 @@
 import type { AppError } from '../../lib/errors.ts';
 import type { ParseResult } from './api.ts';
 import { listCopy, statusText } from './copy.ts';
+import { isSameStoredVersion } from './history.ts';
 import { listMeta } from './routing.ts';
 import type { ExtractSettings } from './settings.ts';
 
-export type EntryStatus = 'queued' | 'reading' | 'done' | 'error';
+export type EntryStatus = 'stored' | 'queued' | 'reading' | 'done' | 'error';
+
+/** Where the file on screen comes from: picked here, or a stored version the server listed. */
+export type ExtractFileSource = 'memory' | 'server';
 
 /** The same values as StatusBar's `tone` and StepIndicator's `current` (kept here so tests need no JSX). */
 export type StatusTone = 'idle' | 'busy' | 'done' | 'warning' | 'error';
@@ -33,6 +37,23 @@ export interface ExtractEntry {
   zipMark: number;
   /** The server answered 404 for this result's ZIP. */
   zipGone: boolean;
+  /** When this version was inserted (milliseconds); the server's time once stored. */
+  insertedAt: number;
+  source: ExtractFileSource;
+  /** The server's version id once this file is kept in the file history. */
+  serverVersionId?: string;
+}
+
+/** One file handed to the tab's `add` action. */
+export interface ExtractAddedFile {
+  id: string;
+  file: Blob;
+  name: string;
+  size: number;
+  error: AppError | null;
+  insertedAt?: number;
+  source?: ExtractFileSource;
+  serverVersionId?: string;
 }
 
 export interface ExtractState {
@@ -44,15 +65,37 @@ export interface ExtractState {
   pendingBatchIds: string[];
   /** Entry id automatically selected upon finishing from a subsequent add batch. */
   autoSwitchedId: string | null;
+  /** The short notice about the file history (403/409, save failure), or null. */
+  noticeError: AppError | null;
+  /** True while the notice says this PC cannot keep history; it is not replaced. */
+  noticeSticky: boolean;
+}
+
+/** The server's answer for one stored file: its version id and insert time. */
+export interface ExtractHistoryMapping {
+  id: string;
+  insertDateMs: number;
+  versionId: string;
 }
 
 export type ExtractAction =
   | {
       type: 'add';
-      files: { id: string; file: Blob; name: string; size: number; error: AppError | null }[];
+      files: ExtractAddedFile[];
       /** Replaces an existing entry in-place (used by [다른 파일 넣기] on an error entry). */
       replaceId?: string;
+      /** New entries that are not a name's baseline yet; kept in history, not read. */
+      heldIds?: string[];
+      /** The moment the add happens; entries without their own time use it. */
+      now?: number;
     }
+  | { type: 'restoreHistory'; items: ExtractEntry[] }
+  | { type: 'markFilesSaved'; mappings: ExtractHistoryMapping[] }
+  | { type: 'queue'; ids: string[] }
+  | { type: 'hold'; ids: string[] }
+  | { type: 'contentLoaded'; id: string; file: File }
+  | { type: 'showNotice'; error: AppError; sticky?: boolean }
+  | { type: 'dismissNotice' }
   | { type: 'start'; id: string; settings: ExtractSettings; now: number }
   | { type: 'succeed'; id: string; result: ParseResult; now: number }
   | { type: 'fail'; id: string; error: AppError; now: number }
@@ -69,6 +112,8 @@ export const initialState: ExtractState = {
   zipCount: 0,
   pendingBatchIds: [],
   autoSwitchedId: null,
+  noticeError: null,
+  noticeSticky: false,
 };
 
 /**
@@ -95,13 +140,17 @@ type StartAction = Extract<ExtractAction, { type: 'start' }>;
 type SucceedAction = Extract<ExtractAction, { type: 'succeed' }>;
 type FailAction = Extract<ExtractAction, { type: 'fail' }>;
 
-function toAddedEntry(file: AddAction['files'][number]): ExtractEntry {
+function toAddedEntry(file: AddAction['files'][number], now: number | undefined, held: ReadonlySet<string>): ExtractEntry {
+  const failed = file.error !== null;
+  let status: EntryStatus = 'queued';
+  if (failed) status = 'error';
+  else if (held.has(file.id)) status = 'stored';
   return {
     id: file.id,
     file: file.file,
     name: file.name,
     size: file.size,
-    status: file.error ? 'error' : 'queued',
+    status,
     startedAt: null,
     endedAt: null,
     settings: null,
@@ -110,7 +159,16 @@ function toAddedEntry(file: AddAction['files'][number]): ExtractEntry {
     exported: false,
     zipMark: 0,
     zipGone: false,
+    insertedAt: file.insertedAt ?? now ?? 0,
+    source: file.source ?? 'memory',
+    ...(file.serverVersionId !== undefined ? { serverVersionId: file.serverVersionId } : {}),
   };
+}
+
+/** A notice that is not the sticky history-unavailable notice goes away on the next action. */
+function clearTransientNotice(state: ExtractState): ExtractState {
+  if (state.noticeError === null || state.noticeSticky) return state;
+  return { ...state, noticeError: null };
 }
 
 function mergeAddedEntries(
@@ -124,7 +182,8 @@ function mergeAddedEntries(
 
 function addEntries(state: ExtractState, action: AddAction): ExtractState {
   if (action.files.length === 0) return state;
-  const added = action.files.map(toAddedEntry);
+  const held = new Set(action.heldIds ?? []);
+  const added = action.files.map((file) => toAddedEntry(file, action.now, held));
   const replaceIndex =
     action.replaceId === undefined ? -1 : state.entries.findIndex((entry) => entry.id === action.replaceId);
   const entries = mergeAddedEntries(state.entries, added, replaceIndex);
@@ -141,13 +200,87 @@ function addEntries(state: ExtractState, action: AddAction): ExtractState {
     queuedIds.length > 0 ? [...new Set([...existingPending, ...queuedIds])] : existingPending;
   const clearAutoSwitched =
     queuedIds.length > 0 || (replaceIndex >= 0 && state.autoSwitchedId === action.replaceId);
-  return {
+  const shownAdded = added.find((entry) => entry.status !== 'stored') ?? added[0];
+  return clearTransientNotice({
     ...state,
     entries,
-    selectedId: selectNew ? (added[0]?.id ?? state.selectedId) : state.selectedId,
+    selectedId: selectNew ? (shownAdded?.id ?? state.selectedId) : state.selectedId,
     pendingBatchIds,
     autoSwitchedId: clearAutoSwitched ? null : state.autoSwitchedId,
-  };
+  });
+}
+
+function restoreHistory(state: ExtractState, items: readonly ExtractEntry[]): ExtractState {
+  const added: ExtractEntry[] = [];
+  for (const item of items) {
+    if (state.entries.some((entry) => isSameStoredVersion(entry, item))) continue;
+    if (added.some((entry) => isSameStoredVersion(entry, item))) continue;
+    added.push(item);
+  }
+  if (added.length === 0) return state;
+  const entries = [...state.entries, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
+  return { ...state, entries };
+}
+
+function markFilesSaved(state: ExtractState, mappings: readonly ExtractHistoryMapping[]): ExtractState {
+  const byId = new Map(mappings.map((entry) => [entry.id, entry]));
+  let changed = false;
+  const entries = state.entries.map((entry): ExtractEntry => {
+    const mapping = byId.get(entry.id);
+    if (mapping === undefined) return entry;
+    changed = true;
+    return {
+      ...entry,
+      insertedAt: mapping.insertDateMs,
+      source: 'server',
+      serverVersionId: mapping.versionId,
+    };
+  });
+  if (!changed) return state;
+  const savedVersionIds = new Set(mappings.map((entry) => entry.versionId));
+  const kept = entries.filter(
+    (entry) =>
+      byId.has(entry.id) ||
+      entry.serverVersionId === undefined ||
+      !savedVersionIds.has(entry.serverVersionId),
+  );
+  // A placeholder of the same stored version was dropped; if it was the shown
+  // entry, the saved entry of that version takes its place.
+  let selectedId = state.selectedId;
+  if (selectedId !== null && !kept.some((entry) => entry.id === selectedId)) {
+    const dropped = entries.find((entry) => entry.id === selectedId);
+    const replacement =
+      dropped?.serverVersionId === undefined
+        ? undefined
+        : kept.find((entry) => entry.serverVersionId === dropped.serverVersionId);
+    selectedId = replacement?.id ?? kept[0]?.id ?? null;
+  }
+  const pendingBatchIds = state.pendingBatchIds.filter((id) => kept.some((entry) => entry.id === id));
+  return { ...state, entries: kept, selectedId, pendingBatchIds };
+}
+
+function queueEntries(state: ExtractState, ids: readonly string[]): ExtractState {
+  const wanted = new Set(ids);
+  let changed = false;
+  const entries = state.entries.map((entry) => {
+    if (!wanted.has(entry.id) || entry.status !== 'stored') return entry;
+    changed = true;
+    return { ...entry, status: 'queued' as const, error: null };
+  });
+  return changed ? { ...state, entries } : state;
+}
+
+function holdEntries(state: ExtractState, ids: readonly string[]): ExtractState {
+  const wanted = new Set(ids);
+  let changed = false;
+  const entries = state.entries.map((entry) => {
+    if (!wanted.has(entry.id) || entry.status !== 'queued') return entry;
+    changed = true;
+    return { ...entry, status: 'stored' as const };
+  });
+  const pendingBatchIds = state.pendingBatchIds.filter((id) => !wanted.has(id));
+  if (!changed && pendingBatchIds.length === state.pendingBatchIds.length) return state;
+  return { ...state, entries, pendingBatchIds };
 }
 
 function startEntry(state: ExtractState, action: StartAction): ExtractState {
@@ -205,7 +338,8 @@ function retryEntry(state: ExtractState, id: string): ExtractState {
   const next = update(state, id, (entry) =>
     entry.status === 'reading' || entry.status === 'queued' ? entry : { ...entry, status: 'queued', error: null },
   );
-  return state.autoSwitchedId === id ? { ...next, autoSwitchedId: null } : next;
+  const cleared = state.autoSwitchedId === id ? { ...next, autoSwitchedId: null } : next;
+  return clearTransientNotice(cleared);
 }
 
 function removeEntry(state: ExtractState, id: string): ExtractState {
@@ -217,19 +351,34 @@ function removeEntry(state: ExtractState, id: string): ExtractState {
     // The next file takes its place; at the end of the list, the one before.
     selectedId = (entries[index] ?? entries[index - 1])?.id ?? null;
   }
-  return {
+  return clearTransientNotice({
     ...state,
     entries,
     selectedId,
     pendingBatchIds: state.pendingBatchIds.filter((pendingId) => pendingId !== id),
     autoSwitchedId: state.autoSwitchedId === id ? null : state.autoSwitchedId,
-  };
+  });
 }
 
 export function extractReducer(state: ExtractState, action: ExtractAction): ExtractState {
   switch (action.type) {
     case 'add':
       return addEntries(state, action);
+    case 'restoreHistory':
+      return restoreHistory(state, action.items);
+    case 'markFilesSaved':
+      return markFilesSaved(state, action.mappings);
+    case 'queue':
+      return queueEntries(state, action.ids);
+    case 'hold':
+      return holdEntries(state, action.ids);
+    case 'contentLoaded':
+      return update(state, action.id, (entry) => ({ ...entry, file: action.file, size: action.file.size }));
+    case 'showNotice':
+      if (state.noticeSticky) return state;
+      return { ...state, noticeError: action.error, noticeSticky: action.sticky === true };
+    case 'dismissNotice':
+      return state.noticeError === null ? state : { ...state, noticeError: null, noticeSticky: false };
     case 'start':
       return startEntry(state, action);
     case 'succeed':
@@ -242,7 +391,7 @@ export function extractReducer(state: ExtractState, action: ExtractAction): Extr
       return removeEntry(state, action.id);
     case 'select':
       return state.entries.some((entry) => entry.id === action.id)
-        ? { ...state, selectedId: action.id, autoSwitchedId: null }
+        ? clearTransientNotice({ ...state, selectedId: action.id, autoSwitchedId: null })
         : state;
     case 'exported':
       return update(state, action.id, (entry) => (entry.exported ? entry : { ...entry, exported: true }));
@@ -267,6 +416,8 @@ export function nextQueued(state: ExtractState): ExtractEntry | null {
 /** The short line under a file name in the list: "2쪽 · 표 1개", "읽는 중", … */
 export function entryMeta(entry: ExtractEntry): string {
   switch (entry.status) {
+    case 'stored':
+      return listCopy.stored;
     case 'queued':
       return listCopy.queued;
     case 'reading':
@@ -295,10 +446,12 @@ export interface StatusLine {
 /** What the status line says. It never uses the word "단계". */
 export function statusFor(state: ExtractState): StatusLine {
   const { entries } = state;
+  // Versions that are only stored wait for their name's baseline; they are not read yet.
+  const shown = entries.filter((entry) => entry.status !== 'stored');
   // A queued file is about to start, so it reads as busy too (never "다 읽었어요" too early).
   const active = entries.find((entry) => entry.status === 'reading') ?? nextQueued(state);
   if (active) {
-    const position = entries.length > 1 ? { index: entries.indexOf(active) + 1, total: entries.length } : null;
+    const position = shown.length > 1 ? { index: shown.indexOf(active) + 1, total: shown.length } : null;
     return {
       message: statusText.reading(active.name, position),
       tone: 'busy',
@@ -309,10 +462,13 @@ export function statusFor(state: ExtractState): StatusLine {
   if (entries.length === 0) {
     return { message: statusText.ready, tone: 'idle', startedAt: null, endedAt: null };
   }
-  const done = entries.filter((entry) => entry.status === 'done');
-  const failed = entries.length - done.length;
-  if (entries.length === 1) {
-    const only = entries[0] as ExtractEntry;
+  if (shown.length === 0) {
+    return { message: statusText.ready, tone: 'idle', startedAt: null, endedAt: null };
+  }
+  const done = shown.filter((entry) => entry.status === 'done');
+  const failed = shown.length - done.length;
+  if (shown.length === 1) {
+    const only = shown[0] as ExtractEntry;
     if (only.status === 'done' && only.result) {
       return {
         message: statusText.doneOne(only.name, only.result.tables.length, only.result.visuals.length),
@@ -329,15 +485,15 @@ export function statusFor(state: ExtractState): StatusLine {
       : '';
   if (failed === 0) {
     return {
-      message: `${statusText.doneAll(entries.length)}${switchedNote}`,
+      message: `${statusText.doneAll(shown.length)}${switchedNote}`,
       tone: 'done',
       startedAt: null,
       endedAt: null,
     };
   }
-  if (done.length === 0) return { message: statusText.failedAll(entries.length), tone: 'error', startedAt: null, endedAt: null };
+  if (done.length === 0) return { message: statusText.failedAll(shown.length), tone: 'error', startedAt: null, endedAt: null };
   return {
-    message: `${statusText.doneSome(entries.length, done.length, failed)}${switchedNote}`,
+    message: `${statusText.doneSome(shown.length, done.length, failed)}${switchedNote}`,
     tone: 'warning',
     startedAt: null,
     endedAt: null,

@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } fro
 import type { TabProps } from '../../app/TabContent.tsx';
 import {
   activityStatus,
+  Button,
+  ErrorNotice,
   StartScreen,
   StatusBar,
   StepIndicator,
@@ -9,7 +11,31 @@ import {
   Workspace,
   type AppTabStatus,
 } from '../../components/index.ts';
-import { AppError, errorFromResponse, networkError } from '../../lib/errors.ts';
+import { buttonCopy } from '../../copy/common.ts';
+import { AppError, errorFromResponse, isAppError, networkError, toAppError } from '../../lib/errors.ts';
+import { nameKey } from '../../lib/fileHistory.ts';
+import {
+  addHistoryFile,
+  fetchHistoryFile,
+  fetchHistoryListing,
+  isHistoryUnavailable,
+  pinHistoryVersion,
+  type HistoryListing,
+} from '../../lib/historyApi.ts';
+import {
+  announceFor,
+  applyServerPin,
+  decidePin,
+  initialHistoryState,
+  pinnedIdOf,
+  pinnedStateFor,
+  pinsAfterListing,
+  sendPinPress,
+  type HistoryState,
+  type ListingHistoryVersion,
+} from '../../lib/historyList.ts';
+import { PICKED_POLICY_EVENT, claimPickedPolicy, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
+import { readFileAsBase64 } from '../../lib/files.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
 import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
@@ -20,7 +46,25 @@ import { EvidencePanel, hasEvidence } from './EvidencePanel.tsx';
 import { ExportBar, saveBlob, type ZipNotice } from './ExportBar.tsx';
 import { FileList } from './FileList.tsx';
 import { checkExtractFile, formatFromName, unitForFormat } from './formats.ts';
-import { readEntry } from './reader.ts';
+import {
+  filterExtractListing,
+  flattenListing,
+  heldNewEntryIds,
+  historyFilesUnreadableError,
+  historyPinChangedNotice,
+  historyPinFailedNotice,
+  historySaveFailedNotice,
+  historyUnavailableNotice,
+  missingPinnedEntries,
+  modelId,
+  newRestoredEntries,
+  originalFile,
+  pinsFromListing,
+  planBaselineSync,
+  saveHistoryFiles,
+} from './history.ts';
+import { fileHistoryRows } from './historyList.ts';
+import { readEntry, type ReadOutcome } from './reader.ts';
 import { ResultView, type ResultViewId } from './ResultView.tsx';
 import { DEFAULT_SETTINGS, parsePageSpec, sameReadSettings, type ExtractSettings } from './settings.ts';
 import { SettingsPanel } from './SettingsPanel.tsx';
@@ -32,6 +76,8 @@ import {
   selectedEntry,
   statusFor,
   stepFor,
+  type ExtractAction,
+  type ExtractEntry,
 } from './state.ts';
 import styles from './ExtractTab.module.css';
 
@@ -49,7 +95,9 @@ export type ExtractTabProps = Pick<
  * Files are read as soon as they are dropped or picked, one at a time, one
  * POST /api/parse each. [다시 읽기] after a settings change reads only the
  * shown file again; files added later use the settings of the moment they
- * start.
+ * start. Same-name files are kept as versions in the server file history; each
+ * name shows the result of its baseline version (Set pin, then the settings
+ * tab default) and reads that version when it has no result yet.
  */
 export default function ExtractTab({
   onHoldsChange,
@@ -59,12 +107,40 @@ export default function ExtractTab({
   onConsumeHandoff,
 }: Readonly<ExtractTabProps> = {}) {
   const [state, dispatch] = useReducer(extractReducer, initialState);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const dispatchSynced = (action: ExtractAction) => {
+    stateRef.current = extractReducer(stateRef.current, action);
+    dispatch(action);
+  };
   const [settings, setSettings] = useState<ExtractSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<ResultViewId>('body');
   const [zipSavingIds, setZipSavingIds] = useState<Record<string, boolean>>({});
   const [zipErrorsById, setZipErrorsById] = useState<Record<string, AppError>>({});
   const [zipNoticesById, setZipNoticesById] = useState<Record<string, ZipNotice>>({});
+
+  // The shared file history state: pins and the same-name default.
+  const historyRef = useRef<HistoryState>(initialHistoryState);
+  const historyUnavailableRef = useRef<number | null>(null);
+  const closedRef = useRef(false);
+  /** Bumped when `historyRef` pins change, so the list re-reads them. */
+  const [pinsRevision, setPinsRevision] = useState(0);
+  /** Bumped when a Set press settles, so its box drops the pending state. */
+  const [pressSeq, setPressSeq] = useState(0);
+  /** The name whose Set waits for the server, or null. */
+  const [setBusyName, setSetBusyName] = useState<string | null>(null);
+  const setBusyNameRef = useRef<string | null>(null);
+  /** The listing's versions, for the applied period the rows show. */
+  const [historyListing, setHistoryListing] = useState<readonly ListingHistoryVersion[]>([]);
+  /** Names whose versions are open in the list. */
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  /** The last list change, read out by screen readers. */
+  const [liveMessage, setLiveMessage] = useState<string | null>(null);
+  const historyPeriodsSeq = useRef(0);
+  /** Counts Set answers; `pinAnswers` keeps the count per pressed name. */
+  const pinAnswerSeq = useRef(0);
+  const pinAnswers = useRef(new Map<string, number>());
 
   // App asks for the leave confirmation while this tab holds a file or a result.
   useEffect(() => {
@@ -88,6 +164,18 @@ export default function ExtractTab({
     ? { message: exportCopy.zipFailedStatus, tone: 'error' as const, startedAt: null, endedAt: null }
     : status;
 
+  const historyRows = useMemo(
+    () => fileHistoryRows(state.entries, historyRef.current, historyListing, setBusyName, pressSeq),
+    // `pinsRevision` stands for `historyRef.current.pins`, which a Set press
+    // changes without replacing the entry list.
+    [state.entries, historyListing, setBusyName, pinsRevision, pressSeq],
+  );
+  const nameChoices = useMemo(
+    () => historyRows.map((row) => ({ key: row.key, name: row.name })),
+    [historyRows],
+  );
+  const activeNameKey = selected ? nameKey(selected.name) : null;
+
   useEffect(() => {
     const anyBusy = state.entries.some((e) => e.status === 'reading' || e.status === 'queued');
     const anyDone = state.entries.some((e) => e.status === 'done');
@@ -97,6 +185,191 @@ export default function ExtractTab({
     onActivityChange?.(activity);
   }, [onActivityChange, state.entries, selectedZipError]);
 
+  /**
+   * Records that the server cannot keep history here (403/409) and shows the
+   * short notice once; the tab keeps working with the files on screen.
+   */
+  const setHistoryUnavailableNotice = (statusCode: number | null) => {
+    if (historyUnavailableRef.current !== null) return;
+    historyUnavailableRef.current = statusCode;
+    dispatchSynced({ type: 'showNotice', error: historyUnavailableNotice(statusCode), sticky: true });
+  };
+
+  /**
+   * Re-reads the stored list for the applied periods the rows show. The pins
+   * are left alone (a Set press may be in flight).
+   */
+  const refreshHistoryPeriods = () => {
+    const seq = historyPeriodsSeq.current + 1;
+    historyPeriodsSeq.current = seq;
+    void fetchHistoryListing()
+      .then((raw) => {
+        if (closedRef.current || seq !== historyPeriodsSeq.current) return;
+        setHistoryListing(flattenListing(filterExtractListing(raw)));
+      })
+      .catch(() => {
+        // The rows keep the periods they had; a later save or reopen retries.
+      });
+  };
+
+  /**
+   * Brings the list to the baselines `historyRef` names: a baseline never
+   * read yet is queued, an entry that lost its baseline goes back on hold,
+   * and the result column shows the requested name's baseline (or the active
+   * entry while it is still a baseline).
+   */
+  const syncBaselines = (options: { activeEntryId?: string | null; preferName?: string | null } = {}) => {
+    const cur = stateRef.current;
+    const plan = planBaselineSync(cur.entries, historyRef.current, {
+      activeEntryId: options.activeEntryId === undefined ? cur.selectedId : options.activeEntryId,
+      preferName: options.preferName ?? null,
+    });
+    if (plan.holdIds.length > 0) dispatchSynced({ type: 'hold', ids: plan.holdIds });
+    if (plan.queueIds.length > 0) dispatchSynced({ type: 'queue', ids: plan.queueIds });
+    if (plan.selectId !== null && plan.selectId !== stateRef.current.selectedId) {
+      dispatchSynced({ type: 'select', id: plan.selectId });
+    }
+  };
+
+  /**
+   * Stores each added file as a new version on this PC. A 403/409 switches the
+   * tab to screen-only files with one short notice; any other failure keeps
+   * the file on screen and names every failed file in one notice at the end.
+   */
+  const pushHistoryFiles = (items: readonly { id: string; name: string; file: Blob }[]) => {
+    void saveHistoryFiles(items, {
+      isClosed: () => closedRef.current,
+      read: (file) => readFileAsBase64(file),
+      add: (request) => addHistoryFile(request),
+      saved: (mapping) => {
+        dispatchSynced({ type: 'markFilesSaved', mappings: [mapping] });
+        // The server's own insert time can move the baseline of a name.
+        syncBaselines();
+      },
+      unavailable: (statusCode) => setHistoryUnavailableNotice(statusCode),
+      failed: (names) => {
+        dispatchSynced({ type: 'showNotice', error: historySaveFailedNotice(names), sticky: false });
+      },
+    }).finally(() => {
+      // The new versions now have the server's applied period.
+      if (!closedRef.current) refreshHistoryPeriods();
+    });
+  };
+
+  /** Puts the server's pins on screen after a Set press was not applied as sent. */
+  const syncPinsFromServer = (name: string, rawListing: HistoryListing) => {
+    const listing = filterExtractListing(rawListing);
+    const next: HistoryState = {
+      ...historyRef.current,
+      pins: pinsFromListing(listing),
+      policy: listing.policy,
+    };
+    const missing = missingPinnedEntries(stateRef.current.entries, listing);
+    if (missing.length > 0) dispatchSynced({ type: 'restoreHistory', items: missing });
+    historyRef.current = next;
+    pinAnswerSeq.current += 1;
+    pinAnswers.current.set(name, pinAnswerSeq.current);
+    setHistoryListing(flattenListing(listing));
+    setPinsRevision((value) => value + 1);
+    syncBaselines({ preferName: name });
+  };
+
+  /**
+   * Applies the stored list: pins, the same-name default, the stored versions
+   * not on screen yet (other tabs' types are skipped silently), and the
+   * baseline of each name.
+   */
+  const applyHistoryListing = (rawListing: HistoryListing, askedAt: number) => {
+    const listing = filterExtractListing(rawListing);
+    const historyBefore = historyRef.current;
+    const answeredSince = new Set<string>();
+    for (const [name, seq] of pinAnswers.current) {
+      if (seq > askedAt) answeredSince.add(name);
+    }
+    historyRef.current = {
+      ...historyBefore,
+      pins: pinsAfterListing(pinsFromListing(listing), historyBefore, answeredSince),
+      policy: listing.policy,
+    };
+    setHistoryListing(flattenListing(listing));
+    setPinsRevision((value) => value + 1);
+    const prevSelected = stateRef.current.selectedId;
+    const added = newRestoredEntries(stateRef.current.entries, listing);
+    if (added.length > 0) dispatchSynced({ type: 'restoreHistory', items: added });
+    syncBaselines({ activeEntryId: prevSelected });
+  };
+
+  const readHistoryListing = () => {
+    const askedAt = pinAnswerSeq.current;
+    void fetchHistoryListing()
+      .then((raw) => {
+        if (closedRef.current) return;
+        applyHistoryListing(raw, askedAt);
+      })
+      .catch((error: unknown) => {
+        if (closedRef.current) return;
+        if (isHistoryUnavailable(error)) {
+          setHistoryUnavailableNotice(isAppError(error) ? error.status ?? null : null);
+        }
+      });
+  };
+
+  // Lists the stored history when the tab opens and shows its versions again.
+  useEffect(() => {
+    readHistoryListing();
+  }, []);
+
+  // A same-name default another tab (the settings tab) saved re-reads the
+  // list, so each name uses the baseline that value names.
+  useEffect(() => {
+    const onPicked = (event: Event) => {
+      const policy = pickedPolicyFrom(event);
+      if (closedRef.current || policy === null) return;
+      if (claimPickedPolicy(historyRef.current.policy, policy) === null) return;
+      const applyPolicy = (nextPolicy: HistoryState['policy']) => {
+        if (closedRef.current) return;
+        const before = historyRef.current;
+        if (before.policy === nextPolicy) return;
+        historyRef.current = { ...before, policy: nextPolicy };
+        setPinsRevision((value) => value + 1);
+        syncBaselines();
+      };
+      void fetchHistoryListing()
+        .then((raw) => applyPolicy(filterExtractListing(raw).policy))
+        .catch(() => applyPolicy(policy));
+    };
+    window.addEventListener(PICKED_POLICY_EVENT, onPicked);
+    return () => window.removeEventListener(PICKED_POLICY_EVENT, onPicked);
+  }, []);
+
+  /**
+   * The content to read for an entry: a file picked here as it is, a stored
+   * version on screen only as a placeholder fetched with `fetchHistoryFile`.
+   */
+  const readQueuedEntry = async (
+    entry: ExtractEntry,
+    used: ExtractSettings,
+    signal: AbortSignal,
+  ): Promise<ReadOutcome> => {
+    if (entry.file.size > 0) return readEntry({ file: entry.file, name: entry.name }, used, signal);
+    try {
+      const original = await originalFile(
+        entry,
+        (request, options) => fetchHistoryFile(request, options ?? {}),
+        signal,
+      );
+      if (signal.aborted) return { type: 'aborted' };
+      if (original instanceof File) dispatchSynced({ type: 'contentLoaded', id: entry.id, file: original });
+      return readEntry({ file: original, name: entry.name }, used, signal);
+    } catch (error) {
+      if (signal.aborted || (isAppError(error) && error.kind === 'aborted')) return { type: 'aborted' };
+      if (isHistoryUnavailable(error)) {
+        setHistoryUnavailableNotice(isAppError(error) ? error.status ?? null : null);
+      }
+      return { type: 'fail', error: historyFilesUnreadableError([entry.name], toAppError(error).detail) };
+    }
+  };
+
   // Read the next waiting file once nothing else is being read.
   useEffect(() => {
     if (running.current) return;
@@ -105,14 +378,16 @@ export default function ExtractTab({
     const controller = new AbortController();
     running.current = { id: next.id, controller };
     const used = settings;
-    dispatch({ type: 'start', id: next.id, settings: used, now: Date.now() });
-    void readEntry(next, used, controller.signal).then((outcome) => {
+    dispatchSynced({ type: 'start', id: next.id, settings: used, now: Date.now() });
+    void readQueuedEntry(next, used, controller.signal).then((outcome) => {
       // Free the slot before the state change, so the next file starts right after it.
       if (running.current?.controller === controller) running.current = null;
       if (outcome.type === 'succeed') {
-        dispatch({ type: 'succeed', id: next.id, result: outcome.result, now: Date.now() });
+        dispatchSynced({ type: 'succeed', id: next.id, result: outcome.result, now: Date.now() });
+        syncBaselines();
       } else if (outcome.type === 'fail') {
-        dispatch({ type: 'fail', id: next.id, error: outcome.error, now: Date.now() });
+        dispatchSynced({ type: 'fail', id: next.id, error: outcome.error, now: Date.now() });
+        syncBaselines();
       }
     });
   }, [state, settings]);
@@ -120,6 +395,7 @@ export default function ExtractTab({
   // Stop a read or ZIP download in progress when the tab goes away.
   useEffect(
     () => () => {
+      closedRef.current = true;
       running.current?.controller.abort();
       for (const controller of zipRequests.current.values()) controller.abort();
       zipRequests.current.clear();
@@ -171,19 +447,60 @@ export default function ExtractTab({
     clearZipNotice(id);
   };
 
+  const toggleExpanded = (key: string) => {
+    const opening = !expandedKeys.has(key);
+    setExpandedKeys((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    const row = historyRows.find((entry) => entry.key === key);
+    if (opening && row?.baselineIsLatest) {
+      setLiveMessage(announceFor({ kind: 'latest', name: row.name }));
+    } else {
+      setLiveMessage(null);
+    }
+  };
+
+  /** The result picker: show the baseline result of the chosen name. */
+  const selectNameByKey = (key: string) => {
+    const row = historyRows.find((entry) => entry.key === key);
+    if (row === undefined) return;
+    syncBaselines({ preferName: row.name });
+  };
+
   const consumedHandoffId = useRef<number | null>(null);
   const addFiles = (files: File[], focus?: FocusTarget, replaceId?: string) => {
     if (files.length === 0) return;
     if (replaceId !== undefined) abortZipSave(replaceId);
     if (focus) pendingFocus.current = focus;
-    dispatch({
+    const now = Date.now();
+    const added = files.map((file, index) => {
+      nextId.current += 1;
+      return {
+        id: `file-${nextId.current}`,
+        file,
+        name: file.name,
+        size: file.size,
+        error: checkExtractFile(file),
+        insertedAt: now + index,
+        source: 'memory' as const,
+      };
+    });
+    const valid = added.filter((entry) => entry.error === null);
+    // A new version that is not its name's baseline (Set pin or Oldest) is
+    // stored and waits; it is read once it becomes the baseline.
+    const heldIds = heldNewEntryIds(stateRef.current.entries, valid, historyRef.current);
+    dispatchSynced({
       type: 'add',
-      files: files.map((file) => {
-        nextId.current += 1;
-        return { id: `file-${nextId.current}`, file, name: file.name, size: file.size, error: checkExtractFile(file) };
-      }),
+      files: added,
+      heldIds,
+      now,
       ...(replaceId !== undefined ? { replaceId } : {}),
     });
+    syncBaselines();
+    if (valid.length > 0) pushHistoryFiles(valid);
   };
 
   useEffect(() => {
@@ -209,15 +526,15 @@ export default function ExtractTab({
     switch (outcome.type) {
       case 'ok':
         saveBlob(outcome.blob, outcome.fileName);
-        dispatch({ type: 'zipFetched', id: entryId });
-        dispatch({ type: 'exported', id: entryId });
+        dispatchSynced({ type: 'zipFetched', id: entryId });
+        dispatchSynced({ type: 'exported', id: entryId });
         setZipNoticesById((prev) => ({
           ...prev,
           [entryId]: { text: exportCopy.saveStarted(outcome.fileName), ok: true },
         }));
         return;
       case 'missing':
-        dispatch({ type: 'zipMissing', id: entryId });
+        dispatchSynced({ type: 'zipMissing', id: entryId });
         setZipNoticesById((prev) => ({
           ...prev,
           [entryId]: { text: exportCopy.zipMissing, ok: false },
@@ -231,13 +548,88 @@ export default function ExtractTab({
   };
 
   const removeEntry = (id: string) => {
+    const removed = stateRef.current.entries.find((entry) => entry.id === id);
     if (running.current?.id === id) {
       running.current.controller.abort();
       running.current = null;
     }
     abortZipSave(id);
-    pendingFocus.current = state.entries.length > 1 ? 'result' : 'start';
-    dispatch({ type: 'remove', id });
+    pendingFocus.current = stateRef.current.entries.length > 1 ? 'result' : 'start';
+    // Taking the pinned version out of the screen unpins its name, so the name
+    // falls back to the tab default instead of vanishing from the list.
+    if (removed !== undefined && pinnedIdOf(historyRef.current, removed.name) === modelId(removed)) {
+      historyRef.current = pinnedStateFor(historyRef.current, removed.name, null);
+      setPinsRevision((value) => value + 1);
+    }
+    dispatchSynced({ type: 'remove', id });
+    syncBaselines();
+  };
+
+  /**
+   * One press of a version's Set box: pin it (or unpin the name) on the
+   * server, then show the baseline the name now uses. The pins only change
+   * after the server answers, so a refused request puts the box back.
+   */
+  const handleToggleSet = (press: { name: string; versionId: string; next: boolean }) => {
+    if (setBusyNameRef.current !== null) {
+      setPressSeq((value) => value + 1);
+      return;
+    }
+    const decision = decidePin(historyRef.current, {
+      name: press.name,
+      serverId: press.versionId,
+      next: press.next,
+    });
+    if (decision.type === 'inert') {
+      setPressSeq((value) => value + 1);
+      return;
+    }
+    setBusyNameRef.current = press.name;
+    setSetBusyName(press.name);
+    void sendPinPress(
+      { name: press.name, versionId: decision.versionId, shown: pinnedIdOf(historyRef.current, press.name) },
+      { list: () => fetchHistoryListing(), pin: (request) => pinHistoryVersion(request) },
+    )
+      .then((outcome) => {
+        if (closedRef.current) return;
+        if (outcome.kind === 'changed') {
+          setSetBusyName(null);
+          setPressSeq((value) => value + 1);
+          setLiveMessage(null);
+          syncPinsFromServer(press.name, outcome.listing);
+          dispatchSynced({ type: 'showNotice', error: historyPinChangedNotice(), sticky: false });
+          return;
+        }
+        const next = applyServerPin(historyRef.current, press.name, outcome.pinned);
+        historyRef.current = next;
+        pinAnswerSeq.current += 1;
+        pinAnswers.current.set(press.name, pinAnswerSeq.current);
+        setPinsRevision((value) => value + 1);
+        setSetBusyName(null);
+        setPressSeq((value) => value + 1);
+        setLiveMessage(announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }));
+        syncBaselines({ preferName: press.name });
+      })
+      .catch(async (error: unknown) => {
+        if (closedRef.current || (isAppError(error) && error.kind === 'aborted')) return;
+        setSetBusyName(null);
+        setPressSeq((value) => value + 1);
+        setLiveMessage(null);
+        // The answer may be lost after the server applied the press, so the
+        // server's pins are read back and shown; a failed read keeps the box.
+        try {
+          const listing = await fetchHistoryListing();
+          if (!closedRef.current) syncPinsFromServer(press.name, listing);
+        } catch {
+          // The box stays as it was; the next press or reopen reads the pins.
+        }
+        if (!closedRef.current) {
+          dispatchSynced({ type: 'showNotice', error: historyPinFailedNotice(), sticky: false });
+        }
+      })
+      .finally(() => {
+        setBusyNameRef.current = null;
+      });
   };
 
   const pagesValid = parsePageSpec(settings.pages).ok;
@@ -256,8 +648,9 @@ export default function ExtractTab({
     if (onHandoffFiles(targetTab, filesToSend) === false) return;
     for (const entry of matching) {
       abortZipSave(entry.id);
-      dispatch({ type: 'remove', id: entry.id });
+      dispatchSynced({ type: 'remove', id: entry.id });
     }
+    syncBaselines();
     pendingFocus.current = state.entries.length > matching.length ? 'result' : 'start';
   };
 
@@ -266,7 +659,8 @@ export default function ExtractTab({
     if (!pagesValid && target?.status === 'done') return;
     abortZipSave(id);
     pendingFocus.current = 'result';
-    dispatch({ type: 'retry', id });
+    dispatchSynced({ type: 'retry', id });
+    syncBaselines();
   };
 
   const result = selected?.result ?? null;
@@ -306,13 +700,30 @@ export default function ExtractTab({
     >
       <StepIndicator current={stepFor(state)} />
 
+      {state.noticeError ? (
+        <div className={styles.notice}>
+          <ErrorNotice
+            error={state.noticeError}
+            actions={
+              <Button onPress={() => dispatchSynced({ type: 'dismissNotice' })}>{buttonCopy.close}</Button>
+            }
+          />
+        </div>
+      ) : null}
+
       {selected ? (
         <Workspace
           list={
             <FileList
-              entries={state.entries}
-              selectedId={state.selectedId}
-              onSelect={(id) => dispatch({ type: 'select', id })}
+              rows={historyRows}
+              onToggleSet={handleToggleSet}
+              expandedKeys={expandedKeys}
+              onToggleExpanded={toggleExpanded}
+              onRemoveVersion={removeEntry}
+              liveMessage={liveMessage}
+              nameChoices={nameChoices}
+              activeNameKey={activeNameKey}
+              onSelectName={selectNameByKey}
               onFiles={(files) => addFiles(files)}
               settings={settingsPanel}
               reread={rereadOffer}
@@ -329,7 +740,7 @@ export default function ExtractTab({
               onHandoff={onHandoffFiles ? handleHandoffToTab : undefined}
               onRemove={() => removeEntry(selected.id)}
               onRetry={() => rereadEntry(selected.id)}
-              onExported={() => dispatch({ type: 'exported', id: selected.id })}
+              onExported={() => dispatchSynced({ type: 'exported', id: selected.id })}
             />
           }
           evidence={hasEvidence(selected) ? <EvidencePanel entry={selected} /> : null}
@@ -345,7 +756,7 @@ export default function ExtractTab({
                 zipSaving={Boolean(zipSavingIds[selected.id])}
                 zipError={selectedZipError}
                 zipNotice={zipNoticesById[selected.id] ?? null}
-                onExported={() => dispatch({ type: 'exported', id: selected.id })}
+                onExported={() => dispatchSynced({ type: 'exported', id: selected.id })}
                 onSaveZip={() => void saveZipForEntry(selected.id, selected.result!.bundleId)}
                 onClearZipNotice={() => clearZipNotice(selected.id)}
                 rereadDisabled={!pagesValid}
