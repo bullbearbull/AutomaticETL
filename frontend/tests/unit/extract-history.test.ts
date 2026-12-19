@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import { extractErrorCopy, listCopy } from '../../src/features/extract/copy.ts';
 import {
@@ -637,4 +638,12 @@ describe('the extract reducer keeps stored versions in step with the history', (
     assert.equal(state.selectedId, 'b');
     assert.equal(statusFor(state).message, '“메모.docx”를 읽는 중이에요');
   });
+});
+
+test('the tab reopens its closed flag on every effect setup', () => {
+  // Development mounts effects twice (StrictMode): a flag left closed after
+  // the first cleanup would drop every history answer and save.
+  const extractTab = readFileSync(new URL('../../src/features/extract/ExtractTab.tsx', import.meta.url), 'utf-8');
+  const setup = extractTab.slice(extractTab.indexOf('// Stop a read or ZIP download in progress'));
+  assert.match(setup, /useEffect\(\(\) => \{\n\s+closedRef\.current = false;\n\s+return \(\) => \{\n\s+closedRef\.current = true;/);
 });

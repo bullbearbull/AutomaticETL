@@ -389,16 +389,17 @@ export default function ExtractTab({
     });
   }, [state, settings]);
 
-  // Stop a read or ZIP download in progress when the tab goes away.
-  useEffect(
-    () => () => {
+  // Stop a read or ZIP download in progress when the tab goes away. The flag
+  // is set again on each setup, because development mounts effects twice.
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
       closedRef.current = true;
       running.current?.controller.abort();
       for (const controller of zipRequests.current.values()) controller.abort();
       zipRequests.current.clear();
-    },
-    [],
-  );
+    };
+  }, []);
 
   // A control scrolled into view by focus stays clear of the sticky status
   // line, whose height changes as its text wraps (see ExtractTab.module.css).
