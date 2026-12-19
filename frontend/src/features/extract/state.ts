@@ -180,12 +180,24 @@ function mergeAddedEntries(
   return [...entries.slice(0, replaceIndex), ...added, ...entries.slice(replaceIndex + 1)];
 }
 
+/**
+ * Where a "pick another file" replaces an entry, or -1 to add after the rest.
+ * A version already kept in the file history is never dropped this way: it
+ * stays as an earlier version (it would come back from the history on the next
+ * start anyway), and the picked file joins as a new version.
+ */
+function replacedEntryIndex(entries: readonly ExtractEntry[], replaceId: string | undefined): number {
+  if (replaceId === undefined) return -1;
+  const index = entries.findIndex((entry) => entry.id === replaceId);
+  if (index < 0 || entries[index]?.serverVersionId !== undefined) return -1;
+  return index;
+}
+
 function addEntries(state: ExtractState, action: AddAction): ExtractState {
   if (action.files.length === 0) return state;
   const held = new Set(action.heldIds ?? []);
   const added = action.files.map((file) => toAddedEntry(file, action.now, held));
-  const replaceIndex =
-    action.replaceId === undefined ? -1 : state.entries.findIndex((entry) => entry.id === action.replaceId);
+  const replaceIndex = replacedEntryIndex(state.entries, action.replaceId);
   const entries = mergeAddedEntries(state.entries, added, replaceIndex);
   const selected = state.entries.find((entry) => entry.id === state.selectedId);
   const replacedSelected = replaceIndex >= 0 && state.selectedId === action.replaceId;

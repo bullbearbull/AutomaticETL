@@ -287,6 +287,23 @@ test('newly added batch auto-switches on completion even after manual select or 
   assert.equal(withBad.selectedId, 'c');
 });
 
+test('picking another file for a version already kept in the history keeps that version', () => {
+  let state = run([
+    { type: 'add', files: [file('kept', '보고서.docx')] },
+    { type: 'markFilesSaved', mappings: [{ id: 'kept', insertDateMs: 10, versionId: 'v-kept' }] },
+    { type: 'start', id: 'kept', settings: DEFAULT_SETTINGS, now: 11 },
+    { type: 'fail', id: 'kept', error: serverError(), now: 12 },
+    { type: 'select', id: 'kept' },
+  ]);
+  state = run([{ type: 'add', files: [file('picked', '보고서.docx')], replaceId: 'kept' }], state);
+  assert.deepEqual(
+    state.entries.map((entry) => entry.id),
+    ['kept', 'picked'],
+  );
+  assert.equal(state.entries[0]?.serverVersionId, 'v-kept');
+  assert.equal(state.selectedId, 'picked');
+});
+
 test('adding with replaceId replaces the failed entry in-place and clears failure tracking', () => {
   let state = run([
     { type: 'add', files: [file('ok', '정상.docx'), file('bad', '구형.xls')] },
