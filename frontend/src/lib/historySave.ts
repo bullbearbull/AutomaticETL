@@ -7,18 +7,18 @@ import { isAppError } from './errors.ts';
 import { isHistoryUnavailable } from './historyApi.ts';
 
 /** A file to store: its on-screen id, the name to store it under, and its content. */
-export interface HistorySaveItem {
+export interface HistorySaveItem<F extends Blob = File> {
   id: string;
   name: string;
-  file: File;
+  file: F;
 }
 
 /** What a save run needs from the screen; everything else is pure. */
-export interface HistorySaveDeps {
+export interface HistorySaveDeps<F extends Blob = File> {
   /** True once the tab is gone; the run then stops between files. */
   isClosed: () => boolean;
   /** Reads the file's content as base64, ready for `/api/history/add`. */
-  read: (file: File) => Promise<string>;
+  read: (file: F) => Promise<string>;
   /** Stores one version and returns the server's own insert time and id. */
   add: (request: { filename: string; contentBase64: string }) => Promise<{
     insertDateMs: number;
@@ -55,9 +55,9 @@ type SaveStep = {
  * every other failure leaves the screen's copy in place and is named once at
  * the end of the run, without retrying.
  */
-async function saveOneHistoryFile(
-  item: HistorySaveItem,
-  deps: HistorySaveDeps,
+async function saveOneHistoryFile<F extends Blob>(
+  item: HistorySaveItem<F>,
+  deps: HistorySaveDeps<F>,
 ): Promise<SaveStep> {
   let contentBase64: string;
   try {
@@ -93,9 +93,9 @@ async function saveOneHistoryFile(
  * A 403/409 means no further file can be stored here, so the run ends after
  * reporting it once.
  */
-export async function saveHistoryFiles(
-  items: readonly HistorySaveItem[],
-  deps: HistorySaveDeps,
+export async function saveHistoryItems<F extends Blob>(
+  items: readonly HistorySaveItem<F>[],
+  deps: HistorySaveDeps<F>,
 ): Promise<void> {
   const failed: string[] = [];
   const retryIds: string[] = [];
@@ -109,4 +109,12 @@ export async function saveHistoryFiles(
     if (outcome.step === 'stop') break;
   }
   if (failed.length > 0) deps.failed?.(failed, retryIds);
+}
+
+/** `saveHistoryItems` for the tabs that keep each added file as a `File`. */
+export function saveHistoryFiles(
+  items: readonly HistorySaveItem[],
+  deps: HistorySaveDeps,
+): Promise<void> {
+  return saveHistoryItems(items, deps);
 }

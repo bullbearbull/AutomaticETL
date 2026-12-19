@@ -9,11 +9,10 @@
  */
 import type { RequestOptions } from '../../api/http.ts';
 import { fileHistoryCopy } from '../../copy/fileHistory.ts';
-import { AppError, isAppError } from '../../lib/errors.ts';
+import { AppError } from '../../lib/errors.ts';
 import { nameKey } from '../../lib/fileHistory.ts';
 import {
   fetchHistoryListing,
-  isHistoryUnavailable,
   listingForTab,
   type HistoryListing,
   type HistoryVersionInfo,
@@ -27,6 +26,11 @@ import {
   type ListingHistoryVersion,
   type ListHistory,
 } from '../../lib/historyList.ts';
+import {
+  saveHistoryItems,
+  type HistorySaveDeps as SharedHistorySaveDeps,
+  type HistorySaveItem as SharedHistorySaveItem,
+} from '../../lib/historySave.ts';
 import { extractErrorCopy } from './copy.ts';
 import type { ExtractEntry } from './state.ts';
 
@@ -384,81 +388,13 @@ export function historyPinChangedNotice(): AppError {
   return new AppError({ kind: 'request', ...fileHistoryCopy.setChanged });
 }
 
-/** One file the history save stores. */
-export interface HistorySaveItem {
-  id: string;
-  name: string;
-  file: Blob;
-}
+/** One file the history save stores; this tab keeps each one as a `Blob`. */
+export type HistorySaveItem = SharedHistorySaveItem<Blob>;
 
-/** What a history save run needs from the screen; everything else is pure. */
-export interface HistorySaveDeps {
-  /** True once the tab is gone; the run then stops between files. */
-  isClosed: () => boolean;
-  /** Reads the file's content as base64, ready for `/api/history/add`. */
-  read: (file: Blob) => Promise<string>;
-  /** Stores one version and returns the server's own insert time and id. */
-  add: (request: { filename: string; contentBase64: string }) => Promise<{
-    insertDateMs: number;
-    versionId: string;
-  }>;
-  /** Records that the screen's entry now has a stored version. */
-  saved: (mapping: { id: string; insertDateMs: number; versionId: string }) => void;
-  /** A 403/409: the server cannot keep history for this client. */
-  unavailable: (status: number | null) => void;
-  /** Files this run could not store for any other reason, named once at the end. */
-  failed?: (names: readonly string[]) => void;
-}
+/** What a history save run needs from the screen (`lib/historySave.ts`). */
+export type HistorySaveDeps = SharedHistorySaveDeps<Blob>;
 
-type SaveStep = {
-  step: 'next' | 'stop';
-  failed: boolean;
-};
-
-/**
- * Reads and stores one file. Returns `'stop'` when the tab closed or the
- * server cannot keep history here (403/409 ends the run after one notice);
- * every other failure leaves the screen's copy in place and is named once at
- * the end of the run, without retrying.
- */
-async function saveOneHistoryFile(item: HistorySaveItem, deps: HistorySaveDeps): Promise<SaveStep> {
-  let contentBase64: string;
-  try {
-    contentBase64 = await deps.read(item.file);
-  } catch {
-    return { step: 'next', failed: true };
-  }
-  if (deps.isClosed()) return { step: 'stop', failed: false };
-  try {
-    const stored = await deps.add({ filename: item.name, contentBase64 });
-    if (deps.isClosed()) return { step: 'stop', failed: false };
-    deps.saved({ id: item.id, insertDateMs: stored.insertDateMs, versionId: stored.versionId });
-  } catch (error) {
-    if (isHistoryUnavailable(error)) {
-      deps.unavailable(isAppError(error) ? error.status ?? null : null);
-      return { step: 'stop', failed: false };
-    }
-    return { step: 'next', failed: true };
-  }
-  return { step: 'next', failed: false };
-}
-
-/**
- * Saves every added file into the history, one after another, and reports
- * each one as soon as the server answers. Closing the tab stops the run
- * between two files; a 403/409 ends it after reporting once; any other
- * failure is reported once at the end with every failed name.
- */
-export async function saveHistoryFiles(
-  items: readonly HistorySaveItem[],
-  deps: HistorySaveDeps,
-): Promise<void> {
-  const failed: string[] = [];
-  for (const item of items) {
-    if (deps.isClosed()) break;
-    const outcome = await saveOneHistoryFile(item, deps);
-    if (outcome.failed) failed.push(item.name);
-    if (outcome.step === 'stop') break;
-  }
-  if (failed.length > 0) deps.failed?.(failed);
+/** Saves the added files into the history the way every tab does (`lib/historySave.ts`). */
+export function saveHistoryFiles(items: readonly HistorySaveItem[], deps: HistorySaveDeps): Promise<void> {
+  return saveHistoryItems(items, deps);
 }
