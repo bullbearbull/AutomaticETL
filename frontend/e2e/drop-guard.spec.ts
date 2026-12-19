@@ -1,13 +1,11 @@
 import { dropZoneCopy, workspaceCopy } from '../src/copy/common.ts';
-import { listCopy, statusText, unitCopy } from '../src/features/extract/copy.ts';
+import { statusText } from '../src/features/extract/copy.ts';
 import { dropFiles, expectDocxRead, openWithDocx, resultRegion, statusLine } from './support/app.ts';
 import { DOCX_NAME, DROP_DOCX_NAME, docxFile } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
 import { APP_PATH, ORIGIN } from './support/server.ts';
 
 const STRAY_NAME = 'stray.docx';
-/** What the file list shows under the fixture DOCX once it is read. */
-const listMeta = `${unitCopy.page.count(1)} · ${listCopy.tables(1)}`;
 
 test('a file dropped outside a drop zone leaves the screen as it was', async ({ page }, testInfo) => {
   await openWithDocx(page);
@@ -45,9 +43,9 @@ test('a file dropped outside a drop zone leaves the screen as it was', async ({ 
   // The guard leaves real drop zones alone: a drop on the list's zone is read.
   await dropFiles(page, list.getByText(dropZoneCopy.compactHint), [docxFile(DROP_DOCX_NAME)], testInfo);
   await expect(statusLine(page, statusText.doneAll(2))).toBeVisible();
-  const options = list.getByRole('option');
-  await expect(options).toHaveCount(2);
-  await expect(options.nth(0)).toHaveAccessibleName(listCopy.option(DOCX_NAME, listMeta));
-  await expect(options.nth(1)).toHaveAccessibleName(listCopy.option(DROP_DOCX_NAME, listMeta));
+  const rows = list.locator('[data-file-history-row]');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText(DOCX_NAME);
+  await expect(rows.nth(1)).toContainText(DROP_DOCX_NAME);
   await expect(list).not.toContainText(STRAY_NAME);
 });

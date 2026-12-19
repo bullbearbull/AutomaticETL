@@ -2,10 +2,10 @@ import type { Locator, Page, Request } from '@playwright/test';
 import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
 import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
 import { startCopy } from '../src/features/search/copy.ts';
-import { openApp } from './support/app.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { linesDocxFile } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
+import { APP_PATH } from './support/server.ts';
 
 /** Two versions of one document name; each has a line only it holds. */
 const NAME = '자료_보관_규정.docx';
@@ -20,8 +20,9 @@ function searchPanel(page: Page): Locator {
   return page.getByRole('tabpanel', { name: tabLabels.search, exact: true });
 }
 
+/** Opens the search tab; the extract tab may have restored the same stored documents. */
 async function openSearchTab(page: Page): Promise<Locator> {
-  await openApp(page);
+  await page.goto(APP_PATH);
   const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
   await tabList.getByRole('tab', { name: tabLabels.search }).click();
   return searchPanel(page);

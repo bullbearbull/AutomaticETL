@@ -1,15 +1,24 @@
 import { useId, useRef, type ReactNode } from 'react';
-import { ListBox, ListBoxItem, useDrop } from 'react-aria-components';
-import { Button, FileDropZone, Icon } from '../../components/index.ts';
+import { useDrop } from 'react-aria-components';
+import { Button, FileDropZone, FileHistoryList, type FileHistoryListCopy } from '../../components/index.ts';
+import { fileHistoryCopy } from '../../copy/fileHistory.ts';
 import { filesFromItems } from '../../lib/dropFiles.ts';
+import type { HistoryRow } from '../../lib/historyList.ts';
 import { listCopy, rereadCopy } from './copy.ts';
-import { entryMeta, type ExtractEntry } from './state.ts';
 import styles from './FileList.module.css';
 
 export interface FileListProps {
-  entries: readonly ExtractEntry[];
-  selectedId: string | null;
-  onSelect: (id: string) => void;
+  /** One row per name, built from the shared file history list model. */
+  rows: readonly HistoryRow[];
+  onToggleSet: (press: { name: string; versionId: string; next: boolean }) => void;
+  expandedKeys: ReadonlySet<string>;
+  onToggleExpanded: (key: string) => void;
+  onRemoveVersion: (fileId: string) => void;
+  liveMessage: string | null;
+  /** Names whose baseline result can be shown; more than one adds the picker. */
+  nameChoices: readonly { key: string; name: string }[];
+  activeNameKey: string | null;
+  onSelectName: (key: string) => void;
   onFiles: (files: File[]) => void;
   /** The 세부 설정 panel, shared with the start screen. */
   settings: ReactNode;
@@ -17,13 +26,39 @@ export interface FileListProps {
   reread: { name: string; onReread: () => void; disabled?: boolean } | null;
 }
 
+const listCopyForHistory: FileHistoryListCopy = {
+  setUnavailableText: fileHistoryCopy.setUnavailable,
+  expandLabel: fileHistoryCopy.expandLabel,
+  collapseLabel: fileHistoryCopy.collapseLabel,
+  versionsLabel: fileHistoryCopy.versionsTitle,
+  latestTag: fileHistoryCopy.latestTag,
+  baselineTag: fileHistoryCopy.baselineTag,
+  insertDate: fileHistoryCopy.insertDate,
+  setLabel: fileHistoryCopy.setLabel,
+  setButton: fileHistoryCopy.setButton,
+  unsetButton: fileHistoryCopy.unsetButton,
+};
+
 /**
- * The 목록 column: every file with its state, [+ 파일 넣기], and 세부 설정.
- * Files dropped anywhere on the list are added too. Arrow keys move through
- * the list and show the file under focus.
+ * The 목록 column: one row per file name with its folded version history,
+ * the result picker when several names have results, [+ 파일 넣기], and
+ * 세부 설정. Files dropped anywhere on the list are added too.
  */
-export function FileList({ entries, selectedId, onSelect, onFiles, settings, reread }: Readonly<FileListProps>) {
-  const headingId = useId();
+export function FileList({
+  rows,
+  onToggleSet,
+  expandedKeys,
+  onToggleExpanded,
+  onRemoveVersion,
+  liveMessage,
+  nameChoices,
+  activeNameKey,
+  onSelectName,
+  onFiles,
+  settings,
+  reread,
+}: Readonly<FileListProps>) {
+  const pickerId = useId();
   const dropRef = useRef<HTMLDivElement>(null);
   const { dropProps, isDropTarget } = useDrop({
     ref: dropRef,
@@ -38,43 +73,37 @@ export function FileList({ entries, selectedId, onSelect, onFiles, settings, rer
   return (
     <div className={styles.root}>
       <div {...dropProps} ref={dropRef} className={styles.drop} data-drop-target={isDropTarget || undefined}>
-        <h2 id={headingId} className={styles.heading}>
-          {listCopy.heading(entries.length)}
-        </h2>
-        <ListBox
-          aria-labelledby={headingId}
-          items={entries}
-          selectionMode="single"
-          selectionBehavior="replace"
-          disallowEmptySelection
-          selectedKeys={selectedId ? [selectedId] : []}
-          onSelectionChange={(keys) => {
-            if (keys === 'all') return;
-            const [first] = keys;
-            if (first !== undefined) onSelect(String(first));
-          }}
-          className={styles.list}
-        >
-          {(entry) => (
-            <ListBoxItem
-              id={entry.id}
-              textValue={entry.name}
-              aria-label={listCopy.option(entry.name, entryMeta(entry))}
-              className={styles.item}
+        {nameChoices.length > 1 ? (
+          <div className={styles.picker}>
+            <label htmlFor={pickerId} className={styles.pickerLabel}>
+              {listCopy.viewingFileLabel}
+            </label>
+            <select
+              id={pickerId}
+              className={styles.pickerSelect}
+              value={activeNameKey ?? nameChoices[0]?.key ?? ''}
+              onChange={(event) => onSelectName(event.target.value)}
             >
-              <span className={`${styles.icon} ${styles[entry.status]}`}>
-                <EntryIcon status={entry.status} />
-              </span>
-              <span className={styles.text}>
-                {/* The space keeps name and note apart in the text, so the visible text stays inside the label. */}
-                <span className={styles.name}>{entry.name}</span>{' '}
-                <span className={`${styles.meta} ${entry.status === 'error' ? styles.metaError : ''}`}>
-                  {entryMeta(entry)}
-                </span>
-              </span>
-            </ListBoxItem>
-          )}
-        </ListBox>
+              {nameChoices.map((choice) => (
+                <option key={choice.key} value={choice.key}>
+                  {choice.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+        <FileHistoryList
+          heading={listCopy.heading(rows.length)}
+          meta={null}
+          rows={rows}
+          onToggleSet={onToggleSet}
+          expandedKeys={expandedKeys}
+          onToggleExpanded={onToggleExpanded}
+          onRemoveVersion={onRemoveVersion}
+          removeButton={listCopy.removeButton}
+          liveMessage={liveMessage}
+          copy={listCopyForHistory}
+        />
         <FileDropZone variant="compact" onFiles={onFiles} />
       </div>
 
@@ -93,17 +122,4 @@ export function FileList({ entries, selectedId, onSelect, onFiles, settings, rer
       </div>
     </div>
   );
-}
-
-function EntryIcon({ status }: Readonly<{ status: ExtractEntry['status'] }>) {
-  switch (status) {
-    case 'done':
-      return <Icon name="check" />;
-    case 'error':
-      return <Icon name="error" />;
-    case 'reading':
-      return <Icon name="spinner" />;
-    default:
-      return null;
-  }
 }

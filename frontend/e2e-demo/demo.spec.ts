@@ -8,7 +8,7 @@ import { expect, test, type Page, type Request } from '@playwright/test';
 import { appCopy, errorTemplateCopy, tabLabels, workspaceCopy } from '../src/copy/common.ts';
 import { demoCopy } from '../src/demo/copy.ts';
 import { exportCopy as databaseExportCopy, piiDialogCopy } from '../src/features/database/copy.ts';
-import { exportCopy as extractExportCopy, statusText } from '../src/features/extract/copy.ts';
+import { exportCopy as extractExportCopy, listCopy, statusText } from '../src/features/extract/copy.ts';
 import { resultCopy as searchResultCopy } from '../src/features/search/copy.ts';
 import { hwpxFile } from '../e2e/support/hwpx.ts';
 import { DEMO_ORIGIN } from '../playwright.demo.config.ts';
@@ -137,11 +137,12 @@ test('explains that HWP files need the installed version', async () => {
   await page.getByRole('tab', { name: tabLabels.extract }).click();
   const extract = panel(tabLabels.extract);
   await extract.locator('input[type="file"]').first().setInputFiles(hwpxFile('예시.hwpx'));
-  const failed = extract.getByRole('option', { name: /예시\.hwpx/ });
-  await expect(failed).toContainText('읽지 못했어요', { timeout: 60_000 });
-  await failed.click();
+  // The list shows one row per name; the picker above it chooses whose result shows.
+  await expect(extract.locator('[data-file-history-row]').filter({ hasText: '예시.hwpx' })).toHaveCount(1);
+  await extract.getByRole('combobox', { name: listCopy.viewingFileLabel }).selectOption({ label: '예시.hwpx' });
   const result = extract.getByRole('region', { name: workspaceCopy.result, exact: true });
   const notice = result.getByRole('alert');
+  await expect(notice).toBeVisible({ timeout: 60_000 });
   await notice.getByRole('button', { name: errorTemplateCopy.rawDetail }).click();
   await expect(notice.getByText(demoCopy.hwpUnsupported)).toBeVisible();
 });
