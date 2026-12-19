@@ -5,6 +5,7 @@ import {
   fetchHistoryFile,
   fetchHistoryListing,
   isHistoryUnavailable,
+  listingForTab,
   normalizeHistoryListing,
   pinHistoryVersion,
 } from '../../src/lib/historyApi.ts';
@@ -129,4 +130,28 @@ test('pinHistoryVersion reports a refused Set as an AppError with its status', a
       return true;
     },
   );
+});
+
+test('each tab keeps only the stored names of the formats it opens', () => {
+  const version = (name: string) => ({ versionId: `id-${name}`, name, insertDateMs: 1, size: 3 });
+  const listing = {
+    policy: 'oldest' as const,
+    names: ['report.csv', 'notes.PDF', 'sheet.xlsx', 'data.tsv', 'slides.pptx', 'README'].map((name) => ({
+      name,
+      versions: [version(name)],
+      pinned: name === 'notes.PDF' ? `id-${name}` : null,
+    })),
+  };
+  assert.deepEqual(
+    listingForTab(listing, 'database').names.map((group) => group.name),
+    ['report.csv', 'sheet.xlsx', 'data.tsv'],
+  );
+  assert.deepEqual(
+    listingForTab(listing, 'search').names.map((group) => group.name),
+    ['notes.PDF', 'sheet.xlsx', 'slides.pptx'],
+  );
+  // The tab default is the store's, whatever names are left out.
+  assert.equal(listingForTab(listing, 'database').policy, 'oldest');
+  // The listing given in is not changed.
+  assert.equal(listing.names.length, 6);
 });
