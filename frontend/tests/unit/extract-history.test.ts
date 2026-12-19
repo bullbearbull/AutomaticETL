@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { extractErrorCopy, listCopy } from '../../src/features/extract/copy.ts';
 import {
-  filterExtractListing,
+  fetchExtractHistoryListing,
   flattenListing,
   heldNewEntryIds,
   historyFilesUnreadableError,
@@ -32,7 +32,7 @@ import {
 } from '../../src/features/extract/state.ts';
 import { normalizeParseResponse } from '../../src/features/extract/api.ts';
 import { errorFromResponse } from '../../src/lib/errors.ts';
-import type { HistoryListing, HistoryVersionInfo } from '../../src/lib/historyApi.ts';
+import { listingForTab, type HistoryListing, type HistoryVersionInfo } from '../../src/lib/historyApi.ts';
 import type { HistoryState } from '../../src/lib/historyList.ts';
 import { sampleRaw } from './extract-sample.ts';
 
@@ -94,14 +94,44 @@ function apply(state: ExtractState, actions: readonly ExtractAction[]): ExtractS
   return actions.reduce(extractReducer, state);
 }
 
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
 describe('the extract tab keeps only its own formats from the shared history listing', () => {
-  test('a listing with CSV and PDF keeps only the PDF names and versions', () => {
-    const mixed = listing([
-      group('report.csv', [version('csv-1', 'report.csv', 100), version('csv-2', 'report.csv', 200)], 'csv-2'),
-      group('계약서.pdf', [version('pdf-2', '계약서.pdf', 400), version('pdf-1', '계약서.pdf', 300)], 'pdf-1'),
-      group('notes.tsv', [version('tsv-1', 'notes.tsv', 50)]),
-    ]);
-    const filtered = filterExtractListing(mixed);
+  test('the tab loader keeps only the extract formats from a mixed CSV and PDF listing', async () => {
+    const fetchImpl = (async () =>
+      jsonResponse({
+        policy: 'oldest',
+        names: [
+          {
+            name: 'report.csv',
+            pinned: 'csv-2',
+            versions: [
+              { version_id: 'csv-2', name: 'report.csv', insert_date_ms: 200, size: 10 },
+              { version_id: 'csv-1', name: 'report.csv', insert_date_ms: 100, size: 10 },
+            ],
+          },
+          {
+            name: '계약서.pdf',
+            pinned: 'pdf-1',
+            versions: [
+              { version_id: 'pdf-2', name: '계약서.pdf', insert_date_ms: 400, size: 10 },
+              { version_id: 'pdf-1', name: '계약서.pdf', insert_date_ms: 300, size: 10 },
+            ],
+          },
+          {
+            name: 'notes.tsv',
+            pinned: null,
+            versions: [{ version_id: 'tsv-1', name: 'notes.tsv', insert_date_ms: 50, size: 10 }],
+          },
+        ],
+      })) as unknown as typeof fetch;
+
+    const filtered = await fetchExtractHistoryListing({ fetchImpl });
     assert.deepEqual(
       filtered.names.map((item) => item.name),
       ['계약서.pdf'],
@@ -111,39 +141,40 @@ describe('the extract tab keeps only its own formats from the shared history lis
       ['pdf-2', 'pdf-1'],
     );
     assert.equal(filtered.names[0]?.pinned, 'pdf-1');
-    assert.equal(filtered.policy, mixed.policy);
+    assert.equal(filtered.policy, 'oldest');
     assert.deepEqual(
       restoredEntries(filtered).map((item) => item.name),
       ['계약서.pdf', '계약서.pdf'],
     );
   });
 
-  test('names without a supported format are dropped, and an unsupported version leaves its name empty', () => {
+  test('names without a supported format are dropped, and the supported names keep their order', () => {
     const mixed = listing([
       group('data.xlsx', [version('x1', 'data.xlsx', 100)]),
       group('보고서.pdf', [version('p1', '보고서.pdf', 100), version('p2', '보고서.pdf', 200)]),
       group('rows.csv', [version('c1', 'rows.csv', 300)]),
+      group('발표.PPTX', [version('s1', '발표.PPTX', 150)]),
     ]);
-    const filtered = filterExtractListing(mixed);
+    const filtered = listingForTab(mixed, 'extract');
     assert.deepEqual(
       filtered.names.map((item) => item.name),
-      ['data.xlsx', '보고서.pdf'],
+      ['data.xlsx', '보고서.pdf', '발표.PPTX'],
     );
-    const onlyCsv = filterExtractListing(listing([group('rows.csv', [version('c1', 'rows.csv', 300)])]));
+    const onlyCsv = listingForTab(listing([group('rows.csv', [version('c1', 'rows.csv', 300)])]), 'extract');
     assert.deepEqual(onlyCsv.names, []);
   });
 
-  test('a version that fails the extract format check by size is skipped too', () => {
-    const tooLarge = listing([
+  test('the shared filter decides by name format and keeps every version of a kept name', () => {
+    const listed = listing([
       group(
         '큰문서.pdf',
         [version('small', '큰문서.pdf', 100, 10), version('big', '큰문서.pdf', 200, 60 * 1024 * 1024)],
       ),
     ]);
-    const filtered = filterExtractListing(tooLarge);
+    const filtered = listingForTab(listed, 'extract');
     assert.deepEqual(
       filtered.names[0]?.versions.map((item) => item.versionId),
-      ['small'],
+      ['small', 'big'],
     );
   });
 });

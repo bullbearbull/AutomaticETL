@@ -1,9 +1,10 @@
 import type { Page } from '@playwright/test';
 import { buttonCopy, workspaceCopy } from '../src/copy/common.ts';
 import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
-import { extractErrorCopy, listCopy, startCopy, statusText } from '../src/features/extract/copy.ts';
+import { extractErrorCopy, listCopy, statusText } from '../src/features/extract/copy.ts';
 import { openApp, resultRegion, statusLine } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
+import { APP_PATH } from './support/server.ts';
 import { storeZip } from './support/zip.ts';
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -41,6 +42,45 @@ async function addVersion(page: Page, text: string, button: string): Promise<voi
   expect((await saved).ok()).toBe(true);
   await expect(resultRegion(page).getByRole('heading', { level: 2, name: NAME })).toBeVisible();
   await expect(resultRegion(page).getByText(text)).toBeVisible({ timeout: 20_000 });
+}
+
+/** A one-page PDF with one line of text, so the extract tab can read a stored PDF. */
+function pdfBuffer(text: string): Buffer {
+  const stream = Buffer.from(`BT\n/F1 12 Tf 72 720 Td (${text}) Tj\nET\n`, 'ascii');
+  const objs: Buffer[] = [
+    Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'ascii'),
+    Buffer.from('2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n', 'ascii'),
+    Buffer.from('3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n', 'ascii'),
+    Buffer.from(
+      '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+      'ascii',
+    ),
+    Buffer.concat([
+      Buffer.from(`5 0 obj\n<< /Length ${stream.length} >>\nstream\n`, 'ascii'),
+      stream,
+      Buffer.from('endstream\nendobj\n', 'ascii'),
+    ]),
+  ];
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'ascii')];
+  const offsets: number[] = [];
+  let cursor = parts[0]!.length;
+  for (const obj of objs) {
+    offsets.push(cursor);
+    parts.push(obj);
+    cursor += obj.length;
+  }
+  const xrefOffset = cursor;
+  parts.push(Buffer.from(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`, 'ascii'));
+  for (const off of offsets) {
+    parts.push(Buffer.from(`${String(off).padStart(10, '0')} 00000 n \n`, 'ascii'));
+  }
+  parts.push(
+    Buffer.from(
+      `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
+      'ascii',
+    ),
+  );
+  return Buffer.concat(parts);
 }
 
 function listRegion(page: Page) {
@@ -170,7 +210,7 @@ test('when history cannot be kept here the tab still extracts with a short notic
   await expect(page.getByText(notice.what)).toBeVisible();
 });
 
-test("another tab's CSV in the shared history is not shown and needs no notice", async ({
+test("the extract tab restores only its own formats from the shared history", async ({
   page,
   request,
 }) => {
@@ -179,14 +219,23 @@ test("another tab's CSV in the shared history is not shown and needs no notice",
     data: { filename: 'report.csv', content_base64: csv },
   });
   expect(added.ok()).toBe(true);
+  const pdf = pdfBuffer('Stored history line.').toString('base64');
+  const addedPdf = await request.post('/api/history/add', {
+    data: { filename: 'stored.pdf', content_base64: pdf },
+  });
+  expect(addedPdf.ok()).toBe(true);
 
   const listed = page.waitForResponse(
     (response) => new URL(response.url()).pathname === '/api/history',
   );
-  await openApp(page);
+  await page.goto(APP_PATH);
   expect((await listed).ok()).toBe(true);
 
-  await expect(page.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+  // The stored PDF is restored and read from its original; the CSV stays out.
+  await expect(resultRegion(page).getByRole('heading', { level: 2, name: 'stored.pdf' })).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(listRegion(page).getByText('stored.pdf')).toBeVisible();
   await expect(page.getByText('report.csv')).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
 });

@@ -7,11 +7,14 @@
  * Everything except the browser calls runs in a unit test without a DOM; the
  * save loop takes its server calls as dependencies.
  */
+import type { RequestOptions } from '../../api/http.ts';
 import { fileHistoryCopy } from '../../copy/fileHistory.ts';
 import { AppError, isAppError } from '../../lib/errors.ts';
 import { nameKey } from '../../lib/fileHistory.ts';
 import {
+  fetchHistoryListing,
   isHistoryUnavailable,
+  listingForTab,
   type HistoryListing,
   type HistoryVersionInfo,
 } from '../../lib/historyApi.ts';
@@ -25,7 +28,6 @@ import {
   type ListHistory,
 } from '../../lib/historyList.ts';
 import { extractErrorCopy } from './copy.ts';
-import { checkExtractFile } from './formats.ts';
 import type { ExtractEntry } from './state.ts';
 
 /**
@@ -39,24 +41,14 @@ export function modelId(entry: Pick<ExtractEntry, 'id' | 'serverVersionId'>): st
   return entry.serverVersionId ?? entry.id;
 }
 
-/** True when the version passes the extract tab's own format check (name and size). */
-export function isExtractHistoryVersion(version: Pick<HistoryVersionInfo, 'name' | 'size'>): boolean {
-  return checkExtractFile({ name: version.name, size: version.size }) === null;
-}
-
 /**
- * The listing narrowed to versions this tab can read. The history folder is
- * shared by every tab, so another tab's types (for example CSV) are dropped
- * silently: they never belong in this tab's list and need no notice.
+ * GET the stored history narrowed to the names this tab opens through the
+ * shared tab filter. The history folder is shared by every tab, so another
+ * tab's types (for example CSV) are dropped silently: they never belong in
+ * this tab's list and need no notice.
  */
-export function filterExtractListing(listing: HistoryListing): HistoryListing {
-  const names = listing.names
-    .map((group) => ({
-      ...group,
-      versions: group.versions.filter(isExtractHistoryVersion),
-    }))
-    .filter((group) => group.versions.length > 0);
-  return { names, policy: listing.policy };
+export async function fetchExtractHistoryListing(options: RequestOptions = {}): Promise<HistoryListing> {
+  return listingForTab(await fetchHistoryListing(options), 'extract');
 }
 
 /** The listing's versions, flat, with the applied dates the rows show. */

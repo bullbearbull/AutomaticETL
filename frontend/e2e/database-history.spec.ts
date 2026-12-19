@@ -4,6 +4,7 @@ import { databaseErrorCopy, resultCopy, settingsCopy, startCopy } from '../src/f
 import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
 import { openApp } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
+import { APP_PATH } from './support/server.ts';
 
 type AnalysisRequest = { files: Array<{ filename: string }> };
 
@@ -36,7 +37,7 @@ async function pickFiles(
 
 /** Opens the DB tab when it starts with files restored from history. */
 async function openDatabaseTabAfterRestore(page: Page): Promise<Locator> {
-  await openApp(page);
+  await page.goto(APP_PATH);
   const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
   await tabList.getByRole('tab', { name: tabLabels.database }).click();
   return page.getByRole('tabpanel', { name: tabLabels.database, exact: true });

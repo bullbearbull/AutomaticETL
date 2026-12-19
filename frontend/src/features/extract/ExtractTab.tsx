@@ -17,7 +17,6 @@ import { nameKey } from '../../lib/fileHistory.ts';
 import {
   addHistoryFile,
   fetchHistoryFile,
-  fetchHistoryListing,
   isHistoryUnavailable,
   pinHistoryVersion,
   type HistoryListing,
@@ -47,7 +46,7 @@ import { ExportBar, saveBlob, type ZipNotice } from './ExportBar.tsx';
 import { FileList } from './FileList.tsx';
 import { checkExtractFile, formatFromName, unitForFormat } from './formats.ts';
 import {
-  filterExtractListing,
+  fetchExtractHistoryListing,
   flattenListing,
   heldNewEntryIds,
   historyFilesUnreadableError,
@@ -202,10 +201,10 @@ export default function ExtractTab({
   const refreshHistoryPeriods = () => {
     const seq = historyPeriodsSeq.current + 1;
     historyPeriodsSeq.current = seq;
-    void fetchHistoryListing()
-      .then((raw) => {
+    void fetchExtractHistoryListing()
+      .then((listing) => {
         if (closedRef.current || seq !== historyPeriodsSeq.current) return;
-        setHistoryListing(flattenListing(filterExtractListing(raw)));
+        setHistoryListing(flattenListing(listing));
       })
       .catch(() => {
         // The rows keep the periods they had; a later save or reopen retries.
@@ -257,8 +256,7 @@ export default function ExtractTab({
   };
 
   /** Puts the server's pins on screen after a Set press was not applied as sent. */
-  const syncPinsFromServer = (name: string, rawListing: HistoryListing) => {
-    const listing = filterExtractListing(rawListing);
+  const syncPinsFromServer = (name: string, listing: HistoryListing) => {
     const next: HistoryState = {
       ...historyRef.current,
       pins: pinsFromListing(listing),
@@ -275,12 +273,11 @@ export default function ExtractTab({
   };
 
   /**
-   * Applies the stored list: pins, the same-name default, the stored versions
-   * not on screen yet (other tabs' types are skipped silently), and the
+   * Applies the stored list, already narrowed to this tab's formats: pins, the
+   * same-name default, the stored versions not on screen yet, and the
    * baseline of each name.
    */
-  const applyHistoryListing = (rawListing: HistoryListing, askedAt: number) => {
-    const listing = filterExtractListing(rawListing);
+  const applyHistoryListing = (listing: HistoryListing, askedAt: number) => {
     const historyBefore = historyRef.current;
     const answeredSince = new Set<string>();
     for (const [name, seq] of pinAnswers.current) {
@@ -301,10 +298,10 @@ export default function ExtractTab({
 
   const readHistoryListing = () => {
     const askedAt = pinAnswerSeq.current;
-    void fetchHistoryListing()
-      .then((raw) => {
+    void fetchExtractHistoryListing()
+      .then((listing) => {
         if (closedRef.current) return;
-        applyHistoryListing(raw, askedAt);
+        applyHistoryListing(listing, askedAt);
       })
       .catch((error: unknown) => {
         if (closedRef.current) return;
@@ -334,8 +331,8 @@ export default function ExtractTab({
         setPinsRevision((value) => value + 1);
         syncBaselines();
       };
-      void fetchHistoryListing()
-        .then((raw) => applyPolicy(filterExtractListing(raw).policy))
+      void fetchExtractHistoryListing()
+        .then((listing) => applyPolicy(listing.policy))
         .catch(() => applyPolicy(policy));
     };
     window.addEventListener(PICKED_POLICY_EVENT, onPicked);
@@ -588,7 +585,7 @@ export default function ExtractTab({
     setSetBusyName(press.name);
     void sendPinPress(
       { name: press.name, versionId: decision.versionId, shown: pinnedIdOf(historyRef.current, press.name) },
-      { list: () => fetchHistoryListing(), pin: (request) => pinHistoryVersion(request) },
+      { list: () => fetchExtractHistoryListing(), pin: (request) => pinHistoryVersion(request) },
     )
       .then((outcome) => {
         if (closedRef.current) return;
@@ -618,7 +615,7 @@ export default function ExtractTab({
         // The answer may be lost after the server applied the press, so the
         // server's pins are read back and shown; a failed read keeps the box.
         try {
-          const listing = await fetchHistoryListing();
+          const listing = await fetchExtractHistoryListing();
           if (!closedRef.current) syncPinsFromServer(press.name, listing);
         } catch {
           // The box stays as it was; the next press or reopen reads the pins.
