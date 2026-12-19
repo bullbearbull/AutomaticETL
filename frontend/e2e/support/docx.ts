@@ -48,6 +48,20 @@ export function makeDocx(): Buffer {
   return storeZip([{ name: 'word/document.xml', data: documentXml }]);
 }
 
+/** A DOCX with one paragraph per line, as `setInputFiles` takes it. */
+export function linesDocxFile(name: string, lines: readonly string[]) {
+  const documentXml =
+    '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    lines.map((line) => paragraph(line)).join('') +
+    '</w:body></w:document>';
+  return {
+    name,
+    mimeType: DOCX_MIME,
+    buffer: storeZip([{ name: 'word/document.xml', data: documentXml }]),
+  };
+}
+
 /** The DOCX as `setInputFiles` takes it. */
 export function docxFile(name: string = DOCX_NAME) {
   return { name, mimeType: DOCX_MIME, buffer: makeDocx() };

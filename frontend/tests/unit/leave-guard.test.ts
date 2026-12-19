@@ -45,7 +45,7 @@ test('a search tab holds nothing until a file or an index is there', () => {
   assert.equal(searchHolds(initialSearchState), false);
   const withFile: SearchState = {
     ...initialSearchState,
-    files: [{ id: 'f1', file: new File(['x'], 'x.docx'), name: 'x.docx', size: 1 }],
+    files: [{ id: 'f1', file: new File(['x'], 'x.docx'), name: 'x.docx', size: 1, insertedAt: 1 }],
   };
   assert.equal(searchHolds(withFile), true);
 });

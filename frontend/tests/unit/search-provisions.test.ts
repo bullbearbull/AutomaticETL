@@ -72,7 +72,7 @@ function sampleState(): SearchState {
   return searchReducer(
     searchReducer(initialSearchState, {
       type: 'mergeFiles',
-      items: [{ id: 'f1', file: fakeFile('rule.docx'), name: 'rule.docx', size: 64 }],
+      items: [{ id: 'f1', file: fakeFile('rule.docx'), name: 'rule.docx', size: 64, insertedAt: 1 }],
     }),
     {
       type: 'buildSucceeded',
