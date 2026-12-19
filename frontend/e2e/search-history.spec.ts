@@ -143,3 +143,43 @@ test('the search tab restores only the document formats it opens', async ({ page
   await expect.poll(() => lastBuild(builds).length, { timeout: 20_000 }).toBe(1);
   expect(lastBuild(builds).map((file) => file.name)).toEqual([NAME]);
 });
+
+test('history saves keep the order the documents were added in', async ({ page }) => {
+  const OTHER = linesDocxFile('기타_안내.docx', ['기타 안내']);
+  // The first save waits until the second batch is on screen, so a second
+  // batch that saved on its own would reach the server first.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const saved: string[] = [];
+  await page.route('**/api/history/add', async (route) => {
+    const body = JSON.parse(route.request().postData() ?? '{}') as { filename: string; content_base64: string };
+    const text = Buffer.from(body.content_base64, 'base64').toString('utf-8');
+    if (text.includes(EARLIER_LINE)) saved.push('earlier');
+    else if (text.includes(LATER_LINE)) saved.push('later');
+    else saved.push(body.filename);
+    if (saved.length === 1) await held;
+    await route.continue();
+  });
+  const builds = watchBuilds(page);
+  const panel = await openSearchTab(page);
+  await expect(panel.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+
+  let chooser = page.waitForEvent('filechooser');
+  await panel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  await (await chooser).setFiles([OTHER, EARLIER]);
+  await expect.poll(() => saved.length).toBe(1);
+
+  const secondBuild = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === '/api/docindex/build' && builds.length >= 1,
+  );
+  chooser = page.waitForEvent('filechooser');
+  await panel.getByRole('button', { name: buttonCopy.addFiles }).click();
+  await (await chooser).setFiles([LATER]);
+  await secondBuild;
+  release();
+
+  await expect.poll(() => saved.length, { timeout: 20_000 }).toBe(3);
+  expect(saved).toEqual(['기타_안내.docx', 'earlier', 'later']);
+});

@@ -5,15 +5,18 @@ import { listCopy, searchErrorCopy } from '../../src/features/search/copy.ts';
 import {
   baselineChanged,
   baselineSearchFiles,
+  historyAfterListing,
   historyFromListing,
   historyPinChangedNotice,
   historyPinFailedNotice,
+  historyRestoreTooLargeNotice,
   historySaveFailedNotice,
   historyUnavailableNotice,
   historyUnreadableError,
   mergeRestoredFiles,
   missingPinnedFiles,
   needsStoredContent,
+  restorableSearchFiles,
   restoredSearchFiles,
   searchListing,
   withStoredContent,
@@ -207,6 +210,63 @@ describe('the history notices name what happened', () => {
     assert.equal(historyUnreadableError(['a.docx']).what, 'a.docx 문서를 이 PC에서 불러오지 못했어요');
     assert.equal(historyPinFailedNotice().what, fileHistoryCopy.setFailed.what);
     assert.equal(historyPinChangedNotice().what, fileHistoryCopy.setChanged.what);
+    assert.equal(historyRestoreTooLargeNotice(['a.docx']).kind, 'tooLarge');
+    assert.equal(historyRestoreTooLargeNotice(['a.docx']).what, 'a.docx 문서는 다시 불러오지 않았어요');
+    assert.equal(
+      historyRestoreTooLargeNotice(['a.docx', 'b.docx']).what,
+      '이 PC에 남긴 문서 2개는 다시 불러오지 않았어요',
+    );
+  });
+});
+
+describe('a stored list does not undo a newer Set answer', () => {
+  test('a name answered after the list was asked for keeps its pin, set or cleared', () => {
+    const current: HistoryState = { policy: 'latest', pins: { 'b.docx': 'b-new' } };
+    const stored: HistoryListing = {
+      policy: 'oldest',
+      names: [
+        { name: 'A.docx', pinned: 'a1', versions: [{ versionId: 'a1', name: 'A.docx', insertDateMs: 1, size: 1 }] },
+        { name: 'b.docx', pinned: 'b-old', versions: [{ versionId: 'b-old', name: 'b.docx', insertDateMs: 1, size: 1 }] },
+        { name: 'c.docx', pinned: 'c1', versions: [{ versionId: 'c1', name: 'c.docx', insertDateMs: 1, size: 1 }] },
+      ],
+    };
+    // b.docx was pinned again and c.docx unpinned after the list was asked for.
+    const after = historyAfterListing(stored, current, new Set(['b.docx', 'c.docx']));
+    assert.equal(after.policy, 'oldest');
+    assert.deepEqual(after.pins, { 'A.docx': 'a1', 'b.docx': 'b-new' });
+    // With no newer answer the list's pins are taken as they are.
+    assert.deepEqual(historyAfterListing(stored, current, new Set()).pins, historyFromListing(stored).pins);
+  });
+});
+
+describe('opening the tab restores what the index can take', () => {
+  const stored = (id: string, name: string, insertedAt: number, size: number): SearchFileItem =>
+    doc(`history-${id}`, name, insertedAt, { file: new File([], name), size, serverVersionId: id });
+
+  test('the newest names come back while their baselines fit; the rest stay in history', () => {
+    const restored = [
+      stored('old', 'old.docx', 1, 30),
+      stored('mid1', 'mid.docx', 2, 50),
+      stored('mid2', 'mid.docx', 3, 20),
+      stored('new', 'new.docx', 4, 25),
+    ];
+    // Baselines (latest): new 25 + mid 20 = 45; old 30 would make 75.
+    const { items, skippedNames } = restorableSearchFiles([], restored, LATEST, 50);
+    assert.deepEqual(items.map((file) => file.id), ['history-mid1', 'history-mid2', 'history-new']);
+    assert.deepEqual(skippedNames, ['old.docx']);
+    // Under the oldest policy mid's baseline is 50, so only the newest name fits.
+    const oldest = restorableSearchFiles([], restored, { policy: 'oldest', pins: {} }, 50);
+    assert.deepEqual(oldest.items.map((file) => file.id), ['history-new']);
+    assert.deepEqual(oldest.skippedNames, ['mid.docx', 'old.docx']);
+  });
+
+  test('names on screen keep every stored version and count toward the limit', () => {
+    const onScreen = [doc('s1', 'mid.docx', 10, { size: 40 })];
+    const restored = [stored('mid1', 'mid.docx', 2, 5), stored('new', 'new.docx', 4, 15)];
+    const { items, skippedNames } = restorableSearchFiles(onScreen, restored, LATEST, 50);
+    assert.deepEqual(items.map((file) => file.id), ['history-mid1']);
+    assert.deepEqual(skippedNames, ['new.docx']);
+    assert.deepEqual(restorableSearchFiles([], [], LATEST, 50), { items: [], skippedNames: [] });
   });
 });
 

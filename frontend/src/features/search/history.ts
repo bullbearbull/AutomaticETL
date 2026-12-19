@@ -10,9 +10,12 @@
  */
 import { fileHistoryCopy } from '../../copy/fileHistory.ts';
 import { AppError } from '../../lib/errors.ts';
+import { nameKey } from '../../lib/fileHistory.ts';
+import { MAX_UPLOAD_BYTES } from '../../lib/files.ts';
 import { listingForTab, type HistoryListing } from '../../lib/historyApi.ts';
 import {
   normalizedPins,
+  pinsAfterListing,
   pinsOfListing,
   screenBaselineFiles,
   type HistoryState,
@@ -28,6 +31,61 @@ export function searchListing(listing: HistoryListing): HistoryListing {
 /** The same-name policy and the pins the stored list reports, keyed by `nameKey`. */
 export function historyFromListing(listing: HistoryListing): HistoryState {
   return { policy: listing.policy, pins: normalizedPins(pinsOfListing(listing)) };
+}
+
+/**
+ * The history a stored list leaves on screen. A Set answer that arrived after
+ * the list was asked for is newer than the list, so the names in
+ * `answeredSince` keep the pin `current` holds; every other name takes the
+ * list's pin.
+ */
+export function historyAfterListing(
+  listing: HistoryListing,
+  current: HistoryState,
+  answeredSince: ReadonlySet<string>,
+): HistoryState {
+  return { policy: listing.policy, pins: pinsAfterListing(pinsOfListing(listing), current, answeredSince) };
+}
+
+/**
+ * The stored versions a freshly opened tab puts back, kept under the combined
+ * upload limit the index build has. Names already on screen keep every
+ * stored version; other names come back newest first while the documents
+ * the index would get still fit, and the rest stay in this PC's history only
+ * (`skippedNames`).
+ */
+export function restorableSearchFiles(
+  onScreen: readonly SearchFileItem[],
+  restored: readonly SearchFileItem[],
+  history: HistoryState,
+  maxBytes: number = MAX_UPLOAD_BYTES,
+): { items: SearchFileItem[]; skippedNames: string[] } {
+  const shownNames = new Set(onScreen.map((file) => nameKey(file.name)));
+  const groups = new Map<string, SearchFileItem[]>();
+  for (const file of restored) {
+    const key = nameKey(file.name);
+    groups.set(key, [...(groups.get(key) ?? []), file]);
+  }
+  const newest = (files: readonly SearchFileItem[]) => Math.max(...files.map((file) => file.insertedAt));
+  const kept = new Set<string>(shownNames);
+  const skippedNames: string[] = [];
+  const order = [...groups.entries()]
+    .filter(([key]) => !shownNames.has(key))
+    .sort((a, b) => newest(b[1]) - newest(a[1]));
+  const totalOf = (keys: ReadonlySet<string>) =>
+    baselineSearchFiles(
+      mergeRestoredFiles(
+        onScreen,
+        restored.filter((file) => keys.has(nameKey(file.name))),
+      ),
+      history,
+    ).reduce((sum, file) => sum + file.size, 0);
+  for (const [key, files] of order) {
+    const next = new Set(kept).add(key);
+    if (totalOf(next) <= maxBytes) kept.add(key);
+    else skippedNames.push(files[0].name);
+  }
+  return { items: restored.filter((file) => kept.has(nameKey(file.name))), skippedNames };
 }
 
 /**
@@ -168,6 +226,11 @@ export function historySaveFailedNotice(names: readonly string[]): AppError {
 /** Error for stored versions the server could not return, naming each one. */
 export function historyUnreadableError(names: readonly string[]): AppError {
   return new AppError({ kind: 'unreadable', ...searchErrorCopy.historyFilesUnreadable(names) });
+}
+
+/** Short notice for stored documents left out on opening because they would not fit the index. */
+export function historyRestoreTooLargeNotice(names: readonly string[]): AppError {
+  return new AppError({ kind: 'tooLarge', ...searchErrorCopy.historyRestoreTooLarge(names) });
 }
 
 /** Short notice for a Set press the server refused; the box goes back. */

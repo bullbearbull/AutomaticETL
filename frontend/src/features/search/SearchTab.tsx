@@ -71,14 +71,17 @@ import {
 import { partitionHitsByRelevance } from './highlight.ts';
 import {
   baselineSearchFiles,
+  historyAfterListing,
   historyFromListing,
   historyPinChangedNotice,
   historyPinFailedNotice,
+  historyRestoreTooLargeNotice,
   historySaveFailedNotice,
   historyUnavailableNotice,
   historyUnreadableError,
   missingPinnedFiles,
   needsStoredContent,
+  restorableSearchFiles,
   restoredSearchFiles,
   searchListing,
 } from './history.ts';
@@ -515,6 +518,18 @@ export default function SearchTab({
   const historyUnavailableRef = useRef(false);
   /** The last insert time handed out, so two documents added together keep their order. */
   const lastInsertedAt = useRef(0);
+  /**
+   * Counts the Set answers applied so far; `pinAnswers` keeps, per pressed
+   * name, the count its last answer got. A stored list asked for before an
+   * answer arrived is older than that answer for its name.
+   */
+  const pinAnswerSeq = useRef(0);
+  const pinAnswers = useRef(new Map<string, number>());
+  /**
+   * The history saves run one batch after another, so the server stores the
+   * versions in the order they were added and a reload lists them the same way.
+   */
+  const historySaveChain = useRef<Promise<void>>(Promise.resolve());
 
   const historyRows = useMemo(
     () =>
@@ -818,14 +833,27 @@ export default function SearchTab({
     if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
   };
 
+  /** Notes a Set answer for `name`: stored lists asked for before it keep its pin. */
+  const notePinAnswer = (name: string) => {
+    pinAnswerSeq.current += 1;
+    pinAnswers.current.set(name, pinAnswerSeq.current);
+  };
+
   /**
    * Takes the stored list: its pins and policy, and the versions it names
-   * that are not on screen (`items`). A new baseline rebuilds the index.
+   * that are not on screen (`items`). A name whose Set answer arrived after
+   * the list was asked for (`askedAt`) keeps that answer's pin. A new
+   * baseline rebuilds the index.
    */
-  const applyStoredListing = (listing: HistoryListing, items: SearchFileItem[]) => {
+  const applyStoredListing = (listing: HistoryListing, items: SearchFileItem[], askedAt: number) => {
     setHistoryListing(listingHistoryVersions(listing));
     const before = stateRef.current;
-    const next = dispatchSynced({ type: 'restoreHistory', items, history: historyFromListing(listing) });
+    const answeredSince = new Set<string>();
+    for (const [name, seq] of pinAnswers.current) {
+      if (seq > askedAt) answeredSince.add(name);
+    }
+    const history = historyAfterListing(listing, before.history, answeredSince);
+    const next = dispatchSynced({ type: 'restoreHistory', items, history });
     if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
   };
 
@@ -849,7 +877,16 @@ export default function SearchTab({
    */
   const storeInHistory = (items: readonly SearchFileItem[]) => {
     if (historyUnavailableRef.current || items.length === 0) return;
-    void saveHistoryFiles(items, {
+    historySaveChain.current = historySaveChain.current
+      .then(() => {
+        if (closedRef.current || historyUnavailableRef.current) return;
+        return saveBatchInHistory(items);
+      })
+      .catch(() => undefined);
+  };
+
+  const saveBatchInHistory = (items: readonly SearchFileItem[]) =>
+    saveHistoryFiles(items, {
       isClosed: () => closedRef.current,
       read: (file) => readFileAsBase64(file),
       add: (request) => addHistoryFile(request),
@@ -867,15 +904,23 @@ export default function SearchTab({
     }).finally(() => {
       if (!closedRef.current) refreshHistoryDates();
     });
-  };
 
   // Lists the stored history on first open and shows this tab's versions again.
   useEffect(() => {
+    const askedAt = pinAnswerSeq.current;
     void fetchHistoryListing()
       .then((listing) => {
         if (closedRef.current) return;
         const own = searchListing(listing);
-        applyStoredListing(own, restoredSearchFiles(own));
+        // The index build takes 50MB at most, so the oldest names that would
+        // not fit stay in this PC's history only.
+        const { items, skippedNames } = restorableSearchFiles(
+          stateRef.current.files,
+          restoredSearchFiles(own),
+          historyFromListing(own),
+        );
+        applyStoredListing(own, items, askedAt);
+        if (skippedNames.length > 0) showHistoryNotice(historyRestoreTooLargeNotice(skippedNames));
       })
       .catch(() => {
         // Nothing to restore: the first add that meets the same failure says so.
@@ -895,9 +940,9 @@ export default function SearchTab({
   }, []);
 
   /** After a press the server may have changed: show the pins it holds now. */
-  const syncPinsFromServer = (listing: HistoryListing) => {
+  const syncPinsFromServer = (listing: HistoryListing, askedAt: number) => {
     const own = searchListing(listing);
-    applyStoredListing(own, missingPinnedFiles(stateRef.current.files, own));
+    applyStoredListing(own, missingPinnedFiles(stateRef.current.files, own), askedAt);
   };
 
   /**
@@ -940,12 +985,14 @@ export default function SearchTab({
         if (outcome.kind === 'changed') {
           // Another window pinned another version meanwhile: its pin stays.
           setLiveMessage(null);
-          syncPinsFromServer(outcome.listing);
+          syncPinsFromServer(outcome.listing, pinAnswerSeq.current);
+          notePinAnswer(press.name);
           showHistoryNotice(historyPinChangedNotice());
           return;
         }
         setLiveMessage(announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }));
         // Applied to the history as it is now, not to the snapshot at the press.
+        notePinAnswer(press.name);
         applyHistory(applyServerPin(stateRef.current.history, press.name, outcome.pinned));
       })
       .catch(async () => {
@@ -954,9 +1001,11 @@ export default function SearchTab({
         setLiveMessage(null);
         // The answer may be lost after the server applied the press, so the
         // server's pins are read back; a failed read keeps the box.
+        // Another Set answered while this list loads is newer than the list.
+        const askedAt = pinAnswerSeq.current;
         try {
           const listing = await fetchHistoryListing();
-          if (!closedRef.current) syncPinsFromServer(listing);
+          if (!closedRef.current) syncPinsFromServer(listing, askedAt);
         } catch {
           // The next press or reopen reads the pins.
         }

@@ -513,6 +513,14 @@ export const searchErrorCopy = {
     why: '이 PC에 기록을 남기는 중에 문제가 생겼어요.',
     how: '화면의 문서로는 계속 찾아볼 수 있어요.',
   }),
+  historyRestoreTooLarge: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 문서는 다시 불러오지 않았어요`
+        : `이 PC에 남긴 문서 ${names.length}개는 다시 불러오지 않았어요`,
+    why: '불러오면 색인에 넣을 문서가 한 번에 보낼 수 있는 크기(50MB)를 넘어요.',
+    how: '이 PC 이력에는 그대로 남아 있어요. 화면의 문서를 몇 개 빼고 다시 넣으면 그 문서로 찾아볼 수 있어요.',
+  }),
   historyFilesUnreadable: (names: readonly string[]) => ({
     what:
       names.length === 1
