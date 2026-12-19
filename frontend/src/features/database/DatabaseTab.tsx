@@ -2,31 +2,35 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } fro
 import type { TabProps } from '../../app/TabContent.tsx';
 import {
   ConfirmDialog,
+  FileHistoryList,
   StartScreen,
   StatusBar,
   StepIndicator,
   tabStatusHeight,
   Workspace,
   type AppTabStatus,
+  type FileHistoryListCopy,
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { formatBytes, MAX_UPLOAD_BYTES, readFileAsBase64 } from '../../lib/files.ts';
 import {
   addHistoryFile,
+  fetchHistoryFile,
+  fetchHistoryListing,
+  pinHistoryVersion,
+  type HistoryListing,
+} from '../../lib/historyApi.ts';
+import {
   analysisOptions,
   analyzeTables,
   buildDbDownloadFilename,
   exportMaskingKeyFile,
   extractEmptyDataFileName,
   fetchDownloadFile,
-  fetchHistoryFile,
-  fetchHistoryListing,
   fetchMaskingKeyStatus,
   loadDatabase,
-  pinHistoryVersion,
   saveBlobAsFile,
   type AnalyzeResult,
-  type HistoryListing,
   type LoadDbResult,
   type MaskingKeyStatus,
   type MaskingPolicy,
@@ -55,13 +59,13 @@ import {
 import {
   databaseErrorCopy,
   exportCopy,
-  fileHistoryCopy,
   listCopy,
   maskingKeyCopy,
   piiDialogCopy,
   startCopy,
   validationCopy,
 } from './copy.ts';
+import { fileHistoryCopy } from '../../copy/fileHistory.ts';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
 import { buildRejectedFilesError, checkDatabaseFile } from './formats.ts';
@@ -91,7 +95,6 @@ import {
   historyPinFailedNotice,
   historyRetryFailure,
   historyUnavailableNotice,
-  initialHistoryState,
   keepPendingHistoryBefore,
   mergeRestoredFiles,
   missingPinnedVersions,
@@ -106,7 +109,6 @@ import {
   saveHistoryFiles,
   sentFilesAfterAdd,
   sentFilesAfterAddWithReserved,
-  type HistoryState,
   type TooLargeVersion,
   type UnreadableVersion,
 } from './history.ts';
@@ -139,19 +141,19 @@ import {
   type DatabaseState,
 } from './state.ts';
 import { TableList } from './TableList.tsx';
-import { FileHistoryList, type FileHistoryListCopy } from './FileHistoryList.tsx';
+import { baselineTotalBytes, fileHistoryRows } from './historyList.ts';
 import {
   announceFor,
   applyServerPin,
-  baselineTotalBytes,
   decidePin,
-  fileHistoryRows,
+  initialHistoryState,
   pinnedIdOf,
   pinnedStateFor,
   pinsAfterListing,
   sendPinPress,
+  type HistoryState,
   type ListingHistoryVersion,
-} from './historyList.ts';
+} from '../../lib/historyList.ts';
 import styles from './DatabaseTab.module.css';
 
 type FocusTarget = TabFocusTarget;

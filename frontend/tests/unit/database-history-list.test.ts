@@ -1,26 +1,29 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+  baselineTotalBytes,
+  fileHistoryRows,
+  pickBaseline,
+  serverIdsOf,
+} from '../../src/features/database/historyList.ts';
+import {
   announceFor,
   appliedPeriodText,
   applyServerPin,
-  baselineTotalBytes,
   decidePin,
-  fileHistoryRows,
   groupsOf,
   pinnedIdOf,
   pinnedStateFor,
-  pickBaseline,
   resolveBaseline,
-  serverIdsOf,
   versionOrdinal,
+  type HistoryState,
   type ListHistory,
   type ListingHistoryVersion,
   pinsAfterListing,
   sendPinPress,
   serverPinOf,
-} from '../../src/features/database/historyList.ts';
-import type { HistoryState } from '../../src/features/database/history.ts';
+} from '../../src/lib/historyList.ts';
+import { listCopy } from '../../src/features/database/copy.ts';
 import type { DatabaseFileItemWithHistory } from '../../src/features/database/state.ts';
 import { removeVersion, setPinned } from '../../src/lib/fileHistory.ts';
 
@@ -52,6 +55,22 @@ function state(pins: Record<string, string> = {}, policy: 'latest' | 'oldest' = 
 }
 
 const NO_LISTING: ListingHistoryVersion[] = [];
+
+describe('the DB tab names each version remove button with its own label', () => {
+  test('every version of a row carries the DB list remove label of its name', () => {
+    const rows = fileHistoryRows(
+      [file('a', 'report.csv', 100), file('b', 'report.csv', 300)],
+      state(),
+      NO_LISTING,
+      null,
+      0,
+    );
+    assert.deepEqual(
+      rows[0]?.versions.map((version) => version.removeLabel),
+      [listCopy.removeFile('report.csv'), listCopy.removeFile('report.csv')],
+    );
+  });
+});
 
 describe('the file list shows one row per name with the baseline version', () => {
   test('the baseline is the newest version by default, and the name has one row', () => {

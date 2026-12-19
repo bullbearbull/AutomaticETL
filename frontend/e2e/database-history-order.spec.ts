@@ -1,6 +1,7 @@
 import type { Locator, Page, Route } from '@playwright/test';
 import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
-import { exportCopy, fileHistoryCopy, startCopy } from '../src/features/database/copy.ts';
+import { exportCopy, startCopy } from '../src/features/database/copy.ts';
+import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
 import { openApp, type FilePayload } from './support/app.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { expect, test } from './support/fixtures.ts';

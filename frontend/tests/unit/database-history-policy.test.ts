@@ -7,7 +7,7 @@ import {
   fileHistoryRows,
   pickBaseline,
 } from '../../src/features/database/historyList.ts';
-import type { HistoryState } from '../../src/features/database/history.ts';
+import type { HistoryState } from '../../src/lib/historyList.ts';
 
 /**
  * The settings tab and the DB tab are wired together by reading each other's

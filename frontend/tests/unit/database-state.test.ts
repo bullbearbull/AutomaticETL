@@ -6,8 +6,8 @@ import {
   requestFilesAfterAddWithReserved,
   sentFilesAfterAdd,
   sentFilesAfterAddWithReserved,
-  type HistoryState,
 } from '../../src/features/database/history.ts';
+import type { HistoryState } from '../../src/lib/historyList.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
 import {
   buildRejectedFilesError,
