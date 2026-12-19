@@ -1,9 +1,10 @@
 import type { Page } from '@playwright/test';
-import { buttonCopy, workspaceCopy } from '../src/copy/common.ts';
+import { buttonCopy, errorCopy, tabLabels, workspaceCopy } from '../src/copy/common.ts';
 import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
 import { extractErrorCopy, listCopy, statusText } from '../src/features/extract/copy.ts';
-import { openApp, resultRegion, statusLine } from './support/app.ts';
+import { openApp, resultRegion, statusLine, tabPanel } from './support/app.ts';
 import { expect, test } from './support/fixtures.ts';
+import { HWPX_NAME, HWPX_PARAGRAPH, hwpxFile } from './support/hwpx.ts';
 import { APP_PATH } from './support/server.ts';
 import { storeZip } from './support/zip.ts';
 
@@ -238,4 +239,83 @@ test("the extract tab restores only its own formats from the shared history", as
   await expect(listRegion(page).getByText('stored.pdf')).toBeVisible();
   await expect(page.getByText('report.csv')).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('picking another file for an unreadable stored version keeps that version, also after reload', async ({
+  page,
+}) => {
+  await openApp(page);
+  const calls = watchCalls(page);
+  const saved = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/history/add',
+  );
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  await (await chooser).setFiles([
+    { name: NAME, mimeType: DOCX_MIME, buffer: Buffer.from('not a docx file', 'utf-8') },
+  ]);
+  expect((await saved).ok()).toBe(true);
+  const pickOther = resultRegion(page).getByRole('button', { name: extractErrorCopy.actions.pickOther });
+  await expect(pickOther).toBeVisible({ timeout: 20_000 });
+
+  const savedAgain = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/history/add',
+  );
+  const otherChooser = page.waitForEvent('filechooser');
+  await pickOther.click();
+  await (await otherChooser).setFiles([docxPayload(NAME, LATER_TEXT)]);
+  expect((await savedAgain).ok()).toBe(true);
+  await expect(resultRegion(page).getByText(LATER_TEXT)).toBeVisible({ timeout: 20_000 });
+  expect(calls.filter((path) => path === '/api/history/add')).toHaveLength(2);
+
+  // The unreadable original is still a kept version, so the row shows both.
+  const row = listRegion(page).locator('[data-file-history-row]');
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText(fileHistoryCopy.latestTag)).toBeVisible();
+  await row.getByRole('button', { name: fileHistoryCopy.expandLabel(NAME, 2) }).click();
+  await expect(row.getByRole('listitem')).toHaveCount(2);
+
+  await page.reload();
+  await expect(resultRegion(page).getByText(LATER_TEXT)).toBeVisible({ timeout: 20_000 });
+  const reloadedRow = listRegion(page).locator('[data-file-history-row]');
+  await expect(reloadedRow).toHaveCount(1);
+  await reloadedRow.getByRole('button', { name: fileHistoryCopy.expandLabel(NAME, 2) }).click();
+  await expect(reloadedRow.getByRole('listitem')).toHaveCount(2);
+});
+
+test('a file handed over from the DB tab is kept once as a version of the extract tab', async ({
+  page,
+}) => {
+  await openApp(page);
+  const added: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname !== '/api/history/add') return;
+    added.push((JSON.parse(request.postData() ?? '{}') as { filename?: string }).filename ?? '');
+  });
+  await page.getByRole('tablist').getByRole('tab', { name: tabLabels.database }).click();
+  const dbPanel = tabPanel(page, tabLabels.database);
+  const chooser = page.waitForEvent('filechooser');
+  await dbPanel.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  await (await chooser).setFiles(hwpxFile());
+  // The DB tab does not keep a file it cannot open.
+  const saved = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/history/add',
+  );
+  await dbPanel
+    .getByRole('alert')
+    .getByRole('button', { name: errorCopy.unsupportedFile.goToTab(tabLabels.extract) })
+    .click();
+  expect((await saved).ok()).toBe(true);
+  const extractPanel = tabPanel(page, tabLabels.extract);
+  await expect(extractPanel.getByText(HWPX_PARAGRAPH)).toBeVisible({ timeout: 20_000 });
+  expect(added).toEqual([HWPX_NAME]);
+
+  await page.reload();
+  await expect(tabPanel(page, tabLabels.extract).getByText(HWPX_PARAGRAPH)).toBeVisible({
+    timeout: 20_000,
+  });
+  const row = listRegion(page).locator('[data-file-history-row]');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText(HWPX_NAME);
+  expect(added).toEqual([HWPX_NAME]);
 });
