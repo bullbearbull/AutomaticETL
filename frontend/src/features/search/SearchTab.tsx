@@ -1,8 +1,37 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { TabProps } from '../../app/TabContent.tsx';
-import { StartScreen, StatusBar, StepIndicator, Workspace, activityStatus, type AppTabStatus } from '../../components/index.ts';
+import {
+  FileHistoryList,
+  StartScreen,
+  StatusBar,
+  StepIndicator,
+  Workspace,
+  activityStatus,
+  type AppTabStatus,
+} from '../../components/index.ts';
+import { fileHistoryListCopy } from '../../copy/fileHistory.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
-import { readFileAsBase64 } from '../../lib/files.ts';
+import { formatBytes, readFileAsBase64 } from '../../lib/files.ts';
+import {
+  addHistoryFile,
+  fetchHistoryFile,
+  fetchHistoryListing,
+  pinHistoryVersion,
+  type HistoryListing,
+} from '../../lib/historyApi.ts';
+import {
+  announceFor,
+  applyServerPin,
+  decidePin,
+  listingHistoryVersions,
+  pinnedIdOf,
+  screenHistoryRows,
+  sendPinPress,
+  type HistoryState,
+  type ListingHistoryVersion,
+} from '../../lib/historyList.ts';
+import { PICKED_POLICY_EVENT, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
+import { saveHistoryFiles } from '../../lib/historySave.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
 import {
   planHandoffFollowup,
@@ -30,7 +59,7 @@ import {
   type DocumentTypeSelection,
   type ProvisionDateEditRequest,
 } from './api.ts';
-import { provisionCopy, searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
+import { listCopy, provisionCopy, searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
 import { DocumentList } from './DocumentList.tsx';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import {
@@ -40,6 +69,19 @@ import {
   checkSearchFile,
 } from './formats.ts';
 import { partitionHitsByRelevance } from './highlight.ts';
+import {
+  baselineSearchFiles,
+  historyFromListing,
+  historyPinChangedNotice,
+  historyPinFailedNotice,
+  historySaveFailedNotice,
+  historyUnavailableNotice,
+  historyUnreadableError,
+  missingPinnedFiles,
+  needsStoredContent,
+  restoredSearchFiles,
+  searchListing,
+} from './history.ts';
 import type { ProvisionDateFeedback } from './ProvisionTreePanel.tsx';
 import {
   collectReplayableDateOverrides,
@@ -450,6 +492,44 @@ export default function SearchTab({
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  /** Applies an action to `stateRef` at once, so the next step of a callback reads its result. */
+  const dispatchSynced = (action: SearchAction): SearchState => {
+    const next = searchReducer(stateRef.current, action);
+    stateRef.current = next;
+    dispatch(action);
+    return next;
+  };
+
+  // The same-name list: the stored versions' applied dates, which names are
+  // open, the name whose Set waits for the server, and what to read out.
+  const [historyListing, setHistoryListing] = useState<readonly ListingHistoryVersion[]>([]);
+  const [expandedNames, setExpandedNames] = useState<ReadonlySet<string>>(() => new Set());
+  const [liveMessage, setLiveMessage] = useState<string | null>(null);
+  const [setBusyName, setSetBusyName] = useState<string | null>(null);
+  const setBusyNameRef = useRef<string | null>(null);
+  /** Bumped when a Set press settles, so its box follows the rows again. */
+  const [pressSeq, setPressSeq] = useState(0);
+  /** True once the tab is gone: late answers change nothing. */
+  const closedRef = useRef(false);
+  /** True once the server said it cannot keep history here (403/409). */
+  const historyUnavailableRef = useRef(false);
+  /** The last insert time handed out, so two documents added together keep their order. */
+  const lastInsertedAt = useRef(0);
+
+  const historyRows = useMemo(
+    () =>
+      screenHistoryRows(state.files, state.history, historyListing, {
+        busyName: setBusyName,
+        pressSeq,
+        removeLabel: listCopy.removeFile,
+      }),
+    [state.files, state.history, historyListing, setBusyName, pressSeq],
+  );
+  const baselineBytes = useMemo(
+    () => baselineSearchFiles(state.files, state.history).reduce((sum, file) => sum + file.size, 0),
+    [state.files, state.history],
+  );
+
   // App asks for the leave confirmation while this tab holds a file or a result.
   useEffect(() => {
     onHoldsChange?.(searchHolds(state));
@@ -457,9 +537,13 @@ export default function SearchTab({
 
   const onUploadFilesChangeRef = useRef(onUploadFilesChange);
   onUploadFilesChangeRef.current = onUploadFilesChange;
+  // A handoff from another tab is checked against what the index gets: one
+  // baseline version per name.
   useEffect(() => {
-    onUploadFilesChangeRef.current?.(state.files.map((f) => ({ name: f.name, size: f.size })));
-  }, [state.files]);
+    onUploadFilesChangeRef.current?.(
+      baselineSearchFiles(state.files, state.history).map((f) => ({ name: f.name, size: f.size })),
+    );
+  }, [state.files, state.history]);
 
   useEffect(() => {
     const busy = state.buildPhase === 'building' || state.searching;
@@ -469,17 +553,18 @@ export default function SearchTab({
     onActivityChange?.(activity);
   }, [onActivityChange, state.buildPhase, state.searching, state.error, state.lastSearchFailed, state.index]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
       buildController.current?.abort();
       searchController.current?.abort();
       sectionController.current?.abort();
       tableController.current?.abort();
       provisionController.current?.abort();
       provisionEditController.current?.abort();
-    },
-    [],
-  );
+    };
+  }, []);
 
   // Keeps focused controls clear of the status line. The line wraps, so it is
   // measured; the start screen has it too, so the effect runs when it mounts.
@@ -531,6 +616,37 @@ export default function SearchTab({
     setProvisionDateFeedback({ text, tone, seq: provisionFeedbackSeq.current });
   };
 
+  /**
+   * The content of each baseline document. A version restored from the file
+   * history is read back from the server here, once: the list then keeps the
+   * content for later builds. Names whose stored content could not be read
+   * are returned in `unreadable`.
+   */
+  const readBaselineContents = async (
+    baseline: readonly SearchFileItem[],
+    signal: AbortSignal,
+  ): Promise<{ files: Array<{ name: string; file: File }>; unreadable: string[] }> => {
+    const unreadable: string[] = [];
+    const read = await Promise.all(
+      baseline.map(async (item) => {
+        if (!needsStoredContent(item)) return { name: item.name, file: item.file };
+        try {
+          const file = await fetchHistoryFile(
+            { name: item.name, insertDateMs: item.insertedAt },
+            { signal },
+          );
+          if (!closedRef.current) dispatchSynced({ type: 'historyContent', id: item.id, file });
+          return { name: item.name, file };
+        } catch (error) {
+          if (isAbortedFailure(signal, error)) throw error;
+          unreadable.push(item.name);
+          return null;
+        }
+      }),
+    );
+    return { files: read.filter((entry) => entry !== null), unreadable };
+  };
+
   const buildIndexForFiles = async (
     items: readonly SearchFileItem[],
     fileRevision: number,
@@ -538,9 +654,13 @@ export default function SearchTab({
       abortInFlightSubRequests?: boolean;
       preferredDocFilterId?: string;
       docType?: DocumentTypeSelection;
+      /** The history that picks each name's baseline; the current one by default. */
+      history?: HistoryState;
     } = {},
   ): Promise<DocIndexBuildResult | null> => {
-    if (items.length === 0) return null;
+    // One version per name goes into the index: the pinned one, or the tab default.
+    const baseline = baselineSearchFiles(items, options.history ?? stateRef.current.history);
+    if (baseline.length === 0) return null;
     buildController.current?.abort();
     if (options.abortInFlightSubRequests !== false) {
       searchController.current?.abort();
@@ -557,8 +677,19 @@ export default function SearchTab({
 
     dispatch({ type: 'startBuild', now: Date.now() });
     try {
+      const contents = await readBaselineContents(baseline, controller.signal);
+      if (seq !== buildSeq.current || stateRef.current.fileRevision !== fileRevision) return null;
+      if (contents.unreadable.length > 0) {
+        dispatch({
+          type: 'buildFailed',
+          error: historyUnreadableError(contents.unreadable),
+          fileRevision,
+          now: Date.now(),
+        });
+        return null;
+      }
       const encoded = await Promise.all(
-        items.map(async (item) => ({
+        contents.files.map(async (item) => ({
           filename: item.name,
           content_base64: await readFileAsBase64(item.file, { signal: controller.signal }),
         })),
@@ -664,6 +795,187 @@ export default function SearchTab({
     return promise;
   };
 
+  /**
+   * Builds the index again after the documents it gets changed (another
+   * baseline version, a restored name): the old sub-views belong to the old
+   * index.
+   */
+  const rebuildForBaseline = (next: SearchState) => {
+    expiredRebuildRef.current = null;
+    resetSubViews();
+    setActiveTab('results');
+    if (next.files.length === 0) return;
+    void buildIndexForFiles(next.files, next.fileRevision, {
+      preferredDocFilterId: next.docFilterId,
+      history: next.history,
+    });
+  };
+
+  /** Applies another history (pins or policy); a new baseline rebuilds the index. */
+  const applyHistory = (history: HistoryState) => {
+    const before = stateRef.current;
+    const next = dispatchSynced({ type: 'setHistory', history });
+    if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
+  };
+
+  /**
+   * Takes the stored list: its pins and policy, and the versions it names
+   * that are not on screen (`items`). A new baseline rebuilds the index.
+   */
+  const applyStoredListing = (listing: HistoryListing, items: SearchFileItem[]) => {
+    setHistoryListing(listingHistoryVersions(listing));
+    const before = stateRef.current;
+    const next = dispatchSynced({ type: 'restoreHistory', items, history: historyFromListing(listing) });
+    if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
+  };
+
+  /** Re-reads the stored list for the applied dates the rows show. */
+  const refreshHistoryDates = () => {
+    void fetchHistoryListing()
+      .then((listing) => {
+        if (!closedRef.current) setHistoryListing(listingHistoryVersions(searchListing(listing)));
+      })
+      .catch(() => {
+        // The rows keep the dates they had.
+      });
+  };
+
+  const showHistoryNotice = (notice: AppError) => dispatch({ type: 'setHistoryNotice', notice });
+
+  /**
+   * Keeps each new document on this PC as its own version. A failure leaves
+   * the screen's copy in place and shows one short notice; once the server
+   * says it cannot keep history here (403/409) nothing more is sent.
+   */
+  const storeInHistory = (items: readonly SearchFileItem[]) => {
+    if (historyUnavailableRef.current || items.length === 0) return;
+    void saveHistoryFiles(items, {
+      isClosed: () => closedRef.current,
+      read: (file) => readFileAsBase64(file),
+      add: (request) => addHistoryFile(request),
+      saved: (stored) => {
+        const before = stateRef.current;
+        const next = dispatchSynced({ type: 'historySaved', id: stored.id, versionId: stored.versionId });
+        if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
+      },
+      unavailable: (status) => {
+        if (historyUnavailableRef.current) return;
+        historyUnavailableRef.current = true;
+        showHistoryNotice(historyUnavailableNotice(status));
+      },
+      failed: (names) => showHistoryNotice(historySaveFailedNotice(names)),
+    }).finally(() => {
+      if (!closedRef.current) refreshHistoryDates();
+    });
+  };
+
+  // Lists the stored history on first open and shows this tab's versions again.
+  useEffect(() => {
+    void fetchHistoryListing()
+      .then((listing) => {
+        if (closedRef.current) return;
+        const own = searchListing(listing);
+        applyStoredListing(own, restoredSearchFiles(own));
+      })
+      .catch(() => {
+        // Nothing to restore: the first add that meets the same failure says so.
+      });
+  }, []);
+
+  // A same-name policy the settings tab saved picks the baseline from now on.
+  useEffect(() => {
+    const onPicked = (event: Event) => {
+      const policy = pickedPolicyFrom(event);
+      if (closedRef.current || policy === null) return;
+      if (policy === stateRef.current.history.policy) return;
+      applyHistory({ ...stateRef.current.history, policy });
+    };
+    window.addEventListener(PICKED_POLICY_EVENT, onPicked);
+    return () => window.removeEventListener(PICKED_POLICY_EVENT, onPicked);
+  }, []);
+
+  /** After a press the server may have changed: show the pins it holds now. */
+  const syncPinsFromServer = (listing: HistoryListing) => {
+    const own = searchListing(listing);
+    applyStoredListing(own, missingPinnedFiles(stateRef.current.files, own));
+  };
+
+  /**
+   * A Set press: pins the version as its name's baseline, or unpins the name.
+   * The server answers first; the index is built again when the baseline is
+   * another version now.
+   */
+  const handleToggleSet = (press: { name: string; versionId: string; next: boolean }) => {
+    const decision =
+      setBusyNameRef.current === null
+        ? decidePin(stateRef.current.history, {
+            name: press.name,
+            serverId: press.versionId,
+            next: press.next,
+          })
+        : null;
+    if (decision === null || decision.type === 'inert') {
+      // Another name is waiting, or nothing changes: the box goes back.
+      setPressSeq((value) => value + 1);
+      return;
+    }
+    setBusyNameRef.current = press.name;
+    setSetBusyName(press.name);
+    const settle = () => {
+      setBusyNameRef.current = null;
+      setSetBusyName(null);
+      setPressSeq((value) => value + 1);
+    };
+    void sendPinPress(
+      {
+        name: press.name,
+        versionId: decision.versionId,
+        shown: pinnedIdOf(stateRef.current.history, press.name),
+      },
+      { list: () => fetchHistoryListing(), pin: (request) => pinHistoryVersion(request) },
+    )
+      .then((outcome) => {
+        if (closedRef.current) return;
+        settle();
+        if (outcome.kind === 'changed') {
+          // Another window pinned another version meanwhile: its pin stays.
+          setLiveMessage(null);
+          syncPinsFromServer(outcome.listing);
+          showHistoryNotice(historyPinChangedNotice());
+          return;
+        }
+        setLiveMessage(announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }));
+        // Applied to the history as it is now, not to the snapshot at the press.
+        applyHistory(applyServerPin(stateRef.current.history, press.name, outcome.pinned));
+      })
+      .catch(async () => {
+        if (closedRef.current) return;
+        settle();
+        setLiveMessage(null);
+        // The answer may be lost after the server applied the press, so the
+        // server's pins are read back; a failed read keeps the box.
+        try {
+          const listing = await fetchHistoryListing();
+          if (!closedRef.current) syncPinsFromServer(listing);
+        } catch {
+          // The next press or reopen reads the pins.
+        }
+        if (!closedRef.current) showHistoryNotice(historyPinFailedNotice());
+      });
+  };
+
+  const toggleExpanded = (key: string) => {
+    const opening = !expandedNames.has(key);
+    setExpandedNames((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    const row = historyRows.find((entry) => entry.key === key);
+    setLiveMessage(opening && row?.baselineIsLatest ? announceFor({ kind: 'latest', name: row.name }) : null);
+  };
+
   const consumedHandoffId = useRef<number | null>(null);
   const addFiles = (
     incoming: File[],
@@ -672,17 +984,30 @@ export default function SearchTab({
   ) => {
     if (incoming.length === 0) return;
 
-    const batch = prepareTabUploadBatch(incoming, stateRef.current.files, {
+    // Every accepted document is a new version (a name already on screen
+    // keeps its versions), so the size check measures what the index would
+    // get after the add: one baseline per name.
+    const batch = prepareTabUploadBatch(incoming, [], {
       currentTab: 'search',
       hasActiveResult: Boolean(stateRef.current.index),
       fromHandoff: Boolean(options?.fromHandoff),
       validateFile: checkSearchFile,
       createItem: (file): SearchFileItem => {
         nextId.current += 1;
-        return { id: `searchfile-${nextId.current}`, file, name: file.name, size: file.size };
+        lastInsertedAt.current = Math.max(Date.now(), lastInsertedAt.current + 1);
+        return {
+          id: `searchfile-${nextId.current}`,
+          file,
+          name: file.name,
+          size: file.size,
+          insertedAt: lastInsertedAt.current,
+        };
       },
       buildRejectedError: buildRejectedSearchFilesError,
-      checkCombinedSize: checkCombinedUploadSize,
+      checkCombinedSizeForItems: (_combined, newItems) =>
+        checkCombinedUploadSize(
+          baselineSearchFiles([...stateRef.current.files, ...newItems], stateRef.current.history),
+        ),
     });
 
     if (batch.kind === 'rejected') {
@@ -696,11 +1021,15 @@ export default function SearchTab({
     const nextFileRevision = stateRef.current.fileRevision + 1;
     setHandoffState(batch.handoffState);
     const prevDocFilterId = stateRef.current.docFilterId;
+    const nextFiles = [...stateRef.current.files, ...batch.newItems];
     expiredRebuildRef.current = null;
     resetSubViews();
     setActiveTab('results');
     dispatch({ type: 'mergeFiles', items: batch.newItems, skippedNotice: batch.skippedNotice });
-    buildIndexForFiles(batch.combined, nextFileRevision, { preferredDocFilterId: prevDocFilterId }).catch(
+    // Keep each new document on this PC as its own version; a failure leaves
+    // this screen's copy in place and shows a short notice.
+    storeInHistory(batch.newItems);
+    buildIndexForFiles(nextFiles, nextFileRevision, { preferredDocFilterId: prevDocFilterId }).catch(
       () => undefined,
     );
   };
@@ -1390,9 +1719,24 @@ export default function SearchTab({
           onEvidenceOpenChange={setEvidenceOpen}
           list={
             <DocumentList
-              files={state.files}
+              fileList={
+                <FileHistoryList
+                  heading={listCopy.filesHeading(historyRows.length)}
+                  meta={historyRows.length > 0 ? listCopy.totalSize(formatBytes(baselineBytes)) : null}
+                  rows={historyRows}
+                  onToggleSet={handleToggleSet}
+                  expandedKeys={expandedNames}
+                  onToggleExpanded={toggleExpanded}
+                  onRemoveVersion={removeFile}
+                  removeButton={listCopy.removeButton}
+                  liveMessage={liveMessage}
+                  disabled={state.buildPhase === 'building'}
+                  copy={fileHistoryListCopy}
+                />
+              }
+              historyNotice={state.historyNotice}
+              onDismissHistoryNotice={() => dispatch({ type: 'dismissHistoryNotice' })}
               onFiles={(files) => addFiles(files)}
-              onRemoveFile={removeFile}
               index={state.index}
               docFilterId={state.docFilterId}
               onDocFilterChange={handleDocFilterChange}

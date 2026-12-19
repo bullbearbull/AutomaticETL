@@ -89,7 +89,7 @@ test('search step transitions and status messages follow copy rules (never menti
 
   state = searchReducer(state, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100, insertedAt: 1 }],
   });
   state = searchReducer(state, { type: 'startBuild', now: 100 });
   assert.equal(statusFor(state).tone, 'busy');
@@ -132,7 +132,7 @@ test('search step transitions and status messages follow copy rules (never menti
 test('file changes mark old index stale, ignore late responses, and clear searching cleanly', () => {
   let state = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100, insertedAt: 2 }],
   });
   state = searchReducer(state, {
     type: 'buildSucceeded',
@@ -146,7 +146,7 @@ test('file changes mark old index stale, ignore late responses, and clear search
   // Adding a second file invalidates old search & marks index stale immediately.
   state = searchReducer(state, {
     type: 'mergeFiles',
-    items: [{ id: 'f2', file: fakeFile('b.docx'), name: 'b.docx', size: 100 }],
+    items: [{ id: 'f2', file: fakeFile('b.docx'), name: 'b.docx', size: 100, insertedAt: 3 }],
   });
   assert.equal(isIndexStale(state), true);
   assert.equal(canSearch(state), false);
@@ -184,7 +184,7 @@ test('file changes mark old index stale, ignore late responses, and clear search
   // Expired-index rebuild failure on already-indexed fileRevision also invalidates indexedFileRevision for retry.
   let expiredState = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100, insertedAt: 4 }],
   });
   expiredState = searchReducer(expiredState, {
     type: 'buildSucceeded',
@@ -205,7 +205,7 @@ test('file changes mark old index stale, ignore late responses, and clear search
 test('cancelSearch and searchFailed always reset searching flag', () => {
   let state = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100, insertedAt: 5 }],
   });
   state = searchReducer(state, {
     type: 'buildSucceeded',
@@ -235,7 +235,7 @@ test('cancelSearch and searchFailed always reset searching flag', () => {
 test('fragment-only hits clear selectedHitId and show warning status', () => {
   let state = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100, insertedAt: 6 }],
   });
   state = searchReducer(state, {
     type: 'buildSucceeded',
@@ -282,7 +282,7 @@ test('fragment-only hits clear selectedHitId and show warning status', () => {
 test('setDocFilter clears prior search results and setNoticeError preserves in-flight searching', () => {
   let state = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100, insertedAt: 7 }],
   });
   state = searchReducer(state, {
     type: 'buildSucceeded',
@@ -324,7 +324,7 @@ test('setDocFilter clears prior search results and setNoticeError preserves in-f
 test('partitionedHits caches search results and clears on searchFailed/mergeFiles', () => {
   let state = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100, insertedAt: 8 }],
   });
   state = searchReducer(state, {
     type: 'buildSucceeded',
@@ -361,7 +361,7 @@ test('partitionedHits caches search results and clears on searchFailed/mergeFile
   assert.notEqual(state.partitionedHits, null);
   state = searchReducer(state, {
     type: 'mergeFiles',
-    items: [{ id: 'f2', file: fakeFile('b.docx'), name: 'b.docx', size: 100 }],
+    items: [{ id: 'f2', file: fakeFile('b.docx'), name: 'b.docx', size: 100, insertedAt: 9 }],
   });
   assert.equal(state.partitionedHits, null);
 });
@@ -369,7 +369,7 @@ test('partitionedHits caches search results and clears on searchFailed/mergeFile
 test('scope change re-runs the query only after a failed search, not after other notices', () => {
   let state = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('a.docx'), name: 'a.docx', size: 100, insertedAt: 10 }],
   });
   state = searchReducer(state, {
     type: 'buildSucceeded',
@@ -421,7 +421,7 @@ test('dismissValidationError restores prior build error, timestamps, or idle/rea
 
   let state = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 's1', file: fakeFile('broken.pdf'), name: 'broken.pdf', size: 100 }],
+    items: [{ id: 's1', file: fakeFile('broken.pdf'), name: 'broken.pdf', size: 100, insertedAt: 11 }],
   });
   state = searchReducer(state, { type: 'startBuild', now: 1000 });
   state = searchReducer(state, {
@@ -445,7 +445,7 @@ test('dismissValidationError restores prior build error, timestamps, or idle/rea
 
   let buildingState = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 's1b', file: fakeFile('building.pdf'), name: 'building.pdf', size: 100 }],
+    items: [{ id: 's1b', file: fakeFile('building.pdf'), name: 'building.pdf', size: 100, insertedAt: 12 }],
   });
   buildingState = searchReducer(buildingState, { type: 'startBuild', now: 2000 });
   buildingState = searchReducer(buildingState, { type: 'setValidationError', error: csvErr });
@@ -456,7 +456,7 @@ test('dismissValidationError restores prior build error, timestamps, or idle/rea
 
   let idleWithFile = searchReducer(initialSearchState, {
     type: 'mergeFiles',
-    items: [{ id: 's2', file: fakeFile('doc.pdf'), name: 'doc.pdf', size: 100 }],
+    items: [{ id: 's2', file: fakeFile('doc.pdf'), name: 'doc.pdf', size: 100, insertedAt: 13 }],
   });
   idleWithFile = searchReducer(idleWithFile, { type: 'setValidationError', error: csvErr });
   assert.equal(idleWithFile.buildPhase, 'error');
@@ -478,7 +478,7 @@ test('setDocType preserves selection cleanly and marks built results stale until
 
   state = searchReducer(state, {
     type: 'mergeFiles',
-    items: [{ id: 'f1', file: fakeFile('rule.docx'), name: 'rule.docx', size: 100 }],
+    items: [{ id: 'f1', file: fakeFile('rule.docx'), name: 'rule.docx', size: 100, insertedAt: 14 }],
   });
   state = searchReducer(state, { type: 'startBuild', now: 10 });
   state = searchReducer(state, {

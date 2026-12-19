@@ -12,6 +12,7 @@
  * disagree.
  */
 import { fileHistoryCopy } from '../copy/fileHistory.ts';
+import type { HistoryListing } from './historyApi.ts';
 import {
   formatInsertDate,
   nameKey,
@@ -370,4 +371,162 @@ export function announceFor(
   return input.set
     ? fileHistoryCopy.announcePinned(input.name)
     : fileHistoryCopy.announceUnpinned(input.name);
+}
+
+/**
+ * A file a tab shows in its same-name list: an upload this screen holds, or a
+ * version restored from the stored history (`serverVersionId`).
+ */
+export interface HistoryScreenFile {
+  id: string;
+  name: string;
+  size: number;
+  insertedAt: number;
+  serverVersionId?: string;
+}
+
+/**
+ * The version id the shared model uses for a file: the server's id when there
+ * is one. A saved file keeps the id it had on screen, so it shares no id with
+ * the server placeholder.
+ */
+export function screenModelId(file: Pick<HistoryScreenFile, 'id' | 'serverVersionId'>): string {
+  return file.serverVersionId ?? file.id;
+}
+
+/**
+ * The versions on screen with the applied period the listing reports for the
+ * same id (a version the screen holds has no dates of its own), ordered by
+ * insert. The listing never adds a version: the list shows what a request
+ * can send.
+ */
+function screenVersions(
+  files: readonly HistoryScreenFile[],
+  listing: readonly ListingHistoryVersion[],
+): HistoryListVersion[] {
+  const dates = new Map(
+    listing.map((version) => [
+      version.versionId,
+      {
+        ...(version.effectiveStartDate !== undefined
+          ? { effectiveStartDate: version.effectiveStartDate }
+          : {}),
+        ...(version.effectiveEndDate !== undefined
+          ? { effectiveEndDate: version.effectiveEndDate }
+          : {}),
+      },
+    ]),
+  );
+  return files
+    .map((file): HistoryListVersion => {
+      const id = screenModelId(file);
+      return { id, name: file.name, insertedAt: file.insertedAt, ...dates.get(id) };
+    })
+    .sort((a, b) => a.insertedAt - b.insertedAt);
+}
+
+/**
+ * The screen's files as the list history under `state`. The server pins are
+ * keyed by the shared name key (`nameKey`, NFC): `resolveVersion` looks a pin
+ * up by that key, while the listing and the server report names as they were
+ * stored (macOS may send an NFD name).
+ */
+export function screenListHistory(
+  files: readonly HistoryScreenFile[],
+  state: HistoryState,
+  listing: readonly ListingHistoryVersion[],
+): ListHistory {
+  return { versions: screenVersions(files, listing), pinned: normalizedPins(state.pins) };
+}
+
+/**
+ * The stored version id of every model id on screen, for the rows and Set
+ * presses: a saved file carries its own id, and a restored placeholder (whose
+ * model id is the stored id) is stored already.
+ */
+export function screenServerIds(
+  files: readonly HistoryScreenFile[],
+  listing: readonly ListingHistoryVersion[],
+): Map<string, string> {
+  const ids = new Map<string, string>();
+  for (const file of files) {
+    if (file.serverVersionId !== undefined) ids.set(screenModelId(file), file.serverVersionId);
+  }
+  for (const version of listing) ids.set(version.versionId, version.versionId);
+  return ids;
+}
+
+/**
+ * The whole list: one row per name, with the version a request would send.
+ * `busyName` marks the name whose Set waits for the server; `removeLabel`
+ * is the tab's label for taking one version out of the list.
+ */
+export function screenHistoryRows(
+  files: readonly HistoryScreenFile[],
+  state: HistoryState,
+  listing: readonly ListingHistoryVersion[],
+  view: { busyName: string | null; pressSeq: number; removeLabel: (name: string) => string },
+): HistoryRow[] {
+  const history = screenListHistory(files, state, listing);
+  const maps = {
+    serverIds: screenServerIds(files, listing),
+    fileIds: new Map(files.map((file) => [screenModelId(file), file.id])),
+    removeLabel: view.removeLabel,
+  };
+  const rows: HistoryRow[] = [];
+  for (const group of groupsOf(history)) {
+    const baseline = resolveBaseline(history, group.name, state.policy);
+    if (baseline === null) continue;
+    rows.push(rowForGroup(group, baseline, state, maps, view.busyName, view.pressSeq));
+  }
+  return rows;
+}
+
+/** The on-screen file each name's baseline version is, in first-inserted order. */
+export function screenBaselineFiles<T extends HistoryScreenFile>(
+  files: readonly T[],
+  state: HistoryState,
+): T[] {
+  const history = screenListHistory(files, state, []);
+  const byId = new Map(files.map((file) => [screenModelId(file), file]));
+  const result: T[] = [];
+  for (const group of groupsOf(history)) {
+    const version = resolveBaseline(history, group.name, state.policy);
+    if (version === null) continue;
+    const file = byId.get(version.id);
+    if (file !== undefined) result.push(file);
+  }
+  return result;
+}
+
+/** The server's pinned version ids, keyed by name as the server stored them. */
+export function pinsOfListing(listing: {
+  names: ReadonlyArray<{ name: string; pinned: string | null }>;
+}): Readonly<Record<string, string>> {
+  const pins: Record<string, string> = {};
+  for (const group of listing.names) {
+    if (group.pinned !== null) pins[group.name] = group.pinned;
+  }
+  return pins;
+}
+
+/**
+ * The stored versions of a listing, flat and with the applied dates the rows
+ * show. The rows only need the dates: which version is the baseline comes from
+ * the shared history, not from the listing's own defaults.
+ */
+export function listingHistoryVersions(listing: HistoryListing): ListingHistoryVersion[] {
+  return listing.names.flatMap((group) =>
+    group.versions.map((version) => ({
+      versionId: version.versionId,
+      name: version.name,
+      insertDateMs: version.insertDateMs,
+      ...(version.effectiveStartDate !== undefined
+        ? { effectiveStartDate: version.effectiveStartDate }
+        : {}),
+      ...(version.effectiveEndDate !== undefined
+        ? { effectiveEndDate: version.effectiveEndDate }
+        : {}),
+    })),
+  );
 }

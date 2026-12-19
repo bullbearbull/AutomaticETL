@@ -1,4 +1,5 @@
 import type { AppError } from '../../lib/errors.ts';
+import { initialHistoryState, type HistoryState } from '../../lib/historyList.ts';
 import type {
   DocIndexBuildResult,
   DocumentTypeSelection,
@@ -8,15 +9,30 @@ import type {
 } from './api.ts';
 import { statusText } from './copy.ts';
 import { partitionHitsByRelevance } from './highlight.ts';
+import {
+  baselineChanged,
+  baselineSearchFiles,
+  mergeRestoredFiles,
+  withStoredContent,
+  withStoredVersion,
+} from './history.ts';
 
 export type StatusTone = 'idle' | 'busy' | 'done' | 'warning' | 'error';
 export type StepNumber = 1 | 2 | 3;
 
+/**
+ * A document the tab holds. It is also a version in the file history:
+ * `insertedAt` (milliseconds) orders the versions of one name, and
+ * `serverVersionId` is set once the server kept a copy (or for a version
+ * restored from the stored history), so a reload shows it again.
+ */
 export interface SearchFileItem {
   id: string;
   file: File;
   name: string;
   size: number;
+  insertedAt: number;
+  serverVersionId?: string;
 }
 
 export interface SearchSettings {
@@ -38,7 +54,12 @@ export const DEFAULT_DOCUMENT_TYPE: DocumentTypeSelection = 'auto';
 export type BuildPhase = 'idle' | 'building' | 'ready' | 'error';
 
 export interface SearchState {
+  /** Every version on screen; the index gets one baseline per name (`baselineSearchFiles`). */
   files: SearchFileItem[];
+  /** The same-name policy and the server pins that pick each name's baseline. */
+  history: HistoryState;
+  /** Non-blocking banner about keeping documents in the file history. */
+  historyNotice: AppError | null;
   settings: SearchSettings;
   docType: DocumentTypeSelection;
   indexedDocType: DocumentTypeSelection | null;
@@ -78,6 +99,8 @@ export interface SearchState {
 
 export const initialSearchState: SearchState = {
   files: [],
+  history: initialHistoryState,
+  historyNotice: null,
   settings: DEFAULT_SEARCH_SETTINGS,
   docType: DEFAULT_DOCUMENT_TYPE,
   indexedDocType: null,
@@ -104,6 +127,12 @@ export const initialSearchState: SearchState = {
 export type SearchAction =
   | { type: 'mergeFiles'; items: SearchFileItem[]; skippedNotice?: AppError | null }
   | { type: 'removeFile'; id: string }
+  | { type: 'restoreHistory'; items: SearchFileItem[]; history: HistoryState }
+  | { type: 'historySaved'; id: string; versionId: string }
+  | { type: 'historyContent'; id: string; file: File }
+  | { type: 'setHistory'; history: HistoryState }
+  | { type: 'setHistoryNotice'; notice: AppError }
+  | { type: 'dismissHistoryNotice' }
   | { type: 'clearAll' }
   | { type: 'setValidationError'; error: AppError }
   | { type: 'dismissValidationError' }
@@ -139,17 +168,52 @@ export type SearchAction =
   | { type: 'markCopied'; fileRevision: number }
   | { type: 'updateDownloadToken'; downloadToken: string | null; fileRevision: number };
 
+/**
+ * The list after an add. A document whose name is already on screen is
+ * another version of that name, so nothing is replaced; the index takes one
+ * baseline per name.
+ */
 function mergeFileLists(
   existing: readonly SearchFileItem[],
   added: readonly SearchFileItem[],
 ): SearchFileItem[] {
-  const next = [...existing];
-  for (const item of added) {
-    const idx = next.findIndex((cur) => cur.name === item.name);
-    if (idx >= 0) next[idx] = item;
-    else next.push(item);
-  }
-  return next;
+  return [...existing, ...added];
+}
+
+/**
+ * The index no longer matches what it would be built from (a document type
+ * change, or another baseline version): the file revision moves on and the
+ * search result of the old index goes.
+ */
+function staleForFiles(state: SearchState): SearchState {
+  return {
+    ...state,
+    fileRevision: state.fileRevision + 1,
+    error: null,
+    errorBeforeValidation: null,
+    noticeError: null,
+    lastSearchFailed: false,
+    searching: false,
+    searchResult: null,
+    partitionedHits: null,
+    selectedHitId: null,
+    copied: false,
+  };
+}
+
+/**
+ * The state with another file list or history. Only a change of the
+ * documents the index gets (`baselineChanged`) makes the index stale; another
+ * version of a name that is not its baseline only changes the list.
+ */
+function withFileHistory(
+  state: SearchState,
+  files: SearchFileItem[],
+  history: HistoryState,
+): SearchState {
+  const changed = baselineChanged(state, { files, history });
+  const next = changed ? staleForFiles(state) : state;
+  return { ...next, files, history };
 }
 
 /** True when no index exists or `files` changed since the current index was built. */
@@ -237,6 +301,8 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
           ...initialSearchState,
           settings: state.settings,
           docType: state.docType,
+          history: state.history,
+          historyNotice: state.historyNotice,
           query: state.query,
           fileRevision: state.fileRevision + 1,
         };
@@ -258,11 +324,24 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
         copied: false,
       };
     }
+    case 'restoreHistory':
+      return withFileHistory(state, mergeRestoredFiles(state.files, action.items), action.history);
+    case 'historySaved':
+      return withFileHistory(state, withStoredVersion(state.files, action), state.history);
+    case 'historyContent':
+      return { ...state, files: withStoredContent(state.files, action.id, action.file) };
+    case 'setHistory':
+      return withFileHistory(state, state.files, action.history);
+    case 'setHistoryNotice':
+      return { ...state, historyNotice: action.notice };
+    case 'dismissHistoryNotice':
+      return { ...state, historyNotice: null };
     case 'clearAll':
       return {
         ...initialSearchState,
         settings: state.settings,
         docType: state.docType,
+        history: state.history,
         fileRevision: state.fileRevision + 1,
       };
     case 'setValidationError':
@@ -285,20 +364,7 @@ export function searchReducer(state: SearchState, action: SearchAction): SearchS
       if (state.files.length === 0) {
         return { ...state, docType: action.docType };
       }
-      return {
-        ...state,
-        docType: action.docType,
-        fileRevision: state.fileRevision + 1,
-        error: null,
-        errorBeforeValidation: null,
-        noticeError: null,
-        lastSearchFailed: false,
-        searching: false,
-        searchResult: null,
-        partitionedHits: null,
-        selectedHitId: null,
-        copied: false,
-      };
+      return { ...staleForFiles(state), docType: action.docType };
     case 'setDocFilter':
       if (action.docId === state.docFilterId) return state;
       return {
@@ -473,7 +539,7 @@ export interface SearchStatusSummary {
 export function statusFor(state: SearchState): SearchStatusSummary {
   if (state.buildPhase === 'building') {
     return {
-      message: statusText.preparing(state.files.length),
+      message: statusText.preparing(baselineSearchFiles(state.files, state.history).length),
       tone: 'busy',
       startedAt: state.startedAt,
       endedAt: null,
