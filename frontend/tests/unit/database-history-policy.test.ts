@@ -115,11 +115,11 @@ test('a saved value tells the DB tab, and the DB tab lists it again', () => {
   assert.match(refresh, /applyPolicy\(listing\.policy\)/, 'or the value the server reports');
   // Only the policy changes, on the history as it is when the answer arrives,
   // so a pin set while the read was in flight stays.
-  const apply = slice(refresh, 'const applyPolicy', 'void fetchHistoryListing');
+  const apply = slice(refresh, 'const applyPolicy', 'void fetchDatabaseHistoryListing');
   assert.match(apply, /const before = historyRef\.current;/);
   assert.match(apply, /\{ \.\.\.before, policy \}/);
   assert.match(apply, /baselineIdsChanged\(stateRef\.current\.files, before, settled\)/);
-  assert.match(refresh, /fetchHistoryListing\(/, 'and the stored value is read again');
+  assert.match(refresh, /fetchDatabaseHistoryListing\(/, 'and the stored value is read again');
 });
 
 test('a refused save shows the reason and switches the choice off', () => {
