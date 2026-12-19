@@ -44,3 +44,17 @@ export const fileHistoryCopy = {
   },
   setUnavailable: '아직 이 PC에 저장하기 전이라 기준 버전으로 고를 수 없어요',
 } as const;
+
+/** The text of the shared same-name list (`FileHistoryListCopy`), the same in every tab. */
+export const fileHistoryListCopy = {
+  setUnavailableText: fileHistoryCopy.setUnavailable,
+  expandLabel: fileHistoryCopy.expandLabel,
+  collapseLabel: fileHistoryCopy.collapseLabel,
+  versionsLabel: fileHistoryCopy.versionsTitle,
+  latestTag: fileHistoryCopy.latestTag,
+  baselineTag: fileHistoryCopy.baselineTag,
+  insertDate: fileHistoryCopy.insertDate,
+  setLabel: fileHistoryCopy.setLabel,
+  setButton: fileHistoryCopy.setButton,
+  unsetButton: fileHistoryCopy.unsetButton,
+};

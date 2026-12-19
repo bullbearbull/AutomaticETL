@@ -1,18 +1,20 @@
 import { useId, useRef, type ReactNode } from 'react';
 import { ListBox, ListBoxItem, useDrop } from 'react-aria-components';
-import { Button, FileDropZone } from '../../components/index.ts';
+import { Button, ErrorNotice, FileDropZone } from '../../components/index.ts';
+import type { AppError } from '../../lib/errors.ts';
 import { filesFromItems } from '../../lib/dropFiles.ts';
-import { formatBytes } from '../../lib/files.ts';
 import type { DocIndexBuildResult, DocumentTypeSelection } from './api.ts';
-import { formatDocumentAnalysis, listCopy, type DocumentDateDisplay } from './copy.ts';
+import { formatDocumentAnalysis, listCopy, resultCopy, type DocumentDateDisplay } from './copy.ts';
 import { baseFileName, isApproxPageFormat, pageUnitFor } from './formats.ts';
-import type { SearchFileItem } from './state.ts';
 import styles from './DocumentList.module.css';
 
 export interface DocumentListProps {
-  files: readonly SearchFileItem[];
+  /** The 넣은 문서 list: one row per name with its versions (`FileHistoryList`). */
+  fileList: ReactNode;
+  /** Short notice about keeping documents in the file history, or null. */
+  historyNotice?: AppError | null;
+  onDismissHistoryNotice?: () => void;
   onFiles: (files: File[]) => void;
-  onRemoveFile: (id: string) => void;
   index: DocIndexBuildResult | null;
   docFilterId: string;
   onDocFilterChange: (docId: string) => void;
@@ -41,14 +43,15 @@ function DateRow({ date }: Readonly<{ date: DocumentDateDisplay }>) {
 
 /**
  * Left column (`목록`) for the search tab:
- * - Uploaded documents with remove buttons and drop target
+ * - Uploaded documents, one row per name with its versions, and the drop target
  * - Search scope filter (`전체 문서` or one specific document) with read-only type/date metadata
  * - Folded 세부 설정
  */
 export function DocumentList({
-  files,
+  fileList,
+  historyNotice = null,
+  onDismissHistoryNotice,
   onFiles,
-  onRemoveFile,
   index,
   docFilterId,
   onDocFilterChange,
@@ -58,7 +61,6 @@ export function DocumentList({
   settings,
   disabled = false,
 }: Readonly<DocumentListProps>) {
-  const filesHeadingId = useId();
   const docsHeadingId = useId();
   const provisionHeadingId = useId();
   const dropRef = useRef<HTMLDivElement>(null);
@@ -75,7 +77,6 @@ export function DocumentList({
   });
 
   const provisionDocs = index ? index.documents.filter((doc) => doc.docType === 'provision') : [];
-  const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
   const scopeItems = index
     ? [
         {
@@ -108,37 +109,18 @@ export function DocumentList({
         className={styles.drop}
         data-drop-target={isDropTarget || undefined}
       >
-        <div className={styles.sectionHeader}>
-          <h2 id={filesHeadingId} className={styles.heading}>
-            {listCopy.filesHeading(files.length)}
-          </h2>
-          {files.length > 0 ? (
-            <span className={`${styles.totalSize} tabular-nums`}>
-              {listCopy.totalSize(formatBytes(totalBytes))}
-            </span>
-          ) : null}
-        </div>
-
-        {files.length > 0 ? (
-          <ul aria-labelledby={filesHeadingId} className={styles.fileList}>
-            {files.map((item) => (
-              <li key={item.id} className={styles.fileRow}>
-                <span className={styles.fileInfo}>
-                  <span className={styles.fileName}>{item.name}</span>
-                  <span className={`${styles.fileSize} tabular-nums`}>{formatBytes(item.size)}</span>
-                </span>
-                <Button
-                  variant="quiet"
-                  isDisabled={disabled}
-                  onPress={() => onRemoveFile(item.id)}
-                  aria-label={listCopy.removeFile(item.name)}
-                  className={styles.removeBtn}
-                >
-                  {listCopy.removeButton}
+        {fileList}
+        {historyNotice ? (
+          <ErrorNotice
+            error={historyNotice}
+            actions={
+              onDismissHistoryNotice ? (
+                <Button variant="quiet" onPress={onDismissHistoryNotice}>
+                  {resultCopy.dismissNotice}
                 </Button>
-              </li>
-            ))}
-          </ul>
+              ) : null
+            }
+          />
         ) : null}
 
         <FileDropZone variant="compact" onFiles={onFiles} isDisabled={disabled} />

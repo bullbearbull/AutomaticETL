@@ -9,7 +9,6 @@ import {
   tabStatusHeight,
   Workspace,
   type AppTabStatus,
-  type FileHistoryListCopy,
 } from '../../components/index.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { formatBytes, MAX_UPLOAD_BYTES, readFileAsBase64 } from '../../lib/files.ts';
@@ -66,7 +65,7 @@ import {
   startCopy,
   validationCopy,
 } from './copy.ts';
-import { fileHistoryCopy } from '../../copy/fileHistory.ts';
+import { fileHistoryListCopy } from '../../copy/fileHistory.ts';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import { ExportBar } from './ExportBar.tsx';
 import { buildRejectedFilesError, checkDatabaseFile } from './formats.ts';
@@ -148,6 +147,7 @@ import {
   applyServerPin,
   decidePin,
   initialHistoryState,
+  listingHistoryVersions,
   pinnedIdOf,
   pinnedStateFor,
   pinsAfterListing,
@@ -187,27 +187,6 @@ function persistedSettingsPatch(patch: Partial<DatabaseSettings>): Partial<Datab
   const remembered: Partial<DatabaseSettings> = { ...patch };
   delete remembered.nameStyle;
   return Object.keys(remembered).length > 0 ? remembered : null;
-}
-
-/**
- * The stored versions of a listing, flat and with the applied dates the rows
- * show. The rows only need the dates: which version is the baseline comes from
- * the shared history, not from the listing's own defaults.
- */
-function flattenListing(listing: HistoryListing): ListingHistoryVersion[] {
-  return listing.names.flatMap((group) =>
-    group.versions.map((version) => ({
-      versionId: version.versionId,
-      name: version.name,
-      insertDateMs: version.insertDateMs,
-      ...(version.effectiveStartDate !== undefined
-        ? { effectiveStartDate: version.effectiveStartDate }
-        : {}),
-      ...(version.effectiveEndDate !== undefined
-        ? { effectiveEndDate: version.effectiveEndDate }
-        : {}),
-    })),
-  );
 }
 
 /** The files one request sends, with the versions it could not read. */
@@ -441,21 +420,6 @@ export default function DatabaseTab({
     () => baselineTotalBytes(state.files, historyRef.current),
     [state.files, pinsRevision],
   );
-  const listCopyForHistory = useMemo(
-    (): FileHistoryListCopy => ({
-      setUnavailableText: fileHistoryCopy.setUnavailable,
-      expandLabel: fileHistoryCopy.expandLabel,
-      collapseLabel: fileHistoryCopy.collapseLabel,
-      versionsLabel: fileHistoryCopy.versionsTitle,
-      latestTag: fileHistoryCopy.latestTag,
-      baselineTag: fileHistoryCopy.baselineTag,
-      insertDate: fileHistoryCopy.insertDate,
-      setLabel: fileHistoryCopy.setLabel,
-      setButton: fileHistoryCopy.setButton,
-      unsetButton: fileHistoryCopy.unsetButton,
-    }),
-    [],
-  );
   const toggleExpanded = (key: string) => {
     const opening = !expandedNames.has(key);
     setExpandedNames((previous) => {
@@ -535,7 +499,7 @@ export default function DatabaseTab({
     void fetchDatabaseHistoryListing()
       .then((listing) => {
         if (closedRef.current || seq !== historyPeriodsSeq.current) return;
-        setHistoryListing(flattenListing(listing));
+        setHistoryListing(listingHistoryVersions(listing));
       })
       .catch(() => {
         // The rows keep the periods they had; a later save or reopen retries.
@@ -731,7 +695,7 @@ export default function DatabaseTab({
       pins: pinsAfterListing(pinsFromListing(listing), historyBefore, answeredSince),
       policy: listing.policy,
     };
-    setHistoryListing(flattenListing(listing));
+    setHistoryListing(listingHistoryVersions(listing));
     setPinsRevision((value) => value + 1);
     // A list read after another tab saved a policy only changes the baseline;
     // the files and their analysis are already on screen.
@@ -1266,7 +1230,7 @@ export default function DatabaseTab({
     historyRef.current = next;
     pinAnswerSeq.current += 1;
     pinAnswers.current.set(name, pinAnswerSeq.current);
-    setHistoryListing(flattenListing(listing));
+    setHistoryListing(listingHistoryVersions(listing));
     setPinsRevision((value) => value + 1);
     if (missing.length > 0 || baselineIdsChanged(stateRef.current.files, before, next)) {
       analyzeForNewBaseline(true);
@@ -2260,7 +2224,7 @@ export default function DatabaseTab({
       removeButton={listCopy.removeButton}
       liveMessage={liveMessage}
       disabled={state.savingDb}
-      copy={listCopyForHistory}
+      copy={fileHistoryListCopy}
     />
   );
 

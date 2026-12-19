@@ -500,6 +500,35 @@ export const searchErrorCopy = {
     why: '날짜 형식이 YYYY-MM-DD가 아니거나 시행 종료일이 시행 시작일보다 빨라요.',
     how: '날짜 형식과 시작일·종료일 순서를 확인한 뒤 다시 저장해 주세요.',
   },
+  historyNotSaved: {
+    what: '이 PC에 기록을 남기지 못했어요',
+    why: '파일 이력 폴더를 읽거나 쓸 수 없어요. 이 화면에서 이 PC에 파일을 남기는 기능이 꺼진 모드일 수도 있어요.',
+    how: '이번 화면에서는 그대로 찾아볼 수 있어요. 새로고침하면 넣은 문서 목록이 사라져요.',
+  },
+  historySaveFailed: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 문서는 이 PC 이력에 남기지 못했어요`
+        : `문서 ${names.length}개는 이 PC 이력에 남기지 못했어요`,
+    why: '이 PC에 기록을 남기는 중에 문제가 생겼어요.',
+    how: '화면의 문서로는 계속 찾아볼 수 있어요.',
+  }),
+  historyRestoreTooLarge: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 문서는 다시 불러오지 않았어요`
+        : `이 PC에 남긴 문서 ${names.length}개는 다시 불러오지 않았어요`,
+    why: '불러오면 색인에 넣을 문서가 한 번에 보낼 수 있는 크기(50MB)를 넘어요.',
+    how: '이 PC 이력에는 그대로 남아 있어요. 화면의 문서를 몇 개 빼고 다시 넣으면 그 문서로 찾아볼 수 있어요.',
+  }),
+  historyFilesUnreadable: (names: readonly string[]) => ({
+    what:
+      names.length === 1
+        ? `${names[0]} 문서를 이 PC에서 불러오지 못했어요`
+        : `이 PC에 남긴 문서 ${names.length}개를 불러오지 못했어요`,
+    why: '이 PC 파일 이력에 있던 원본을 찾을 수 없어요. 목록이 바뀌었거나 저장된 파일이 지워졌을 수 있어요.',
+    how: '이 문서를 목록에서 빼고 다시 넣어 주세요. 다시 넣으면 이번 내용으로 새 기록을 남겨요.',
+  }),
 } as const;
 
 export const statusText = {
