@@ -17,6 +17,7 @@ import {
   addHistoryFile,
   fetchHistoryFile,
   fetchHistoryListing,
+  listingForTab,
   pinHistoryVersion,
   type HistoryListing,
 } from '../../lib/historyApi.ts';
@@ -157,6 +158,11 @@ import {
 import styles from './DatabaseTab.module.css';
 
 type FocusTarget = TabFocusTarget;
+
+/** The stored list with only the names this tab opens (CSV, TSV, XLSX). */
+async function fetchDatabaseHistoryListing(): Promise<HistoryListing> {
+  return listingForTab(await fetchHistoryListing(), 'database');
+}
 
 export type DatabaseTabProps = Pick<
   TabProps,
@@ -526,7 +532,7 @@ export default function DatabaseTab({
     // An older answer read before a newer request must not overwrite it.
     const seq = historyPeriodsSeq.current + 1;
     historyPeriodsSeq.current = seq;
-    void fetchHistoryListing()
+    void fetchDatabaseHistoryListing()
       .then((listing) => {
         if (closedRef.current || seq !== historyPeriodsSeq.current) return;
         setHistoryListing(flattenListing(listing));
@@ -558,7 +564,7 @@ export default function DatabaseTab({
       setPinsRevision((value) => value + 1);
       if (changed) analyzeForNewBaseline();
     };
-    void fetchHistoryListing()
+    void fetchDatabaseHistoryListing()
       .then((listing) => {
         if (closedRef.current) return;
         // The server's own value wins over the one the event carried.
@@ -785,7 +791,7 @@ export default function DatabaseTab({
   /** Reads the stored list and applies it; `restore` also puts its files back on screen. */
   const readHistoryListing = (restore: boolean) => {
     const askedAt = pinAnswerSeq.current;
-    void fetchHistoryListing()
+    void fetchDatabaseHistoryListing()
       .then((listing) => {
         if (closedRef.current) return;
         applyHistoryListing(listing, restore, askedAt);
@@ -1472,7 +1478,7 @@ export default function DatabaseTab({
     setSetBusyName(press.name);
     void sendPinPress(
       { name: press.name, versionId: decision.versionId, shown: pinnedIdOf(historyRef.current, press.name) },
-      { list: () => fetchHistoryListing(), pin: (request) => pinHistoryVersion(request) },
+      { list: () => fetchDatabaseHistoryListing(), pin: (request) => pinHistoryVersion(request) },
     )
       .then((outcome) => {
         if (closedRef.current) return;
@@ -1530,7 +1536,7 @@ export default function DatabaseTab({
         // The answer may be lost after the server applied the press, so the
         // server's pins are read back and shown; a failed read keeps the box.
         try {
-          const listing = await fetchHistoryListing();
+          const listing = await fetchDatabaseHistoryListing();
           if (!closedRef.current) syncPinsFromServer(press.name, listing);
         } catch {
           // The box stays as it was; the next press or reopen reads the pins.

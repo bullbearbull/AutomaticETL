@@ -8,6 +8,8 @@
 import { getJson, postJson, type RequestOptions } from '../api/http.ts';
 import { errorCopy } from '../copy/common.ts';
 import { AppError } from './errors.ts';
+import { fileExtension } from './files.ts';
+import { TAB_EXTENSIONS, type FileTabId } from './tabFormats.ts';
 
 type Json = Record<string, unknown>;
 
@@ -80,6 +82,20 @@ export function normalizeHistoryListing(raw: unknown): HistoryListing {
       };
     }),
     policy: body.policy === 'oldest' ? 'oldest' : 'latest',
+  };
+}
+
+/**
+ * The listing with only the names `tab` can open. Every tab keeps its files in
+ * the same store, so a tab that restores the list leaves out the names of
+ * another tab's formats (a PDF in the DB tab, a CSV in the search tab). A
+ * format two tabs both open (XLSX) shares one history.
+ */
+export function listingForTab(listing: HistoryListing, tab: FileTabId): HistoryListing {
+  const allowed = new Set(TAB_EXTENSIONS[tab]);
+  return {
+    ...listing,
+    names: listing.names.filter((group) => allowed.has(fileExtension(group.name))),
   };
 }
 

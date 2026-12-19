@@ -114,6 +114,30 @@ test('a file added to the DB tab is back after a reload, and the same name is ad
   expect(historyCalls).toContain('/api/history/get');
 });
 
+test('the DB tab restores only its own formats from the shared history', async ({ page }) => {
+  const panel = await openDatabaseTab(page);
+  // Another tab stored a document under the same history.
+  const stored = await page.request.post('/api/history/add', {
+    data: { filename: 'notes.pdf', content_base64: Buffer.from('%PDF-1.4\n').toString('base64') },
+  });
+  expect(stored.ok()).toBe(true);
+  const sent: string[][] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/analyze-tables') && request.method() === 'POST') {
+      const names = uploadedNames(request);
+      if (names.length > 0) sent.push(names);
+    }
+  });
+
+  await pickFilesThenReload(panel, page, [FIRST_CSV]);
+  const reloaded = await openDatabaseTabAfterRestore(page);
+  await expect(reloaded.getByRole('button', { name: /DB 파일로 저장/ })).toBeVisible({ timeout: 20_000 });
+  await expect(reloaded.locator('[data-file-history-row]')).toHaveCount(1);
+  await expect(reloaded.getByText('notes.pdf')).toHaveCount(0);
+  expect(sent.length).toBeGreaterThan(0);
+  for (const names of sent) expect(names).not.toContain('notes.pdf');
+});
+
 test('analysis still runs with a short notice when history cannot be kept on this PC', async ({ page }) => {
   // Remote-access mode: the server refuses the history calls with 403.
   const refuse = { status: 403, json: { error: '원격 접속에서는 파일 이력을 남길 수 없다.' } };
