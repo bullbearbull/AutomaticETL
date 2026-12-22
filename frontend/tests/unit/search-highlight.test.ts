@@ -490,6 +490,12 @@ test('a hit with half of the words folds once another hit holds them all', () =>
   // Without a full match the half match is the best there is.
   assert.deepEqual(partitionHitsByRelevance([trip], '보관 기간').primary.map((h) => h.id), ['trip']);
 
+  // A synonym set for the search stands for the missing word.
+  const kept = { ...trip, id: 'kept', fullText: '기록의 보존 기간은 5년이다.', matchedTerms: ['보존', '기간'] };
+  const withSynonym = partitionHitsByRelevance([both, kept, trip], '보관 기간');
+  assert.deepEqual(withSynonym.primary.map((h) => h.id), ['both', 'kept']);
+  assert.deepEqual(withSynonym.lowRelevance.map((h) => h.id), ['trip']);
+
   // Two of three words, or a reranker's own score, still count by score.
   const two = hit('two', '출장 식비는 하루 단위로 준다.', ['출장', '식비'], 0.5);
   const three = hit('three', '출장 식비 한도는 하루 3만원이다.', ['출장', '식비', '한도'], 0.6);

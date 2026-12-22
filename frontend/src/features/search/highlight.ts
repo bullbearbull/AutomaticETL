@@ -123,6 +123,8 @@ export interface HitMatchInfo {
   queryWordCount: number;
   titleMatchedWordCount: number;
   bodyMatchedWordCount: number;
+  /** Matched terms that are not in the query: the synonyms set for the search. */
+  synonymCount: number;
   displayTerms: string[];
 }
 
@@ -563,15 +565,20 @@ export function analyzeHitMatch(
     queryWordCount: queryWords.length,
     titleMatchedWordCount,
     bodyMatchedWordCount,
+    synonymCount,
     displayTerms,
   };
 }
 
-/** Half of the query words or fewer, with no reranker score to say otherwise. */
+/**
+ * Half of the query words or fewer, with no reranker score to say otherwise.
+ * A matched synonym may stand for a missing word, so such a hit is not weak.
+ */
 function isWeakPartialMatch(info: HitMatchInfo | null, rerankScore: number | null): boolean {
   return (
     info?.kind === 'partial_words' &&
     rerankScore === null &&
+    info.synonymCount === 0 &&
     info.matchedWordCount * 2 <= info.queryWordCount
   );
 }
