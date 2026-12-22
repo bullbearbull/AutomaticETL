@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
@@ -33,6 +33,7 @@ from autoetl.contracts import (
     CriterionScore,
     CrossTableForeignKey,
     DeduplicationRule,
+    EmbeddedValueSource,
     IncrementMode,
     IndexRecommendation,
     LengthStats,
@@ -79,6 +80,12 @@ from autoetl.core.ddl.postgres import (
     generate_ddl,
     resolve_postgres_column_types,
     verify_ddl,
+)
+from autoetl.core.embedded_values import (
+    EMBEDDED_DETECTOR,
+    ColumnKey,
+    find_embedded_values,
+    with_embedded_columns,
 )
 from autoetl.core.errors import InputError
 from autoetl.core.naming import MAX_IDENT_BYTES, ascii_lower, original_ident
@@ -536,6 +543,128 @@ def _select_acyclic_fks(
     return accepted, warnings
 
 
+def _planned_links(
+    relations: MultiTableRelationAnalysis, protected_sources: Collection[ColumnKey]
+) -> tuple[list[CrossTableForeignKey], list[str]]:
+    """보호한 원본에서 떼어 낸 조각의 연결을 뺀 뒤 순환 없는 FK를 고른다."""
+    if protected_sources:
+        relations = relations.model_copy(
+            update={
+                "foreign_keys": [
+                    fk
+                    for fk in relations.foreign_keys
+                    if fk.child_slot_name is None
+                    or (fk.child_table, fk.child_columns[0]) not in protected_sources
+                ]
+            }
+        )
+    return _select_acyclic_fks(relations)
+
+
+def _key_columns(
+    relations: MultiTableRelationAnalysis, links: Sequence[CrossTableForeignKey]
+) -> set[ColumnKey]:
+    keys = {
+        (table, column)
+        for table, pk in relations.primary_keys.items()
+        if not pk.recommend_surrogate
+        for column in pk.columns
+    }
+    keys.update((fk.child_table, fk.child_columns[0]) for fk in links if fk.child_slot_name is None)
+    return keys
+
+
+def planned_key_columns(
+    relations: MultiTableRelationAnalysis, protected_sources: Collection[ColumnKey]
+) -> set[ColumnKey]:
+    """적재 계획이 키로 쓰는 원본 열(대표 키와 다른 표를 직접 가리키는 열)을 돌려준다.
+
+    키 열은 일부만 가리면 서로 다른 값이 겹칠 수 있어 ``hash``로만 보호한다.
+    ``protected_sources``는 ``mask``나 ``hash``로 보호할 원본 열이다. 보호한 열에서 떼어 낸
+    조각은 다른 표와 잇지 않으므로 어떤 연결이 남는지에 영향을 준다.
+    """
+    links, _ = _planned_links(relations, protected_sources)
+    return _key_columns(relations, links)
+
+
+@dataclass(frozen=True)
+class _ProtectionScope:
+    """보호 정책이 실제로 닿는 범위."""
+
+    links: list[CrossTableForeignKey]
+    cycle_warnings: list[str]
+    # 떼어 낸 조각을 따로 저장하지 않을 원본 열
+    sealed_sources: set[ColumnKey]
+    # 가린 열의 값이 들어 있어 함께 해시할 글 열
+    linked_texts: set[ColumnKey]
+
+
+def _protection_scope(
+    relations: MultiTableRelationAnalysis,
+    masking: Mapping[ColumnKey, MaskingPolicy],
+    embedded: Mapping[ColumnKey, Collection[ColumnKey]],
+) -> _ProtectionScope:
+    protected = {key for key, policy in masking.items() if policy is not MaskingPolicy.NONE}
+    links, cycle_warnings = _planned_links(relations, protected)
+    # 슬롯은 원본 키를 참조하는 말단이므로 직접 FK만으로 원본 열의 해시 전파를 알 수 있다.
+    parents = {
+        (fk.child_table, fk.child_columns[0]): (fk.parent_table, fk.parent_columns[0])
+        for fk in links
+        if fk.child_slot_name is None
+    }
+    hash_requests = {key for key, policy in masking.items() if policy is MaskingPolicy.HASH}
+    # 키 열의 `mask`는 적용하지 않으므로 그 값은 바뀌지 않는다.
+    masked = protected - hash_requests - _key_columns(relations, links)
+
+    linked_texts: set[ColumnKey] = set()
+    while True:
+        hash_roots = {_key_root(key, parents) for key in hash_requests | linked_texts}
+        hashed_keys = {
+            key
+            for key in parents.keys() | set(parents.values())
+            if _key_root(key, parents) in hash_roots
+        }
+        changed = masked | hash_requests | linked_texts | hashed_keys
+        texts = {
+            text
+            for text, sources in embedded.items()
+            if text not in protected and text not in changed and not changed.isdisjoint(sources)
+        }
+        if not texts:
+            break
+        linked_texts |= texts
+
+    sealed_sources = (protected | hashed_keys) - linked_texts
+    return _ProtectionScope(
+        links=[
+            fk
+            for fk in links
+            if fk.child_slot_name is None
+            or (fk.child_table, fk.child_columns[0]) not in sealed_sources
+        ],
+        cycle_warnings=cycle_warnings,
+        sealed_sources=sealed_sources,
+        linked_texts=linked_texts,
+    )
+
+
+def _with_text_hashes(
+    overrides: SchemaOverrideSpec, texts: Collection[ColumnKey]
+) -> SchemaOverrideSpec:
+    columns = [
+        ov.model_copy(update={"masking": MaskingPolicy.HASH})
+        if (ov.table, ov.source_column) in texts
+        else ov
+        for ov in overrides.columns
+    ]
+    listed = {(ov.table, ov.source_column) for ov in columns}
+    columns.extend(
+        ColumnOverride(table=table, source_column=column, masking=MaskingPolicy.HASH)
+        for table, column in sorted(set(texts) - listed)
+    )
+    return overrides.model_copy(update={"columns": columns})
+
+
 def _has_indirect_path(
     direct_adj: Mapping[str, set[str]],
     src: str,
@@ -562,6 +691,8 @@ class _BuiltCandidate:
     transforms: dict[tuple[str, str], str]
     # (target_table, target_col) -> (source_column, regex_pattern, capture_group)
     slot_extract_specs: dict[tuple[str, str], tuple[str, str, int]]
+    # 표본에서 이미 빈칸이나 규칙에 맞지 않는 값이 나온 슬롯 (target_table, target_col)
+    partial_slots: set[tuple[str, str]]
     # target_table -> source_table
     source_table_map: dict[str, str]
     # target_table -> surrogate key used?
@@ -622,22 +753,24 @@ def _build_candidate(
     rationale: str,
     bundles: Sequence[TableProfileBundle],
     relations: MultiTableRelationAnalysis,
-    acyclic_fks: Sequence[CrossTableForeignKey],
-    protected_sources: set[tuple[str, str]],
+    scope: _ProtectionScope,
     *,
     decompose_strings: bool,
     omit_derivations: bool,
     analytics_mode: bool,
     overrides: SchemaOverrideSpec | None = None,
     name_style: NameStyle | str = NameStyle.ORIGINAL,
+    stored_columns: Mapping[str, Collection[str]] | None = None,
 ) -> _BuiltCandidate:
     """단일 후보 SchemaCandidate와 변환/원본 매핑 메타데이터를 결정론적으로 조립한다."""
+    acyclic_fks = scope.links
     pk_map = relations.primary_keys
     override_by_col: dict[tuple[str, str], ColumnOverride] = (
         {(ov.table, ov.source_column): ov for ov in overrides.columns}
         if overrides is not None
         else {}
     )
+    records_slots = overrides is None or overrides.include_management_tables
 
     # 테이블별 원본 컬럼명 -> SQL 식별자 맵을 먼저 확정(FK가 부모 SQL 컬럼명을 참조해야 함)
     col_sql_map: dict[str, dict[str, str]] = {}
@@ -704,6 +837,7 @@ def _build_candidate(
     tables: list[TargetTable] = []
     transforms: dict[tuple[str, str], str] = {}
     slot_extract_specs: dict[tuple[str, str], tuple[str, str, int]] = {}
+    partial_slots: set[tuple[str, str]] = set()
     source_table_map: dict[str, str] = {}
     surrogate_tables: set[str] = set()
     omitted_derivations: dict[str, list[str]] = {}
@@ -725,11 +859,17 @@ def _build_candidate(
         assign_by_col = {t.column: t for t in bundle.types}
         rel_graph = relations.table_relations.get(t_name)
 
-        # 정규화 후보(C2)에서는 PK/FK에 속하지 않는 정확한 산술 파생 컬럼을 생략(뷰/계산식 위임)
+        # 정규화 후보(C2)에서는 PK/FK에 속하지 않는 정확한 산술 파생 컬럼을 생략(뷰/계산식 위임).
+        # 이어서 저장할 표에 이미 있는 열은 빼지 않는다. 빼면 고친 행에 바뀌기 전 값이 남는다.
         derived_drop: set[str] = set()
         if omit_derivations and rel_graph is not None:
+            stored = (stored_columns or {}).get(t_name, ())
             for d in rel_graph.derivations:
-                if d.target not in pk_set and (t_name, d.target) not in direct_fk_by_col:
+                if (
+                    d.target not in pk_set
+                    and (t_name, d.target) not in direct_fk_by_col
+                    and col_sql_map[t_name][d.target] not in stored
+                ):
                     derived_drop.add(d.target)
                     omitted_derivations.setdefault(t_name, []).append(f"{d.target} ({d.rule_hint})")
 
@@ -863,7 +1003,7 @@ def _build_candidate(
             if (
                 decompose_strings
                 and cls.string_pattern is not None
-                and (t_name, col_name) not in protected_sources
+                and (t_name, col_name) not in scope.sealed_sources
             ):
                 slot_fk_names = {
                     s_name for (ct, cc, s_name) in slot_fk_by_key if ct == t_name and cc == col_name
@@ -871,6 +1011,9 @@ def _build_candidate(
                 for seg in _materializable_slots(cls, bundle.source.row_count, slot_fk_names):
                     assert seg.slot_name is not None
                     slot_fk = slot_fk_by_key.get((t_name, col_name, seg.slot_name))
+                    # 가린 값이 든 글에서는 다른 표와 잇는 조각만 남긴다.
+                    if slot_fk is None and (t_name, col_name) in scope.linked_texts:
+                        continue
                     if slot_fk is not None:
                         p_table = slot_fk.parent_table
                         p_col_src = slot_fk.parent_columns[0]
@@ -903,12 +1046,17 @@ def _build_candidate(
                         f"NULLIF(regexp_extract({col_name}, '{cls.string_pattern.regex_pattern}', "
                         f"{cap_group}), '')"
                     )
+                    partial_slot = prof.missing_count > 0 or cls.string_pattern.coverage < 1.0
                     target_cols.append(
                         TargetColumn(
                             name=slot_sql_col,
                             physical_type=slot_phys,
                             source_columns=[col_name],
-                            nullable=prof.missing_count > 0 or cls.string_pattern.coverage < 1.0,
+                            # 이어서 저장하는 파일은 행이 적거나 모양이 달라 같은 조각을 만들지
+                            # 못할 수 있다. 원본 값이 따로 있으니 비워 두어도 잃는 값이 없다.
+                            # 어느 열이 조각인지 기록하지 않는 DB에서는 행을 고칠 때 앞 조각을
+                            # 비울 수 없으므로 빈칸을 막아 둔다.
+                            nullable=partial_slot or records_slots,
                             is_primary_key=False,
                             foreign_key=slot_fk_spec,
                             description=slot_desc,
@@ -920,6 +1068,8 @@ def _build_candidate(
                         cls.string_pattern.regex_pattern,
                         cap_group,
                     )
+                    if partial_slot:
+                        partial_slots.add((t_name, slot_sql_col))
                     materialized_slot_count += 1
                     if slot_fk_spec is not None and slot_sql_col not in index_cols:
                         index_cols.append(slot_sql_col)
@@ -969,6 +1119,7 @@ def _build_candidate(
         candidate=candidate,
         transforms=transforms,
         slot_extract_specs=slot_extract_specs,
+        partial_slots=partial_slots,
         source_table_map=source_table_map,
         surrogate_tables=surrogate_tables,
         omitted_derivations=omitted_derivations,
@@ -1013,10 +1164,12 @@ def _apply_key_hashes(
             if parent_key in keys:
                 parents[key] = parent_key
 
+    # 글에서 떼어 낸 조각은 글의 정책이 아니라 가리키는 키의 정책을 따른다.
     requested = {
         key
         for key, col in keys.items()
-        if (override := overrides.get((key[0], col.source_columns[0]))) is not None
+        if key not in slots
+        and (override := overrides.get((key[0], col.source_columns[0]))) is not None
         and override.masking is MaskingPolicy.HASH
     }
     hash_roots = {_key_root(key, parents) for key in requested}
@@ -1365,6 +1518,8 @@ def _stage_trial_key_values(
     source_column: str,
     column: TargetColumn,
     slot: tuple[str, str, int] | None,
+    *,
+    partial_slot: bool,
 ) -> None:
     """조인과 중복 검사에 쓸 정규화 값을 비밀 키 없이 임시 테이블에 둔다."""
     source_type = column.key_hash_source_type
@@ -1383,7 +1538,7 @@ def _stage_trial_key_values(
             match = regex.search(value)
             slot_value = (match.group(slot[2]) or None) if match is not None else None
         raw_values.append(value)
-        cast_inputs.append(has_input and (not column.nullable or slot_value is not None))
+        cast_inputs.append(has_input and (not partial_slot or slot_value is not None))
         canonical_values.append(
             canonical_key_value(slot_value, source_type.value, column.key_hash_currency)
         )
@@ -1484,6 +1639,7 @@ def _run_trial_load(
                 transform = built.transforms.get((t_name, col.name), "identity")
                 pg_type = col_types[(t_name, col.name)]
                 slot_spec = built.slot_extract_specs.get((t_name, col.name))
+                partial_slot = (t_name, col.name) in built.partial_slots
 
                 if col.is_identity or transform == "generated_always_as_identity":
                     select_exprs.append(f"row_number() OVER () AS {alias}")
@@ -1505,7 +1661,9 @@ def _run_trial_load(
                 if col.key_hash_source_type is not None:
                     key_alias = f"k{c_idx}"
                     key_table = f"_autoetl_trial_key_{idx}_{c_idx}"
-                    _stage_trial_key_values(conn, key_table, src_rel, qcol, col, slot_spec)
+                    _stage_trial_key_values(
+                        conn, key_table, src_rel, qcol, col, slot_spec, partial_slot=partial_slot
+                    )
                     created_temps.append(key_table)
                     joins.append(
                         f"LEFT JOIN temp.main.{key_table} {key_alias} ON {qcol} = {key_alias}.raw"
@@ -1523,7 +1681,7 @@ def _run_trial_load(
 
                 # 비결측 원시 값이 변환 후 NULL이 되거나 DDL 길이/정수 범위를 초과하면 실패
                 cast_input = f"NOT ({miss_pred})"
-                if extracted is not None and col.nullable:
+                if extracted is not None and partial_slot:
                     cast_input += f" AND ({extracted}) IS NOT NULL"
                 fail_parts = [f"({cast_input} AND ({wrapped}) IS NULL)"]
                 if varchar_limit is not None:
@@ -1966,6 +2124,7 @@ def _build_table_load_strategies(
     purpose: Purpose,
     col_types: Mapping[tuple[str, str], exp.DataType],
     sensitivity_by_table: Mapping[str, SensitivityMap],
+    embedded: Mapping[ColumnKey, Collection[ColumnKey]],
 ) -> tuple[list[TableLoadStrategy], str, str]:
     """위상 정렬 순서에 맞춰 테이블별 적재 전략·컬럼 변환·권고 인덱스·컬럼 주석 DDL을 생성한다."""
     bundle_by_name = {b.source.table_name: b for b in bundles}
@@ -2171,11 +2330,15 @@ def _build_table_load_strategies(
         if smap is not None and smap.assignments:
             for item in smap.assignments:
                 sensitive_cols.append(item.column)
-                primary_type = item.types[0]
+                recommendation = (
+                    _EMBEDDED_VALUE_RECOMMENDATION
+                    if item.detector == EMBEDDED_DETECTOR
+                    else masking_recommendation(item.types[0])
+                )
                 notes.append(
                     f"민감(PII) 컬럼 `{item.column}` [{item.level.value} / "
                     f"{', '.join(t.value for t in item.types)}]: "
-                    f"{masking_recommendation(primary_type)}"
+                    f"{recommendation}"
                 )
 
         all_indexes.extend(table_indexes)
@@ -2196,6 +2359,14 @@ def _build_table_load_strategies(
                 recommended_indexes=table_indexes,
                 sensitive_columns=sensitive_cols,
                 column_masking=table_masking,
+                embedded_values=[
+                    EmbeddedValueSource(
+                        column=column, source_table=source_table, source_column=source_column
+                    )
+                    for (table, column), sources in embedded.items()
+                    if table == src_name
+                    for source_table, source_column in sources
+                ],
                 confirmed_unique_columns=confirmed_uq_cols,
                 expected_row_count=bundle.source.row_count,
                 notes=notes,
@@ -2286,6 +2457,9 @@ def _mermaid_type(phys: PhysicalType, resolved_type: exp.DataType | None = None)
 
 
 _SKIPPED_KEY_MASKING_WARNING = "키 열 가리기 미적용"
+_EMBEDDED_VALUE_RECOMMENDATION = (
+    "글 속에 개인정보 열의 값이 들어 있어, 그 열을 가리면 글 전체를 해시로 저장"
+)
 # 내보내기에서 개인정보 컬럼 패턴의 슬롯 추출 정규식(고정부 포함)을 대신하는 표시
 _REDACTED_SLOT_EXTRACT = "pii_pattern_redacted"
 
@@ -2494,6 +2668,7 @@ class LoadPlanningResult:
     plan: MultiTableLoadPlan
     skipped_key_masking: dict[str, dict[str, MaskingPolicy]]
     warnings: list[str]
+    sensitivity_by_table: dict[str, SensitivityMap]
 
 
 def build_multi_table_load_plan(
@@ -2506,12 +2681,16 @@ def build_multi_table_load_plan(
     overrides: SchemaOverrideSpec | None,
     name_style: NameStyle | str = NameStyle.ORIGINAL,
     overrides_resolved: bool = False,
+    stored_columns: Mapping[str, Collection[str]] | None = None,
 ) -> LoadPlanningResult:
     """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다.
 
     ``overrides_resolved``가 참이면 ``overrides``가 이미 표준 표 이름과 원본 열
     이름으로 확정된 것으로 보고 다시 해석하지 않는다. 한 번 확정한 결과는 표준
     이름이 다른 표의 별칭과 겹칠 수 있어 재해석하면 모호해지기 때문이다.
+
+    ``stored_columns``는 이어서 저장할 DB의 표마다 이미 있는 열 이름이다. 다른 열로
+    계산할 수 있는 열도 여기에 있으면 계획에서 빼지 않는다.
     """
     override_warnings: list[str] = []
     masking: dict[tuple[str, str], MaskingPolicy] = {}
@@ -2523,42 +2702,22 @@ def build_multi_table_load_plan(
                 bundles, relations, overrides, name_style=name_style
             )
             masking = {(ov.table, ov.source_column): ov.masking for ov in overrides.columns}
-    protected_sources = {key for key, policy in masking.items() if policy is not MaskingPolicy.NONE}
-    fk_relations = relations
-    if protected_sources:
-        fk_relations = relations.model_copy(
-            update={
-                "foreign_keys": [
-                    fk
-                    for fk in relations.foreign_keys
-                    if fk.child_slot_name is None
-                    or (fk.child_table, fk.child_columns[0]) not in protected_sources
-                ]
-            }
-        )
-    acyclic_fks, cycle_warnings = _select_acyclic_fks(fk_relations)
 
-    hash_requests = {key for key, policy in masking.items() if policy is MaskingPolicy.HASH}
-    if hash_requests:
-        # 슬롯은 원본 키를 참조하는 말단이므로 직접 FK만으로 원본 열의 해시 전파를 알 수 있다.
-        parents = {
-            (fk.child_table, fk.child_columns[0]): (fk.parent_table, fk.parent_columns[0])
-            for fk in acyclic_fks
-            if fk.child_slot_name is None
-        }
-        hash_roots = {_key_root(key, parents) for key in hash_requests}
-        protected_sources.update(
-            key
-            for key in parents.keys() | set(parents.values())
-            if _key_root(key, parents) in hash_roots
-        )
-        acyclic_fks = [
-            fk
-            for fk in acyclic_fks
-            if fk.child_slot_name is None
-            or (fk.child_table, fk.child_columns[0]) not in protected_sources
-        ]
-    for fk in acyclic_fks:
+    # S7 결정론적 PII·민감 컬럼 탐지 (원본 셀 값 비노출)
+    sensitivity_by_table: dict[str, SensitivityMap] = {}
+    for bundle in bundles:
+        slot = None
+        if mctx is not None:
+            slot = mctx.activate(bundle.source.table_id)
+        sensitivity_by_table[bundle.source.table_name] = detect_table_sensitivity(bundle, slot)
+    embedded = find_embedded_values(mctx, bundles, relations, sensitivity_by_table)
+    sensitivity_by_table = with_embedded_columns(sensitivity_by_table, embedded)
+
+    scope = _protection_scope(relations, masking, embedded)
+    if overrides is not None and scope.linked_texts:
+        overrides = _with_text_hashes(overrides, scope.linked_texts)
+    cycle_warnings = scope.cycle_warnings
+    for fk in scope.links:
         if fk.orphan_rows > 0:
             cycle_warnings.append(
                 f"물리 FK `{fk.child_table}.{fk.child_columns[0]}` → "
@@ -2569,14 +2728,6 @@ def build_multi_table_load_plan(
             )
 
     merged_profiles, merged_stats, merged_sampling = _merge_profiles_and_stats(bundles)
-
-    # S7 결정론적 PII·민감 컬럼 탐지 (원본 셀 값 비노출)
-    sensitivity_by_table: dict[str, SensitivityMap] = {}
-    for bundle in bundles:
-        slot = None
-        if mctx is not None:
-            slot = mctx.activate(bundle.source.table_id)
-        sensitivity_by_table[bundle.source.table_name] = detect_table_sensitivity(bundle, slot)
 
     total_derivations = sum(
         len(relations.table_relations[b.source.table_name].derivations)
@@ -2596,8 +2747,7 @@ def build_multi_table_load_plan(
         ),
         bundles,
         relations,
-        acyclic_fks,
-        protected_sources,
+        scope,
         decompose_strings=decompose_strings,
         omit_derivations=False,
         analytics_mode=False,
@@ -2617,13 +2767,13 @@ def build_multi_table_load_plan(
             ),
             bundles,
             relations,
-            acyclic_fks,
-            protected_sources,
+            scope,
             decompose_strings=decompose_strings,
             omit_derivations=True,
             analytics_mode=False,
             overrides=overrides,
             name_style=name_style,
+            stored_columns=stored_columns,
         )
         built_candidates.append(c2)
 
@@ -2637,8 +2787,7 @@ def build_multi_table_load_plan(
             ),
             bundles,
             relations,
-            acyclic_fks,
-            protected_sources,
+            scope,
             decompose_strings=False,
             omit_derivations=False,
             analytics_mode=False,
@@ -2657,8 +2806,7 @@ def build_multi_table_load_plan(
         ),
         bundles,
         relations,
-        acyclic_fks,
-        protected_sources,
+        scope,
         decompose_strings=decompose_strings,
         omit_derivations=False,
         analytics_mode=True,
@@ -2703,6 +2851,7 @@ def build_multi_table_load_plan(
         purpose,
         best_col_types,
         sensitivity_by_table,
+        embedded,
     )
     erd_mermaid = render_mermaid_erd(best_built.candidate, relations, col_types=best_col_types)
 
@@ -2731,7 +2880,13 @@ def build_multi_table_load_plan(
         for table, columns in best_built.propagated_key_hashes.items()
         for column in columns
     )
-    return LoadPlanningResult(plan, skipped, [*override_warnings, *masking_warnings])
+    masking_warnings.extend(
+        f"가린 값이 글 속에 든 열도 해시로 저장합니다. {table!r}.{column!r}"
+        for table, column in sorted(scope.linked_texts)
+    )
+    return LoadPlanningResult(
+        plan, skipped, [*override_warnings, *masking_warnings], sensitivity_by_table
+    )
 
 
 def render_analysis_report(bundle: MultiTableAnalysisBundle) -> str:

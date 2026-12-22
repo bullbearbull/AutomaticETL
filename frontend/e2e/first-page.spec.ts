@@ -1,0 +1,31 @@
+/**
+ * The server opens this screen at "/", the address `autoetl ui` starts with,
+ * and keeps the earlier screen at "/classic".
+ */
+import { tabLabels } from '../src/copy/common.ts';
+import { expectDocxRead, pickFile, resultRegion, tabPanel } from './support/app.ts';
+import { docxFile, docxText } from './support/docx.ts';
+import { expect, test } from './support/fixtures.ts';
+import { ORIGIN } from './support/server.ts';
+
+test('the first address opens this screen and reads a document', async ({ page }) => {
+  await page.goto('/');
+  await expect(page).toHaveURL(`${ORIGIN}/#extract`);
+
+  await pickFile(page, docxFile());
+  await expectDocxRead(page);
+  await expect(resultRegion(page).getByText(docxText.paragraph)).toBeVisible();
+});
+
+test('a fragment after the first address opens that tab', async ({ page }) => {
+  await page.goto('/#database');
+  await expect(tabPanel(page, tabLabels.database)).toBeVisible();
+  await expect(page).toHaveURL(`${ORIGIN}/#database`);
+});
+
+test('the earlier screen still opens at /classic and reads a document', async ({ page }) => {
+  await page.goto('/classic');
+  await page.locator('#fileInput').setInputFiles(docxFile());
+  await page.locator('#parseBtn').click();
+  await expect(page.locator('#markdownPre')).toContainText(docxText.paragraph);
+});

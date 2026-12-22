@@ -259,7 +259,7 @@ def test_get_allows_loopback_host_headers(ui_server: LocalParserUiServer) -> Non
         assert ctype.startswith("text/html")
 
 
-@pytest.mark.parametrize("path", ["/", "/api/doctor"])
+@pytest.mark.parametrize("path", ["/", "/classic", "/api/doctor"])
 def test_get_rejects_foreign_host_with_json_error(
     ui_server: LocalParserUiServer, path: str
 ) -> None:

@@ -31,16 +31,19 @@ import {
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import {
-  appliedMasking,
   buildTableDisplayNameMap,
   extractPiiColumns,
   hasHashMaskingSelection,
   keyColumnsByTable,
+  maskingResolver,
+  protectedTextSources,
+  splitLinksBySave,
   type KeyColumnKind,
 } from './pii.ts';
 import type {
   AnalyzeResult,
   DbEngine,
+  ForeignKeyInfo,
   LoadDbResult,
   MaskingPolicy,
   Purpose,
@@ -135,6 +138,30 @@ function PiiBadge({ masked }: Readonly<{ masked: boolean }>) {
   );
 }
 
+interface LinkCardProps {
+  link: ForeignKeyInfo;
+  labelOf: (rawTable: string) => string;
+  meta: string;
+}
+
+/** One link between two tables, with what the analysis or the save says about it. */
+function LinkCard({ link, labelOf, meta }: Readonly<LinkCardProps>) {
+  return (
+    <li className={styles.listCard}>
+      <span className={styles.listCardTitle}>
+        {resultCopy.relations.fkCard(
+          labelOf(link.childTable),
+          link.childColumns,
+          labelOf(link.parentTable),
+          link.parentColumns,
+          link.cardinality,
+        )}
+      </span>
+      <span className={`${styles.listCardMeta} tabular-nums`}>{meta}</span>
+    </li>
+  );
+}
+
 type SavedIconName = 'error' | 'warning' | 'check';
 
 /** Failed first, then any warning tone; otherwise the plain check. */
@@ -225,6 +252,10 @@ interface MaskCellProps {
   keyKind: KeyColumnKind | null;
   /** Whether a key column says why it cannot be partly masked. */
   showKeyHint: boolean;
+  /** The protected columns whose values are inside this text. */
+  textSources: readonly string[];
+  /** The text has no choice of its own, so it changes together with `textSources`. */
+  followsSources: boolean;
   hintId: string;
   isDisabled: boolean;
   onChange: (policy: MaskingPolicy) => void;
@@ -235,15 +266,19 @@ function MaskCell({
   masking,
   keyKind,
   showKeyHint,
+  textSources,
+  followsSources,
   hintId,
   isDisabled,
   onChange,
 }: MaskCellProps) {
-  const hint = keyKind !== null && showKeyHint ? resultCopy.keyMaskingHint(keyKind) : null;
+  const carriesProtected = textSources.length > 0;
+  let hint = keyKind !== null && showKeyHint ? resultCopy.keyMaskingHint(keyKind) : null;
+  if (carriesProtected) hint = resultCopy.textFollowHint(textSources);
   return (
     <div className={styles.maskCell}>
       <select
-        value={masking}
+        value={followsSources ? 'none' : masking}
         disabled={isDisabled}
         aria-label={resultCopy.maskingInputLabel(column)}
         aria-describedby={hint ? hintId : undefined}
@@ -253,9 +288,12 @@ function MaskCell({
         {MASKING_OPTIONS.map((policy) => {
           // The server cannot mask part of a key, so that choice is closed.
           const closed = policy === 'mask' && keyKind !== null;
+          let label: string = maskingCopy[policy].label;
+          if (closed) label = resultCopy.keyMaskOptionLabel;
+          else if (policy === 'none' && carriesProtected) label = resultCopy.textFollowOptionLabel;
           return (
             <option key={policy} value={policy} disabled={closed}>
-              {closed ? resultCopy.keyMaskOptionLabel : maskingCopy[policy].label}
+              {label}
             </option>
           );
         })}
@@ -422,6 +460,7 @@ export function ResultPanel({
   const classifiedRows = classifyTableMappings(currentPlan?.columnMappings ?? []);
   const duplicateCols = findDuplicateTargetColumns(overrides, analysis, currentTable.source.tableName);
   const hasHashSelected = hasHashMaskingSelection(analysis, overrides);
+  const resolveMasking = maskingResolver(analysis, overrides);
   const editedTableCount = new Set(
     Object.entries(overrides)
       .filter(
@@ -460,7 +499,7 @@ export function ResultPanel({
     analysis,
     currentTable.source.tableName,
   );
-  const fkCount = analysis.relations.foreignKeys.length;
+  const links = splitLinksBySave(analysis, resolveMasking);
   const pkEntries = Object.values(analysis.relations.primaryKeys);
 
   return (
@@ -523,7 +562,7 @@ export function ResultPanel({
             {resultCopy.tabs.schema}
           </Tab>
           <Tab id="relations" className={styles.tab}>
-            {resultCopy.tabs.relations(fkCount)}
+            {resultCopy.tabs.relations(links.kept.length)}
           </Tab>
           <Tab id="plan" className={styles.tab}>
             {resultCopy.tabs.plan}
@@ -653,9 +692,12 @@ export function ResultPanel({
                   const pii = piiMap.get(col);
                   const effectiveUnique = isPk || (draft.unique ?? isConfirmedUnique);
                   const keyKind = tableKeys?.get(col) ?? null;
-                  const effectiveMasking = appliedMasking(
-                    draft.masking ?? currentPlan?.columnMasking[col] ?? 'none',
-                    keyKind,
+                  const effectiveMasking = resolveMasking(currentTable.source.tableName, col);
+                  const textSources = protectedTextSources(
+                    analysis,
+                    resolveMasking,
+                    currentTable.source.tableName,
+                    col,
                   );
 
                   return (
@@ -735,6 +777,8 @@ export function ResultPanel({
                           masking={effectiveMasking}
                           keyKind={keyKind}
                           showKeyHint={pii !== undefined || draft.masking === 'mask'}
+                          textSources={textSources}
+                          followsSources={textSources.length > 0 && (draft.masking ?? 'none') === 'none'}
                           hintId={`${nameHintBaseId}-mask-${idx}`}
                           isDisabled={savingDb}
                           onChange={(policy) => onChangeMasking(currentTable.source.tableName, col, policy)}
@@ -782,32 +826,41 @@ export function ResultPanel({
 
             <section className={styles.block}>
               <h3 className={styles.blockHeading}>{resultCopy.relations.fkHeading}</h3>
-              {fkCount === 0 ? (
-                <p className={styles.emptyNote}>{resultCopy.relations.fkNone}</p>
+              {links.kept.length === 0 ? (
+                <p className={styles.emptyNote}>
+                  {links.dropped.length > 0
+                    ? resultCopy.relations.fkNoneSaved
+                    : resultCopy.relations.fkNone}
+                </p>
               ) : (
                 <ul className={styles.simpleList}>
-                  {analysis.relations.foreignKeys.map((fk, idx) => (
-                    <li
+                  {links.kept.map((fk, idx) => (
+                    <LinkCard
                       key={`${fk.childTable}-${fk.parentTable}-${idx}`}
-                      className={styles.listCard}
-                    >
-                      <span className={styles.listCardTitle}>
-                        {resultCopy.relations.fkCard(
-                          labelOf(fk.childTable),
-                          fk.childColumns,
-                          labelOf(fk.parentTable),
-                          fk.parentColumns,
-                          fk.cardinality,
-                        )}
-                      </span>
-                      <span className={`${styles.listCardMeta} tabular-nums`}>
-                        {resultCopy.relations.fkMatch(fk.inclusionRate, fk.orphanRows)}
-                      </span>
-                    </li>
+                      link={fk}
+                      labelOf={labelOf}
+                      meta={resultCopy.relations.fkMatch(fk.inclusionRate, fk.orphanRows)}
+                    />
                   ))}
                 </ul>
               )}
             </section>
+
+            {links.dropped.length > 0 ? (
+              <section className={styles.block}>
+                <h3 className={styles.blockHeading}>{resultCopy.relations.droppedHeading}</h3>
+                <ul className={styles.simpleList}>
+                  {links.dropped.map((fk, idx) => (
+                    <LinkCard
+                      key={`${fk.childTable}-${fk.parentTable}-${idx}`}
+                      link={fk}
+                      labelOf={labelOf}
+                      meta={resultCopy.relations.droppedReason(fk.childColumns.join(', '))}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ) : null}
           </div>
         </TabPanel>
 

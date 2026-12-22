@@ -315,10 +315,10 @@ def _run_key(args: argparse.Namespace) -> int:
 def _run_catalog(args: argparse.Namespace) -> int:
     import json
 
-    from autoetl.core.db_loader import inspect_db_catalog, rollback_batch
+    from autoetl.core.db_loader import db_address_for_display, inspect_db_catalog, rollback_batch
 
     if args.engine in {"sqlite", "duckdb"} and not Path(args.db).is_file():
-        print(f"DB 파일이 없다: {args.db}", file=sys.stderr)
+        print(f"DB 파일이 없다: {db_address_for_display(args.db)}", file=sys.stderr)
         return 2
 
     try:
@@ -1226,7 +1226,11 @@ def main(argv: list[str] | None = None) -> int:
     load_cmd.add_argument(
         "--mask-pii",
         action="store_true",
-        help="탐지된 주요 개인정보(L2/L3 PII) 컬럼을 적재 시 자동 마스킹",
+        help=(
+            "탐지된 주요 개인정보(L2/L3 PII) 컬럼을 적재 시 자동 보호: 키 컬럼과 개인정보 값이 든 "
+            "글 컬럼은 해시 코드로, 나머지는 마스킹. 해시에 쓰는 비밀 키는 "
+            "`autoetl key export`로 백업"
+        ),
     )
     load_cmd.add_argument(
         "--on-error",

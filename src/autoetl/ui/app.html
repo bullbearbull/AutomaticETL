@@ -1957,6 +1957,7 @@ let etlSelectedFiles = [];
 let etlLastResult = null;
 let etlSessionId = null;
 let etlOverridesMap = {}; // key: `${table}::${source_column}` -> {table, source_column, target_column, unique, masking}
+let etlAskedMasking = {}; // 지금 보이는 서버 답을 받을 때 보낸 개인정보 보호 선택 (key는 위와 같음)
 let etlSelectedEngine = "sqlite";
 
 const DATASET_KIND_KO = {
@@ -2103,8 +2104,15 @@ function renderEtlTableColumns(idx) {
   const sensitiveSet = new Set((tp && tp.sensitive_columns) || []);
   const confirmedUqSet = new Set((tp && tp.confirmed_unique_columns) || []);
   const serverMaskMap = (tp && tp.column_masking) || {};
+  // 다른 개인정보 항목의 값이 든 글 항목. 그 항목을 가리면 서버가 글 전체를 함께 해시한다.
+  const textCols = new Set(((tp && tp.embedded_values) || []).map(v => v.column));
   const pkMap = (etlLastResult.relations && etlLastResult.relations.primary_keys) || {};
   const pk = pkMap[tName];
+  // 서버가 키로 쓰는 항목(대표 키와 다른 표를 가리키는 항목)에는 마스킹이 적용되지 않는다.
+  const keyCols = new Set(pk && !pk.recommend_surrogate && !(tp && tp.uses_surrogate_key) ? pk.columns || [] : []);
+  ((etlLastResult.relations && etlLastResult.relations.foreign_keys) || [])
+    .filter(fk => fk.child_table === tName && !fk.child_slot_name)
+    .forEach(fk => (fk.child_columns || []).forEach(col => keyCols.add(col)));
   const solePkCol = pk && !pk.recommend_surrogate && (pk.columns || []).length === 1 ? pk.columns[0] : null;
   const altKeySingleCols = new Set(
     ((pk && pk.alternative_keys) || []).filter(ak => ak.length === 1).map(ak => ak[0])
@@ -2127,13 +2135,17 @@ function renderEtlTableColumns(idx) {
     const key = `${tName}::${c.column}`;
     const mapEntry = mappingBySrc[c.column];
     const currentTarget = mapEntry ? mapEntry.target_column : c.column;
+    const appliedMasking = serverMaskMap[c.column] || "none";
+    // 함께 해시된 글의 정책은 사용자가 고른 것이 아니다. 고른 값처럼 두면 이름만 고쳐도 다시 보내져,
+    // 서버가 글을 따로 가린 것으로 보고 표 연결을 끊는다.
+    const askedMasking = etlAskedMasking[key] || (textCols.has(c.column) ? "none" : appliedMasking);
     const savedOv = etlOverridesMap[key] || {
       table: tName,
       source_column: c.column,
       default_target_column: currentTarget,
       target_column: currentTarget,
       unique: confirmedUqSet.has(currentTarget),
-      masking: serverMaskMap[c.column] || "none",
+      masking: askedMasking,
     };
 
     // 1. DB 저장 이름 인라인 입력
@@ -2184,12 +2196,13 @@ function renderEtlTableColumns(idx) {
 
     // 3. 개인정보 보호 정책 선택
     const isPii = sensitiveSet.has(c.column);
+    const isKey = keyCols.has(c.column);
     const maskSel = el("select", {
-      class: "inline-select" + (isPii && (savedOv.masking || "none") === "none" ? " pii-alert" : ""),
+      class: "inline-select",
       "aria-label": `${c.column} 개인정보 보호`,
     });
     [
-      ["none", "그대로"],
+      ["none", askedMasking === "none" && appliedMasking !== "none" ? "함께 익명 해시 (자동)" : "그대로"],
       ["mask", "마스킹 (홍*동)"],
       ["hash", "익명 해시"],
     ].forEach(([val, lbl]) => {
@@ -2197,6 +2210,23 @@ function renderEtlTableColumns(idx) {
       if ((savedOv.masking || "none") === val) opt.selected = true;
       maskSel.appendChild(opt);
     });
+    const maskWrap = el("div");
+    maskWrap.appendChild(maskSel);
+    const keyHint = el("p", {style: "margin:4px 0 0; max-width:200px; font-size:12px; word-break:keep-all; color:var(--warn);"},
+      '키 항목에는 마스킹이 적용되지 않아요. 보호하려면 "익명 해시"를 골라 주세요.');
+    maskWrap.appendChild(keyHint);
+    const piiBadge = el("span");
+    // 고른 값이 아니라 서버가 돌려준 결과로 보여 준다. 답을 받은 뒤 "그대로"로 되돌린 항목도 보호된 것이 아니다.
+    const showProtection = () => {
+      const chosen = maskSel.value;
+      const isProtected = appliedMasking !== "none" && (chosen !== "none" || chosen === askedMasking);
+      const needsHash = isKey && appliedMasking === "none" && (chosen === "mask" || (isPii && chosen === "none"));
+      keyHint.classList.toggle("hidden", !needsHash);
+      maskSel.classList.toggle("pii-alert", needsHash || (isPii && chosen === "none" && !isProtected));
+      piiBadge.className = "badge " + (isProtected ? "badge-ok" : "badge-warn");
+      piiBadge.textContent = isProtected ? "보호 설정됨" : "개인정보 주의";
+    };
+    showProtection();
     maskSel.addEventListener("change", () => {
       etlOverridesMap[key] = Object.assign({}, savedOv, etlOverridesMap[key] || {}, {
         table: tName,
@@ -2204,17 +2234,12 @@ function renderEtlTableColumns(idx) {
         default_target_column: savedOv.default_target_column,
         masking: maskSel.value,
       });
-      maskSel.classList.toggle("pii-alert", isPii && maskSel.value === "none");
+      showProtection();
       updateEtlApplyBar();
     });
 
     const notesWrap = el("div", {style: "display:flex; gap:6px; flex-wrap:wrap; align-items:center;"});
-    if (isPii) {
-      notesWrap.appendChild(
-        el("span", {class: "badge " + ((savedOv.masking || "none") === "none" ? "badge-warn" : "badge-ok")},
-          (savedOv.masking || "none") === "none" ? "개인정보 주의" : "보호 설정됨")
-      );
-    }
+    if (isPii) notesWrap.appendChild(piiBadge);
     if (c.index_meta && c.index_meta.likely_surrogate_index) {
       notesWrap.appendChild(el("span", {class: "badge badge-neutral"}, "순차 번호"));
     }
@@ -2236,7 +2261,7 @@ function renderEtlTableColumns(idx) {
       `${labelOf(ROLE_LABELS, c.category)} (${labelOf(PHYS_LABELS, c.physical_type)})`,
       missText,
       uqWrap,
-      maskSel,
+      maskWrap,
       notesWrap,
     ];
   });
@@ -2277,8 +2302,9 @@ function renderEtlTableColumns(idx) {
   }
 }
 
-function renderEtlResult(data, preserveTableIdx) {
+function renderEtlResult(data, preserveTableIdx, askedMasking) {
   etlLastResult = data;
+  etlAskedMasking = askedMasking || {};
   if (data.session_id) etlSessionId = data.session_id;
   document.getElementById("etlResultSection").classList.remove("hidden");
   const dl = document.getElementById("etlDownloadBtn");
@@ -2557,6 +2583,9 @@ async function applyEtlOverrides() {
   const applyBtn = document.getElementById("etlApplyOverridesBtn");
   applyBtn.disabled = true;
   const curIdx = Number(document.getElementById("etlTableSelect").value) || 0;
+  const askedMasking = Object.fromEntries(
+    Object.entries(etlOverridesMap).map(([key, ov]) => [key, ov.masking || "none"])
+  );
   showBanner("etlStatusBanner", "수정한 항목 이름·중복 금지·개인정보 정책을 반영해 다시 검증하는 중입니다...", "info", true);
   try {
     const res = await fetch("/api/analyze-tables", {
@@ -2576,7 +2605,7 @@ async function applyEtlOverrides() {
       showBanner("etlStatusBanner", body.error || "변경 내용 반영 중 문제가 생겼습니다.", "error");
     } else {
       showBanner("etlStatusBanner", "변경한 항목 설정을 SQL과 검증 결과에 반영했습니다.", "ok");
-      renderEtlResult(body, curIdx);
+      renderEtlResult(body, curIdx, askedMasking);
     }
   } catch (_) {
     showBanner("etlStatusBanner", "로컬 서버와 연결하지 못했습니다.", "error");

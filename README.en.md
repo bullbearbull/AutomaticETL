@@ -24,9 +24,9 @@ Everything runs on your own PC by default. When reading documents, only regions 
 
 [한국어](README.md) · [Quick Start](#quick-start) · [Usage](#usage) · [Parser Details](src/autoetl/parser/README.md) · [Changelog](CHANGELOG.md)
 
-<img src="assets/screenshot-extract.png" alt="The Extract text and tables tab of the new web screen, showing two tables read page by page from a PDF report." width="880">
+<img src="assets/screenshot-extract.png" alt="The Extract text and tables tab of the web screen, showing two tables read page by page from a PDF report." width="880">
 
-<sub>The <b>Extract text &amp; tables</b> tab of the new web screen (<code>autoetl ui</code> → <code>/next/</code>), shown in Korean. Each table in a PDF report is read page by page, ready to copy into Excel or save as a ZIP.</sub>
+<sub>The <b>Extract text &amp; tables</b> tab of the web screen (<code>autoetl ui</code>), shown in Korean. Each table in a PDF report is read page by page, ready to copy into Excel or save as a ZIP.</sub>
 
 </div>
 
@@ -50,7 +50,7 @@ All three run without an AI model. Scan and chart reading (OCR/VLM) and search r
 > - **Document parser (`parse`, `ui`, `doctor`)**: ready to use across 8 formats, with RAG chunking, folder batching, a local web UI, and optional ONNX layout / OCR-VLM backends.
 > - **Deterministic Structured ETL (`analyze`, `ui`)**: zero-AI (0MB) multi-file CSV/TSV/XLSX analysis — missing values, 10-role column classification, structured string pattern decomposition, cross-table FKs (including hidden string-slot FKs), optimal PK selection, verified PostgreSQL DDL, Mermaid ERD, and topological Load Plan.
 > - **Original-Text Document Index & Retrieval (`index`, `query`)**: VectorDB-free, LLM-free **SQLite FTS5 (Korean 2-gram) + outline tree + sandboxed DuckDB table SQL** (0MB default) plus optional **ultra-lightweight CPU ONNX Cross-Encoder reranker** (100M–280M) returning full unbroken original-text `EvidencePack`s and agent/MCP tool schemas.
-> - **New web screen preview (`autoetl ui` → `/next/`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps. The current screen at `/` keeps working as before.
+> - **Web screen (`autoetl ui`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps. The earlier screen stays at `/classic` for one more version.
 
 </details>
 
@@ -71,7 +71,7 @@ All three run without an AI model. Scan and chart reading (OCR/VLM) and search r
 # Install (Python 3.10+, Windows · macOS · Linux)
 pip install git+https://github.com/bullbearbull/AutomaticETL.git
 
-# Open the web screen (the new screen is at http://127.0.0.1:8765/next/)
+# Open the web screen (http://127.0.0.1:8765/)
 autoetl ui
 
 # Or use the command line
@@ -159,6 +159,20 @@ etl_plan/
 None of these 6 files, nor the `--format json` / `report` output, contains individual values from personal-information columns (columns detected by S7 or confirmed for masking/hashing): top values, min/max, date ranges and string-pattern literals are omitted. Column names, classifications, counts and rates are kept. Exception: `mask` is not applied to primary- or foreign-key columns (a warning tells you to use `hash` instead), so such a key column keeps its values in these files unless S7 also detected it. Use `hash` to hide a key.
 
 Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback.
+
+#### Mask personal information while saving
+
+Add `--mask-pii` to `autoetl load`, or press **가리고 저장하기** (mask and save) on the new screen, and the columns that look like personal information are found and changed before they are saved:
+
+| Column | What is saved |
+| --- | --- |
+| A column that looks like personal information | Only some of the letters are kept (for example `홍길동` → `홍*동`). |
+| One of those that is a primary key or links to another table | A code that starts with `h_`. The same value always gets the same code, so the links between tables stay. |
+| A text column that contains values of the columns above, such as a file name | The whole text becomes a code. |
+
+The codes are made with the secret key on this computer. To get the same codes on another computer, back up the key as described in **Back up and move the ETL masking key** below.
+
+Only the columns that were found are changed. A name written in free text, such as a memo, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
 
 #### DB table and column naming rules
 
@@ -283,11 +297,7 @@ autoetl ui
 
 Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only and rejects processing requests (POST) sent from other sites.
 
-**Current screen** (`http://127.0.0.1:8765/`)  
-Switch between **Document Parser**, **Multi-Table ETL Analysis**, and **Original-Text Document Index & Retrieval (VectorDB-free)** to inspect parsed documents, column roles, PK/FK graphs, verified DDL/ERD, full-section FTS5/ONNX search, heading outlines, and sandboxed DuckDB table SQL, and download ZIP bundles or `.sqlite` indexes.
-
-**New screen preview** (`http://127.0.0.1:8765/next/`)  
-Every tab follows the same **Add → Review & adjust → Export** steps. Each tab has its own address (`/next/#extract`, `#database`, `#search`, `#settings`), and the browser asks before a reload or close while files or results are on screen. The screen text is in Korean.
+Every tab follows the same **Add → Review & adjust → Export** steps. Each tab has its own address (`http://127.0.0.1:8765/#extract`, `#database`, `#search`, `#settings`), and the browser asks before a reload or close while files or results are on screen. The preview address `/next/` opens the same screen. The screen text is in Korean.
 
 | Tab | Input | What you can do |
 | --- | --- | --- |
@@ -295,6 +305,9 @@ Every tab follows the same **Add → Review & adjust → Export** steps. Each ta
 | **Build a DB from Excel/CSV** (엑셀·CSV로 DB 만들기) | Several CSV · TSV · Excel (XLSX) files | Pick a purpose (service, statistics/analysis, or archive), review column roles, table links and columns that look like personal data, then save a design ZIP or a SQLite (`.sqlite`) / DuckDB (`.duckdb`) file. Mask or hash personal columns, and save a backup of this PC's secret key here |
 | **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, search with synonyms, and optionally use a local reranker model |
 | **Settings** (설정) | – | See which features work on this PC and which programs are worth installing |
+
+**Earlier screen** (`http://127.0.0.1:8765/classic`)  
+The earlier three-tab screen (document parser, multi-table ETL analysis, document search) stays here for one more version while you move to the new one.
 
 </details>
 

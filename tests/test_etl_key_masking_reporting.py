@@ -14,6 +14,7 @@ import pytest
 
 from autoetl.contracts import ColumnOverride, MaskingPolicy, SchemaOverrideSpec
 from autoetl.core.db_loader import inspect_db_catalog, load_tables
+from autoetl.core.errors import InputError
 from autoetl.core.load_planner import build_multi_table_load_plan
 from autoetl.core.multi_analyze import analyze_tables
 from autoetl.core.multi_context import NamedTableInput
@@ -183,12 +184,9 @@ def test_linked_keys_report_effective_policy_and_keep_matching_values(
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
-def test_auto_masking_preserves_non_text_key_and_reports_it_unprotected(
-    tmp_path: Path, engine: str
-) -> None:
+def test_auto_masking_stores_a_non_text_key_as_codes(tmp_path: Path, engine: str) -> None:
     keys = ("7100001", "7100002", "7100003")
     source = NamedTableInput("accounts", ("bank_account",), tuple((key,) for key in keys))
-    without_masking = analyze_tables(extra_tables=[source])
     db_path = tmp_path / f"accounts.{engine}"
     bundle, result = load_tables(
         extra_tables=[source], db_path=db_path, engine=engine, auto_mask_pii=True
@@ -197,28 +195,144 @@ def test_auto_masking_preserves_non_text_key_and_reports_it_unprotected(
     assert result.status == "succeeded"
     assert _fetch_rows(
         db_path, engine, "SELECT bank_account FROM accounts ORDER BY bank_account"
-    ) == [(int(key),) for key in keys]
+    ) == [(value,) for value in sorted(_hash(key) for key in keys)]
     (column,) = inspect_db_catalog(db_path, engine=engine)["columns"]
     assert (column["is_primary_key"], column["pii_level"], column["masking_policy"]) == (
         True,
         "L2",
-        "none",
+        "hash",
     )
-    assert result.tables[0].masked_columns == []
+    assert result.tables[0].masked_columns == ["bank_account"]
     (strategy,) = bundle.load_plan.table_plans
-    assert strategy.column_masking == {}
-    assert not any("사용자 확정 개인정보 보호 정책" in note for note in strategy.notes)
-    for candidate in bundle.load_plan.candidates:
-        (target,) = candidate.tables[0].columns
-        assert "개인정보보호:" not in target.description
-    assert {c.candidate_id: c.security_isolation for c in bundle.load_plan.scorecards} == {
-        c.candidate_id: c.security_isolation for c in without_masking.load_plan.scorecards
-    }
-    _assert_key_warning(bundle.warnings, "accounts", "bank_account")
-    _assert_key_warning(result.warnings, "accounts", "bank_account")
-    assert all(
-        key not in warning for key in keys for warning in [*bundle.warnings, *result.warnings]
+    assert strategy.column_masking == {"bank_account": MaskingPolicy.HASH}
+    for warnings in (bundle.warnings, result.warnings):
+        assert not any("키 열 가리기 미적용" in warning for warning in warnings)
+        assert all(key not in warning for key in keys for warning in warnings)
+
+
+_CLIENTS = NamedTableInput(
+    "clients",
+    ("email", "phone", "city_code"),
+    (
+        ("alpha@example.test", "010-0000-1001", "KR-1"),
+        ("beta@example.test", "010-0000-1002", "KR-2"),
+        ("gamma@example.test", "010-0000-1003", "KR-1"),
+    ),
+)
+_VISITS = NamedTableInput(
+    "visits",
+    ("visit_no", "email", "phone"),
+    (
+        ("501", "alpha@example.test", "010-0000-1001"),
+        ("502", "alpha@example.test", "010-0000-1001"),
+        ("503", "beta@example.test", "010-0000-1002"),
+        ("504", "gamma@example.test", "010-0000-1003"),
+    ),
+)
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_auto_masking_hashes_linked_text_keys_and_masks_the_rest(
+    tmp_path: Path, engine: str
+) -> None:
+    db_path = tmp_path / f"clients.{engine}"
+    bundle, result = load_tables(
+        extra_tables=[_CLIENTS, _VISITS], db_path=db_path, engine=engine, auto_mask_pii=True
     )
+
+    assert result.status == "succeeded"
+    registry = {
+        (c["target_table"], c["target_column"]): c
+        for c in inspect_db_catalog(db_path, engine=engine)["columns"]
+    }
+    assert registry["clients", "email"]["is_primary_key"] is True
+    assert registry["visits", "email"]["foreign_key_ref"] == "clients(email)"
+    assert {key: c["masking_policy"] for key, c in registry.items()} == {
+        ("clients", "email"): "hash",
+        ("clients", "phone"): "mask",
+        ("clients", "city_code"): "none",
+        ("visits", "visit_no"): "none",
+        ("visits", "email"): "hash",
+        ("visits", "phone"): "mask",
+    }
+    assert {t.target_table: t.masked_columns for t in result.tables} == {
+        "clients": ["email", "phone"],
+        "visits": ["email", "phone"],
+    }
+    assert _fetch_rows(
+        db_path,
+        engine,
+        "SELECT visits.email, visits.phone FROM visits JOIN clients USING (email) "
+        "ORDER BY visit_no",
+    ) == [
+        (_hash("alpha@example.test"), "010-****-1001"),
+        (_hash("alpha@example.test"), "010-****-1001"),
+        (_hash("beta@example.test"), "010-****-1002"),
+        (_hash("gamma@example.test"), "010-****-1003"),
+    ]
+    for warnings in (bundle.warnings, result.warnings):
+        assert not any("키 열 가리기 미적용" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("policy", [MaskingPolicy.NONE, MaskingPolicy.MASK])
+def test_auto_masking_replaces_a_policy_that_would_leave_a_key_unprotected(
+    tmp_path: Path, policy: MaskingPolicy
+) -> None:
+    db_path = tmp_path / "clients.sqlite"
+    _, result = load_tables(
+        extra_tables=[_CLIENTS],
+        db_path=db_path,
+        overrides=SchemaOverrideSpec(
+            columns=[ColumnOverride(table="clients", source_column="email", masking=policy)]
+        ),
+        auto_mask_pii=True,
+    )
+
+    assert result.tables[0].masked_columns == ["email", "phone"]
+    assert _fetch_rows(db_path, "sqlite", "SELECT email FROM clients ORDER BY phone") == [
+        (_hash(row[0]),) for row in _CLIENTS.rows
+    ]
+
+
+def test_auto_masking_keeps_the_policy_chosen_for_other_columns(tmp_path: Path) -> None:
+    db_path = tmp_path / "clients.sqlite"
+    load_tables(
+        extra_tables=[_CLIENTS],
+        db_path=db_path,
+        overrides=SchemaOverrideSpec(
+            columns=[
+                ColumnOverride(table="clients", source_column="phone", masking=MaskingPolicy.HASH),
+                ColumnOverride(
+                    table="clients", source_column="city_code", masking=MaskingPolicy.MASK
+                ),
+            ]
+        ),
+        auto_mask_pii=True,
+    )
+
+    assert _fetch_rows(
+        db_path, "sqlite", "SELECT email, phone, city_code FROM clients ORDER BY rowid LIMIT 1"
+    ) == [(_hash("alpha@example.test"), _hash("010-0000-1001"), "K**1")]
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_auto_masking_refuses_to_mix_codes_with_keys_stored_unmasked(
+    tmp_path: Path, engine: str
+) -> None:
+    db_path = tmp_path / f"clients.{engine}"
+    load_tables(extra_tables=[_CLIENTS], db_path=db_path, engine=engine)
+    before = db_path.read_bytes()
+
+    with pytest.raises(InputError, match=r"clients\.email.*새 DB에 다시 적재"):
+        load_tables(
+            extra_tables=[_CLIENTS],
+            db_path=db_path,
+            engine=engine,
+            force_reload=True,
+            auto_mask_pii=True,
+        )
+
+    assert db_path.read_bytes() == before
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])

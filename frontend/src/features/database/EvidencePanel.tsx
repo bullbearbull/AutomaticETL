@@ -81,11 +81,13 @@ export function EvidencePanel({ analysis, selectedTable, overrides, error }: Rea
                     <div>
                       <dt>{evidenceCopy.piiReasonLabel}</dt>
                       <dd>
-                        {evidenceCopy.piiReasonText(
-                          item.sourceColumn,
-                          item.typeLabels,
-                          item.level,
-                        )}
+                        {item.textSources.length > 0
+                          ? evidenceCopy.textReasonText(item.sourceColumn, item.textSources)
+                          : evidenceCopy.piiReasonText(
+                              item.sourceColumn,
+                              item.typeLabels,
+                              item.level,
+                            )}
                       </dd>
                     </div>
                     <div>
