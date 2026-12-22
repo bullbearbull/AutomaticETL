@@ -177,20 +177,22 @@ class Fit:
         if kind is PhysicalType.TIME:
             found = parse_temporal_time(text) if ":" in text else None
         else:
-            day = self._read_day(text)
-            # 숫자만 이어 적은 값은 날짜 말고 시각까지 읽을 수 있는 모양이 아니다.
-            moment = None if text.strip().isdecimal() else parse_temporal_timestamp(text)
-            if kind is not PhysicalType.DATE:
-                found = moment or (datetime.combine(day, time()) if day is not None else None)
-            elif day is None and moment is not None and not self.stored.flexible:
-                found, note = moment.date(), "" if moment.time() == time() else _TIME_CUT
-            else:
-                found = day
+            found, note = self._read_date(text)
         # 시간대를 담지 않는 열에 시간대가 붙은 값을 넣으면 DB가 다른 시각으로 바꿀 수 있다.
         zoned = getattr(found, "tzinfo", None) is not None
         if found is None or (zoned and kind is not PhysicalType.TIMESTAMPTZ):
             return None
         return True, found.isoformat() if self.stored.flexible else found, note
+
+    def _read_date(self, text: str) -> tuple[date | None, str]:
+        day = self._read_day(text)
+        # 숫자만 이어 적은 값은 날짜 말고 시각까지 읽을 수 있는 모양이 아니다.
+        moment = None if text.strip().isdecimal() else parse_temporal_timestamp(text)
+        if self.stored.kind is not PhysicalType.DATE:
+            return moment or (datetime.combine(day, time()) if day is not None else None), ""
+        if day is None and moment is not None and not self.stored.flexible:
+            return moment.date(), "" if moment.time() == time() else _TIME_CUT
+        return day, ""
 
     def _read_day(self, text: str) -> date | None:
         day = parse_temporal_date(text, korean=True)
