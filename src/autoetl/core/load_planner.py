@@ -562,6 +562,8 @@ class _BuiltCandidate:
     transforms: dict[tuple[str, str], str]
     # (target_table, target_col) -> (source_column, regex_pattern, capture_group)
     slot_extract_specs: dict[tuple[str, str], tuple[str, str, int]]
+    # 표본에서 이미 빈칸이나 규칙에 맞지 않는 값이 나온 슬롯 (target_table, target_col)
+    partial_slots: set[tuple[str, str]]
     # target_table -> source_table
     source_table_map: dict[str, str]
     # target_table -> surrogate key used?
@@ -638,6 +640,7 @@ def _build_candidate(
         if overrides is not None
         else {}
     )
+    records_slots = overrides is None or overrides.include_management_tables
 
     # 테이블별 원본 컬럼명 -> SQL 식별자 맵을 먼저 확정(FK가 부모 SQL 컬럼명을 참조해야 함)
     col_sql_map: dict[str, dict[str, str]] = {}
@@ -704,6 +707,7 @@ def _build_candidate(
     tables: list[TargetTable] = []
     transforms: dict[tuple[str, str], str] = {}
     slot_extract_specs: dict[tuple[str, str], tuple[str, str, int]] = {}
+    partial_slots: set[tuple[str, str]] = set()
     source_table_map: dict[str, str] = {}
     surrogate_tables: set[str] = set()
     omitted_derivations: dict[str, list[str]] = {}
@@ -903,12 +907,17 @@ def _build_candidate(
                         f"NULLIF(regexp_extract({col_name}, '{cls.string_pattern.regex_pattern}', "
                         f"{cap_group}), '')"
                     )
+                    partial_slot = prof.missing_count > 0 or cls.string_pattern.coverage < 1.0
                     target_cols.append(
                         TargetColumn(
                             name=slot_sql_col,
                             physical_type=slot_phys,
                             source_columns=[col_name],
-                            nullable=prof.missing_count > 0 or cls.string_pattern.coverage < 1.0,
+                            # 이어서 저장하는 파일은 행이 적거나 모양이 달라 같은 조각을 만들지
+                            # 못할 수 있다. 원본 값이 따로 있으니 비워 두어도 잃는 값이 없다.
+                            # 어느 열이 조각인지 기록하지 않는 DB에서는 행을 고칠 때 앞 조각을
+                            # 비울 수 없으므로 빈칸을 막아 둔다.
+                            nullable=partial_slot or records_slots,
                             is_primary_key=False,
                             foreign_key=slot_fk_spec,
                             description=slot_desc,
@@ -920,6 +929,8 @@ def _build_candidate(
                         cls.string_pattern.regex_pattern,
                         cap_group,
                     )
+                    if partial_slot:
+                        partial_slots.add((t_name, slot_sql_col))
                     materialized_slot_count += 1
                     if slot_fk_spec is not None and slot_sql_col not in index_cols:
                         index_cols.append(slot_sql_col)
@@ -969,6 +980,7 @@ def _build_candidate(
         candidate=candidate,
         transforms=transforms,
         slot_extract_specs=slot_extract_specs,
+        partial_slots=partial_slots,
         source_table_map=source_table_map,
         surrogate_tables=surrogate_tables,
         omitted_derivations=omitted_derivations,
@@ -1365,6 +1377,8 @@ def _stage_trial_key_values(
     source_column: str,
     column: TargetColumn,
     slot: tuple[str, str, int] | None,
+    *,
+    partial_slot: bool,
 ) -> None:
     """조인과 중복 검사에 쓸 정규화 값을 비밀 키 없이 임시 테이블에 둔다."""
     source_type = column.key_hash_source_type
@@ -1383,7 +1397,7 @@ def _stage_trial_key_values(
             match = regex.search(value)
             slot_value = (match.group(slot[2]) or None) if match is not None else None
         raw_values.append(value)
-        cast_inputs.append(has_input and (not column.nullable or slot_value is not None))
+        cast_inputs.append(has_input and (not partial_slot or slot_value is not None))
         canonical_values.append(
             canonical_key_value(slot_value, source_type.value, column.key_hash_currency)
         )
@@ -1484,6 +1498,7 @@ def _run_trial_load(
                 transform = built.transforms.get((t_name, col.name), "identity")
                 pg_type = col_types[(t_name, col.name)]
                 slot_spec = built.slot_extract_specs.get((t_name, col.name))
+                partial_slot = (t_name, col.name) in built.partial_slots
 
                 if col.is_identity or transform == "generated_always_as_identity":
                     select_exprs.append(f"row_number() OVER () AS {alias}")
@@ -1505,7 +1520,9 @@ def _run_trial_load(
                 if col.key_hash_source_type is not None:
                     key_alias = f"k{c_idx}"
                     key_table = f"_autoetl_trial_key_{idx}_{c_idx}"
-                    _stage_trial_key_values(conn, key_table, src_rel, qcol, col, slot_spec)
+                    _stage_trial_key_values(
+                        conn, key_table, src_rel, qcol, col, slot_spec, partial_slot=partial_slot
+                    )
                     created_temps.append(key_table)
                     joins.append(
                         f"LEFT JOIN temp.main.{key_table} {key_alias} ON {qcol} = {key_alias}.raw"
@@ -1523,7 +1540,7 @@ def _run_trial_load(
 
                 # 비결측 원시 값이 변환 후 NULL이 되거나 DDL 길이/정수 범위를 초과하면 실패
                 cast_input = f"NOT ({miss_pred})"
-                if extracted is not None and col.nullable:
+                if extracted is not None and partial_slot:
                     cast_input += f" AND ({extracted}) IS NOT NULL"
                 fail_parts = [f"({cast_input} AND ({wrapped}) IS NULL)"]
                 if varchar_limit is not None:
