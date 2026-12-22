@@ -15,6 +15,8 @@ export interface FileListProps {
   onToggleExpanded: (key: string) => void;
   onRemoveVersion: (fileId: string) => void;
   liveMessage: string | null;
+  /** Why a file could not be read, by its on-screen id. */
+  problems: ReadonlyMap<string, string>;
   /** Names whose baseline result can be shown; more than one adds the picker. */
   nameChoices: readonly { key: string; name: string }[];
   activeNameKey: string | null;
@@ -22,8 +24,8 @@ export interface FileListProps {
   onFiles: (files: File[]) => void;
   /** The 세부 설정 panel, shared with the start screen. */
   settings: ReactNode;
-  /** Set when the shown file was read with other settings than the current ones. */
-  reread: { name: string; onReread: () => void; disabled?: boolean } | null;
+  /** Set when the shown file was read with other settings than the current ones; `message` says so. */
+  reread: { message: string; onReread: () => void; disabled?: boolean } | null;
 }
 
 const listCopyForHistory: FileHistoryListCopy = {
@@ -51,6 +53,7 @@ export function FileList({
   onToggleExpanded,
   onRemoveVersion,
   liveMessage,
+  problems,
   nameChoices,
   activeNameKey,
   onSelectName,
@@ -102,6 +105,7 @@ export function FileList({
           onRemoveVersion={onRemoveVersion}
           removeButton={listCopy.removeButton}
           liveMessage={liveMessage}
+          problems={problems}
           copy={listCopyForHistory}
         />
         <FileDropZone variant="compact" onFiles={onFiles} />
@@ -112,7 +116,7 @@ export function FileList({
       <div className={styles.reread}>
         {/* Always mounted, so a new message is read out. */}
         <output className={styles.rereadText}>
-          {reread ? rereadCopy.changed(reread.name) : null}
+          {reread ? reread.message : null}
         </output>
         {reread ? (
           <Button onPress={reread.onReread} isDisabled={reread.disabled ?? false}>

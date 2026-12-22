@@ -6,6 +6,7 @@ import {
   changedSettingsCount,
   DEFAULT_SETTINGS,
   normalizeCount,
+  pagesPastEnd,
   parsePageSpec,
   sameReadSettings,
   toParseOptions,
@@ -114,4 +115,16 @@ test('the 세부 설정 toggle counts changed options', () => {
   assert.equal(changedSettingsCount({ ...DEFAULT_SETTINGS, chunkMaxChars: '1,500' }), 0);
   assert.equal(changedSettingsCount({ ...DEFAULT_SETTINGS, pages: '1-2', findLayout: true }), 2);
   assert.equal(changedSettingsCount({ ...DEFAULT_SETTINGS, pages: '첫째' }), 1);
+});
+
+test('a page list past the last page is found before reading again', () => {
+  assert.equal(pagesPastEnd('9', 2), true);
+  assert.equal(pagesPastEnd('1-3', 2), true);
+  assert.equal(pagesPastEnd('1, 5', 4), true);
+  assert.equal(pagesPastEnd('1-2', 2), false);
+  assert.equal(pagesPastEnd('', 2), false);
+  // Not a page list: the field shows its own error.
+  assert.equal(pagesPastEnd('9쪽', 2), false);
+  // Unknown page count: the server decides.
+  assert.equal(pagesPastEnd('9', 0), false);
 });

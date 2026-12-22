@@ -52,7 +52,17 @@ _MAX_SHEET_ROWS = 5000
 _MAX_SHEET_COLS = 128
 _MAX_CELLS_PER_SHEET = 200_000
 
-_EXCEL_HF_CODE_RE = re.compile(r'&(?:"[^"]*"|[LCRBUIESKPAFDTZN&\d+-])')
+# 엑셀 머리글·바닥글의 `&` 코드. 글꼴(`&"이름,모양"`)·크기(`&12`)·색(`&K` + RRGGBB 또는
+# 테마 번호 두 자리와 ±밝기 세 자리)은 뒤따르는 값까지 한 코드다.
+_EXCEL_HF_CODE_RE = re.compile(
+    r"""&(?:
+        (?P<literal>&)
+        | (?P<section>[LCR])
+        | (?P<field>[PN](?:[+-]\d+)?|[DTFAZG])
+        | "[^"]*" | \d{1,3} | K(?:[0-9A-Fa-f]{6}|\d{2}[+-]\d{3}) | [BIUESXYOHK+-]
+    )""",
+    re.VERBOSE,
+)
 
 
 class _XlsxChartPkgAdapter:
@@ -75,9 +85,20 @@ class _CellValue:
     font_size_pt: float | None = None
 
 
+def _replace_excel_hf_code(match: re.Match[str]) -> str:
+    if match["literal"]:
+        return "&"
+    return " " if match["section"] or match["field"] else ""
+
+
 def _clean_excel_hf_text(raw: str) -> str:
-    cleaned = _EXCEL_HF_CODE_RE.sub(" ", raw)
-    return " ".join(cleaned.split()).strip()
+    """머리글·바닥글에서 사람이 적은 글만 남긴다.
+
+    구역·값 코드(쪽 번호, 시트 이름, 날짜 등)는 빈칸으로, 꾸밈 코드(글꼴, 크기, 색)는
+    없던 것으로 본다. 글자나 숫자가 하나도 남지 않으면(`- &P -`) 빈 글을 돌려준다.
+    """
+    cleaned = " ".join(_EXCEL_HF_CODE_RE.sub(_replace_excel_hf_code, raw).split())
+    return cleaned if any(char.isalnum() for char in cleaned) else ""
 
 
 def _extract_sheet_comments(pkg: XlsxPackage, sheet_part: str) -> list[DocxCommentEntry]:

@@ -42,8 +42,15 @@ export interface FileHistoryListProps {
   liveMessage: string | null;
   /** True while the tab is busy (the DB tab: saving): no version may leave or change then. */
   disabled?: boolean;
+  /**
+   * Why a version could not be read, by its on-screen file id. The row says
+   * so, and drops the notes about using the file as the baseline.
+   */
+  problems?: ReadonlyMap<string, string>;
   copy: FileHistoryListCopy;
 }
+
+const NO_PROBLEMS: ReadonlyMap<string, string> = new Map();
 
 /**
  * A tab's "넣은 파일" list, one row per file name:
@@ -69,6 +76,7 @@ export function FileHistoryList({
   removeButton,
   liveMessage,
   disabled = false,
+  problems = NO_PROBLEMS,
   copy,
 }: Readonly<FileHistoryListProps>) {
   const headingId = useId();
@@ -93,6 +101,7 @@ export function FileHistoryList({
               row={row}
               isExpanded={expandedKeys.has(row.key)}
               actions={actions}
+              problems={problems}
               copy={copy}
             />
           ))}
@@ -117,38 +126,61 @@ interface RowActions {
   disabled: boolean;
 }
 
+/** Says that a version could not be read, and why in short. */
+function ProblemNote({ text }: Readonly<{ text: string }>) {
+  return (
+    <p className={styles.problem} data-file-problem>
+      <Icon name="error" className={styles.problemIcon} />
+      <span>{text}</span>
+    </p>
+  );
+}
+
 /** One name: the shown version, then its versions when open. */
-function NameRow({ row, isExpanded, actions, copy }: Readonly<{
+function NameRow({ row, isExpanded, actions, problems, copy }: Readonly<{
   row: HistoryRow;
   isExpanded: boolean;
   actions: RowActions;
+  problems: ReadonlyMap<string, string>;
   copy: FileHistoryListCopy;
 }>) {
   const baseline = row.versions.find((version) => version.isBaseline);
+  const problem = baseline === undefined ? undefined : problems.get(baseline.fileId);
+  // A file that could not be read and was never stored has no period to use it for.
+  const hasPeriod = problem === undefined || baseline?.serverId !== null;
   return (
     <li className={styles.row} data-file-history-row>
       <div className={styles.header}>
         <NameButton row={row} isExpanded={isExpanded} actions={actions} copy={copy} />
         {row.baselineIsLatest ? <span className={styles.latest}>{copy.latestTag}</span> : null}
       </div>
+      {problem === undefined ? null : <ProblemNote text={problem} />}
       <p className={`${styles.insertDate} tabular-nums`}>{copy.insertDate(row.baselineDateText)}</p>
-      <p className={styles.period}>{row.baselinePeriodText}</p>
-      <RowVersions row={row} baseline={baseline} isExpanded={isExpanded} actions={actions} copy={copy} />
+      {hasPeriod ? <p className={styles.period}>{row.baselinePeriodText}</p> : null}
+      <RowVersions
+        row={row}
+        baseline={baseline}
+        isExpanded={isExpanded}
+        actions={actions}
+        problems={problems}
+        copy={copy}
+      />
     </li>
   );
 }
 
 /** The row's versions: the open list, or the one version's own Set box. */
-function RowVersions({ row, baseline, isExpanded, actions, copy }: Readonly<{
+function RowVersions({ row, baseline, isExpanded, actions, problems, copy }: Readonly<{
   row: HistoryRow;
   baseline: HistoryRowVersion | undefined;
   isExpanded: boolean;
   actions: RowActions;
+  problems: ReadonlyMap<string, string>;
   copy: FileHistoryListCopy;
 }>) {
   if (row.versions.length > 1) {
     if (!isExpanded) return null;
-    return <VersionList row={row} actions={actions} copy={copy} />;
+    return <VersionList row={row} actions={actions} problems={problems} copy={copy} />;
   }
   if (!baseline) return null;
   // The only version still shows its Set box: a pin left on it after the
@@ -157,7 +189,13 @@ function RowVersions({ row, baseline, isExpanded, actions, copy }: Readonly<{
   return (
     <ul className={styles.versionList}>
       <li className={styles.version} data-file-history-version>
-        <SetControl row={row} version={baseline} actions={actions} copy={copy} />
+        <SetControl
+          row={row}
+          version={baseline}
+          isUnread={problems.has(baseline.fileId)}
+          actions={actions}
+          copy={copy}
+        />
         <RemoveButton version={baseline} actions={actions} />
       </li>
     </ul>
@@ -205,9 +243,10 @@ function RemoveButton({ version, actions }: Readonly<{
 }
 
 /** The name's versions, newest first. */
-function VersionList({ row, actions, copy }: Readonly<{
+function VersionList({ row, actions, problems, copy }: Readonly<{
   row: HistoryRow;
   actions: RowActions;
+  problems: ReadonlyMap<string, string>;
   copy: FileHistoryListCopy;
 }>) {
   const label = copy.versionsLabel(row.versions.length);
@@ -215,17 +254,25 @@ function VersionList({ row, actions, copy }: Readonly<{
     <div className={styles.versions}>
       <p className={styles.versionsTitle}>{label}</p>
       <ul className={styles.versionList} aria-label={label}>
-        {row.versions.map((version) => (
-          <li key={version.id} className={styles.version} data-file-history-version>
-            <span className={`${styles.versionDate} tabular-nums`}>
-              {copy.insertDate(version.dateText)}
-            </span>
-            <span className={styles.versionPeriod}>{version.periodText}</span>
-            {version.isSet ? <span className={styles.baseline}>{copy.baselineTag}</span> : null}
-            <SetControl row={row} version={version} actions={actions} copy={copy} />
-            <RemoveButton version={version} actions={actions} />
-          </li>
-        ))}
+        {row.versions.map((version) => {
+          const problem = problems.get(version.fileId);
+          const isUnread = problem !== undefined;
+          return (
+            <li key={version.id} className={styles.version} data-file-history-version>
+              <span className={`${styles.versionDate} tabular-nums`}>
+                {copy.insertDate(version.dateText)}
+              </span>
+              {/* The row above already gives the shown version's reason. */}
+              {isUnread && !version.isBaseline ? <ProblemNote text={problem} /> : null}
+              {isUnread && version.serverId === null ? null : (
+                <span className={styles.versionPeriod}>{version.periodText}</span>
+              )}
+              {version.isSet ? <span className={styles.baseline}>{copy.baselineTag}</span> : null}
+              <SetControl row={row} version={version} isUnread={isUnread} actions={actions} copy={copy} />
+              <RemoveButton version={version} actions={actions} />
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -234,15 +281,18 @@ function VersionList({ row, actions, copy }: Readonly<{
 /**
  * The Set control of one version: its checkbox, or the note that it cannot be
  * set yet. A version with no server id is only on screen, so it has nothing
- * to pin.
+ * to pin. A file that could not be read (`isUnread`) shows no such note: it is
+ * not waiting to be stored.
  */
-function SetControl({ row, version, actions, copy }: Readonly<{
+function SetControl({ row, version, isUnread, actions, copy }: Readonly<{
   row: HistoryRow;
   version: HistoryRowVersion;
+  isUnread: boolean;
   actions: Pick<RowActions, 'onToggleSet' | 'disabled'>;
   copy: Pick<FileHistoryListCopy, 'setLabel' | 'setButton' | 'unsetButton' | 'setUnavailableText'>;
 }>) {
   if (version.serverId === null) {
+    if (isUnread) return null;
     return <span className={styles.unavailable}>{copy.setUnavailableText}</span>;
   }
   return <SetCheckbox row={row} version={version} actions={actions} copy={copy} />;

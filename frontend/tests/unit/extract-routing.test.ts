@@ -148,7 +148,7 @@ test('the folded ZIP file list shows actual filenames inside the bundle', () => 
   const result = normalizeParseResponse(sampleRaw());
   assert.deepEqual(zipFileItems(result, { extractCrops: true, includeChunks: true }), [
     '본문 (document.md)',
-    '표 (tables 폴더, tables.xlsx)',
+    '표 (tables 폴더, tables_날짜_시각.xlsx)',
     '그림 (crops 폴더)',
     'AI용 문단 (chunks.jsonl)',
     '처리 기록 (routing_report.md, routing_report.json)',

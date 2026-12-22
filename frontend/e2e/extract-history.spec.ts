@@ -99,6 +99,9 @@ test('adding the same-name file twice keeps two versions under one row and shows
   const list = listRegion(page);
   const row = list.locator('[data-file-history-row]');
   await expect(row).toHaveCount(1);
+  await expect(list.getByRole('heading', { name: listCopy.heading(1) })).toBeVisible();
+  // The status line counts names the way the heading does.
+  await expect(statusLine(page, statusText.doneOne(NAME, 0, 0))).toBeVisible();
   await expect(row).toContainText(NAME);
   await expect(row).toContainText('넣은 시각:');
   await expect(row.getByText(fileHistoryCopy.latestTag)).toBeVisible();

@@ -64,6 +64,12 @@ export function refineReadError(error: AppError, unit: PageUnit): AppError {
   return error;
 }
 
+/** The first sentence of an error's reason, short enough for a list row. */
+export function shortReason(error: Pick<AppError, 'why'>): string {
+  const end = error.why.indexOf('. ');
+  return end < 0 ? error.why : error.why.slice(0, end + 1);
+}
+
 /**
  * The next step an error offers. A file the tab cannot read gets [다른 파일
  * 넣기]; a problem on the way (connection, server, settings) gets [다시 읽기].

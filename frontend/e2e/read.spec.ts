@@ -1,5 +1,6 @@
 import { buttonCopy, dropZoneCopy, errorCopy, errorTemplateCopy, workspaceCopy } from '../src/copy/common.ts';
-import { extractErrorCopy, resultCopy, statusText } from '../src/features/extract/copy.ts';
+import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
+import { extractErrorCopy, listCopy, resultCopy, statusText } from '../src/features/extract/copy.ts';
 import {
   dropFiles,
   expectDocxRead,
@@ -93,4 +94,29 @@ test('[다른 파일 넣기] on an error entry replaces that failed file cleanly
   await expect(list.locator('[data-file-history-row]')).toHaveCount(1);
   await expect(list.locator('[data-file-history-row]')).toContainText('fixed.docx');
   await expect(statusLine(page, statusText.doneOne('fixed.docx', 1, 0))).toBeVisible();
+});
+
+test('with several files the list and the status line say which one was not read and why', async ({ page }) => {
+  await openApp(page);
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: buttonCopy.pickFiles }).click();
+  await (await chooser).setFiles([xlsFile(), docxFile('first.docx'), docxFile('second.docx')]);
+  await expect(statusLine(page, statusText.doneSome(3, 2, 1))).toBeVisible({ timeout: 20_000 });
+
+  // The row says so without a press, and drops the notes about using the file as the baseline.
+  const list = page.getByRole('region', { name: workspaceCopy.list, exact: true });
+  const rows = list.locator('[data-file-history-row]');
+  await expect(rows).toHaveCount(3);
+  const unread = rows.filter({ hasText: XLS_NAME });
+  await expect(unread).toContainText(listCopy.problem(errorCopy.unsupportedFile.xlsWhy));
+  await expect(unread).not.toContainText(fileHistoryCopy.setUnavailable);
+  await expect(unread).not.toContainText(fileHistoryCopy.appliedUnknown);
+  await expect(list.locator('[data-file-problem]')).toHaveCount(1);
+
+  // The status line names the file; the name opens its reason.
+  await expect(resultRegion(page).getByRole('alert')).toHaveCount(0);
+  await page.getByRole('button', { name: statusText.showReason(XLS_NAME) }).click();
+  const heading = resultRegion(page).getByRole('heading', { level: 2, name: XLS_NAME });
+  await expect(heading).toBeFocused();
+  await expect(resultRegion(page).getByRole('alert')).toContainText(errorCopy.unsupportedFile.xlsWhy);
 });

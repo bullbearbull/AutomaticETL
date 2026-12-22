@@ -87,6 +87,17 @@ export function parsePageSpec(input: string): PageSpecResult {
   return { ok: true, spec: parts.length > 0 ? parts.join(',') : null };
 }
 
+/**
+ * Whether a page list the field accepts names a page after `lastPage`. The
+ * server refuses the whole read then. A file with no known page count (0)
+ * is left to the server.
+ */
+export function pagesPastEnd(input: string, lastPage: number): boolean {
+  const parsed = parsePageSpec(input);
+  if (!parsed.ok || parsed.spec === null || lastPage <= 0) return false;
+  return parsed.spec.split(/[-,]/).some((page) => Number(page) > lastPage);
+}
+
 /** `12` or the range `3-5` in the server's form; null for anything else. */
 function parsePageToken(token: string): string | null {
   const dash = token.indexOf('-');

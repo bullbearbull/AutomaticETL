@@ -43,6 +43,14 @@
   white-space: nowrap;
 }
 
+.actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-width: 0;
+}
+
 @media (max-width: 30em), (max-height: 24em) {
   .bar {
     flex-wrap: nowrap;
@@ -58,5 +66,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .actions {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    max-width: 50%;
+    overflow: hidden;
   }
 }

@@ -12,6 +12,18 @@
   min-width: 0;
 }
 
+/* A long file name must not push the status line wide. */
+.failedFile {
+  display: block;
+  max-width: 24em;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The short file-history notice above the workspace (or the start screen). */
 .notice {
   min-width: 0;

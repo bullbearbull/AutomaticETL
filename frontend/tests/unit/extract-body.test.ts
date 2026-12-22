@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeParseResponse } from '../../src/features/extract/api.ts';
-import { buildBody, shiftHeading, type BodySegment } from '../../src/features/extract/body.ts';
+import { buildBody, markdownForView, shiftHeading, type BodySegment } from '../../src/features/extract/body.ts';
 import { sampleRaw } from './extract-sample.ts';
 
 function sampleBody() {
@@ -634,4 +634,32 @@ test('page, vision and figure markers keep the old recognition', () => {
   for (const line of lines) {
     assert.equal(newLineMarker(line), oldLineMarker(line), JSON.stringify(line));
   }
+});
+
+test('the markdown view leaves out only the page comments', () => {
+  const markdown = [
+    '# 보고서',
+    '',
+    '<!-- Page 1 | category=table_heavy | strategy=ruled_table -->',
+    '## Page 1 (표 중심 · 격자선 표 복원)',
+    '',
+    '<!-- 문서에 적힌 글 -->',
+    '본문 <!-- Page 2 --> 이어지는 글',
+    '<!-- Page 2 -->',
+    '끝',
+    '',
+  ].join('\n');
+  assert.equal(
+    markdownForView(markdown),
+    [
+      '# 보고서',
+      '',
+      '## Page 1 (표 중심 · 격자선 표 복원)',
+      '',
+      '<!-- 문서에 적힌 글 -->',
+      '본문 <!-- Page 2 --> 이어지는 글',
+      '끝',
+      '',
+    ].join('\n'),
+  );
 });

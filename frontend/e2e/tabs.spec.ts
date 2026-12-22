@@ -149,3 +149,17 @@ test('drop zone exposes one interactive button, status hides 0초, and inactive 
   await expect(extractStatus).toBeVisible();
   await expect(extractStatus).not.toContainText(/(?<!\d)0초/);
 });
+
+test('keyboard focus shows one outline, on the focused control only', async ({ page }) => {
+  await openApp(page);
+  await page.getByRole('tab', { name: tabLabels.extract }).focus();
+  await page.keyboard.press('Tab');
+  const outlined = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-focus-visible]')]
+      .filter((element) => getComputedStyle(element).outlineStyle !== 'none')
+      .map((element) => element.contains(document.activeElement) && element.querySelector('[role="tablist"]') !== null),
+  );
+  // Something is outlined, and it is not the whole tab set around it.
+  expect(outlined.length).toBeGreaterThan(0);
+  expect(outlined).not.toContain(true);
+});

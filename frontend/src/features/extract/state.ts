@@ -455,15 +455,43 @@ export interface StatusLine {
   endedAt: number | null;
 }
 
+/**
+ * The files the status line counts, one per name like the list's heading:
+ * the version each name shows (`baselineIds`). Versions that are only stored
+ * wait for their name's baseline and are not read yet, so they do not count.
+ * Without `baselineIds` every version that was read counts.
+ */
+function countedEntries(state: ExtractState, baselineIds?: ReadonlySet<string>): ExtractEntry[] {
+  return state.entries.filter(
+    (entry) => entry.status !== 'stored' && (baselineIds === undefined || baselineIds.has(entry.id)),
+  );
+}
+
+/**
+ * The files the status line should name because they were not read. Empty
+ * while files are still being read, and for a single file, whose name is in
+ * the message and whose reason is on screen.
+ */
+export function failedFiles(
+  state: ExtractState,
+  baselineIds?: ReadonlySet<string>,
+): readonly Pick<ExtractEntry, 'id' | 'name'>[] {
+  if (state.entries.some((entry) => entry.status === 'reading' || entry.status === 'queued')) return [];
+  const shown = countedEntries(state, baselineIds);
+  if (shown.length <= 1) return [];
+  return shown.filter((entry) => entry.status === 'error').map(({ id, name }) => ({ id, name }));
+}
+
 /** What the status line says. It never uses the word "단계". */
-export function statusFor(state: ExtractState): StatusLine {
+export function statusFor(state: ExtractState, baselineIds?: ReadonlySet<string>): StatusLine {
   const { entries } = state;
-  // Versions that are only stored wait for their name's baseline; they are not read yet.
-  const shown = entries.filter((entry) => entry.status !== 'stored');
+  const shown = countedEntries(state, baselineIds);
   // A queued file is about to start, so it reads as busy too (never "다 읽었어요" too early).
   const active = entries.find((entry) => entry.status === 'reading') ?? nextQueued(state);
   if (active) {
-    const position = shown.length > 1 ? { index: shown.indexOf(active) + 1, total: shown.length } : null;
+    const index = shown.indexOf(active);
+    // A version that lost its baseline while it was being read is not one of the counted files.
+    const position = shown.length > 1 && index >= 0 ? { index: index + 1, total: shown.length } : null;
     return {
       message: statusText.reading(active.name, position),
       tone: 'busy',

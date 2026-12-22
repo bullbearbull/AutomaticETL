@@ -41,6 +41,12 @@
   min-width: 0;
 }
 
+/* React Aria marks the whole tab set while anything inside has focus. The
+   focused control already shows its own outline, so the set shows none. */
+.tabs[data-focus-visible] {
+  outline: none;
+}
+
 /* The views wrap onto a second line on narrow screens instead of scrolling the page. */
 .tabList {
   display: flex;

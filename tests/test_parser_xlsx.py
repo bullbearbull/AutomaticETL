@@ -375,3 +375,23 @@ def test_format_excel_number_preserves_numeric_precision() -> None:
     pct_style = XlsxCellStyle(num_fmt_id=10, fmt_code="0.00%")
     assert format_excel_number("0.155", pct_style) == "15.5%"
     assert format_excel_number("0.000001", pct_style) == "0.0001%"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # LibreOffice가 새 파일에 기본으로 넣는 머리글·바닥글
+        ('&C&"Times New Roman,보통"&12&A', ""),
+        ('&C&"Times New Roman,보통"&12Page &P', "Page"),
+        ("&L&14공공재정&R&K00B050보고서", "공공재정 보고서"),
+        ("&K01+024예산&P+1쪽", "예산 쪽"),
+        ("&B굵&B은 글", "굵은 글"),
+        ("연구&&개발", "연구&개발"),
+        ("&C- &P / &N -", ""),
+        ("&C2026년 &8결산", "2026년 결산"),
+    ],
+)
+def test_xlsx_header_footer_keeps_only_written_text(raw: str, expected: str) -> None:
+    from autoetl.parser.xlsx.elements import _clean_excel_hf_text
+
+    assert _clean_excel_hf_text(raw) == expected
