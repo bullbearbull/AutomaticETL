@@ -1,5 +1,7 @@
 import type { ReactNode, Ref } from 'react';
+import { fileStorageCopy } from '../../copy/fileHistory.ts';
 import { FileDropZone } from '../FileDropZone/FileDropZone.tsx';
+import { StorageNote } from '../StorageNote/StorageNote.tsx';
 import styles from './StartScreen.module.css';
 
 /** Headline, drop zone, and folded settings shown before any file is added. */
@@ -25,15 +27,18 @@ export function StartScreen({ headingRef, onFiles, copy, settings, children }: R
           </h2>
           <p className={styles.lead}>{copy.lead}</p>
         </header>
-        <FileDropZone
-          onFiles={onFiles}
-          hint={
-            <>
-              <span className={styles.hintLine}>{copy.formats}</span>
-              <span className={styles.hintLine}>{copy.limits}</span>
-            </>
-          }
-        />
+        <div className={styles.drop}>
+          <FileDropZone
+            onFiles={onFiles}
+            hint={
+              <>
+                <span className={styles.hintLine}>{copy.formats}</span>
+                <span className={styles.hintLine}>{copy.limits}</span>
+              </>
+            }
+          />
+          <StorageNote text={fileStorageCopy.beforeAdd} />
+        </div>
         {children}
         <div className={styles.settings}>{settings}</div>
       </div>

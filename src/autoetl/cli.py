@@ -315,10 +315,10 @@ def _run_key(args: argparse.Namespace) -> int:
 def _run_catalog(args: argparse.Namespace) -> int:
     import json
 
-    from autoetl.core.db_loader import inspect_db_catalog, rollback_batch
+    from autoetl.core.db_loader import db_address_for_display, inspect_db_catalog, rollback_batch
 
     if args.engine in {"sqlite", "duckdb"} and not Path(args.db).is_file():
-        print(f"DB 파일이 없다: {args.db}", file=sys.stderr)
+        print(f"DB 파일이 없다: {db_address_for_display(args.db)}", file=sys.stderr)
         return 2
 
     try:

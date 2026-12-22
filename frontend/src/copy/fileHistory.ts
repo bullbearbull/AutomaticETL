@@ -1,4 +1,5 @@
 import { withParticle } from '../lib/korean.ts';
+import { tabLabels } from './common.ts';
 
 /** The Set box text, shared by its label so the visible words come first. */
 const fileSetCopy = { setButton: '기준으로 쓰기(Set)', unsetButton: '기준으로 쓰기 취소' } as const;
@@ -25,13 +26,21 @@ export const fileHistoryCopy = {
   unsetButton: fileSetCopy.unsetButton,
   appliedPeriod: (startText: string, endText: string) => `쓰는 기간: ${startText} ~ ${endText}`,
   appliedFrom: (startText: string) => `쓰는 기간: ${startText}부터`,
+  appliedOpenEnd: (startText: string) => `쓰는 기간: ${startText} ~ 끝나는 날 없음`,
+  /** A later version starts on the same day, so no day uses this one. */
+  appliedReplaced: '쓰는 기간: 없음 · 같은 날 새 버전으로 바뀌었어요',
   appliedUnknown: '쓰는 기간: 아직 없어요',
+  /** The remove button's own label; the insert time tells the versions of a name apart. */
+  removeLabel: (name: string, dateText: string) =>
+    `${withParticle(name, '을/를')} 목록에서 빼기 · 넣은 시각 ${dateText}`,
   expandLabel: (name: string, count: number) =>
     `${name} 파일에 넣은 기록 ${count}개 펼치기`,
   collapseLabel: (name: string) => `${name} 파일에 넣은 기록 접기`,
   announceLatest: (name: string) => `${withParticle(name, '은/는')} 가장 최근에 넣은 버전이에요`,
   announcePinned: (name: string) => `${withParticle(name, '을/를')} 기준 버전으로 골랐어요`,
   announceUnpinned: (name: string) => `${withParticle(name, '은/는')} 기준 버전을 풀고 기본 버전을 다시 써요`,
+  announceRemoved: (name: string) =>
+    `${withParticle(name, '을/를')} 목록에서 뺐어요. 이 PC에 남긴 기록은 그대로 있어요`,
   setFailed: {
     what: '기준 버전을 바꾸지 못했어요',
     why: '이 PC에 기록을 남기는 기능이 꺼져 있거나, 그 사이에 목록이 바뀌었을 수 있어요.',
@@ -43,6 +52,22 @@ export const fileHistoryCopy = {
     how: '목록을 다시 읽어 지금 저장된 기준 버전을 보여 드려요. 확인한 뒤 다시 눌러 주세요.',
   },
   setUnavailable: '아직 이 PC에 저장하기 전이라 기준 버전으로 고를 수 없어요',
+} as const;
+
+/** The three tabs that take files, by their names on screen. */
+export const fileTabNames = [tabLabels.extract, tabLabels.database, tabLabels.search]
+  .map((label) => `“${label}”`)
+  .join(', ');
+
+/** Name of the settings section that lists and deletes the files kept on this PC. */
+export const fileStorageHeading = '이 PC에 남긴 파일 기록';
+
+const whereToDelete = `${tabLabels.settings} 탭의 “${fileStorageHeading}”에서`;
+
+/** Where added files are kept and how to delete them, the same in every tab. */
+export const fileStorageCopy = {
+  beforeAdd: `넣은 파일은 이 PC에 보관하고 다음에 열 때 다시 보여 줘요. 지우려면 ${whereToDelete} 지워 주세요.`,
+  inList: `목록에서 빼도 이 PC의 기록은 남아서 다음에 열 때 다시 보여요. 지우려면 ${whereToDelete} 지워 주세요.`,
 } as const;
 
 /** The text of the shared same-name list (`FileHistoryListCopy`), the same in every tab. */

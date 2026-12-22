@@ -48,11 +48,11 @@ export function historyAfterListing(
 }
 
 /**
- * The stored versions a freshly opened tab puts back, kept under the combined
- * upload limit the index build has. Names already on screen keep every
- * stored version; other names come back newest first while the documents
- * the index would get still fit, and the rest stay in this PC's history only
- * (`skippedNames`).
+ * The stored versions the tab puts on screen, kept under the combined upload
+ * limit the index build has. Names already on screen come first, then the
+ * other names, newest first. A name's versions are taken while the documents
+ * the index would get still fit, or do not grow; the rest stay in this PC's
+ * history only (`skippedNames`).
  */
 export function restorableSearchFiles(
   onScreen: readonly SearchFileItem[],
@@ -67,11 +67,12 @@ export function restorableSearchFiles(
     groups.set(key, [...(groups.get(key) ?? []), file]);
   }
   const newest = (files: readonly SearchFileItem[]) => Math.max(...files.map((file) => file.insertedAt));
-  const kept = new Set<string>(shownNames);
+  const kept = new Set<string>();
   const skippedNames: string[] = [];
-  const order = [...groups.entries()]
-    .filter(([key]) => !shownNames.has(key))
-    .sort((a, b) => newest(b[1]) - newest(a[1]));
+  const order = [...groups.entries()].sort(
+    (a, b) =>
+      Number(shownNames.has(b[0])) - Number(shownNames.has(a[0])) || newest(b[1]) - newest(a[1]),
+  );
   const totalOf = (keys: ReadonlySet<string>) =>
     baselineSearchFiles(
       mergeRestoredFiles(
@@ -80,10 +81,15 @@ export function restorableSearchFiles(
       ),
       history,
     ).reduce((sum, file) => sum + file.size, 0);
+  let total = totalOf(kept);
   for (const [key, files] of order) {
-    const next = new Set(kept).add(key);
-    if (totalOf(next) <= maxBytes) kept.add(key);
-    else skippedNames.push(files[0].name);
+    const nextTotal = totalOf(new Set(kept).add(key));
+    if (nextTotal <= maxBytes || nextTotal <= total) {
+      kept.add(key);
+      total = nextTotal;
+    } else {
+      skippedNames.push(files[0].name);
+    }
   }
   return { items: restored.filter((file) => kept.has(nameKey(file.name))), skippedNames };
 }

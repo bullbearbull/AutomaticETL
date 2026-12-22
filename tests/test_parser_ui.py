@@ -102,9 +102,18 @@ def test_ui_server_end_to_end_parse_and_zip_download() -> None:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     with create_ui_server(host="127.0.0.1", port=0) as srv:
-        # 1. GET /
+        # 1. GET / (새 화면), GET /classic (예전 화면)
         with opener.open(
             urllib.request.Request(f"{srv.url}/", headers={"X-AutoETL-Token": srv.access_token})
+        ) as resp:
+            assert resp.status == 200
+            html = resp.read().decode("utf-8")
+            assert "<title>AutoETL</title>" in html
+            assert 'src="/next/assets/index.js"' in html
+        with opener.open(
+            urllib.request.Request(
+                f"{srv.url}/classic", headers={"X-AutoETL-Token": srv.access_token}
+            )
         ) as resp:
             assert resp.status == 200
             html = resp.read().decode("utf-8")

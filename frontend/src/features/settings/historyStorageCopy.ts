@@ -1,11 +1,16 @@
+import { fileStorageHeading, fileTabNames } from '../../copy/fileHistory.ts';
+
+/** What a delete also takes away, said before every delete. */
+const OPEN_TABS_NOTE = '열어 둔 탭에서도 사라지고, 그 파일로 하던 저장하지 않은 작업도 함께 없어져요.';
+
 /**
  * Text for the settings tab's "이 PC에 남긴 파일 기록" section. 해요체, plain
  * language; the raw server text goes under 자세히 (ErrorNotice detail).
  */
 export const historyStorageCopy = {
-  heading: '이 PC에 남긴 파일 기록',
+  heading: fileStorageHeading,
   description:
-    '엑셀·CSV로 DB를 만들 때 이 PC에 저장한 파일 원본이에요. 여기서 저장한 공간을 확인하고 지울 수 있어요.',
+    `${fileTabNames} 탭에 넣은 PDF·한글·워드·파워포인트·엑셀·CSV 파일의 원본이에요. 다음에 열 때 이 기록으로 목록을 다시 보여 줘요. 여기서 쓰는 공간을 확인하고 지울 수 있어요.`,
   loading: '이 PC에 남긴 파일 기록을 불러오는 중이에요',
   retry: '다시 불러오기',
   usageLabel: '쓰는 공간',
@@ -25,14 +30,14 @@ export const historyStorageCopy = {
   deleteVersion: {
     title: '이 기록을 지우면 되돌릴 수 없어요',
     body: (name: string, dateText: string, sizeText: string) =>
-      `${name}의 ${dateText} 기록(${sizeText})을 지워요. 이 이름의 기록 목록에서 빠져요.`,
+      `${name}의 ${dateText} 기록(${sizeText})을 지워요. 이 이름의 기록 목록에서 빠져요. ${OPEN_TABS_NOTE}`,
     pinnedNote: '이 기록은 기준으로 쓰기(Set)로 고정한 버전이에요. 지우면 고정이 풀려요.',
     confirm: '지우기',
   },
   deleteAll: {
     title: '이 PC의 파일 기록을 모두 지울까요?',
     body: (versionCount: number, nameCount: number, sizeText: string) =>
-      `남긴 기록 ${versionCount}개(이름 ${nameCount}개), 모두 ${sizeText}를 지워요. 지우면 되돌릴 수 없어요.`,
+      `남긴 기록 ${versionCount}개(이름 ${nameCount}개), 모두 ${sizeText}를 지워요. 지우면 되돌릴 수 없어요. ${OPEN_TABS_NOTE}`,
     pinnedNote: (count: number) => `기준으로 고정한 버전 ${count}개도 함께 풀려요.`,
     confirm: '모두 지우기',
   },

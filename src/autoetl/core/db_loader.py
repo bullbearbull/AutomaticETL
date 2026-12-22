@@ -220,6 +220,31 @@ def _normalize_engine(engine: str) -> str:
     raise InputError(f"지원하지 않는 DB 엔진입니다: '{engine}' (지원: sqlite, duckdb, postgres)")
 
 
+# DB 주소에서 가릴 값의 자리. 묶음 1은 그 앞부분이며 그대로 보여 준다.
+_HIDDEN_IN_URL = (
+    r"^([^:]+:/+[^:@/]*:)(?:[^/]+|[^?]+)(?=@)",
+    r"([?&](?:password|sslpassword)=)[^&]+",
+)
+# `host=… password=…` 모양의 주소. 값은 작은따옴표로 묶거나 빈칸 앞까지 쓴다.
+_HIDDEN_IN_KEYWORDS = (
+    r"(\b(?:password|sslpassword)\s*=\s*)'(?:[^'\\]|\\.)*'?",
+    r"(\b(?:password|sslpassword)\s*=\s*)(?:[^\s\\]|\\.)+",
+)
+
+
+def db_address_for_display(target: str | Path) -> str:
+    """결과와 안내에 보여 줄 DB 주소. 비밀번호는 `***`로 바꾸고 파일 경로는 그대로 둔다."""
+    text = str(target)
+    hidden: tuple[str, ...] = ()
+    if re.match(r"[a-z][a-z0-9+.-]+:/", text, re.IGNORECASE):
+        hidden = _HIDDEN_IN_URL
+    elif re.match(r"\s*\w+\s*=", text):
+        hidden = _HIDDEN_IN_KEYWORDS
+    for pattern in hidden:
+        text = re.sub(pattern, r"\1***", text, flags=re.IGNORECASE)
+    return text
+
+
 def _sha256_path(path: Path) -> str | None:
     if not path.is_file():
         return None
@@ -964,6 +989,29 @@ class _DbAdapter:
             elif radix == 10 and precision is not None and scale is not None:
                 numeric_types[str(name)] = f"numeric({precision}, {scale})"
         return not_null, numeric_types
+
+    def required_columns(self, table_name: str) -> list[str]:
+        """행을 더할 때 값을 꼭 넣어야 하는 열(NOT NULL이고 기본값·자동 번호가 없는 열)을 찾는다."""
+        if self.engine == "sqlite":
+            return [
+                str(r[1])
+                for r in self.fetchall(f"PRAGMA table_info({_qi(table_name)})")
+                if int(r[3]) != 0
+                and r[4] is None
+                and not (int(r[5]) > 0 and self.sqlite_single_identity_pk(table_name, str(r[1])))
+            ]
+        schema_clause = (
+            "table_schema='main'" if self.engine == "duckdb" else "table_schema=current_schema()"
+        )
+        rows = self.fetchall(
+            f"SELECT column_name FROM information_schema.columns "
+            f"WHERE {schema_clause} AND table_name={self.placeholder} "
+            f"AND is_nullable='NO' AND column_default IS NULL "
+            f"AND COALESCE(is_identity, 'NO')='NO' AND COALESCE(is_generated, 'NEVER')='NEVER' "
+            f"ORDER BY ordinal_position",
+            (table_name,),
+        )
+        return [str(r[0]) for r in rows]
 
     def column_data_types(self, table_name: str) -> dict[str, str]:
         """테이블 각 컬럼의 소문자 DB 타입명(PostgreSQL 배열 원소 타입 포함)을 반환한다."""
@@ -2580,6 +2628,70 @@ def _is_integrity_error(exc: Exception, engine: str) -> bool:
     }
 
 
+def _stored_columns(
+    db_path: str | Path, engine: str, tables: Collection[str]
+) -> dict[str, list[str]]:
+    """이어서 저장할 DB가 이미 있으면 지정한 표마다 열 이름을 읽는다."""
+    is_new = engine != "postgres" and (_is_memory_target(db_path) or not Path(db_path).exists())
+    if is_new or not tables:
+        return {}
+    try:
+        adapter = _DbAdapter(db_path, engine, read_only=True)
+    except (sqlite3.Error, duckdb.Error):
+        # 읽기 전용으로 열 수 없는 파일은 적재와 같은 일반 연결로 조회만 한다.
+        adapter = _DbAdapter(db_path, engine)
+    try:
+        return {table: adapter.existing_columns(table) for table in tables}
+    finally:
+        adapter.close()
+
+
+def _unmade_slots(adapter: _DbAdapter, table_name: str, columns: Collection[str]) -> dict[str, str]:
+    """앞서 원본 열에서 떼어 냈지만 이번에는 만들지 않는 열을 `{떼어 낸 열: 원본 열}`로 찾는다."""
+    if not adapter.table_exists("_etl_column_registry"):
+        return {}
+    rows = adapter.fetchall(
+        'SELECT DISTINCT "source_column", "target_column", "data_role" '
+        f'FROM "_etl_column_registry" WHERE "target_table" = {adapter.placeholder} '
+        'ORDER BY "target_column"',
+        (table_name,),
+    )
+    saved_as = {src: col for src, col, role in rows if role != "extracted_slot" and col in columns}
+    writable = set(adapter.writable_columns(table_name)) - set(columns)
+    return {
+        str(col): str(saved_as[src])
+        for src, col, role in rows
+        if role == "extracted_slot" and col in writable and src in saved_as
+    }
+
+
+# 빈칸 금지 위반을 알리는 오류 이름(SQLite, DuckDB, PostgreSQL 차례).
+_NOT_NULL_ERRORS = {"IntegrityError", "ConstraintException", "NotNullViolation"}
+
+
+def _insert_rows(
+    adapter: _DbAdapter,
+    table_name: str,
+    columns: Collection[str],
+    insert_sql: str,
+    rows: Sequence[Sequence[Any]],
+) -> None:
+    """행을 저장한다. 값을 꼭 넣어야 하는 열을 채울 수 없어 실패하면 그 열과 할 일을 알린다."""
+    # PostgreSQL과 DuckDB는 오류가 난 트랜잭션에서 조회할 수 없어 저장하기 전에 확인해 둔다.
+    unfilled = [f"`{c}`" for c in adapter.required_columns(table_name) if c not in columns]
+    try:
+        adapter.executemany(insert_sql, rows)
+    except Exception as exc:
+        if not unfilled or exc.__class__.__name__ not in _NOT_NULL_ERRORS:
+            raise
+        raise InputError(
+            f"`{table_name}` 표에 이어서 저장할 수 없습니다. 이 표의 {', '.join(unfilled)} 열은 "
+            "빈칸을 받지 않는데 이번에는 넣을 값이 없습니다. 파일의 열과 저장 설정이 앞서 저장할 "
+            "때와 같은지 확인해 주세요. 같은데도 멈추면 새 DB에 기본 설정(관리 테이블 포함)으로 "
+            "앞서 저장한 파일부터 차례로 저장해 주세요."
+        ) from exc
+
+
 def _load_single_table(
     adapter: _DbAdapter,
     *,
@@ -2911,6 +3023,18 @@ def _load_single_table(
             "마지막 유효 행으로 대체했습니다."
         )
     if valid_rows:
+        unmade_slots = (
+            _unmade_slots(adapter, target_table.name, insert_col_names)
+            if table_existed_before
+            else {}
+        )
+        for origin in dict.fromkeys(unmade_slots.values()):
+            slots_txt = ", ".join(f"`{c}`" for c, src in unmade_slots.items() if src == origin)
+            table_warnings.append(
+                f"`{target_table.name}` 표에서 {slots_txt} 열은 `{origin}` 값의 일부를 떼어 둔 "
+                f"열인데 이번에는 만들지 않아, 새로 넣은 행과 `{origin}` 값이 바뀐 행에서는 "
+                "비워 두었습니다."
+            )
         cols_sql = ", ".join(_qi(c) for c in insert_col_names)
         placeholders = ", ".join([adapter.placeholder] * len(insert_col_names))
         insert_sql = f"INSERT INTO {_qi(target_table.name)} ({cols_sql}) VALUES ({placeholders})"
@@ -2921,8 +3045,15 @@ def _load_single_table(
             pk_sql = ", ".join(_qi(c) for c in pk_cols)
             if non_pk_cols:
                 do_upsert_update = True
-                set_sql = ", ".join(f"{_qi(c)} = excluded.{_qi(c)}" for c in non_pk_cols)
-                insert_sql += f" ON CONFLICT ({pk_sql}) DO UPDATE SET {set_sql}"
+                set_items = [f"{_qi(c)} = excluded.{_qi(c)}" for c in non_pk_cols]
+                # 이번에 만들지 않는 조각 열에 바뀌기 전 값이 남지 않게 한다.
+                old = _qi(target_table.name)
+                set_items.extend(
+                    f"{_qi(c)} = CASE WHEN {old}.{_qi(src)} = excluded.{_qi(src)} "
+                    f"THEN {old}.{_qi(c)} END"
+                    for c, src in unmade_slots.items()
+                )
+                insert_sql += f" ON CONFLICT ({pk_sql}) DO UPDATE SET {', '.join(set_items)}"
             else:
                 insert_sql += f" ON CONFLICT ({pk_sql}) DO NOTHING"
 
@@ -2939,7 +3070,7 @@ def _load_single_table(
                     target_table.name,
                     pk_cols,
                     incoming_pks,
-                    columns=insert_col_names,
+                    columns=[*insert_col_names, *unmade_slots],
                     include_insert_ops=True,
                 )
                 if pre_update_snapshots is None:
@@ -2972,7 +3103,7 @@ def _load_single_table(
                     incoming_pks,
                 )
 
-        adapter.executemany(insert_sql, valid_rows)
+        _insert_rows(adapter, target_table.name, insert_col_names, insert_sql, valid_rows)
 
         if do_upsert_update and table_existed_before and count_before is not None:
             cnt_after_row = adapter.fetchone(f"SELECT COUNT(*) FROM {_qi(target_table.name)}")
@@ -3125,6 +3256,7 @@ def load_tables(
 
         overrides_json = spec.model_dump_json()
 
+        computable = [name for name, rel in relations.table_relations.items() if rel.derivations]
         planning = build_multi_table_load_plan(
             tables,
             relations,
@@ -3136,6 +3268,7 @@ def load_tables(
             # `auto_mask_pii`는 위에서 표준 표 이름·원본 열 이름으로 확정했으므로 다시
             # 해석하지 않는다. 재해석은 표준 이름과 다른 표의 별칭 충돌로 모호해질 수 있다.
             overrides_resolved=auto_mask_pii,
+            stored_columns=_stored_columns(db_path, norm_engine, computable),
         )
         load_plan = planning.plan
 
@@ -3629,7 +3762,7 @@ def load_tables(
                     batch_id=batch_id,
                     loaded_at=loaded_at,
                     db_engine=norm_engine,
-                    db_target=str(db_path),
+                    db_target=db_address_for_display(db_path),
                     status="failed",
                     purpose=resolved_purpose,
                     selected_candidate_id=load_plan.selected_candidate_id,
@@ -3712,7 +3845,7 @@ def load_tables(
         batch_id=batch_id,
         loaded_at=loaded_at,
         db_engine=norm_engine,
-        db_target=str(db_path),
+        db_target=db_address_for_display(db_path),
         status=final_status,
         purpose=resolved_purpose,
         selected_candidate_id=load_plan.selected_candidate_id,
@@ -3886,7 +4019,7 @@ def inspect_db_catalog(
 
         return {
             "db_engine": norm_engine,
-            "db_target": str(db_path),
+            "db_target": db_address_for_display(db_path),
             "management_tables": [t for t in DEFAULT_MANAGEMENT_TABLES if t in set(all_tables)],
             "business_tables": business_tables,
             "batches": batches,
