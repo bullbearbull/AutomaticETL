@@ -62,7 +62,7 @@ def _request(
 def test_missing_token_rejected() -> None:
     """토큰 없이 접근하면 HTML·API 경로 모두 401이다."""
     with _server() as srv:
-        for path in ("/", "/next/", "/api/history"):
+        for path in ("/", "/classic", "/next/", "/api/history"):
             status, _, _ = _request(srv.port, "GET", path)
             assert status == 401, path
         status, _, _ = _request(

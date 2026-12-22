@@ -108,9 +108,11 @@ def test_ui_server_analyze_tables_e2e_and_zip_download(tmp_path: Path) -> None:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     with create_ui_server(host="127.0.0.1", port=0) as srv:
-        # 1. GET / 에 엑셀·CSV 구조 분석 탭 존재 확인
+        # 1. GET /classic(예전 화면)에 엑셀·CSV 구조 분석 탭 존재 확인
         with opener.open(
-            urllib.request.Request(f"{srv.url}/", headers={"X-AutoETL-Token": srv.access_token})
+            urllib.request.Request(
+                f"{srv.url}/classic", headers={"X-AutoETL-Token": srv.access_token}
+            )
         ) as resp:
             assert resp.status == 200
             html = resp.read().decode("utf-8")

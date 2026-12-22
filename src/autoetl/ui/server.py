@@ -86,7 +86,7 @@ _MIN_ACCESS_TOKEN_LENGTH = 16
 _ACCESS_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 # 평문 응답(리다이렉트·거절 시 빈 본문)에 쓰는 Content-Type.
 _TEXT_PLAIN_CONTENT_TYPE = "text/plain; charset=utf-8"
-# HTML 응답(로그인 이동 페이지·접근 안내·기본 화면)에 쓰는 Content-Type.
+# HTML 응답(로그인 이동 페이지·접근 안내·예전 화면)에 쓰는 Content-Type.
 _HTML_CONTENT_TYPE = "text/html; charset=utf-8"
 # 로그인 성공 시 토큰을 저장하는 HttpOnly 쿠키 이름의 접두사(뒤에 실제 포트 번호가 붙는다).
 # 포트마다 쿠키 이름이 달라 서로 다른 포트의 서버가 쿠키를 덮어쓰지 않는다.
@@ -939,6 +939,28 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             extra_headers={"Connection": "close"} if drain_body else None,
         )
 
+    def _send_page(self, *, classic: bool) -> None:
+        """첫 화면(`/`)이나 예전 화면(`/classic`)의 HTML을 보낸다.
+
+        첫 화면은 `/next/`와 같은 `index.html`이다. 이 파일은 자원을 `/next/…` 주소로 부르므로
+        어느 주소에서 열어도 같다. 빌드 결과가 없으면 첫 화면에도 예전 화면(`app.html`)을 보낸다.
+        """
+        found = None if classic else lookup_static_file(self.server.static_bundle, "")
+        if found is None:
+            self._send_bytes(
+                HTTPStatus.OK,
+                self.server.ui_html_bytes,
+                content_type=_HTML_CONTENT_TYPE,
+            )
+            return
+        body, content_type = found
+        self._send_bytes(
+            HTTPStatus.OK,
+            body,
+            content_type=content_type,
+            extra_headers=STATIC_RESPONSE_HEADERS,
+        )
+
     def do_GET(self) -> None:
         if not self._check_host():
             return
@@ -977,12 +999,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path_only in ("/", "/index.html"):
-            self._send_bytes(
-                HTTPStatus.OK,
-                self.server.ui_html_bytes,
-                content_type=_HTML_CONTENT_TYPE,
-            )
+        if path_only in ("/", "/index.html", "/classic", "/classic/"):
+            self._send_page(classic=path_only.startswith("/classic"))
             return
 
         if path_only == "/api/doctor":

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **새 웹 화면을 첫 화면으로 (`ui/server.py`)**: `autoetl ui`로 열리는 첫 주소(`/`)를 새 화면으로 바꾸고, 예전 화면은 `/classic`에 한 버전 동안 유지. 미리 보기 때 쓰던 `/next/` 주소도 그대로 동작
+
 ### Fixed
 
 - **이미 있는 DB에 파일을 이어서 저장할 때의 문제 수정 (`core/load_planner.py`, `core/db_loader.py`)**:

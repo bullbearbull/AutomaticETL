@@ -27,9 +27,9 @@ All runtime dependencies are verified to carry permissive licenses via `uv run p
 | `rhwp-python` | MIT | Rust-backed HWP / HWPX parsing and native PNG rendering (`rhwp`) |
 | `sqlglot` | MIT | SQL validation, AST inspection, and PostgreSQL DDL verification |
 
-## Web UI (`/next/`)
+## Web UI
 
-The new web screen served by `autoetl ui` at `/next/` bundles the npm packages listed below. Their full license texts ship with the build at `src/autoetl/ui/static/THIRD_PARTY_LICENSES.md`, which the build generates. All of them are verified to carry permissive licenses via `uv run python tools/npm_license_check.py`:
+The web screen served by `autoetl ui` bundles the npm packages listed below. Their full license texts ship with the build at `src/autoetl/ui/static/THIRD_PARTY_LICENSES.md`, which the build generates. All of them are verified to carry permissive licenses via `uv run python tools/npm_license_check.py`:
 
 | Package | License | Purpose |
 | --- | --- | --- |
