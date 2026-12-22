@@ -31,9 +31,11 @@ import {
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import {
+  appliedMasking,
   buildTableDisplayNameMap,
   extractPiiColumns,
   hasHashMaskingSelection,
+  keyColumnsByTable,
 } from './pii.ts';
 import type {
   AnalyzeResult,
@@ -84,6 +86,8 @@ export interface ResultPanelProps {
   onTabChange: (tab: ResultTabId) => void;
   loadOutcome: LoadDbResult | null;
   savedUnmaskedCount: number;
+  /** The PII columns a save left with their original values, by table. */
+  savedUnmaskedGroups?: ReadonlyArray<{ table: string; displayName: string; columns: string[] }>;
   onMaskAndResave: () => void;
   dbEngine: DbEngine;
   canSave?: boolean;
@@ -243,6 +247,7 @@ export function ResultPanel({
   onTabChange,
   loadOutcome,
   savedUnmaskedCount,
+  savedUnmaskedGroups = [],
   onMaskAndResave,
   dbEngine,
   canSave = true,
@@ -356,6 +361,7 @@ export function ResultPanel({
   const displayNameMap = buildTableDisplayNameMap(analysis);
   const labelOf = (raw: string) => displayNameMap.get(raw) ?? raw;
   const allPii = extractPiiColumns(analysis, overrides);
+  const tableKeys = keyColumnsByTable(analysis).get(currentTable.source.tableName);
   const unmaskedTotalCount = allPii.filter((item) => item.effectiveMasking === 'none').length;
   const piiMap = new Map(
     allPii
@@ -595,8 +601,13 @@ export function ResultPanel({
                   const cls = classMap.get(col);
                   const pii = piiMap.get(col);
                   const effectiveUnique = isPk || (draft.unique ?? isConfirmedUnique);
-                  const effectiveMasking: MaskingPolicy =
-                    draft.masking ?? currentPlan?.columnMasking[col] ?? 'none';
+                  const keyKind = tableKeys?.get(col) ?? null;
+                  const effectiveMasking = appliedMasking(
+                    draft.masking ?? currentPlan?.columnMasking[col] ?? 'none',
+                    keyKind,
+                  );
+                  const maskHintId = `${nameHintBaseId}-mask-${idx}`;
+                  const showKeyHint = keyKind !== null && (pii !== undefined || draft.masking === 'mask');
 
                   return (
                     <tr key={`ed:${currentTable.source.tableName}:${col}`}>
@@ -670,25 +681,37 @@ export function ResultPanel({
                       </td>
 
                       <td>
-                        <select
-                          value={effectiveMasking}
-                          disabled={savingDb}
-                          aria-label={resultCopy.maskingInputLabel(col)}
-                          onChange={(e) =>
-                            onChangeMasking(
-                              currentTable.source.tableName,
-                              col,
-                              e.target.value as MaskingPolicy,
-                            )
-                          }
-                          className={styles.maskSelect}
-                        >
-                          {MASKING_OPTIONS.map((policy) => (
-                            <option key={policy} value={policy}>
-                              {maskingCopy[policy].label}
-                            </option>
-                          ))}
-                        </select>
+                        <div className={styles.maskCell}>
+                          <select
+                            value={effectiveMasking}
+                            disabled={savingDb}
+                            aria-label={resultCopy.maskingInputLabel(col)}
+                            aria-describedby={showKeyHint ? maskHintId : undefined}
+                            onChange={(e) =>
+                              onChangeMasking(
+                                currentTable.source.tableName,
+                                col,
+                                e.target.value as MaskingPolicy,
+                              )
+                            }
+                            className={styles.maskSelect}
+                          >
+                            {MASKING_OPTIONS.map((policy) => {
+                              // The server cannot mask part of a key, so that choice is closed.
+                              const closed = policy === 'mask' && keyKind !== null;
+                              return (
+                                <option key={policy} value={policy} disabled={closed}>
+                                  {closed ? resultCopy.keyMaskOptionLabel : maskingCopy[policy].label}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          {showKeyHint ? (
+                            <span id={maskHintId} className={styles.maskHint}>
+                              {resultCopy.keyMaskingHint(keyKind)}
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -884,6 +907,15 @@ export function ResultPanel({
                         {savedTitle(isFailed, isUnmaskedWarn, savedUnmaskedCount)}
                       </p>
                       <p>{savedBody(isFailed, isUnmaskedWarn, loadOutcome.loadResult)}</p>
+                      {isUnmaskedWarn && savedUnmaskedGroups.length > 0 ? (
+                        <ul className={styles.unmaskedList}>
+                          {savedUnmaskedGroups.map((group) => (
+                            <li key={group.table}>
+                              {resultCopy.saved.unmaskedColumnsLine(group.displayName, group.columns)}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
                       {!isFailed && isUnmaskedWarn ? (
                         <p className={styles.listCardMeta}>
                           {resultCopy.saved.summary(
