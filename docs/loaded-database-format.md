@@ -205,7 +205,7 @@ WHERE o."주문번호" = 1001;
 
 - 대표 키는 PRIMARY KEY로, 표 사이의 연결은 FOREIGN KEY로 만듭니다. 표를 처음 만들 때만 걸고, 나중에 찾은 연결이나 나중에 더해진 열에는 걸지 않습니다.
 - 원본에서 대표 키로 쓸 열을 찾지 못하면 `<표 이름>_id`라는 번호 열을 만들어 대표 키로 씁니다. 이 번호는 원본에 없는 값입니다.
-- 원본에 없던 열이 더 있을 수 있습니다. `M001`처럼 규칙이 있는 글자에서 떼어 낸 조각이며, `_etl_column_registry`의 `data_role`이 `extracted_slot`입니다.
+- 원본에 없던 열이 더 있을 수 있습니다. `M001`처럼 규칙이 있는 글자에서 떼어 낸 조각이며, `_etl_column_registry`의 `data_role`이 `extracted_slot`입니다. 원본 값이 그 규칙에 맞지 않으면 NULL입니다.
 
 ## 4. 관리 표
 
@@ -540,7 +540,7 @@ WHERE o."주문번호" = 1001;
 | `batch_id` | string | 배치 번호 |
 | `loaded_at` | string | 저장을 시작한 시각(UTC) |
 | `db_engine` | string | DB 종류 |
-| `db_target` | string | 저장한 곳. `--db`에 준 값 그대로 |
+| `db_target` | string | 저장한 곳. `--db`에 준 값이고, DB 주소에 든 비밀번호는 `***`로 바꿔 적음 |
 | `status` | string | 결과. `rolled_back`은 나오지 않음 |
 | `purpose` | Purpose | 고른 용도 |
 | `selected_candidate_id` | string | 고른 표 구조 |
@@ -618,7 +618,7 @@ WHERE o."주문번호" = 1001;
 | 값 | 뜻 |
 | --- | --- |
 | `C1_RELATIONAL` | 원본의 열을 모두 두고, 규칙이 있는 글자에서 떼어 낸 열을 더한 구조 |
-| `C2_NORMALIZED` | 다른 열로 계산할 수 있는 열을 뺀 구조 |
+| `C2_NORMALIZED` | 다른 열로 계산할 수 있는 열을 뺀 구조. 이미 있는 표에 그 열이 있으면 빼지 않음 |
 | `C2_COMPACT_RAW` | 떼어 낸 열 없이 원본의 열만 둔 구조 |
 | `C3_ANALYTICS` | 분석용 구조. 대표 키에 날짜 열이 함께 들어갈 수 있음 |
 
@@ -782,6 +782,6 @@ WHERE o."주문번호" = 1001;
 | 형식 버전 | 프로그램 버전 | 바뀐 것 |
 | --- | --- | --- |
 | `0.2.0` | 0.2.0b4 | 이 문서의 기준 |
-| 다음 버전 | 아직 내지 않음 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted` |
+| 다음 버전 | 아직 내지 않음 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted` |
 
 이름을 만드는 방법이 바뀌었으니, 앞선 버전으로 만든 DB에는 이어서 저장하지 말고 새 DB에 저장해 주세요. 원본의 이름이 모두 영어여서 이름이 그대로인 DB에 이어서 저장하면, 먼저 `_etl_datasets`에 새 열 세 개가 더해집니다.
