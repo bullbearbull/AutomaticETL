@@ -103,6 +103,8 @@ test('setting the earlier version re-analyzes with that version', async ({ page 
   await expect(versions.nth(1).getByRole('checkbox')).toBeChecked();
   await expect(versions.nth(0).getByRole('checkbox')).not.toBeChecked();
   await expect(row.getByText(fileHistoryCopy.baselineTag)).toBeVisible();
+  // The save button turns from grey to black when the analysis ends. Check colours after that.
+  await expect(panel.getByRole('button', { name: /DB 파일로 저장/ })).toBeEnabled({ timeout: 20_000 });
   await expectNoAxeViolations(page);
 });
 
