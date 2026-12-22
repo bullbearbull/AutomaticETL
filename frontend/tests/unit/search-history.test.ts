@@ -255,6 +255,27 @@ describe('opening the tab restores what the index can take', () => {
     assert.deepEqual(oldest.skippedNames, ['mid.docx', 'old.docx']);
   });
 
+  test('a larger version from another tab stays in history when the index could not take it', () => {
+    const onScreen = [
+      stored('a1', 'a.xlsx', 1, 10),
+      stored('b1', 'b.xlsx', 2, 30),
+    ];
+    const newer = stored('a2', 'a.xlsx', 5, 30);
+    // 30 + 30 is over the limit, so a.xlsx keeps the version it shows.
+    const over = restorableSearchFiles(onScreen, [...onScreen, newer], LATEST, 50);
+    assert.deepEqual(over.items.map((file) => file.id), ['history-b1']);
+    assert.deepEqual(over.skippedNames, ['a.xlsx']);
+    // It comes in when it fits, and when it is not the baseline.
+    const fits = restorableSearchFiles(onScreen, [...onScreen, newer], LATEST, 60);
+    assert.deepEqual(fits.items.map((file) => file.id), ['history-a1', 'history-b1', 'history-a2']);
+    const oldest = restorableSearchFiles(onScreen, [newer], { policy: 'oldest', pins: {} }, 50);
+    assert.deepEqual(oldest.items.map((file) => file.id), ['history-a2']);
+    assert.deepEqual(oldest.skippedNames, []);
+    // A screen that is over the limit already may still get smaller.
+    const smaller = stored('b2', 'b.xlsx', 6, 25);
+    assert.deepEqual(restorableSearchFiles(onScreen, [smaller], LATEST, 30).skippedNames, []);
+  });
+
   test('names on screen keep every stored version and count toward the limit', () => {
     const onScreen = [doc('s1', 'mid.docx', 10, { size: 40 })];
     const restored = [stored('mid1', 'mid.docx', 2, 5), stored('new', 'new.docx', 4, 15)];
