@@ -1226,7 +1226,11 @@ def main(argv: list[str] | None = None) -> int:
     load_cmd.add_argument(
         "--mask-pii",
         action="store_true",
-        help="탐지된 주요 개인정보(L2/L3 PII) 컬럼을 적재 시 자동 마스킹",
+        help=(
+            "탐지된 주요 개인정보(L2/L3 PII) 컬럼을 적재 시 자동 보호: 키 컬럼과 개인정보 값이 든 "
+            "글 컬럼은 해시 코드로, 나머지는 마스킹. 해시에 쓰는 비밀 키는 "
+            "`autoetl key export`로 백업"
+        ),
     )
     load_cmd.add_argument(
         "--on-error",

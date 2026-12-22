@@ -289,6 +289,14 @@ class SchemaOverrideSpec(ContractModel):
     )
 
 
+class EmbeddedValueSource(ContractModel):
+    """글 열 하나에 어느 열의 값이 들어 있는지(예: `파일명` 안의 `신청자.이름`)."""
+
+    column: str = Field(description="다른 열의 값이 글 속에 들어 있는 원본 컬럼")
+    source_table: str
+    source_column: str
+
+
 class TableLoadStrategy(ContractModel):
     """다중 테이블 적재 계획 내 개별 대상 테이블의 적재 전략."""
 
@@ -314,6 +322,13 @@ class TableLoadStrategy(ContractModel):
     column_masking: dict[str, MaskingPolicy] = Field(
         default_factory=dict,
         description="원본 컬럼별 확정 마스킹 정책(none/mask/hash)",
+    )
+    embedded_values: list[EmbeddedValueSource] = Field(
+        default_factory=list,
+        description=(
+            "글 속에 다른 열의 값이 든 원본 컬럼과 그 값이 온 열. "
+            "값이 온 열을 하나라도 가리면 글 컬럼도 hash로 저장한다."
+        ),
     )
     confirmed_unique_columns: list[str] = Field(
         default_factory=list,

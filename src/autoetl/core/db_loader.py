@@ -40,6 +40,7 @@ import duckdb
 from autoetl.contracts import (
     ColumnClassification,
     ColumnMapping,
+    ColumnOverride,
     DatasetKind,
     DbLoadResult,
     IncrementMode,
@@ -63,6 +64,7 @@ from autoetl.contracts import (
 )
 from autoetl.core.context import RAW_TABLE, quote_identifier
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
+from autoetl.core.embedded_values import EMBEDDED_DETECTOR
 from autoetl.core.errors import InputError
 from autoetl.core.load_planner import (
     build_multi_table_load_plan,
@@ -70,6 +72,7 @@ from autoetl.core.load_planner import (
     parse_temporal_date,
     parse_temporal_time,
     parse_temporal_timestamp,
+    planned_key_columns,
     protection_name_aliases,
     resolve_column_overrides,
 )
@@ -2729,7 +2732,12 @@ def _load_single_table(
 
     cls_by_col = {c.column: c for c in bundle.classifications}
     map_by_target = {m.target_column: m for m in table_plan.column_mappings}
-    pii_type_by_col = {a.column: a.types[0] for a in smap.assignments if a.types}
+    pii_type_by_col = {
+        # 글의 어디에 값이 들었는지 알 수 없어, 글 전체를 이름처럼 첫 글자와 끝 글자만 남긴다.
+        a.column: SensitiveType.NAME if a.detector == EMBEDDED_DETECTOR else a.types[0]
+        for a in smap.assignments
+        if a.types
+    }
     pii_level_by_col = {a.column: a.level for a in smap.assignments}
     quarantine_masking = {**(skipped_key_masking or {}), **table_plan.column_masking}
     hashed_keys = [col for col in target_table.columns if col.key_hash_source_type is not None]
@@ -3154,6 +3162,45 @@ def _load_single_table(
     )
 
 
+def _with_auto_masking(
+    mctx: MultiTableContext,
+    tables: Sequence[TableProfileBundle],
+    relations: MultiTableRelationAnalysis,
+    spec: SchemaOverrideSpec,
+) -> SchemaOverrideSpec:
+    """찾아낸 개인정보(L2/L3) 열에 보호 정책을 더한다. 키 열은 ``hash``, 나머지는 ``mask``다.
+
+    적재 계획은 키 열의 ``mask``를 적용하지 않으므로, 키 열에 ``mask``를 주면 원래 값이 남는다.
+    """
+    detected = [
+        (tb.source.table_name, item.column)
+        for tb in tables
+        for item in detect_table_sensitivity(tb, mctx.activate(tb.source.table_id)).assignments
+        if item.level in {SensitivityLevel.L2, SensitivityLevel.L3}
+    ]
+    requested = {
+        (ov.table, ov.source_column) for ov in spec.columns if ov.masking is not MaskingPolicy.NONE
+    }
+    key_columns = planned_key_columns(relations, requested.union(detected))
+    policies = {
+        key: MaskingPolicy.HASH if key in key_columns else MaskingPolicy.MASK for key in detected
+    }
+    columns: list[ColumnOverride] = []
+    for ov in spec.columns:
+        key = (ov.table, ov.source_column)
+        # 사용자가 고른 `hash`와, 키가 아닌 열에 고른 `mask`는 그대로 둔다.
+        if key in policies and ov.masking is not MaskingPolicy.HASH:
+            ov = ov.model_copy(update={"masking": policies[key]})
+        columns.append(ov)
+    listed = {(ov.table, ov.source_column) for ov in columns}
+    columns.extend(
+        ColumnOverride(table=table, source_column=column, masking=policy)
+        for (table, column), policy in policies.items()
+        if (table, column) not in listed
+    )
+    return spec.model_copy(update={"columns": columns})
+
+
 def load_tables(
     sources: Sequence[str | Path] = (),
     *,
@@ -3200,42 +3247,12 @@ def load_tables(
             tables,
             min_inclusion_rate=min_inclusion_rate,
         )
-        sensitivity_by_table: dict[str, SensitivityMap] = {}
-        for tb in tables:
-            slot = mctx.activate(tb.source.table_id)
-            sensitivity_by_table[tb.source.table_name] = detect_table_sensitivity(tb, slot)
-
         override_warnings: list[str] = []
         if auto_mask_pii:
-            from autoetl.contracts import ColumnOverride
-
             spec, override_warnings = resolve_column_overrides(
                 tables, relations, spec, name_style=resolved_name_style
             )
-            existing_keys = {(ov.table, ov.source_column) for ov in spec.columns}
-            merged_cols = list(spec.columns)
-            for t_name, smap in sensitivity_by_table.items():
-                for assign in smap.assignments:
-                    if assign.level not in {SensitivityLevel.L2, SensitivityLevel.L3}:
-                        continue
-                    key = (t_name, assign.column)
-                    if key in existing_keys:
-                        merged_cols = [
-                            ov.model_copy(update={"masking": MaskingPolicy.MASK})
-                            if (ov.table, ov.source_column) == key
-                            and ov.masking is MaskingPolicy.NONE
-                            else ov
-                            for ov in merged_cols
-                        ]
-                    else:
-                        merged_cols.append(
-                            ColumnOverride(
-                                table=t_name,
-                                source_column=assign.column,
-                                masking=MaskingPolicy.MASK,
-                            )
-                        )
-            spec = spec.model_copy(update={"columns": merged_cols})
+            spec = _with_auto_masking(mctx, tables, relations, spec)
 
         overrides_json = spec.model_dump_json()
 
@@ -3555,7 +3572,7 @@ def load_tables(
                     )
 
                 # 3d. 실제 행 변환·검증·적재
-                smap = sensitivity_by_table[tp.source_table]
+                smap = planning.sensitivity_by_table[tp.source_table]
                 (
                     rows_read,
                     rows_loaded,

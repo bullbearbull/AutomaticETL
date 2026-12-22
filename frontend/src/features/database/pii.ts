@@ -1,6 +1,6 @@
-import type { AnalyzeResult, LoadDbResult, MaskingPolicy } from './api.ts';
+import type { AnalyzeResult, ForeignKeyInfo, LoadDbResult, MaskingPolicy } from './api.ts';
 import type { ColumnOverrideDraft } from './overrides.ts';
-import { getOverrideDraft } from './overrides.ts';
+import { classifyTableMappings, getOverrideDraft } from './overrides.ts';
 
 export interface PiiColumnInfo {
   table: string;
@@ -16,6 +16,8 @@ export interface PiiColumnInfo {
   effectiveMasking: MaskingPolicy;
   /** Set when the column is the table's own key or links to another table. */
   keyKind: KeyColumnKind | null;
+  /** The PII columns whose values are inside this text column; empty for any other column. */
+  textSources: string[];
   maskExample: string;
   hashExample: string;
 }
@@ -60,6 +62,80 @@ export function keyColumnsByTable(analysis: AnalyzeResult | null): Map<string, M
 /** The policy the server really applies: `mask` on a key column leaves it unchanged. */
 export function appliedMasking(policy: MaskingPolicy, keyKind: KeyColumnKind | null): MaskingPolicy {
   return keyKind !== null && policy === 'mask' ? 'none' : policy;
+}
+
+/** Says how a source column is really saved, given the choices on screen. */
+export type MaskingResolver = (table: string, column: string) => MaskingPolicy;
+
+/**
+ * Builds the resolver for `analysis`. A column follows its own choice, or else
+ * the server's policy. A text column that keeps no choice of its own is still
+ * saved as a code while a column whose values it carries is protected.
+ */
+export function maskingResolver(
+  analysis: AnalyzeResult | null,
+  overrides: Readonly<Record<string, ColumnOverrideDraft>> = {},
+): MaskingResolver {
+  const plans = new Map((analysis?.loadPlan.tablePlans ?? []).map((plan) => [plan.sourceTable, plan]));
+  const keysByTable = keyColumnsByTable(analysis);
+  const resolve = (table: string, column: string, seen: readonly string[]): MaskingPolicy => {
+    const plan = plans.get(table);
+    const chosen = getOverrideDraft(overrides, table, column).masking ?? plan?.columnMasking[column];
+    const own = appliedMasking(chosen ?? 'none', keysByTable.get(table)?.get(column) ?? null);
+    const id = `${table}\0${column}`;
+    if (own !== 'none' || !plan || seen.includes(id)) return own;
+    const followsSource = plan.embeddedValues.some(
+      (item) =>
+        item.column === column &&
+        resolve(item.sourceTable, item.sourceColumn, [...seen, id]) !== 'none',
+    );
+    return followsSource ? 'hash' : 'none';
+  };
+  return (table, column) => resolve(table, column, []);
+}
+
+/** The protected columns whose values are inside the text column `column` of `table`. */
+export function protectedTextSources(
+  analysis: AnalyzeResult | null,
+  resolveMasking: MaskingResolver,
+  table: string,
+  column: string,
+): string[] {
+  const plan = analysis?.loadPlan.tablePlans.find((item) => item.sourceTable === table);
+  const sources = (plan?.embeddedValues ?? []).filter(
+    (item) =>
+      item.column === column && resolveMasking(item.sourceTable, item.sourceColumn) !== 'none',
+  );
+  return [...new Set(sources.map((item) => item.sourceColumn))];
+}
+
+/**
+ * Splits the links the analysis found into those the saved DB gets and those it
+ * does not. A link found inside a text column needs that part of the text split
+ * out, and the server does not split a text the user chose to protect.
+ */
+export function splitLinksBySave(
+  analysis: AnalyzeResult,
+  resolveMasking: MaskingResolver,
+): { kept: ForeignKeyInfo[]; dropped: ForeignKeyInfo[] } {
+  const splitTexts = new Set(
+    analysis.loadPlan.tablePlans.flatMap((plan) =>
+      classifyTableMappings(plan.columnMappings)
+        .filter((item) => item.kind === 'decomposed')
+        .map((item) => `${plan.sourceTable}\0${item.mapping.sourceColumn}`),
+    ),
+  );
+  const kept: ForeignKeyInfo[] = [];
+  const dropped: ForeignKeyInfo[] = [];
+  for (const fk of analysis.relations.foreignKeys) {
+    const text = fk.childSlotName === null ? undefined : fk.childColumns[0];
+    const isDropped =
+      text !== undefined &&
+      !splitTexts.has(`${fk.childTable}\0${text}`) &&
+      resolveMasking(fk.childTable, text) !== 'none';
+    (isDropped ? dropped : kept).push(fk);
+  }
+  return { kept, dropped };
 }
 
 /**
@@ -156,6 +232,8 @@ const SENSITIVE_TYPE_PREVIEWS: Record<string, string> = {
 };
 
 const HASH_PREVIEW_EXAMPLE = 'h_a1b2c3d4… (일방향 변환)';
+/** The server keeps only the first and last letter of a text that carries a protected value. */
+const TEXT_PREVIEW_EXAMPLE = '신********f';
 
 function labelForSensitiveType(rawType: string): string {
   const key = rawType.trim();
@@ -220,6 +298,10 @@ export function extractPiiColumns(
   const profileByTable = new Map(analysis.tables.map((t) => [t.source.tableName, t.profiles]));
   const displayNameByTable = buildTableDisplayNameMap(analysis);
   const keysByTable = keyColumnsByTable(analysis);
+  const resolveMasking = maskingResolver(analysis, overrides);
+  const sensitiveByTable = new Map(
+    analysis.loadPlan.tablePlans.map((plan) => [plan.sourceTable, new Set(plan.sensitiveColumns)]),
+  );
 
   for (const plan of analysis.loadPlan.tablePlans) {
     const parsedNotes = new Map<string, { level: 'L1' | 'L2' | 'L3'; types: string[]; recommendation: string }>();
@@ -247,10 +329,13 @@ export function extractPiiColumns(
       const noteInfo = parsedNotes.get(sourceColumn);
       const types = noteInfo && noteInfo.types.length > 0 ? noteInfo.types : guessTypesFromColumnName(sourceColumn);
       const typeLabels = types.length > 0 ? types.map(labelForSensitiveType) : ['개인정보'];
-      const draft = getOverrideDraft(overrides, plan.sourceTable, sourceColumn);
-      const serverPolicy = plan.columnMasking[sourceColumn] ?? 'none';
-      const keyKind = keysByTable.get(plan.sourceTable)?.get(sourceColumn) ?? null;
-      const effectiveMasking = appliedMasking(draft.masking ?? serverPolicy, keyKind);
+      const textSources = plan.embeddedValues
+        .filter(
+          (item) =>
+            item.column === sourceColumn &&
+            sensitiveByTable.get(item.sourceTable)?.has(item.sourceColumn),
+        )
+        .map((item) => item.sourceColumn);
       const profile = profileMap.get(sourceColumn);
       const mapping = mappingMap.get(sourceColumn);
 
@@ -265,9 +350,11 @@ export function extractPiiColumns(
         typeLabels,
         recommendation: noteInfo?.recommendation ?? '',
         patternMask: profile?.topPatterns[0]?.mask ?? null,
-        effectiveMasking,
-        keyKind,
-        maskExample: maskPreviewForTypes(types, sourceColumn),
+        effectiveMasking: resolveMasking(plan.sourceTable, sourceColumn),
+        keyKind: keysByTable.get(plan.sourceTable)?.get(sourceColumn) ?? null,
+        textSources: [...new Set(textSources)],
+        maskExample:
+          textSources.length > 0 ? TEXT_PREVIEW_EXAMPLE : maskPreviewForTypes(types, sourceColumn),
         hashExample: HASH_PREVIEW_EXAMPLE,
       });
     }
@@ -328,6 +415,7 @@ export function hasHashMaskingSelection(
   overrides: Readonly<Record<string, ColumnOverrideDraft>> = {},
 ): boolean {
   if (!analysis) return false;
+  const resolveMasking = maskingResolver(analysis, overrides);
   for (const plan of analysis.loadPlan.tablePlans) {
     const cols = new Set([
       ...plan.columnMappings.map((m) => m.sourceColumn),
@@ -335,9 +423,7 @@ export function hasHashMaskingSelection(
     ]);
     for (const col of cols) {
       if (col === '__surrogate__') continue;
-      const draft = getOverrideDraft(overrides, plan.sourceTable, col);
-      const effective = draft.masking ?? plan.columnMasking[col] ?? 'none';
-      if (effective === 'hash') return true;
+      if (resolveMasking(plan.sourceTable, col) === 'hash') return true;
     }
   }
   return false;
@@ -345,13 +431,14 @@ export function hasHashMaskingSelection(
 
 /**
  * Builds up to 3 distinct synthetic masked examples (e.g. `김*수, 010-****-5678`).
- * Key columns are left out: they are not masked but changed into codes.
+ * Key columns and texts that carry other columns' values are left out: they are
+ * not masked but changed into codes.
  */
 export function formatPiiPreviewList(items: readonly PiiColumnInfo[], limit = 3): string {
   const seen = new Set<string>();
   const examples: string[] = [];
   for (const item of items) {
-    if (item.keyKind !== null) continue;
+    if (item.keyKind !== null || item.textSources.length > 0) continue;
     if (seen.has(item.maskExample)) continue;
     seen.add(item.maskExample);
     examples.push(item.maskExample);
