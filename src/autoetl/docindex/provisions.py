@@ -317,7 +317,6 @@ class _ProvisionBuilder:
     def __init__(self) -> None:
         self.drafts: list[_Draft] = []
         self.parents: list[_Draft] = []
-        self.preamble: list[str] = []
 
     def add(self, heading: _Heading, line: str) -> None:
         while self.parents and _LEVEL[self.parents[-1].heading.kind] >= _LEVEL[heading.kind]:
@@ -331,16 +330,17 @@ class _ProvisionBuilder:
             heading,
             parent.seq if parent else None,
             path,
-            [*self.preamble, line],
+            [line],
         )
-        self.preamble.clear()
         self.drafts.append(draft)
         self.parents.append(draft)
 
     def append_line(self, line: str, structural: bool) -> None:
         heading = _heading(line) if structural else None
         if heading is None or not self.accepts(heading):
-            (self.drafts[-1].lines if self.drafts else self.preamble).append(line)
+            # 첫 조항보다 앞에 있는 제목·부제는 어느 조항의 글도 아니다. 목차에는 그대로 남는다.
+            if self.drafts:
+                self.drafts[-1].lines.append(line)
             return
         for segment_heading, segment in _structural_segments(line, heading):
             self.add(segment_heading, segment)
