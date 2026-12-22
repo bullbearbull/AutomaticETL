@@ -123,6 +123,8 @@ export interface DatabaseState {
   loadOutcome: LoadDbResult | null;
   /** Number of PII columns left unmasked when `loadOutcome` was saved. */
   savedUnmaskedCount: number;
+  /** Those columns by table, as `groupPiiByTable` lists them. */
+  savedUnmaskedGroups: ReadonlyArray<{ table: string; displayName: string; columns: string[] }>;
   /** True only after a DB download or ZIP download succeeded for the current revision. */
   exported: boolean;
   bundleExpired: boolean;
@@ -153,6 +155,7 @@ export const initialDatabaseState: DatabaseState = {
   savingDb: false,
   loadOutcome: null,
   savedUnmaskedCount: 0,
+  savedUnmaskedGroups: [],
   exported: false,
   bundleExpired: false,
   startedAt: null,
@@ -207,6 +210,7 @@ export type DatabaseAction =
       type: 'saveDbSucceeded';
       outcome: LoadDbResult;
       unmaskedCount?: number;
+      unmaskedGroups?: ReadonlyArray<{ table: string; displayName: string; columns: string[] }>;
       fileRevision: number;
       editRevision: number;
       now: number;
@@ -474,6 +478,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
+        savedUnmaskedGroups: [],
         exported: false,
         bundleExpired: false,
       };
@@ -511,6 +516,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         noticeSticky: state.noticeSticky,
         loadOutcome: null,
         savedUnmaskedCount: 0,
+        savedUnmaskedGroups: [],
         exported: false,
         bundleExpired: false,
         startedAt: action.now,
@@ -590,6 +596,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
+        savedUnmaskedGroups: [],
         exported: false,
         bundleExpired: false,
       };
@@ -631,6 +638,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         editRevision: state.editRevision + 1,
         loadOutcome: null,
         savedUnmaskedCount: 0,
+        savedUnmaskedGroups: [],
         exported: false,
       };
     }
@@ -645,6 +653,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
+        savedUnmaskedGroups: [],
         exported: false,
         noticeError: state.noticeSticky ? state.noticeError : null,
         noticeSticky: state.noticeSticky,
@@ -661,6 +670,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         revalidationFailed: false,
         loadOutcome: null,
         savedUnmaskedCount: 0,
+        savedUnmaskedGroups: [],
         exported: false,
         noticeError: state.noticeSticky ? state.noticeError : null,
         noticeSticky: state.noticeSticky,
@@ -742,6 +752,7 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
         savingDb: false,
         loadOutcome: action.outcome,
         savedUnmaskedCount: action.unmaskedCount ?? 0,
+        savedUnmaskedGroups: action.unmaskedGroups ?? [],
         endedAt: action.now,
       };
     case 'saveDbFailed':

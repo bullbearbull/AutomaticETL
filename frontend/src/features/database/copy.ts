@@ -191,6 +191,12 @@ export const resultCopy = {
   targetColumnInputLabel: (colName: string) => `${colName}의 DB 열 이름`,
   uniqueInputLabel: (colName: string) => `${colName} 열 중복 금지`,
   maskingInputLabel: (colName: string) => `${colName} 열 저장할 때 가리기 방식`,
+  /** The "가리기" option of a key column, which cannot be chosen. */
+  keyMaskOptionLabel: '가리기 (키 열은 안 돼요)',
+  keyMaskingHint: (keyKind: 'primary' | 'link') =>
+    keyKind === 'primary'
+      ? '표의 대표 키라서 일부만 가릴 수 없어요. 가리려면 "알아볼 수 없게 바꾸기"를 골라 주세요.'
+      : '다른 표와 잇는 열이라 일부만 가릴 수 없어요. 가리려면 "알아볼 수 없게 바꾸기"를 골라 주세요.',
   missingRate: (count: number, rate: number) =>
     count === 0 ? '빈 칸 없음' : `빈 칸 ${count.toLocaleString('ko-KR')}개 (${Math.round(rate * 100)}%)`,
   revalidatingNotice: '고친 내용에 맞춰 다시 확인하는 중이에요…',
@@ -237,6 +243,8 @@ export const resultCopy = {
     unmaskedBody:
       '지금 만든 DB 파일에는 원래 이름·전화·이메일 같은 개인정보 값이 그대로 들어 있어요. 외부와 공유하려면 가려서 다시 저장해 주세요.',
     maskAndResave: '가려서 다시 저장하기',
+    unmaskedColumnsLine: (tableName: string, columns: readonly string[]) =>
+      `${withParticle(tableName, '은/는')} ${columns.join(', ')} 열이 원래 값으로 저장됐어요.`,
     summary: (loaded: number, read: number, quarantined: number) =>
       quarantined > 0
         ? `전체 ${read.toLocaleString('ko-KR')}행 중 ${loaded.toLocaleString('ko-KR')}행을 저장하고, ${quarantined.toLocaleString('ko-KR')}행을 따로 모아 뒀어요.`
@@ -291,6 +299,17 @@ export const piiDialogCopy = {
   tableLine: (tableName: string, columns: readonly string[]) =>
     `${withParticle(tableName, '은/는')} ${columns.join(', ')} 열이에요.`,
   previewLine: (examples: string) => `가리면 ${examples}처럼 바뀌어 저장돼요.`,
+  /**
+   * Key columns cannot be partly masked, so `[가리고 저장하기]` changes them
+   * into codes instead. `columns` are already written as `<file>의 <column>`.
+   */
+  keyLine: (columns: readonly string[], kinds: ReadonlySet<'primary' | 'link'>) => {
+    let reason = '표의 대표 키나 다른 표와 잇는 열이라';
+    if (!kinds.has('link')) reason = '표의 대표 키라서';
+    else if (!kinds.has('primary')) reason = '다른 표와 잇는 열이라';
+    return `${columns.join(', ')} 열은 ${reason} 일부만 가리지 않고 h_a1b2c3d4…처럼 알아볼 수 없게 바꿔 저장해요.`;
+  },
+  keyColumnName: (tableName: string, column: string) => `${tableName}의 ${column}`,
   noteArchiveTip: '열별 가리기 방식은 표 구조의 "저장할 때"에서 언제든 따로 정할 수 있어요.',
   primaryAction: '가리고 저장하기',
   secondaryAction: '그대로 저장하기',

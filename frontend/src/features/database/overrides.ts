@@ -1,5 +1,6 @@
 import type { AnalyzeResult, ColumnMappingInfo, ColumnOverrideSpec, MaskingPolicy, SchemaOverrideSpec } from './api.ts';
 import type { DatabaseSettings } from './state.ts';
+import type { KeyColumnKind } from './pii.ts';
 
 /**
  * Matches the backend `ColumnOverride.target_column` constraint
@@ -301,16 +302,19 @@ export function countActiveOverrides(
 }
 
 /**
- * Sets `masking = 'mask'` for every unmasked PII column while preserving
- * existing target column names and unique toggles. Used by `[가리고 저장하기]`.
+ * Protects every unmasked PII column while preserving existing target column
+ * names and unique toggles. Used by `[가리고 저장하기]`. A key column gets
+ * `hash`, since the server cannot mask part of a key; every other column
+ * gets `mask`.
  */
 export function applyMaskToUnmaskedColumns(
   drafts: Readonly<Record<string, ColumnOverrideDraft>>,
-  unmasked: ReadonlyArray<{ table: string; sourceColumn: string }>,
+  unmasked: ReadonlyArray<{ table: string; sourceColumn: string; keyKind?: KeyColumnKind | null }>,
 ): Record<string, ColumnOverrideDraft> {
   let next: Record<string, ColumnOverrideDraft> = { ...drafts };
   for (const item of unmasked) {
-    next = setOverrideDraft(next, item.table, item.sourceColumn, { masking: 'mask' });
+    const masking = item.keyKind ? 'hash' : 'mask';
+    next = setOverrideDraft(next, item.table, item.sourceColumn, { masking });
   }
   return next;
 }

@@ -83,8 +83,11 @@ import {
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import {
+  extractPiiColumns,
   formatPiiPreviewList,
   groupPiiByTable,
+  type KeyColumnKind,
+  unmaskedAfterSave,
   unmaskedPiiColumns,
 } from './pii.ts';
 import { PurposeSelector } from './PurposeSelector.tsx';
@@ -1926,7 +1929,12 @@ export default function DatabaseTab({
       }
 
       saveSettled = true;
-      const savedUnmasked = unmaskedPiiColumns(analysisSnapshot, overridesToUse).length;
+      // What the server really left unchanged, not only what the screen chose.
+      const savedUnmaskedItems = unmaskedAfterSave(
+        extractPiiColumns(analysisSnapshot, overridesToUse),
+        outcome,
+      );
+      const savedUnmasked = savedUnmaskedItems.length;
       const maskedCount = outcome.loadResult.tables.reduce(
         (sum, table) => sum + table.maskedColumns.length,
         0,
@@ -1959,6 +1967,7 @@ export default function DatabaseTab({
         type: 'saveDbSucceeded',
         outcome: resolvedOutcome,
         unmaskedCount: savedUnmasked,
+        unmaskedGroups: groupPiiByTable(savedUnmaskedItems),
         fileRevision: startFileRev,
         editRevision: expectedEditRevision,
         now: Date.now(),
@@ -2267,6 +2276,10 @@ export default function DatabaseTab({
   });
   const piiGroups = groupPiiByTable(unmaskedForPrompt);
   const piiExamples = formatPiiPreviewList(unmaskedForPrompt);
+  const piiKeyItems = unmaskedForPrompt.filter((item) => item.keyKind !== null);
+  const piiKeyKinds = new Set<KeyColumnKind>(
+    piiKeyItems.flatMap((item) => (item.keyKind === null ? [] : [item.keyKind])),
+  );
 
   const fileHistorySection = (
     <FileHistoryList
@@ -2357,6 +2370,7 @@ export default function DatabaseTab({
               onTabChange={setActiveTab}
               loadOutcome={state.loadOutcome}
               savedUnmaskedCount={state.savedUnmaskedCount}
+              savedUnmaskedGroups={state.savedUnmaskedGroups}
               onMaskAndResave={handleConfirmMaskAndSave}
               dbEngine={state.settings.dbEngine}
               canSave={canSave}
@@ -2457,6 +2471,17 @@ export default function DatabaseTab({
             ))}
           </ul>
           {piiExamples ? <p>{piiDialogCopy.previewLine(piiExamples)}</p> : null}
+          {piiKeyItems.length > 0 ? (
+            <>
+              <p>
+                {piiDialogCopy.keyLine(
+                  piiKeyItems.map((item) => piiDialogCopy.keyColumnName(item.displayName, item.sourceColumn)),
+                  piiKeyKinds,
+                )}
+              </p>
+              <p className={styles.dialogNote}>{maskingKeyCopy.hashSelectedTitle}</p>
+            </>
+          ) : null}
           <p className={styles.dialogNote}>{piiDialogCopy.noteArchiveTip}</p>
         </div>
       </ConfirmDialog>

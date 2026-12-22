@@ -31,9 +31,12 @@ import {
   type ColumnOverrideDraft,
 } from './overrides.ts';
 import {
+  appliedMasking,
   buildTableDisplayNameMap,
   extractPiiColumns,
   hasHashMaskingSelection,
+  keyColumnsByTable,
+  type KeyColumnKind,
 } from './pii.ts';
 import type {
   AnalyzeResult,
@@ -84,6 +87,8 @@ export interface ResultPanelProps {
   onTabChange: (tab: ResultTabId) => void;
   loadOutcome: LoadDbResult | null;
   savedUnmaskedCount: number;
+  /** The PII columns a save left with their original values, by table. */
+  savedUnmaskedGroups?: ReadonlyArray<{ table: string; displayName: string; columns: string[] }>;
   onMaskAndResave: () => void;
   dbEngine: DbEngine;
   canSave?: boolean;
@@ -214,6 +219,56 @@ function savedEngineLabel(loadEngine: DbEngine | undefined, dbEngine: DbEngine):
  *   surrogate & decomposed string-slot rows are keyed by table + `targetColumn`
  * - Relations (`표 연결`), save order + folded SQL/report (`저장 순서·정리`), and save summary (`저장 결과`)
  */
+interface MaskCellProps {
+  column: string;
+  masking: MaskingPolicy;
+  keyKind: KeyColumnKind | null;
+  /** Whether a key column says why it cannot be partly masked. */
+  showKeyHint: boolean;
+  hintId: string;
+  isDisabled: boolean;
+  onChange: (policy: MaskingPolicy) => void;
+}
+
+function MaskCell({
+  column,
+  masking,
+  keyKind,
+  showKeyHint,
+  hintId,
+  isDisabled,
+  onChange,
+}: MaskCellProps) {
+  const hint = keyKind !== null && showKeyHint ? resultCopy.keyMaskingHint(keyKind) : null;
+  return (
+    <div className={styles.maskCell}>
+      <select
+        value={masking}
+        disabled={isDisabled}
+        aria-label={resultCopy.maskingInputLabel(column)}
+        aria-describedby={hint ? hintId : undefined}
+        onChange={(e) => onChange(e.target.value as MaskingPolicy)}
+        className={styles.maskSelect}
+      >
+        {MASKING_OPTIONS.map((policy) => {
+          // The server cannot mask part of a key, so that choice is closed.
+          const closed = policy === 'mask' && keyKind !== null;
+          return (
+            <option key={policy} value={policy} disabled={closed}>
+              {closed ? resultCopy.keyMaskOptionLabel : maskingCopy[policy].label}
+            </option>
+          );
+        })}
+      </select>
+      {hint ? (
+        <span id={hintId} className={styles.maskHint}>
+          {hint}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export function ResultPanel({
   headingRef,
   phase,
@@ -243,6 +298,7 @@ export function ResultPanel({
   onTabChange,
   loadOutcome,
   savedUnmaskedCount,
+  savedUnmaskedGroups = [],
   onMaskAndResave,
   dbEngine,
   canSave = true,
@@ -356,6 +412,7 @@ export function ResultPanel({
   const displayNameMap = buildTableDisplayNameMap(analysis);
   const labelOf = (raw: string) => displayNameMap.get(raw) ?? raw;
   const allPii = extractPiiColumns(analysis, overrides);
+  const tableKeys = keyColumnsByTable(analysis).get(currentTable.source.tableName);
   const unmaskedTotalCount = allPii.filter((item) => item.effectiveMasking === 'none').length;
   const piiMap = new Map(
     allPii
@@ -595,8 +652,11 @@ export function ResultPanel({
                   const cls = classMap.get(col);
                   const pii = piiMap.get(col);
                   const effectiveUnique = isPk || (draft.unique ?? isConfirmedUnique);
-                  const effectiveMasking: MaskingPolicy =
-                    draft.masking ?? currentPlan?.columnMasking[col] ?? 'none';
+                  const keyKind = tableKeys?.get(col) ?? null;
+                  const effectiveMasking = appliedMasking(
+                    draft.masking ?? currentPlan?.columnMasking[col] ?? 'none',
+                    keyKind,
+                  );
 
                   return (
                     <tr key={`ed:${currentTable.source.tableName}:${col}`}>
@@ -670,25 +730,15 @@ export function ResultPanel({
                       </td>
 
                       <td>
-                        <select
-                          value={effectiveMasking}
-                          disabled={savingDb}
-                          aria-label={resultCopy.maskingInputLabel(col)}
-                          onChange={(e) =>
-                            onChangeMasking(
-                              currentTable.source.tableName,
-                              col,
-                              e.target.value as MaskingPolicy,
-                            )
-                          }
-                          className={styles.maskSelect}
-                        >
-                          {MASKING_OPTIONS.map((policy) => (
-                            <option key={policy} value={policy}>
-                              {maskingCopy[policy].label}
-                            </option>
-                          ))}
-                        </select>
+                        <MaskCell
+                          column={col}
+                          masking={effectiveMasking}
+                          keyKind={keyKind}
+                          showKeyHint={pii !== undefined || draft.masking === 'mask'}
+                          hintId={`${nameHintBaseId}-mask-${idx}`}
+                          isDisabled={savingDb}
+                          onChange={(policy) => onChangeMasking(currentTable.source.tableName, col, policy)}
+                        />
                       </td>
                     </tr>
                   );
@@ -884,6 +934,15 @@ export function ResultPanel({
                         {savedTitle(isFailed, isUnmaskedWarn, savedUnmaskedCount)}
                       </p>
                       <p>{savedBody(isFailed, isUnmaskedWarn, loadOutcome.loadResult)}</p>
+                      {isUnmaskedWarn && savedUnmaskedGroups.length > 0 ? (
+                        <ul className={styles.unmaskedList}>
+                          {savedUnmaskedGroups.map((group) => (
+                            <li key={group.table}>
+                              {resultCopy.saved.unmaskedColumnsLine(group.displayName, group.columns)}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
                       {!isFailed && isUnmaskedWarn ? (
                         <p className={styles.listCardMeta}>
                           {resultCopy.saved.summary(
