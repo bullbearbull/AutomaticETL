@@ -54,27 +54,18 @@ def _totals(base: int, count: int, *, raised: int = 0, discount: int = 0) -> lis
     return rows
 
 
-@pytest.mark.parametrize(
-    "rows",
-    [
-        pytest.param(["2001,M001,2031-05-01,1500"], id="one-row"),
-        pytest.param(
-            [f"{2000 + i},VIP-{i % 3 + 1}호,2031-05-{i:02d},{i}500" for i in range(1, 21)],
-            id="another-code-shape",
-        ),
-    ],
-)
-def test_file_that_yields_no_piece_is_appended(db: AppendDb, rows: list[str]) -> None:
+def test_codes_of_another_shape_are_saved_without_a_piece(db: AppendDb) -> None:
     first = db.load(db.write(_ORDERS))
     assert (first.status, _notices(first)) == ("succeeded", [])
 
+    rows = [f"{2000 + i},VIP-{i % 3 + 1}호,2031-05-{i:02d},{i}500" for i in range(1, 21)]
     result = db.load(db.write(rows))
 
     assert (result.status, result.total_rows_loaded) == ("succeeded", len(rows))
     (notice,) = _notices(result)
     assert f"`{_PIECE}` 열은 `회원번호` 값의 일부" in notice
-    code = rows[0].split(",")[1]
-    assert _pieces(db, 1001, 2001) == [(1001, "M002", "002"), (2001, code, None)]
+    assert "모양이 다른 값이 20개 있어" in notice
+    assert _pieces(db, 1001, 2001) == [(1001, "M002", "002"), (2001, "VIP-2호", None)]
     assert db.rows('SELECT COUNT(*) FROM "주문"') == [(len(_ORDERS) + len(rows),)]
 
 
@@ -87,7 +78,7 @@ def test_file_with_the_same_codes_fills_the_piece_without_a_notice(db: AppendDb)
     assert _pieces(db, 1001, 2001) == [(1001, "M002", "002"), (2001, "M002", "002")]
 
 
-def test_changed_row_drops_its_outdated_piece_and_rollback_restores_it(db: AppendDb) -> None:
+def test_changed_row_gets_its_new_piece_and_rollback_restores_the_old_one(db: AppendDb) -> None:
     db.load(db.write(_ORDERS))
     before = db.rows('SELECT * FROM "주문" ORDER BY "주문번호"')
 
@@ -96,7 +87,7 @@ def test_changed_row_drops_its_outdated_piece_and_rollback_restores_it(db: Appen
     )
 
     assert _pieces(db, 1002, 1003, 1004, 1005) == [
-        (1002, "M009", None),
+        (1002, "M009", "009"),
         (1003, "VIP", None),
         (1004, "M002", "002"),
         (1005, "M003", "003"),
@@ -120,7 +111,7 @@ def test_protecting_the_source_later_also_clears_its_piece(db: AppendDb) -> None
     assert untouched == (1004, "M002", "002")
 
 
-def test_linked_piece_stays_on_updated_rows_and_is_blank_on_new_rows(db: AppendDb) -> None:
+def test_linked_piece_is_filled_without_the_file_of_the_other_table(db: AppendDb) -> None:
     branches = db.write(
         [f"BR{i:02d},{name}점" for i, name in enumerate("가나다라마바", 1)],
         header="지점코드,지점명",
@@ -132,15 +123,16 @@ def test_linked_piece_stays_on_updated_rows_and_is_blank_on_new_rows(db: AppendD
         return db.write(rows, header="거래번호,메모,금액", name="거래")
 
     db.load(branches, sales(range(1, 61), 100))
+    columns = db.columns("거래")
     result = db.load(sales(range(60, 62), 900))
 
-    assert result.status == "succeeded"
-    assert "`지점코드` 열은 `거래번호` 값의 일부" in _notices(result)[0]
+    assert (result.status, _notices(result)) == ("succeeded", [])
+    assert db.columns("거래") == columns
     assert db.rows(
         'SELECT "거래번호", "지점코드", "금액" FROM "거래" WHERE "금액" > 158 ORDER BY 1'
     ) == [
         ("TX-BR01-0060", "BR01", 960),
-        ("TX-BR02-0061", None, 961),
+        ("TX-BR02-0061", "BR02", 961),
         ("TX-BR06-0059", "BR06", 159),
     ]
 
@@ -211,15 +203,35 @@ def test_missing_required_column_is_named_and_nothing_is_saved(db: AppendDb) -> 
     assert db.rows('SELECT "status" FROM "_etl_load_batches"') == [("succeeded",)]
 
 
-def test_piece_that_refuses_blanks_in_an_older_db_is_named(
-    db: AppendDb, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_row_without_a_piece_is_set_aside_if_an_older_db_refuses_blanks(db: AppendDb) -> None:
     # 앞선 버전은 표본에 빈칸이 없으면 떼어 낸 열이 빈칸을 받지 않게 만들었다.
     db.run(_ORDERS_TABLE)
     assert db.load(db.write(_ORDERS)).status == "succeeded"
-    short = db.write(["2001,M001,2031-05-01,1500"])
 
-    exit_code = cli_main(["load", str(short), "--db", db.target, "--engine", db.engine])
+    result = db.load(db.write(["2001,VIP,2031-05-01,7", "2002,M0001,2031-05-02,8"]))
+
+    assert (result.total_rows_loaded, result.total_rows_quarantined) == (1, 1)
+    assert _pieces(db, 2001, 2002) == [(2002, "M0001", "0001")]
+    assert db.rows('SELECT "error_category", "error_column" FROM "_etl_quarantine_rows"') == [
+        ("not_null_violation", _PIECE)
+    ]
+
+
+def test_piece_that_refuses_blanks_in_an_older_db_is_named(
+    db: AppendDb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db.run(_ORDERS_TABLE)
+    assert db.load(db.write(_ORDERS)).status == "succeeded"
+    # 원본 글을 가리면 조각도 저장하지 않는다.
+    masked = db.folder / "masked.json"
+    masked.write_text(
+        '{"columns": [{"table": "주문", "source_column": "회원번호", "masking": "mask"}]}',
+        encoding="utf-8",
+    )
+    short = db.write(["2001,M001,2031-05-01,1500"])
+    options = ["--db", db.target, "--engine", db.engine, "--overrides", str(masked)]
+
+    exit_code = cli_main(["load", str(short), *options])
 
     assert exit_code == 1
     assert f"이 표의 `{_PIECE}` 열은 빈칸을 받지 않는데" in capsys.readouterr().err

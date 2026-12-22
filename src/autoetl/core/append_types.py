@@ -30,6 +30,7 @@ from autoetl.core.load_planner import (
     parse_temporal_time,
     parse_temporal_timestamp,
 )
+from autoetl.core.split_rules import is_split_rule
 from autoetl.core.stored_tables import ColumnType, StoredTable, parse_column_type
 
 # 저장할 수 있는지, 넣을 값, 거절한 까닭이나 알릴 말.
@@ -43,7 +44,6 @@ _MOMENTS = frozenset(
 _SPECIAL_NUMBERS = (PhysicalType.BOOLEAN, PhysicalType.FLOAT)
 _ANSWERS = {"true": True, "1": True, "false": False, "0": False}
 _ONE_OR_ZERO = {"true": "1", "false": "0"}
-_PIECE_TRANSFORM = "NULLIF(regexp_extract("
 _TRANSFORMS = {
     PhysicalType.STRING: "identity",
     PhysicalType.INTEGER: "strip_currency_and_comma",
@@ -228,11 +228,13 @@ def follow_stored_types(
     fits: dict[str, Fit] = {}
     for column in table.columns:
         mapping = mappings[column.name]
+        piece = is_split_rule(mapping.transform)
         before = _type_to_follow(stored, table, column)
         if before is not None and policies[column.name] is not MaskingPolicy.NONE:
             _reject_masked(table.name, column.name, before)
-        elif before is not None and _needs_fit(column, mapping, before):
-            piece = mapping.transform.startswith(_PIECE_TRANSFORM)
+        elif before is not None and (
+            (piece and table.name in stored) or _needs_fit(column, mapping, before)
+        ):
             fits[column.name] = Fit(before, column.physical_type, piece)
             transform = mapping.transform if piece else _TRANSFORMS[before.kind]
             mappings[column.name] = mapping.model_copy(

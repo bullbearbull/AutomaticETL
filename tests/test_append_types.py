@@ -9,9 +9,20 @@ from typing import Any
 
 import pytest
 
-from autoetl.contracts import PhysicalType
-from autoetl.core.append_types import Fit, fit_notices
-from autoetl.core.stored_tables import ColumnType, parse_column_type
+from autoetl.contracts import (
+    ColumnMapping,
+    DeduplicationRule,
+    IncrementMode,
+    MaskingPolicy,
+    NullHandling,
+    PhysicalType,
+    TableLoadStrategy,
+    TargetColumn,
+    TargetTable,
+)
+from autoetl.core.append_types import Fit, fit_notices, follow_stored_types
+from autoetl.core.split_rules import SplitRule
+from autoetl.core.stored_tables import ColumnType, StoredTable, parse_column_type
 
 _TEXT, _INT, _DECIMAL, _FLOAT = (
     PhysicalType.STRING,
@@ -182,6 +193,51 @@ def test_piece_of_another_column_is_left_blank_instead_of_refused() -> None:
         None,
         "에 맞지 않는 값 {count:,}개를 비워 두었습니다.",
     )
+
+
+@pytest.mark.parametrize(
+    ("known", "fitted"),
+    [
+        pytest.param("거래", ["지점코드"], id="existing-table"),
+        # 새 표에 저장하는 조각은 새 DB에 저장할 때와 같이 다룬다.
+        pytest.param("지점", [], id="new-table-that-links-to-an-existing-one"),
+    ],
+)
+def test_piece_of_an_existing_table_is_always_fitted(known: str, fitted: list[str]) -> None:
+    name, label = "지점코드", "varchar(24)"
+    piece = TargetColumn(
+        name=name,
+        physical_type=_TEXT,
+        source_columns=["거래번호"],
+        nullable=True,
+        foreign_key="지점(지점코드)",
+    )
+    mapping = ColumnMapping(
+        source_column="거래번호",
+        target_table="거래",
+        target_column=name,
+        transform=SplitRule(r"^TX\-([A-Z]{2})$", 1).text,
+        type_cast=label,
+        null_handling=NullHandling.NULL,
+    )
+    plan = TableLoadStrategy(
+        source_table="거래",
+        target_table="거래",
+        load_order_index=0,
+        increment_mode=IncrementMode.APPEND,
+        deduplication=DeduplicationRule(enabled=False),
+        expected_row_count=1,
+        column_mappings=[mapping],
+    )
+    stored = {
+        known: StoredTable(name=known, types={name: label}, column_types={name: _type(label)})
+    }
+
+    found = follow_stored_types(
+        stored, TargetTable(name="거래", columns=[piece]), plan, {name: MaskingPolicy.NONE}
+    )
+
+    assert list(found.fits) == fitted
 
 
 @pytest.mark.parametrize(

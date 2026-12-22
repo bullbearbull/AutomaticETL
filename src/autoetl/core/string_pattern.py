@@ -21,6 +21,7 @@ from autoetl.contracts import (
     StringSegment,
     StringSegmentKind,
 )
+from autoetl.core.split_rules import SplitRule
 from autoetl.core.stages.s02_profile import pattern_mask
 
 MIN_SAMPLE_VALUES = 3
@@ -356,11 +357,10 @@ def _build_decomposition_from_token_rows(
     if coverage < MIN_COVERAGE:
         return None
 
-    escaped_sql_rx = full_regex.replace("'", "''")
     final_segments: list[StringSegment] = []
     for seg in segments:
         if seg.kind is StringSegmentKind.SLOT and seg.capture_group is not None:
-            hint = f"NULLIF(regexp_extract(col, '{escaped_sql_rx}', {seg.capture_group}), '')"
+            hint = SplitRule(full_regex, seg.capture_group).text
             final_segments.append(seg.model_copy(update={"extract_sql_hint": hint}))
         else:
             final_segments.append(seg)
