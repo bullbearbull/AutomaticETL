@@ -24,6 +24,7 @@ const QUERY_FILLER_TOKENS = new Set([
   '어디',
   '언제',
   '누구',
+  '누가',
   '알려주세요',
   '알려줘',
   '궁금해요',
@@ -35,7 +36,46 @@ const QUERY_FILLER_TOKENS = new Set([
   '하나요',
   '합니까',
   '습니까',
+  '해',
+  '해요',
+  '돼',
+  '돼요',
 ]);
+
+/**
+ * Endings that turn a noun into a question or a verb ("보관해", "승인하나요"),
+ * sorted longest-first. They are cut before particles when the stem keeps two
+ * characters, so the noun is what gets looked for in the document.
+ */
+const KOREAN_VERB_ENDINGS = [
+  '해야하나요',
+  '해야되나요',
+  '해야해요',
+  '해야해',
+  '하는지',
+  '되는지',
+  '하나요',
+  '되나요',
+  '한가요',
+  '합니까',
+  '됩니까',
+  '할까요',
+  '될까요',
+  '해야',
+  '해도',
+  '해요',
+  '돼요',
+  '하는',
+  '되는',
+  '해',
+  '돼',
+] as const;
+
+/**
+ * Compounds whose last noun ends in "해" itself ("산업재해"): that "해" is not
+ * an ending. Shorter tokens such as "보상해" are read as "보상" + "해".
+ */
+const NOUN_ENDING_IN_HAE = /^지난해$|..[재피손장방침공상유저분이오]해$/;
 
 /** Trailing Korean particles / endings sorted longest-first for safe stemming when stem >= 2 chars. */
 const KOREAN_PARTICLES = [
@@ -359,8 +399,19 @@ export function extractSurroundingPassage(
   };
 }
 
+/** The noun before a verb ending, or null when the token has no such ending. */
+function stemBeforeVerbEnding(token: string): string | null {
+  const suffix = KOREAN_VERB_ENDINGS.find((ending) => token.endsWith(ending));
+  if (suffix === undefined) return null;
+  const stem = token.slice(0, token.length - suffix.length);
+  if (stem.length < 2) return null;
+  return suffix === '해' && NOUN_ENDING_IN_HAE.test(token) ? null : stem;
+}
+
 function stripTrailingParticle(token: string): string {
   if (!/[가-힣]/.test(token)) return token;
+  const verbStem = stemBeforeVerbEnding(token);
+  if (verbStem !== null) return verbStem;
   for (const suffix of KOREAN_PARTICLES) {
     if (token.endsWith(suffix)) {
       const stem = token.slice(0, token.length - suffix.length);
@@ -516,10 +567,20 @@ export function analyzeHitMatch(
   };
 }
 
+/** Half of the query words or fewer, with no reranker score to say otherwise. */
+function isWeakPartialMatch(info: HitMatchInfo | null, rerankScore: number | null): boolean {
+  return (
+    info?.kind === 'partial_words' &&
+    rerankScore === null &&
+    info.matchedWordCount * 2 <= info.queryWordCount
+  );
+}
+
 /**
  * Splits hits into high-relevance results shown right away and low-relevance
  * results folded behind `<Details>`. Fragment-only hits (including the top hit)
- * are always folded when no exact/partial/synonym word match exists.
+ * are always folded when no exact/partial/synonym word match exists. Once some
+ * hit holds every query word, hits with half of the words or fewer fold too.
  */
 export function partitionHitsByRelevance<
   T extends Pick<EvidenceHitInfo, 'finalScore'> &
@@ -532,24 +593,30 @@ export function partitionHitsByRelevance<
   const primary: T[] = [];
   const lowRelevance: T[] = [];
   let anchorScore: number | null = null;
+  const matches = hits.map((hit) =>
+    queryWords.length > 0 && typeof hit.fullText === 'string'
+      ? analyzeHitMatch(
+          {
+            title: hit.title ?? '',
+            sectionPath: hit.sectionPath ?? [],
+            fullText: hit.fullText,
+            matchedTerms: hit.matchedTerms ?? [],
+            rerankScore: hit.rerankScore ?? null,
+          },
+          query,
+        )
+      : null,
+  );
+  const hasFullMatch = matches.some((info) => info?.kind === 'all_words');
 
-  hits.forEach((hit) => {
-    let info: HitMatchInfo | null = null;
-    if (queryWords.length > 0 && typeof hit.fullText === 'string') {
-      info = analyzeHitMatch(
-        {
-          title: hit.title ?? '',
-          sectionPath: hit.sectionPath ?? [],
-          fullText: hit.fullText,
-          matchedTerms: hit.matchedTerms ?? [],
-          rerankScore: hit.rerankScore ?? null,
-        },
-        query,
-      );
-      if (info.kind === 'fragment') {
-        lowRelevance.push(hit);
-        return;
-      }
+  hits.forEach((hit, index) => {
+    const info = matches[index] ?? null;
+    if (
+      info?.kind === 'fragment' ||
+      (hasFullMatch && isWeakPartialMatch(info, hit.rerankScore ?? null))
+    ) {
+      lowRelevance.push(hit);
+      return;
     }
 
     if (anchorScore === null) {

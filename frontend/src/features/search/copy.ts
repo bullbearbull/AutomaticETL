@@ -15,6 +15,11 @@ import type { HitMatchInfo } from './highlight.ts';
  * copy — use 검색 준비, 검색어, 목차 항목, 넣기, 저장하기 instead.
  */
 
+/** "1.2초", or "0.1초 미만" for a time that would read as nothing. */
+function secondsText(elapsedMs: number): string {
+  return elapsedMs < 100 ? '0.1초 미만' : `${(elapsedMs / 1000).toFixed(1)}초`;
+}
+
 export const startCopy = {
   title: '문서 내용 검색',
   lead: '여러 문서를 넣으면 바로 찾을 수 있게 준비해 주고, 원하는 내용의 원문과 쪽을 보여 줘요.',
@@ -227,14 +232,12 @@ export const resultCopy = {
     promptTitle: '검색어를 입력해 필요한 내용을 찾아보세요',
     promptBody: '문서마다 목차 항목, 문서 이름, 쪽과 함께 검색어가 굵은 글자와 밑줄로 표시돼요.',
     summary: (count: number, elapsedMs: number, mode: string) => {
-      const timeText = elapsedMs < 100 ? '0.1초 미만' : `${(elapsedMs / 1000).toFixed(1)}초`;
       const modeLabel = mode === 'fts5+onnx_rerank' ? '정밀 검색' : '빠른 검색';
-      return `${modeLabel}으로 ${count}곳을 찾았어요 · ${timeText}`;
+      return `${modeLabel}으로 ${count}곳을 찾았어요 · ${secondsText(elapsedMs)}`;
     },
     fragmentOnlySummary: (fragmentCount: number, elapsedMs: number, mode: string) => {
-      const timeText = elapsedMs < 100 ? '0.1초 미만' : `${(elapsedMs / 1000).toFixed(1)}초`;
       const modeLabel = mode === 'fts5+onnx_rerank' ? '정밀 검색' : '빠른 검색';
-      return `${modeLabel}으로 찾았지만 일치하는 내용이 없어요 (비슷한 글자만 겹친 곳 ${fragmentCount}개) · ${timeText}`;
+      return `${modeLabel}으로 찾았지만 일치하는 내용이 없어요 (비슷한 글자만 겹친 곳 ${fragmentCount}개) · ${secondsText(elapsedMs)}`;
     },
     emptyTitle: '일치하는 내용을 찾지 못했어요',
     emptyBody:
@@ -291,7 +294,8 @@ export const resultCopy = {
     namedOptionLabel: (fileName: string, caption: string, pageLabel: string, rows: number, cols: number) =>
       `${fileName} · ${caption} (${pageLabel}, ${rows.toLocaleString('ko-KR')}×${cols})`,
     sqlSummary: '조건으로 표 걸러 보기 (고급)',
-    sqlHint: '원하는 행만 골라 보거나 합계·평균을 구할 수 있어요. 표 이름은 tbl로 적고 읽기 전용 조회만 실행돼요.',
+    sqlHint:
+      '원하는 행만 골라 보거나 합계·평균을 구할 수 있어요. SQL을 아는 분을 위한 칸이라, 표 이름은 tbl로 적고 읽기 전용 조회만 실행돼요. 비워 두면 표 전체를 보여 줘요.',
     sqlLabel: '표 걸러 보기 조건',
     runSql: '조건으로 걸러 보기',
     resetTable: '표 전체 다시 보기',
@@ -358,6 +362,8 @@ export const evidenceCopy = {
   showFullSection: '목차 항목 전체 보기',
   showPassageOnly: '찾은 부분만 보기',
   copyPassage: '찾은 부분 복사하기',
+  /** The fold's button while the panel holds a copy button (medium screens). */
+  showWithCopy: '근거 보기와 복사하기',
   copySection: '이 목차 항목 복사하기',
   copiedAnnouncement: (fileName: string, pageLabel: string) =>
     `${fileName} (${pageLabel}) 내용을 복사했어요. 문서나 메신저에 바로 붙여 넣으면 돼요.`,
@@ -537,7 +543,7 @@ export const statusText = {
   loadingSection: '목차 항목 원문을 불러오는 중이에요',
   runningSql: '표 조건 조회를 실행하는 중이에요',
   ready: (docCount: number, sectionCount: number, elapsedSeconds: number) =>
-    `문서 ${docCount}개(목차 ${sectionCount}개) 검색을 준비했어요 · ${elapsedSeconds.toFixed(1)}초`,
+    `문서 ${docCount}개(목차 ${sectionCount}개) 검색을 준비했어요 · ${secondsText(elapsedSeconds * 1000)}`,
   searched: (count: number, query: string) =>
     count > 0
       ? `"${query}" 검색을 마쳤어요 · ${count}곳을 찾았어요`

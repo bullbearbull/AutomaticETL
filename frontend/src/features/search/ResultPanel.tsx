@@ -657,7 +657,7 @@ export function ResultPanel({
                 <section className={styles.relatedTables}>
                   <h3 className={styles.subHeading}>{resultCopy.results.relatedTablesHeading}</h3>
                   <ul className={styles.relatedList}>
-                    {searchResult.tableHits.map((tbl) => {
+                    {searchResult.tableHits.map((tbl, idx) => {
                       const fname = baseFileName(tbl.sourcePath);
                       const fmt = docFormatById.get(tbl.docId) ?? fname;
                       const unit = pageUnitFor(fmt);
@@ -667,11 +667,13 @@ export function ResultPanel({
                         unit,
                         isApproxPageFormat(fmt),
                       );
+                      const visibleIdx = visibleTables.findIndex((vt) => vt.tableUid === tbl.tableUid);
+                      const displayIdx = visibleIdx >= 0 ? visibleIdx : idx;
                       return (
                         <li key={tbl.tableUid} className={styles.relatedRow}>
                           <div className={styles.relatedInfo}>
                             <span className={styles.relatedTitle}>
-                              {tbl.caption || `${fname} · ${resultCopy.tables.meta(pageText, tbl.rowCount, tbl.colCount)}`}
+                              {tbl.caption || outlineCopy.fallbackTableLabel(displayIdx)}
                             </span>
                             <span className={`${styles.relatedMeta} tabular-nums`}>
                               {`${fname} · ${resultCopy.tables.meta(pageText, tbl.rowCount, tbl.colCount)}`}
@@ -863,7 +865,7 @@ export function ResultPanel({
                       <Button isPending={loadingTable} isDisabled={isStale} onPress={() => onRunTableSql()}>
                         {resultCopy.tables.runSql}
                       </Button>
-                      {onResetTable && (tableError || tableSql.trim() !== 'SELECT * FROM tbl') ? (
+                      {onResetTable && (tableError || tableSql.trim() !== '') ? (
                         <Button variant="quiet" isDisabled={loadingTable || isStale} onPress={handleResetTable}>
                           {resultCopy.tables.resetTable}
                         </Button>
