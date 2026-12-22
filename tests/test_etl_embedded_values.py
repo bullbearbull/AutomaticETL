@@ -71,9 +71,9 @@ def _fetch(db_path: Path, query: str) -> tuple[list[str], list[tuple[object, ...
         with closing(sqlite3.connect(db_path)) as db:
             cursor = db.execute(query)
             return [item[0] for item in cursor.description], cursor.fetchall()
-    with duckdb.connect(str(db_path), read_only=True) as db:
-        cursor = db.execute(query)
-        return [item[0] for item in cursor.description], cursor.fetchall()
+    with duckdb.connect(str(db_path), read_only=True) as duck:
+        result = duck.execute(query)
+        return [item[0] for item in result.description], result.fetchall()
 
 
 def _rows(db_path: Path, query: str) -> list[tuple[object, ...]]:
