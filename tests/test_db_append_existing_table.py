@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import duckdb
 import pytest
 
 from autoetl.cli import main as cli_main
@@ -68,6 +69,13 @@ class _Db:
             f'WHERE "주문번호" IN ({numbers}) ORDER BY 1'
         )
 
+    def columns(self, table: str) -> list[str]:
+        adapter = _DbAdapter(self.target, self.engine, read_only=True)
+        try:
+            return adapter.existing_columns(table)
+        finally:
+            adapter.close()
+
     def required_columns(self, table: str) -> list[str]:
         adapter = _DbAdapter(self.target, self.engine, read_only=True)
         try:
@@ -102,6 +110,18 @@ def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_Db]:
 
 def _notices(result: DbLoadResult) -> list[str]:
     return [warning for warning in result.warnings if "떼어 둔" in warning]
+
+
+_TOTALS_HEADER = "주문번호,단가,수량,합계"
+
+
+def _totals(base: int, count: int, *, raised: int = 0, discount: int = 0) -> list[str]:
+    """`합계`가 `단가 * 수량`인 행을 만든다. 할인을 주면 그 식이 맞지 않는다."""
+    rows = []
+    for i in range(1, count + 1):
+        price, quantity = (i % 7 + 1) * 100 + raised, i % 5 + 1
+        rows.append(f"{base + i},{price},{quantity},{price * quantity - discount * i}")
+    return rows
 
 
 @pytest.mark.parametrize(
@@ -193,6 +213,59 @@ def test_linked_piece_stays_on_updated_rows_and_is_blank_on_new_rows(db: _Db) ->
         ("TX-BR02-0061", None, 961),
         ("TX-BR06-0059", "BR06", 159),
     ]
+
+
+@pytest.mark.parametrize("total", ["합계", "total"], ids=["same-name", "renamed"])
+def test_total_the_table_already_has_is_saved_even_if_it_can_be_computed(
+    db: _Db, total: str
+) -> None:
+    renamed = ColumnOverride(table="주문", source_column="합계", target_column=total)
+    spec = SchemaOverrideSpec(columns=[renamed])
+    db.load(db.write(_totals(1000, 3), header=_TOTALS_HEADER), overrides=spec)
+
+    result = db.load(db.write(_totals(2000, 20), header=_TOTALS_HEADER), overrides=spec)
+
+    assert (result.status, result.warnings) == ("succeeded", [])
+    assert db.rows(
+        f'SELECT COUNT(*), COUNT("{total}") FROM "주문" WHERE "{total}" = "단가" * "수량"'
+    ) == [(23, 23)]
+
+
+def test_total_is_still_left_out_of_a_table_without_it(db: _Db) -> None:
+    for base in (1000, 2000):
+        db.load(db.write(_totals(base, 20), header=_TOTALS_HEADER))
+
+    assert "수량" in db.columns("주문")
+    assert "합계" not in db.columns("주문")
+
+
+def test_changed_row_gets_its_new_total_and_rollback_restores_the_old_one(db: _Db) -> None:
+    first = _totals(1000, 20, discount=3)
+    first[-1] = first[-1].rsplit(",", 1)[0] + ","
+    db.load(db.write(first, header=_TOTALS_HEADER))
+    before = db.rows('SELECT * FROM "주문" ORDER BY "주문번호"')
+
+    result = db.load(db.write(_totals(1000, 20, raised=50), header=_TOTALS_HEADER))
+
+    assert db.rows(
+        'SELECT "단가", "수량", "합계" FROM "주문" WHERE "주문번호" IN (1001, 1020) ORDER BY 1'
+    ) == [(250, 2, 500), (750, 1, 750)]
+    assert db.rows(
+        'SELECT COUNT(*) FROM "주문" WHERE "합계" IS NULL OR "합계" <> "단가" * "수량"'
+    ) == [(0,)]
+    rollback_batch(db.target, result.batch_id, engine=db.engine)
+    assert db.rows('SELECT * FROM "주문" ORDER BY "주문번호"') == before
+
+
+def test_total_is_saved_while_another_connection_keeps_the_db_open(tmp_path: Path) -> None:
+    # 같은 프로세스가 열어 둔 DuckDB 파일은 읽기 전용으로 다시 열 수 없다.
+    db = _Db("duckdb", str(tmp_path / "shop.duckdb"), tmp_path)
+    db.load(db.write(_totals(1000, 3), header=_TOTALS_HEADER))
+    with duckdb.connect(db.target):
+        result = db.load(db.write(_totals(2000, 20), header=_TOTALS_HEADER))
+
+    assert result.status == "succeeded"
+    assert db.rows('SELECT COUNT("합계") FROM "주문"') == [(23,)]
 
 
 def test_missing_required_column_is_named_and_nothing_is_saved(db: _Db) -> None:

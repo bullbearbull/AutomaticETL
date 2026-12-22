@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
@@ -632,6 +632,7 @@ def _build_candidate(
     analytics_mode: bool,
     overrides: SchemaOverrideSpec | None = None,
     name_style: NameStyle | str = NameStyle.ORIGINAL,
+    stored_columns: Mapping[str, Collection[str]] | None = None,
 ) -> _BuiltCandidate:
     """단일 후보 SchemaCandidate와 변환/원본 매핑 메타데이터를 결정론적으로 조립한다."""
     pk_map = relations.primary_keys
@@ -729,11 +730,17 @@ def _build_candidate(
         assign_by_col = {t.column: t for t in bundle.types}
         rel_graph = relations.table_relations.get(t_name)
 
-        # 정규화 후보(C2)에서는 PK/FK에 속하지 않는 정확한 산술 파생 컬럼을 생략(뷰/계산식 위임)
+        # 정규화 후보(C2)에서는 PK/FK에 속하지 않는 정확한 산술 파생 컬럼을 생략(뷰/계산식 위임).
+        # 이어서 저장할 표에 이미 있는 열은 빼지 않는다. 빼면 고친 행에 바뀌기 전 값이 남는다.
         derived_drop: set[str] = set()
         if omit_derivations and rel_graph is not None:
+            stored = (stored_columns or {}).get(t_name, ())
             for d in rel_graph.derivations:
-                if d.target not in pk_set and (t_name, d.target) not in direct_fk_by_col:
+                if (
+                    d.target not in pk_set
+                    and (t_name, d.target) not in direct_fk_by_col
+                    and col_sql_map[t_name][d.target] not in stored
+                ):
                     derived_drop.add(d.target)
                     omitted_derivations.setdefault(t_name, []).append(f"{d.target} ({d.rule_hint})")
 
@@ -2523,12 +2530,16 @@ def build_multi_table_load_plan(
     overrides: SchemaOverrideSpec | None,
     name_style: NameStyle | str = NameStyle.ORIGINAL,
     overrides_resolved: bool = False,
+    stored_columns: Mapping[str, Collection[str]] | None = None,
 ) -> LoadPlanningResult:
     """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다.
 
     ``overrides_resolved``가 참이면 ``overrides``가 이미 표준 표 이름과 원본 열
     이름으로 확정된 것으로 보고 다시 해석하지 않는다. 한 번 확정한 결과는 표준
     이름이 다른 표의 별칭과 겹칠 수 있어 재해석하면 모호해지기 때문이다.
+
+    ``stored_columns``는 이어서 저장할 DB의 표마다 이미 있는 열 이름이다. 다른 열로
+    계산할 수 있는 열도 여기에 있으면 계획에서 빼지 않는다.
     """
     override_warnings: list[str] = []
     masking: dict[tuple[str, str], MaskingPolicy] = {}
@@ -2641,6 +2652,7 @@ def build_multi_table_load_plan(
             analytics_mode=False,
             overrides=overrides,
             name_style=name_style,
+            stored_columns=stored_columns,
         )
         built_candidates.append(c2)
 

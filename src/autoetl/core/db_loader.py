@@ -2614,6 +2614,24 @@ def _is_integrity_error(exc: Exception, engine: str) -> bool:
     }
 
 
+def _stored_columns(
+    db_path: str | Path, engine: str, tables: Collection[str]
+) -> dict[str, list[str]]:
+    """이어서 저장할 DB가 이미 있으면 지정한 표마다 열 이름을 읽는다."""
+    is_new = engine != "postgres" and (_is_memory_target(db_path) or not Path(db_path).exists())
+    if is_new or not tables:
+        return {}
+    try:
+        adapter = _DbAdapter(db_path, engine, read_only=True)
+    except (sqlite3.Error, duckdb.Error):
+        # 읽기 전용으로 열 수 없는 파일은 적재와 같은 일반 연결로 조회만 한다.
+        adapter = _DbAdapter(db_path, engine)
+    try:
+        return {table: adapter.existing_columns(table) for table in tables}
+    finally:
+        adapter.close()
+
+
 def _unmade_slots(adapter: _DbAdapter, table_name: str, columns: Collection[str]) -> dict[str, str]:
     """앞서 원본 열에서 떼어 냈지만 이번에는 만들지 않는 열을 `{떼어 낸 열: 원본 열}`로 찾는다."""
     if not adapter.table_exists("_etl_column_registry"):
@@ -3210,6 +3228,7 @@ def load_tables(
 
         overrides_json = spec.model_dump_json()
 
+        computable = [name for name, rel in relations.table_relations.items() if rel.derivations]
         planning = build_multi_table_load_plan(
             tables,
             relations,
@@ -3221,6 +3240,7 @@ def load_tables(
             # `auto_mask_pii`는 위에서 표준 표 이름·원본 열 이름으로 확정했으므로 다시
             # 해석하지 않는다. 재해석은 표준 이름과 다른 표의 별칭 충돌로 모호해질 수 있다.
             overrides_resolved=auto_mask_pii,
+            stored_columns=_stored_columns(db_path, norm_engine, computable),
         )
         load_plan = planning.plan
 
