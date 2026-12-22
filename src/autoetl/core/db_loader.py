@@ -217,17 +217,28 @@ def _normalize_engine(engine: str) -> str:
     raise InputError(f"지원하지 않는 DB 엔진입니다: '{engine}' (지원: sqlite, duckdb, postgres)")
 
 
-def hide_db_password(target: str | Path) -> str:
-    """결과와 안내에 보여 줄 DB 주소에서 비밀번호를 `***`로 바꾼다. 파일 경로는 그대로 둔다."""
+# DB 주소에서 가릴 값의 자리. 묶음 1은 그 앞부분이며 그대로 보여 준다.
+_HIDDEN_IN_URL = (
+    r"^([^:]+:/+[^:@/]*:)(?:[^/]+|[^?]+)(?=@)",
+    r"([?&](?:password|sslpassword)=)[^&]+",
+)
+# `host=… password=…` 모양의 주소. 값은 작은따옴표로 묶거나 빈칸 앞까지 쓴다.
+_HIDDEN_IN_KEYWORDS = (
+    r"(\b(?:password|sslpassword)\s*=\s*)'(?:[^'\\]|\\.)*'?",
+    r"(\b(?:password|sslpassword)\s*=\s*)(?:[^\s\\]|\\.)+",
+)
+
+
+def db_address_for_display(target: str | Path) -> str:
+    """결과와 안내에 보여 줄 DB 주소. 비밀번호는 `***`로 바꾸고 파일 경로는 그대로 둔다."""
     text = str(target)
+    hidden: tuple[str, ...] = ()
     if re.match(r"[a-z][a-z0-9+.-]+:/", text, re.IGNORECASE):
-        text = re.sub(r"^([^:]+:/+[^:@/]*:)(?:[^/]+|[^?]+)(?=@)", r"\1***", text)
-        return re.sub(r"([?&](?:ssl)?password=)[^&]+", r"\1***", text, flags=re.IGNORECASE)
-    if re.match(r"\s*\w+\s*=", text):
-        # `host=… password=…` 모양의 주소. 값은 작은따옴표로 묶거나 빈칸 앞까지 쓴다.
-        name = r"(\b(?:ssl)?password\s*=\s*)"
-        text = re.sub(name + r"'(?:[^'\\]|\\.)*'?", r"\1***", text, flags=re.IGNORECASE)
-        return re.sub(name + r"(?:[^\s\\]|\\.)+", r"\1***", text, flags=re.IGNORECASE)
+        hidden = _HIDDEN_IN_URL
+    elif re.match(r"\s*\w+\s*=", text):
+        hidden = _HIDDEN_IN_KEYWORDS
+    for pattern in hidden:
+        text = re.sub(pattern, r"\1***", text, flags=re.IGNORECASE)
     return text
 
 
@@ -3734,7 +3745,7 @@ def load_tables(
                     batch_id=batch_id,
                     loaded_at=loaded_at,
                     db_engine=norm_engine,
-                    db_target=hide_db_password(db_path),
+                    db_target=db_address_for_display(db_path),
                     status="failed",
                     purpose=resolved_purpose,
                     selected_candidate_id=load_plan.selected_candidate_id,
@@ -3817,7 +3828,7 @@ def load_tables(
         batch_id=batch_id,
         loaded_at=loaded_at,
         db_engine=norm_engine,
-        db_target=hide_db_password(db_path),
+        db_target=db_address_for_display(db_path),
         status=final_status,
         purpose=resolved_purpose,
         selected_candidate_id=load_plan.selected_candidate_id,
@@ -3991,7 +4002,7 @@ def inspect_db_catalog(
 
         return {
             "db_engine": norm_engine,
-            "db_target": hide_db_password(db_path),
+            "db_target": db_address_for_display(db_path),
             "management_tables": [t for t in DEFAULT_MANAGEMENT_TABLES if t in set(all_tables)],
             "business_tables": business_tables,
             "batches": batches,

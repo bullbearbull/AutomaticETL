@@ -299,10 +299,11 @@ def test_piece_that_refuses_blanks_in_an_older_db_is_named(
 def test_db_without_history_tables_stops_instead_of_keeping_an_outdated_piece(db: _Db) -> None:
     no_history = SchemaOverrideSpec(include_management_tables=False)
     db.load(db.write(_ORDERS), overrides=no_history)
+    changed = db.write(["1002,M009,2031-05-01,7"])
 
     # 어느 열이 떼어 낸 조각인지 적어 두지 않아, 고친 행의 앞 조각을 비울 수 없다.
     with pytest.raises(InputError, match=f"이 표의 `{_PIECE}` 열은 빈칸을 받지 않는데"):
-        db.load(db.write(["1002,M009,2031-05-01,7"]), overrides=no_history)
+        db.load(changed, overrides=no_history)
 
     assert db.pieces(1002) == [(1002, "M003", "003")]
 

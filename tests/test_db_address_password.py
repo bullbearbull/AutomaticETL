@@ -9,7 +9,7 @@ import pytest
 from autoetl.cli import main as cli_main
 from autoetl.contracts import OrphanPolicy, SchemaOverrideSpec
 from autoetl.core import db_loader
-from autoetl.core.db_loader import hide_db_password, inspect_db_catalog, load_tables
+from autoetl.core.db_loader import db_address_for_display, inspect_db_catalog, load_tables
 
 _ADDRESS = "postgresql://loader:{}@db.example.invalid:5432/shop"
 _MADE_UP = "made-up-value"
@@ -39,7 +39,7 @@ _MADE_UP = "made-up-value"
     ],
 )
 def test_password_is_replaced_in_every_form_of_address(address: str, password: str) -> None:
-    assert hide_db_password(address.format(password)) == address.format("***")
+    assert db_address_for_display(address.format(password)) == address.format("***")
 
 
 @pytest.mark.parametrize(
@@ -59,7 +59,7 @@ def test_password_is_replaced_in_every_form_of_address(address: str, password: s
     ],
 )
 def test_file_paths_and_addresses_without_a_password_stay_the_same(target: str) -> None:
-    assert hide_db_password(target) == target
+    assert db_address_for_display(target) == target
 
 
 def test_results_show_the_address_without_its_password(
@@ -86,7 +86,9 @@ def test_results_show_the_address_without_its_password(
 
     assert (saved.status, rejected.status) == ("succeeded", "failed")
     shown = _ADDRESS.format("***")
-    assert [saved.db_target, rejected.db_target, catalog["db_target"]] == [shown] * 3
+    assert saved.db_target == shown
+    assert rejected.db_target == shown
+    assert catalog["db_target"] == shown
     assert _MADE_UP not in f"{saved}{rejected}{catalog}"
 
 
