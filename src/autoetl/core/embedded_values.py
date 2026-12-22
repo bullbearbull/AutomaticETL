@@ -88,29 +88,43 @@ def find_embedded_values(
     texts: list[_Column] = []
     sources: list[_Column] = []
     for bundle in bundles:
-        table = bundle.source.table_name
-        slot = mctx.get_by_id(bundle.source.table_id)
-        position = {col.name: col.index for col in bundle.ingest.columns}
-        personal = {
-            item.column: item
-            for item in sensitivity[table].assignments
-            if item.level in _PROTECTED_LEVELS
-        }
-        for cls in bundle.classifications:
-            column = _Column(
-                key=(table, cls.column),
-                name=quote_identifier(slot.column_id_of(position[cls.column])),
-                view=f"{bundle.source.table_id}.normalized",
-            )
-            item = personal.get(cls.column)
-            if item is not None:
-                if not _IDENTIFYING_TYPES.isdisjoint(item.types):
-                    sources.append(column)
-            elif cls.string_pattern is not None:
-                texts.append(column)
+        table_texts, table_sources = _columns_to_search(mctx, bundle, sensitivity)
+        texts += table_texts
+        sources += table_sources
     for text, source, share in _search(mctx, texts, sources):
         found.setdefault(text, {}).setdefault(source, share)
     return found
+
+
+def _columns_to_search(
+    mctx: MultiTableContext,
+    bundle: TableProfileBundle,
+    sensitivity: Mapping[str, SensitivityMap],
+) -> tuple[list[_Column], list[_Column]]:
+    """표 하나에서 살펴볼 글 열과, 글 속에서 찾을 값이 든 열을 나눠 돌려준다."""
+    texts: list[_Column] = []
+    sources: list[_Column] = []
+    table = bundle.source.table_name
+    slot = mctx.get_by_id(bundle.source.table_id)
+    position = {col.name: col.index for col in bundle.ingest.columns}
+    personal = {
+        item.column: item
+        for item in sensitivity[table].assignments
+        if item.level in _PROTECTED_LEVELS
+    }
+    for cls in bundle.classifications:
+        column = _Column(
+            key=(table, cls.column),
+            name=quote_identifier(slot.column_id_of(position[cls.column])),
+            view=f"{bundle.source.table_id}.normalized",
+        )
+        item = personal.get(cls.column)
+        if item is not None:
+            if not _IDENTIFYING_TYPES.isdisjoint(item.types):
+                sources.append(column)
+        elif cls.string_pattern is not None:
+            texts.append(column)
+    return texts, sources
 
 
 def with_embedded_columns(
