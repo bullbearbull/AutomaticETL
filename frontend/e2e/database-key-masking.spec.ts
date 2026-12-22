@@ -256,12 +256,11 @@ test('protecting a text by hand takes its link out of the links the DB gets', as
 });
 
 /**
- * Opens the database tab of the earlier screen and analyzes `files`. That
- * screen answers at `/classic` once the new one takes over `/`.
+ * Opens the database tab of the earlier screen, which answers at `/classic`,
+ * and analyzes `files`.
  */
 async function analyzeOnEarlierScreen(page: Page, files: ReturnType<typeof csvPayload>[]) {
-  const response = await page.goto('/classic');
-  if (response?.status() === 404) await page.goto('/');
+  await page.goto('/classic');
   await page.getByRole('button', { name: '엑셀·CSV 구조 분석' }).click();
   await page.locator('#etlFileInput').setInputFiles(files);
   await page.locator('#etlRunBtn').click();
