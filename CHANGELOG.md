@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **적재한 DB와 적재 계획의 형식 문서 (`docs/loaded-database-format.md`)**: 만든 DB와 JSON을 다른 프로그램이 읽을 때 보는 문서. 업무 표와 관리 표의 열, 적재 계획과 결과의 항목, 정해진 값의 뜻, SQL로 읽는 예시, 형식이 바뀔 때 알리는 방법을 적음. 실제로 만든 DB나 코드와 다르면 테스트가 실패함
+
 ### Fixed
 
 - **개인정보를 가리고 저장해도 이름 등이 남던 경우 수정 (`core/load_planner.py`, `core/db_loader.py`, `core/embedded_values.py`, `core/stages/s07_sensitivity.py`, `ui/`)**:
