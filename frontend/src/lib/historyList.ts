@@ -303,10 +303,17 @@ export function pinsAfterListing(
   return pins;
 }
 
+/** The end date the server keeps for a version that no later one replaced. */
+const OPEN_END_DATE = '2999-12-31';
+
 /** The small period text of one version, from the server's applied dates. */
 export function appliedPeriodText(version: HistoryListVersion): string {
   const start = version.effectiveStartDate;
   const end = version.effectiveEndDate;
+  if (start !== undefined && end === OPEN_END_DATE) return fileHistoryCopy.appliedOpenEnd(start);
+  // ISO dates compare as text. An end before the start is the server's way to
+  // say that no day uses this version.
+  if (start !== undefined && end !== undefined && end < start) return fileHistoryCopy.appliedReplaced;
   if (start !== undefined && end !== undefined) return fileHistoryCopy.appliedPeriod(start, end);
   if (start !== undefined) return fileHistoryCopy.appliedFrom(start);
   return fileHistoryCopy.appliedUnknown;
@@ -322,9 +329,8 @@ export function versionOrdinal(
 
 /**
  * One name's row, with the copied text. `serverIds` and `fileIds` map a model
- * id to the stored version id and the on-screen file id; `removeLabel` names
- * the remove button of each version. `busyName` is the name whose Set waits
- * for the server.
+ * id to the stored version id and the on-screen file id. `busyName` is the
+ * name whose Set waits for the server.
  */
 export function rowForGroup(
   group: ListGroup,
@@ -333,8 +339,6 @@ export function rowForGroup(
   maps: {
     serverIds: ReadonlyMap<string, string>;
     fileIds: ReadonlyMap<string, string>;
-    /** The tab's label for taking one version out of the list. */
-    removeLabel: (name: string) => string;
   },
   busyName: string | null,
   pressSeq: number,
@@ -349,7 +353,7 @@ export function rowForGroup(
     periodText: appliedPeriodText(version),
     isBaseline: version.id === baseline.id,
     isSet: version.id === pinned,
-    removeLabel: maps.removeLabel(group.name),
+    removeLabel: fileHistoryCopy.removeLabel(group.name, formatInsertDate(version.insertedAt)),
   }));
   return {
     key,
@@ -365,8 +369,12 @@ export function rowForGroup(
 
 /** The screen-reader text for one list change. */
 export function announceFor(
-  input: { kind: 'latest'; name: string } | { kind: 'pin'; name: string; set: boolean },
+  input:
+    | { kind: 'latest'; name: string }
+    | { kind: 'pin'; name: string; set: boolean }
+    | { kind: 'removed'; name: string },
 ): string {
+  if (input.kind === 'removed') return fileHistoryCopy.announceRemoved(input.name);
   if (input.kind === 'latest') return fileHistoryCopy.announceLatest(input.name);
   return input.set
     ? fileHistoryCopy.announcePinned(input.name)
@@ -458,20 +466,18 @@ export function screenServerIds(
 
 /**
  * The whole list: one row per name, with the version a request would send.
- * `busyName` marks the name whose Set waits for the server; `removeLabel`
- * is the tab's label for taking one version out of the list.
+ * `busyName` marks the name whose Set waits for the server.
  */
 export function screenHistoryRows(
   files: readonly HistoryScreenFile[],
   state: HistoryState,
   listing: readonly ListingHistoryVersion[],
-  view: { busyName: string | null; pressSeq: number; removeLabel: (name: string) => string },
+  view: { busyName: string | null; pressSeq: number },
 ): HistoryRow[] {
   const history = screenListHistory(files, state, listing);
   const maps = {
     serverIds: screenServerIds(files, listing),
     fileIds: new Map(files.map((file) => [screenModelId(file), file.id])),
-    removeLabel: view.removeLabel,
   };
   const rows: HistoryRow[] = [];
   for (const group of groupsOf(history)) {

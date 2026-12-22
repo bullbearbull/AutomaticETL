@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { listCopy } from '../../src/features/extract/copy.ts';
+import { fileHistoryCopy } from '../../src/copy/fileHistory.ts';
+import { formatInsertDate } from '../../src/lib/fileHistory.ts';
 import { modelId, pickBaseline } from '../../src/features/extract/history.ts';
 import { baselineTotalBytes, fileHistoryRows } from '../../src/features/extract/historyList.ts';
 import type { EntryStatus, ExtractEntry } from '../../src/features/extract/state.ts';
@@ -101,7 +102,7 @@ describe('the extract file list shows one row per name with the baseline version
     assert.equal(modelId(local), 'file-1');
   });
 
-  test('each version carries the remove label of the extract list', () => {
+  test('each version names its remove button with its own insert time', () => {
     const rows = fileHistoryRows(
       [entry('a', '보고서.pdf', 100), entry('b', '보고서.pdf', 300)],
       state(),
@@ -111,7 +112,7 @@ describe('the extract file list shows one row per name with the baseline version
     );
     assert.deepEqual(
       rows[0]?.versions.map((version) => version.removeLabel),
-      [listCopy.removeFile('보고서.pdf'), listCopy.removeFile('보고서.pdf')],
+      [300, 100].map((insertedAt) => fileHistoryCopy.removeLabel('보고서.pdf', formatInsertDate(insertedAt))),
     );
   });
 

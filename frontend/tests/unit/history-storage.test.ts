@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { tabLabels } from '../../src/copy/common.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { formatInsertDate } from '../../src/lib/fileHistory.ts';
 import {
@@ -165,6 +166,23 @@ test('the delete-all confirm shows the count and size to delete and any pins', (
   const unpinnedDialog = deleteAllDialog(noPins, sampleUsage);
   assert.equal(unpinnedDialog.content.pinNote, null);
   assert.equal(deletedNoticeFor(unpinnedDialog), historyStorageCopy.deletedAllNotice(false));
+});
+
+test('every delete says that files in the open tabs and their unsaved work go too', () => {
+  const group = makeGroup({ versions: [makeVersion()] });
+  for (const dialog of [
+    versionDeleteDialog(group, makeVersion()),
+    deleteAllDialog(makeListing([group]), sampleUsage),
+  ]) {
+    assert.match(dialog.content.body, /열어 둔 탭에서도 사라지고/);
+    assert.match(dialog.content.body, /저장하지 않은 작업/);
+  }
+});
+
+test('the section says that files of all three tabs are kept', () => {
+  for (const label of [tabLabels.extract, tabLabels.database, tabLabels.search]) {
+    assert.ok(historyStorageCopy.description.includes(label));
+  }
 });
 
 test('delete all stays available while stored files remain without a listed version', () => {
