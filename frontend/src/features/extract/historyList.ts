@@ -13,7 +13,6 @@ import {
   type HistoryState,
   type ListingHistoryVersion,
 } from '../../lib/historyList.ts';
-import { listCopy } from './copy.ts';
 import { listHistoryFromState, modelId, serverIdsOf, type ExtractHistoryRef } from './history.ts';
 import type { ExtractEntry } from './state.ts';
 
@@ -32,7 +31,6 @@ export function fileHistoryRows(
   const maps = {
     serverIds: serverIdsOf(entries),
     fileIds: new Map(entries.map((entry) => [modelId(entry), entry.id])),
-    removeLabel: listCopy.removeFile,
   };
   const rows: HistoryRow[] = [];
   for (const group of groupsOf(history)) {

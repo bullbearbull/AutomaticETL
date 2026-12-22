@@ -247,8 +247,9 @@ export function revertedPolicy<S extends PolicyState>(
 export const PICKED_POLICY_EVENT = 'autoetl:history-policy';
 
 /**
- * The browser event the settings tab sends after it deleted stored versions.
- * It carries no detail: each tab that holds files reads the list again.
+ * The browser event sent after the stored history changed: a file tab stored
+ * a version or changed a pin, or the settings tab deleted versions. Each other
+ * tab that holds files reads the list again (`historySync.ts`).
  */
 export const HISTORY_CHANGED_EVENT = 'autoetl:history-changed';
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { fileHistoryCopy } from '../../src/copy/fileHistory.ts';
-import { listCopy, searchErrorCopy } from '../../src/features/search/copy.ts';
+import { searchErrorCopy } from '../../src/features/search/copy.ts';
 import {
   baselineChanged,
   baselineSearchFiles,
@@ -148,11 +148,7 @@ describe('one baseline version per name goes into the index', () => {
   });
 
   test('the list shows one row per name with the baseline the index gets', () => {
-    const rows = screenHistoryRows(files, LATEST, [], {
-      busyName: null,
-      pressSeq: 0,
-      removeLabel: listCopy.removeFile,
-    });
+    const rows = screenHistoryRows(files, LATEST, [], { busyName: null, pressSeq: 0 });
     assert.deepEqual(
       rows.map((row) => [row.name, row.versions.length, row.baselineIsLatest]),
       [
@@ -160,7 +156,6 @@ describe('one baseline version per name goes into the index', () => {
         ['안내.docx', 1, true],
       ],
     );
-    assert.equal(rows[0]?.versions[0]?.removeLabel, listCopy.removeFile('규정.docx'));
   });
 });
 

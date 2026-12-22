@@ -66,7 +66,6 @@ export const settingsCopy = {
 export const listCopy = {
   filesHeading: (count: number) => `넣은 문서 (${count})`,
   totalSize: (sizeText: string) => `전체 크기 ${sizeText}`,
-  removeFile: (name: string) => `${withParticle(name, '을/를')} 목록에서 빼기`,
   removeButton: '빼기',
   documentsHeading: (count: number) => `찾아볼 범위 (${count})`,
   allDocumentsLabel: (count: number) => `전체 문서 (${count}개)`,

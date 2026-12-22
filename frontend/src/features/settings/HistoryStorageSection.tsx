@@ -76,6 +76,7 @@ export function HistoryStorageSection({ isActive = true }: Readonly<{ isActive?:
   const [dialog, setDialog] = useState<DeleteDialog | null>(null);
   const [busy, setBusy] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   const handleFailure = useCallback((error: unknown): void => {
     const failure = historyStorageFailure(error);
@@ -132,6 +133,15 @@ export function HistoryStorageSection({ isActive = true }: Readonly<{ isActive?:
     wasActiveRef.current = isActive;
     if (cameBack && !busy && dialog === null) load();
   }, [isActive, load, busy, dialog]);
+
+  // The delete buttons are off while a delete runs, and the pressed one may be
+  // gone after it, so the keyboard focus would start over at the page top.
+  const wasBusyRef = useRef(busy);
+  useEffect(() => {
+    const ended = wasBusyRef.current && !busy;
+    wasBusyRef.current = busy;
+    if (ended && isActive && document.activeElement === document.body) headingRef.current?.focus();
+  }, [busy, isActive]);
 
   const runDelete = useCallback(
     async (target: DeleteDialog) => {
@@ -223,7 +233,7 @@ export function HistoryStorageSection({ isActive = true }: Readonly<{ isActive?:
 
   return (
     <section className={styles.section} aria-labelledby={HEADING_ID}>
-      <h3 id={HEADING_ID} className={styles.heading}>
+      <h3 ref={headingRef} id={HEADING_ID} tabIndex={-1} className={styles.heading}>
         {copy.heading}
       </h3>
       <p className={styles.description}>{copy.description}</p>

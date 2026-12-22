@@ -859,7 +859,8 @@ export function ResultPanel({
                       className={styles.sqlTextarea}
                     />
                     <div className={styles.sqlActions}>
-                      <Button isDisabled={loadingTable || isStale} onPress={() => onRunTableSql()}>
+                      {/* Pending, not disabled: a disabled button drops the keyboard focus. */}
+                      <Button isPending={loadingTable} isDisabled={isStale} onPress={() => onRunTableSql()}>
                         {resultCopy.tables.runSql}
                       </Button>
                       {onResetTable && (tableError || tableSql.trim() !== 'SELECT * FROM tbl') ? (
