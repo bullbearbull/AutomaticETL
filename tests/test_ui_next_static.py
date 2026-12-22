@@ -1,4 +1,4 @@
-"""새 웹 화면(`/next/`) 정적 파일 응답·경로 검증 테스트.
+"""새 웹 화면(`/`, `/next/`) 정적 파일 응답·경로 검증과 예전 화면(`/classic`) 응답 테스트.
 
 대부분은 실제 빌드 결과 없이 임시 폴더를 쓰고, 끝의 테스트는 패키지에 든 실제 빌드 결과를 읽는다.
 """
@@ -113,6 +113,12 @@ def _raw_get(port: int, raw_path: bytes) -> tuple[int, bytes]:
     return int(head.split(b" ", 2)[1]), body
 
 
+def _classic_html() -> bytes:
+    """서버가 보내야 하는 예전 화면(`app.html`)의 바이트를 반환한다."""
+    # 서버는 app.html을 텍스트로 읽으므로 CRLF로 체크아웃된 환경에서도 LF로 보낸다.
+    return resources.files("autoetl.ui").joinpath("app.html").read_bytes().replace(b"\r\n", b"\n")
+
+
 def _assert_not_found(status: int, headers: dict[str, str], body: bytes) -> None:
     assert status == 404
     assert headers["content-type"] == "application/json; charset=utf-8"
@@ -172,11 +178,11 @@ def test_load_static_bundle_reads_only_allowed_files(
     }
 
 
-@pytest.mark.parametrize("path", ["/next/", "/next/index.html"])
+@pytest.mark.parametrize("path", ["/", "/index.html", "/next/", "/next/index.html"])
 def test_next_index_is_served_with_security_headers(
     next_server: LocalParserUiServer, path: str
 ) -> None:
-    """`/next/`와 `/next/index.html`은 index.html을 보안 헤더와 함께 200으로 응답한다."""
+    """첫 주소(`/`)와 `/next/`는 같은 index.html을 보안 헤더와 함께 200으로 응답한다."""
     status, headers, body = _get(next_server.port, path)
     assert status == 200
     assert body == _SERVED_FILES["index.html"]
@@ -317,22 +323,23 @@ def test_next_skips_symlinks_that_leave_the_folder(
 def test_missing_static_folder_keeps_server_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """정적 폴더가 없으면 빈 번들로 기동하고, `/next/`는 404, `/`는 그대로 응답한다."""
+    """정적 폴더가 없으면 빈 번들로 기동하고, `/next/`는 404, `/`는 예전 화면으로 응답한다."""
     missing = tmp_path / "no_static"
     monkeypatch.setattr(static_files, "_static_root", lambda: missing)
     assert static_files.load_static_bundle() == {}
 
     with create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN) as srv:
         _assert_not_found(*_get(srv.port, "/next/"))
-        status, headers, _ = _get(srv.port, "/")
+        status, headers, body = _get(srv.port, "/")
         assert status == 200
         assert headers["content-type"] == "text/html; charset=utf-8"
+        assert body == _classic_html()
 
 
 def test_unreadable_static_folder_keeps_server_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """정적 폴더를 읽다 OS 오류가 나면 경고하고 빈 번들로 기동하며, `/`는 그대로 응답한다."""
+    """정적 폴더를 읽다 OS 오류가 나면 경고하고 빈 번들로 기동하며, `/`는 예전 화면으로 응답한다."""
     root = tmp_path / "static"
     _write_files(root, _SERVED_FILES)
     monkeypatch.setattr(static_files, "_static_root", lambda: root)
@@ -350,9 +357,10 @@ def test_unreadable_static_folder_keeps_server_running(
             srv = create_ui_server(host="127.0.0.1", port=0, access_token=_TOKEN)
         srv.start_background()
         _assert_not_found(*_get(srv.port, "/next/"))
-        status, headers, _ = _get(srv.port, "/")
+        status, headers, body = _get(srv.port, "/")
         assert status == 200
         assert headers["content-type"] == "text/html; charset=utf-8"
+        assert body == _classic_html()
     finally:
         if srv is not None:
             srv.close()
@@ -400,16 +408,21 @@ def test_post_does_not_route_next(next_server: LocalParserUiServer) -> None:
             conn.close()
 
 
-def test_root_still_serves_classic_app_html(next_server: LocalParserUiServer) -> None:
-    """`/`는 그대로 `autoetl.ui` 패키지의 app.html 바이트를 보내고 CSP 헤더는 붙이지 않는다."""
-    status, headers, body = _get(next_server.port, "/")
+@pytest.mark.parametrize("path", ["/classic", "/classic/"])
+def test_classic_serves_app_html(next_server: LocalParserUiServer, path: str) -> None:
+    """`/classic`은 `autoetl.ui` 패키지의 app.html 바이트를 보내고 CSP 헤더는 붙이지 않는다."""
+    status, headers, body = _get(next_server.port, path)
     assert status == 200
     assert headers["content-type"] == "text/html; charset=utf-8"
     assert "content-security-policy" not in headers
-    app_html = resources.files("autoetl.ui").joinpath("app.html").read_bytes()
-    # 서버는 app.html을 텍스트로 읽으므로 CRLF로 체크아웃된 환경에서도 LF로 보낸다.
-    assert body == app_html.replace(b"\r\n", b"\n")
+    assert body == _classic_html()
     assert "문서 글·표 추출" in body.decode("utf-8")
+
+
+@pytest.mark.parametrize("path", ["/classic/app.html", "/classicx"])
+def test_unknown_classic_paths_are_not_found(next_server: LocalParserUiServer, path: str) -> None:
+    """예전 화면은 `/classic` 주소 하나로만 열리고 그 아래나 비슷한 주소는 404다."""
+    _assert_not_found(*_get(next_server.port, path))
 
 
 class _BuiltIndexRefs(HTMLParser):
@@ -463,6 +476,7 @@ def test_built_next_screen_is_served(
     assert index_body == built_bundle["index.html"][0]
     assert headers["content-type"] == "text/html; charset=utf-8"
     assert headers["content-security-policy"] == _EXPECTED_CSP
+    assert _get(built_server.port, "/")[2] == index_body
 
     collector = _BuiltIndexRefs()
     collector.feed(index_body.decode("utf-8"))

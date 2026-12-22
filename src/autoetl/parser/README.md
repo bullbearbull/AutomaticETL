@@ -20,7 +20,7 @@
   - Office 임시 파일(`~$*`, `.~lock.*`) 자동 제외, 파일 단위 오류 격리(본문·스택 비노출), 충돌 없는 출력 경로(`stem__ext`)
   - SHA-256 기반 증분 재개(`--resume`), 병렬 워커(`--workers`), 통합 `batch_summary.md`·`batch_manifest.json`·`all_chunks.jsonl` 생성
 - `../ui/`(`autoetl.ui`) — 무의존성 표준 라이브러리(`ThreadingHTTPServer`) 기반 로컬 웹 UI(`autoetl ui`). 기존 import 경로 `autoetl.parser.ui`는 호환용으로 남아 있다:
-  - 루프백(`127.0.0.1`) 전용 바인딩 기본 강제, 오프라인 단일 페이지 앱(`app.html`), 5개 결과 탭(개요·Markdown·추출 표·RAG 청크·시각 영역), ZIP 번들 다운로드
+  - 루프백(`127.0.0.1`) 전용 바인딩 기본 강제, 첫 화면(`/`, 빌드 결과 `static/`), 한 버전 동안 남겨 둔 예전 화면(`/classic`, `app.html`), ZIP 번들 다운로드
 - `image_io.py` — 외부 Pillow 없이 동작하는 순수 Python PNG 인코더·디코더·부분 크롭기 및 PDF 내장 이미지 추출기.
 - `layout_detector.py` — 스캔 페이지 레이아웃 객체 탐지기 구현체(추가 핵심 의존성 0개):
   - `HeuristicRasterLayoutDetector` — 순수 Python PNG 픽셀 투영·격자선·색채/밀도 분석(즉시 실행 가능)

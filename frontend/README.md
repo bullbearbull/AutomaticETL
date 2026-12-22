@@ -1,6 +1,6 @@
 # AutoETL 새 화면 (frontend)
 
-`autoetl ui`가 `/next/` 주소로 보여 주는 새 화면의 소스다. React 19, TypeScript, Vite로 만들고, 탭·대화상자처럼 동작이 필요한 부품은 React Aria Components를 쓴다. 빌드 결과는 `../src/autoetl/ui/static/`에 써서 파이썬 패키지와 함께 배포한다. 지금 화면(`/`)은 바뀌지 않는다.
+`autoetl ui`가 첫 주소(`/`)로 보여 주는 화면의 소스다. React 19, TypeScript, Vite로 만들고, 탭·대화상자처럼 동작이 필요한 부품은 React Aria Components를 쓴다. 빌드 결과는 `../src/autoetl/ui/static/`에 써서 파이썬 패키지와 함께 배포하고, 서버는 그 파일을 `/next/` 아래 주소로 준다. 예전 화면(`../src/autoetl/ui/app.html`)은 `/classic`에 한 버전 동안 남아 있다.
 
 ## 준비
 
@@ -29,7 +29,7 @@ npm ci
 
 개발 서버는 `/api` 요청을 `http://127.0.0.1:8765`로 넘긴다. 다른 창에서 `uv run autoetl ui --no-browser`로 로컬 서버를 먼저 띄운다. 로컬 서버는 `Origin`이 `http://<Host>`와 다른 POST를 거절하므로, 프록시가 `Host`와 함께 `Origin`도 `http://127.0.0.1:8765`로 바꿔 보낸다(`vite.config.ts`).
 
-빌드 결과를 실제 서버로 확인하려면 `npm run build` 뒤에 `uv run autoetl ui`를 실행하고 `http://127.0.0.1:8765/next/`를 연다.
+빌드 결과를 실제 서버로 확인하려면 `npm run build` 뒤에 `uv run autoetl ui`를 실행하고 `http://127.0.0.1:8765/`를 연다(`/next/`도 같은 화면이다).
 
 `test:e2e`는 저장소 루트에서 `uv run --frozen autoetl ui --port 8799 --no-browser`로 실제 서버를 띄우고, 그 서버가 주는 빌드 결과(`/next/`)를 Chromium으로 조작한다. 그래서 먼저 저장소 루트에서 `uv sync --frozen`을, 이 폴더에서 `npm run build`를 실행해 둔다. 테스트는 사용자의 실제 파일 이력을 건드리지 않도록 매번 새 임시 폴더를 이력 위치로 준 서버를 띄우고, 각 테스트 전에 그 폴더를 비운다. 그래서 8799 포트에 서버가 이미 떠 있으면 먼저 종료한다(Playwright가 새로 띄우지 못하고 멈춘다). Playwright 브라우저는 처음 한 번 `npx playwright install chromium`으로 설치한다. 실패하면 `playwright-report/`에 보고서가 남는다(`npx playwright show-report`). `@playwright/test`와 `playwright-core`는 같은 버전으로 함께 올린다(`@axe-core/playwright`가 `playwright-core`의 타입을 쓰기 때문이다).
 
