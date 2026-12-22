@@ -135,7 +135,6 @@ export const settingsCopy = {
 export const listCopy = {
   filesHeading: (count: number) => `넣은 파일 (${count})`,
   totalSize: (sizeText: string) => `전체 크기 ${sizeText}`,
-  removeFile: (name: string) => `${withParticle(name, '을/를')} 목록에서 빼기`,
   removeButton: '빼기',
   tablesHeading: (count: number) => `표 (${count})`,
   tableOption: (name: string, meta: string) => `${name}, ${meta}`,

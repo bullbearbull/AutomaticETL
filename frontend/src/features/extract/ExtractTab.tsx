@@ -35,15 +35,11 @@ import {
   type HistoryState,
   type ListingHistoryVersion,
 } from '../../lib/historyList.ts';
-import {
-  HISTORY_CHANGED_EVENT,
-  PICKED_POLICY_EVENT,
-  claimPickedPolicy,
-  pickedPolicyFrom,
-} from '../../lib/historyPolicy.ts';
+import { PICKED_POLICY_EVENT, claimPickedPolicy, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
 import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
+import { useHistorySync } from '../../lib/useHistorySync.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import { fetchZip } from './api.ts';
 import { buildBody } from './body.ts';
@@ -191,6 +187,27 @@ export default function ExtractTab({
     onActivityChange?.(activity);
   }, [onActivityChange, state.entries, selectedZipError]);
 
+  // Another tab stored a file or changed a pin, or the settings tab deleted
+  // versions: the list is read again and shown here too.
+  const historySync = useHistorySync('extract', state.entries, {
+    ask: async () => {
+      const askedAt = pinAnswerSeq.current;
+      const known = storedVersionIds(stateRef.current.entries);
+      return { listing: await fetchExtractHistoryListing(), askedAt, known };
+    },
+    apply: ({ listing, askedAt, known }) => {
+      if (closedRef.current) return;
+      // The user is on another tab: removing files must not move focus. A
+      // version stored after the list was asked for is not in it yet and stays.
+      const focusBefore = pendingFocus.current;
+      for (const id of filesGoneFromListing(stateRef.current.entries, listing, known)) removeEntry(id);
+      pendingFocus.current = focusBefore;
+      applyHistoryListing(listing, askedAt);
+    },
+    // Reading a file goes on while the list changes, and its result stays.
+    isBusy: () => false,
+  });
+
   /**
    * Records that the server cannot keep history here (403/409) and shows the
    * short notice once; the tab keeps working with the files on screen.
@@ -243,20 +260,23 @@ export default function ExtractTab({
    * the file on screen and names every failed file in one notice at the end.
    */
   const pushHistoryFiles = (items: readonly { id: string; name: string; file: Blob }[]) => {
-    void saveHistoryFiles(items, {
-      isClosed: () => closedRef.current,
-      read: (file) => readFileAsBase64(file),
-      add: (request) => addHistoryFile(request),
-      saved: (mapping) => {
-        dispatchSynced({ type: 'markFilesSaved', mappings: [mapping] });
-        // The server's own insert time can move the baseline of a name.
-        syncBaselines();
-      },
-      unavailable: (statusCode) => setHistoryUnavailableNotice(statusCode),
-      failed: (names) => {
-        dispatchSynced({ type: 'showNotice', error: historySaveFailedNotice(names), sticky: false });
-      },
-    }).finally(() => {
+    const save = (stored: (versionId: string) => void) =>
+      saveHistoryFiles(items, {
+        isClosed: () => closedRef.current,
+        read: (file) => readFileAsBase64(file),
+        add: (request) => addHistoryFile(request),
+        saved: (mapping) => {
+          stored(mapping.versionId);
+          dispatchSynced({ type: 'markFilesSaved', mappings: [mapping] });
+          // The server's own insert time can move the baseline of a name.
+          syncBaselines();
+        },
+        unavailable: (statusCode) => setHistoryUnavailableNotice(statusCode),
+        failed: (names) => {
+          dispatchSynced({ type: 'showNotice', error: historySaveFailedNotice(names), sticky: false });
+        },
+      });
+    void historySync.whileSaving(save).finally(() => {
       // The new versions now have the server's applied period.
       if (!closedRef.current) refreshHistoryPeriods();
     });
@@ -277,14 +297,16 @@ export default function ExtractTab({
     setHistoryListing(flattenListing(listing));
     setPinsRevision((value) => value + 1);
     syncBaselines({ preferName: name });
+    historySync.pinsRead(listing);
   };
 
   /**
    * Applies the stored list, already narrowed to this tab's formats: pins, the
-   * same-name default, the stored versions not on screen yet, and the
-   * baseline of each name.
+   * same-name default, the stored versions not on screen yet (one the user
+   * took off stays off), and the baseline of each name.
    */
-  const applyHistoryListing = (listing: HistoryListing, askedAt: number) => {
+  const applyHistoryListing = (stored: HistoryListing, askedAt: number) => {
+    const listing = historySync.forScreen(stored, storedVersionIds(stateRef.current.entries));
     const historyBefore = historyRef.current;
     const answeredSince = new Set<string>();
     for (const [name, seq] of pinAnswers.current) {
@@ -344,40 +366,6 @@ export default function ExtractTab({
     };
     window.addEventListener(PICKED_POLICY_EVENT, onPicked);
     return () => window.removeEventListener(PICKED_POLICY_EVENT, onPicked);
-  }, []);
-
-  /**
-   * Takes the stored versions the settings tab deleted off the screen, then
-   * applies the list the server holds now. A version stored after the list
-   * was asked for is not in it yet and stays.
-   */
-  const readHistoryAfterDelete = () => {
-    const askedAt = pinAnswerSeq.current;
-    const known = storedVersionIds(stateRef.current.entries);
-    void fetchExtractHistoryListing()
-      .then((listing) => {
-        if (closedRef.current) return;
-        // The user is on the settings tab: removing files must not move focus.
-        const focusBefore = pendingFocus.current;
-        for (const id of filesGoneFromListing(stateRef.current.entries, listing, known)) removeEntry(id);
-        pendingFocus.current = focusBefore;
-        applyHistoryListing(listing, askedAt);
-      })
-      .catch(() => {
-        // The screen keeps what it shows; the next add or reopen reads the list.
-      });
-  };
-  // The listener below is set once, so it calls the latest render's reader.
-  const historyChangedWorkRef = useRef(readHistoryAfterDelete);
-  historyChangedWorkRef.current = readHistoryAfterDelete;
-
-  // The settings tab deleted stored versions: read the list again.
-  useEffect(() => {
-    const onChanged = () => {
-      if (!closedRef.current) historyChangedWorkRef.current();
-    };
-    window.addEventListener(HISTORY_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(HISTORY_CHANGED_EVENT, onChanged);
   }, []);
 
   /**
@@ -604,6 +592,15 @@ export default function ExtractTab({
     syncBaselines();
   };
 
+  /** [빼기] in the list. A stored version stays in this PC's history, and the list says so. */
+  const handleRemoveVersion = (id: string) => {
+    const entry = stateRef.current.entries.find((item) => item.id === id);
+    if (entry?.serverVersionId !== undefined) {
+      setLiveMessage(announceFor({ kind: 'removed', name: entry.name }));
+    }
+    removeEntry(id);
+  };
+
   /**
    * One press of a version's Set box: pin it (or unpin the name) on the
    * server, then show the baseline the name now uses. The pins only change
@@ -648,6 +645,7 @@ export default function ExtractTab({
         setPressSeq((value) => value + 1);
         setLiveMessage(announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }));
         syncBaselines({ preferName: press.name });
+        historySync.pinAnswered(press.name, outcome.pinned);
       })
       .catch(async (error: unknown) => {
         if (closedRef.current || (isAppError(error) && error.kind === 'aborted')) return;
@@ -758,7 +756,7 @@ export default function ExtractTab({
               onToggleSet={handleToggleSet}
               expandedKeys={expandedKeys}
               onToggleExpanded={toggleExpanded}
-              onRemoveVersion={removeEntry}
+              onRemoveVersion={handleRemoveVersion}
               liveMessage={liveMessage}
               nameChoices={nameChoices}
               activeNameKey={activeNameKey}

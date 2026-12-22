@@ -3,6 +3,7 @@
  * screen comes from the server `GET /api/doctor` as is; only the labels and
  * the sentences around them live here. 해요체, plain language.
  */
+import { fileTabNames } from '../../copy/fileHistory.ts';
 import type { HistoryPolicy } from '../../lib/historyPolicy.ts';
 
 /** What each component does, in words a person can act on. */
@@ -75,7 +76,7 @@ export const settingsCopy = {
   baseline: {
     heading: '같은 이름 파일의 기준 버전',
     description:
-      '같은 이름의 파일을 여러 번 넣었고 따로 고른 버전이 없으면, 이 이름으로는 여기서 고른 버전을 DB에 써요.',
+      `같은 이름의 파일을 여러 번 넣었고 따로 고른 버전이 없으면 여기서 고른 버전을 써요. ${fileTabNames} 탭에 모두 적용돼요.`,
     options: [
       { value: 'latest' as HistoryPolicy, label: '가장 최근에 넣은 것', hint: '따로 고르지 않았을 때의 기본값이에요' },
       { value: 'oldest' as HistoryPolicy, label: '가장 처음 넣은 것', hint: '같은 이름에 가장 먼저 넣은 기록을 써요' },
@@ -86,20 +87,20 @@ export const settingsCopy = {
     cannotSave: {
       what: '기준 버전 값을 저장하지 못했어요',
       why: '이 PC에 파일 기록을 남기는 기능이 지금은 꺼져 있거나, 그사이 기록 폴더를 읽지 못했어요.',
-      how: '고르기를 잠시 꺼 두었어요. 파일 기록 기능이 다시 켜지면 자세한 이유를 확인한 뒤 다시 골라 주세요. DB 탭은 원래 쓰던 기준 버전으로 계속 동작해요.',
+      how: '고르기를 잠시 꺼 두었어요. 파일 기록 기능이 다시 켜지면 자세한 이유를 확인한 뒤 다시 골라 주세요. 다른 탭은 원래 쓰던 기준 버전으로 계속 동작해요.',
       kept: (label: string) => `파일에 저장된 값은 아직 "${label}"이에요.`,
     },
     loadFailed: '지금 저장된 값을 읽지 못했어요. 고르면 새 값으로 저장해요.',
     unavailable: {
       what: '기준 버전을 지금은 고를 수 없어요',
       why: '이 PC에 파일 기록을 남기는 기능이 지금은 꺼져 있거나, 기록 폴더를 읽지 못했어요.',
-      how: '파일 기록 기능이 다시 켜지면 이 탭을 다시 열어 골라 주세요. DB 탭은 원래 쓰던 기준 버전으로 계속 동작해요.',
+      how: '파일 기록 기능이 다시 켜지면 이 탭을 다시 열어 골라 주세요. 다른 탭은 원래 쓰던 기준 버전으로 계속 동작해요.',
     },
     detailsSummary: '고정한 이름은 어떻게 되나요?',
     fixedNote:
-      'DB 탭에서 "기준 버전"으로 고정한 이름은 이 값과 상관없이 고정한 버전을 써요.',
+      '파일 목록에서 기준 버전으로 고정한 이름은 이 값과 상관없이 고정한 버전을 써요.',
     fixedDetails:
-      '고정은 DB 탭의 파일 목록에서 이름을 펼친 뒤 해당 버전의 "기준 버전으로 고르기"를 눌러 정해요. 고정을 풀면 다시 여기서 고른 기준 버전을 써요.',
+      '고정은 각 탭의 파일 목록에서 이름을 펼친 뒤 해당 버전의 “기준으로 쓰기(Set)”를 눌러 정해요. 한 탭에서 고정하거나 풀면 다른 탭에도 똑같이 적용돼요. 고정을 풀면 다시 여기서 고른 기준 버전을 써요.',
   },
   memory: {
     heading: '기억한 탭 옵션',

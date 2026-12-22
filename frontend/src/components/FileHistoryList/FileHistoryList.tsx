@@ -1,6 +1,8 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
+import { fileStorageCopy } from '../../copy/fileHistory.ts';
 import { Button } from '../Button/Button.tsx';
 import { Icon } from '../Icon/Icon.tsx';
+import { StorageNote } from '../StorageNote/StorageNote.tsx';
 import { VisuallyHidden } from '../VisuallyHidden/VisuallyHidden.tsx';
 import type { HistoryRow, HistoryRowVersion } from '../../lib/historyList.ts';
 import styles from './FileHistoryList.module.css';
@@ -70,6 +72,9 @@ export function FileHistoryList({
   copy,
 }: Readonly<FileHistoryListProps>) {
   const headingId = useId();
+  // Shown once something listed is really stored; a PC that cannot keep
+  // history has nothing left to delete.
+  const hasStored = rows.some((row) => row.versions.some((version) => version.serverId !== null));
   const actions = { onToggleSet, onToggleExpanded, onRemoveVersion, removeButton, disabled };
   return (
     <div className={styles.root}>
@@ -93,6 +98,7 @@ export function FileHistoryList({
           ))}
         </ul>
       ) : null}
+      {hasStored ? <StorageNote text={fileStorageCopy.inList} /> : null}
       <VisuallyHidden>
         <span role="status" aria-live="polite">
           {liveMessage ?? ''}
@@ -247,6 +253,10 @@ function SetControl({ row, version, actions, copy }: Readonly<{
  * checked state is announced. While the server answers it shows the requested
  * state; when the row settles on another state the request failed, so it
  * goes back to what the server reports.
+ *
+ * While the server answers, or the tab works with the new baseline, a press
+ * does nothing. The box is only marked `aria-disabled` then: a disabled box
+ * would drop the keyboard focus right after the press.
  */
 function SetCheckbox({ row, version, actions, copy }: Readonly<{
   row: HistoryRow;
@@ -266,14 +276,16 @@ function SetCheckbox({ row, version, actions, copy }: Readonly<{
   }
   const checked = asked ?? version.isSet;
   const serverId = version.serverId ?? version.id;
+  const locked = row.setBusy || actions.disabled;
   return (
     <label className={styles.setChoice} data-pending={asked !== null || undefined}>
       <input
         type="checkbox"
         checked={checked}
-        disabled={row.setBusy || actions.disabled}
+        aria-disabled={locked || undefined}
         aria-label={copy.setLabel(row.name, version.dateText, checked)}
         onChange={() => {
+          if (locked) return;
           const next = !checked;
           setAsked(next);
           actions.onToggleSet({ name: row.name, versionId: serverId, next });
