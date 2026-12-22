@@ -4,10 +4,12 @@ import {
   addHistoryFile,
   fetchHistoryFile,
   fetchHistoryListing,
+  filesGoneFromListing,
   isHistoryUnavailable,
   listingForTab,
   normalizeHistoryListing,
   pinHistoryVersion,
+  storedVersionIds,
 } from '../../src/lib/historyApi.ts';
 import { AppError } from '../../src/lib/errors.ts';
 
@@ -154,4 +156,29 @@ test('each tab keeps only the stored names of the formats it opens', () => {
   assert.equal(listingForTab(listing, 'database').policy, 'oldest');
   // The listing given in is not changed.
   assert.equal(listing.names.length, 6);
+});
+
+test('filesGoneFromListing names the screen files whose known stored version left the list', () => {
+  const listing = {
+    names: [
+      {
+        name: 'a.csv',
+        versions: [{ versionId: 'v-kept', name: 'a.csv', insertDateMs: 2, size: 1 }],
+        pinned: null,
+      },
+    ],
+    policy: 'latest' as const,
+  };
+  const files = [
+    { id: 'kept', serverVersionId: 'v-kept' },
+    { id: 'deleted', serverVersionId: 'v-deleted' },
+    // Stored after the list was asked for: not in the list yet, and not known.
+    { id: 'new', serverVersionId: 'v-new' },
+    // Only on screen: never stored.
+    { id: 'memory' },
+  ];
+  const known = storedVersionIds(files.slice(0, 2));
+  assert.deepEqual([...known].sort(), ['v-deleted', 'v-kept']);
+  assert.deepEqual(filesGoneFromListing(files, listing, known), ['deleted']);
+  assert.deepEqual(filesGoneFromListing(files, { names: [], policy: 'latest' }, known), ['kept', 'deleted']);
 });

@@ -16,8 +16,10 @@ import {
   addHistoryFile,
   fetchHistoryFile,
   fetchHistoryListing,
+  filesGoneFromListing,
   listingForTab,
   pinHistoryVersion,
+  storedVersionIds,
   type HistoryListing,
 } from '../../lib/historyApi.ts';
 import {
@@ -37,6 +39,7 @@ import {
 } from './api.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
+  HISTORY_CHANGED_EVENT,
   PICKED_POLICY_EVENT,
   claimPickedPolicy,
   historyPolicyIdle,
@@ -802,6 +805,59 @@ export default function DatabaseTab({
     };
     window.addEventListener(PICKED_POLICY_EVENT, onPicked);
     return () => window.removeEventListener(PICKED_POLICY_EVENT, onPicked);
+  }, []);
+
+  /**
+   * Takes the stored versions the settings tab deleted off the screen and
+   * shows the list the server holds now. A version stored after the list was
+   * asked for is not in it yet and stays. A save that started while the list
+   * was read waits: the list is read again once the tab is idle.
+   */
+  const readHistoryAfterDelete = () => {
+    const askedAt = pinAnswerSeq.current;
+    const known = storedVersionIds(stateRef.current.files);
+    void fetchDatabaseHistoryListing()
+      .then((listing) => {
+        if (closedRef.current) return;
+        if (stateRef.current.savingDb) {
+          listingWorkRef.current = () => historyChangedWorkRef.current();
+          setPendingListing(true);
+          return;
+        }
+        const before = historyRef.current;
+        applyHistoryListing(listing, false, askedAt);
+        const gone = filesGoneFromListing(stateRef.current.files, listing, known);
+        // The user is on the settings tab: removing files must not move focus.
+        const focusBefore = pendingFocus.current;
+        for (const id of gone) removeFile(id);
+        pendingFocus.current = focusBefore;
+        if (
+          gone.length === 0 &&
+          stateRef.current.files.length > 0 &&
+          baselineIdsChanged(stateRef.current.files, before, historyRef.current)
+        ) {
+          analyzeForNewBaseline();
+        }
+      })
+      .catch(() => {
+        // The screen keeps what it shows; the next add or reopen reads the list.
+      });
+  };
+  // The listener below is set once, so it calls the latest render's reader.
+  const historyChangedWorkRef = useRef(readHistoryAfterDelete);
+  historyChangedWorkRef.current = readHistoryAfterDelete;
+
+  // The settings tab deleted stored versions: read the list once the tab is
+  // idle, like a policy the settings tab saved.
+  useEffect(() => {
+    const onChanged = () => {
+      if (closedRef.current) return;
+      listingWorkRef.current = () => historyChangedWorkRef.current();
+      startListingWork();
+      if (listingWorkRef.current !== null) setPendingListing(true);
+    };
+    window.addEventListener(HISTORY_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(HISTORY_CHANGED_EVENT, onChanged);
   }, []);
 
   // A stored list that arrived during an analysis, a save, or the DB

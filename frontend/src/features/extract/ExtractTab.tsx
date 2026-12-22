@@ -17,8 +17,10 @@ import { nameKey } from '../../lib/fileHistory.ts';
 import {
   addHistoryFile,
   fetchHistoryFile,
+  filesGoneFromListing,
   isHistoryUnavailable,
   pinHistoryVersion,
+  storedVersionIds,
   type HistoryListing,
 } from '../../lib/historyApi.ts';
 import {
@@ -33,7 +35,12 @@ import {
   type HistoryState,
   type ListingHistoryVersion,
 } from '../../lib/historyList.ts';
-import { PICKED_POLICY_EVENT, claimPickedPolicy, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
+import {
+  HISTORY_CHANGED_EVENT,
+  PICKED_POLICY_EVENT,
+  claimPickedPolicy,
+  pickedPolicyFrom,
+} from '../../lib/historyPolicy.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
 import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
@@ -337,6 +344,40 @@ export default function ExtractTab({
     };
     window.addEventListener(PICKED_POLICY_EVENT, onPicked);
     return () => window.removeEventListener(PICKED_POLICY_EVENT, onPicked);
+  }, []);
+
+  /**
+   * Takes the stored versions the settings tab deleted off the screen, then
+   * applies the list the server holds now. A version stored after the list
+   * was asked for is not in it yet and stays.
+   */
+  const readHistoryAfterDelete = () => {
+    const askedAt = pinAnswerSeq.current;
+    const known = storedVersionIds(stateRef.current.entries);
+    void fetchExtractHistoryListing()
+      .then((listing) => {
+        if (closedRef.current) return;
+        // The user is on the settings tab: removing files must not move focus.
+        const focusBefore = pendingFocus.current;
+        for (const id of filesGoneFromListing(stateRef.current.entries, listing, known)) removeEntry(id);
+        pendingFocus.current = focusBefore;
+        applyHistoryListing(listing, askedAt);
+      })
+      .catch(() => {
+        // The screen keeps what it shows; the next add or reopen reads the list.
+      });
+  };
+  // The listener below is set once, so it calls the latest render's reader.
+  const historyChangedWorkRef = useRef(readHistoryAfterDelete);
+  historyChangedWorkRef.current = readHistoryAfterDelete;
+
+  // The settings tab deleted stored versions: read the list again.
+  useEffect(() => {
+    const onChanged = () => {
+      if (!closedRef.current) historyChangedWorkRef.current();
+    };
+    window.addEventListener(HISTORY_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(HISTORY_CHANGED_EVENT, onChanged);
   }, []);
 
   /**
