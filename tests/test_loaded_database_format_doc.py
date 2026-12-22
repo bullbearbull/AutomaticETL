@@ -317,6 +317,28 @@ def test_columns_match_the_postgres_statements(tmp_path: Path) -> None:
         assert _ddl_columns(sql)[table.name][-3:] == _documented_row_columns("postgres"), _FIX
 
 
+def test_links_found_later_are_only_in_the_registry(
+    database: tuple[str, str], tmp_path: Path
+) -> None:
+    engine, db = database
+    members, orders = _write_example(tmp_path)
+    for sources in ([orders], [members, orders], [orders]):
+        load_tables(sources, db_path=db, engine=engine, force_reload=True)
+
+    keys = {column.name: column.key for column in _actual_columns(engine, db)["주문"]}
+    assert keys["주문번호"] == "기본 키", _FIX
+    assert keys["회원번호"] == "", _FIX
+    _, links = _query(
+        engine,
+        db,
+        'SELECT r."foreign_key_ref" FROM "_etl_column_registry" AS r '
+        'JOIN "_etl_datasets" AS d ON d."dataset_id" = r."dataset_id" '
+        "WHERE r.\"target_table\" = '주문' AND r.\"target_column\" = '회원번호' "
+        'ORDER BY d."loaded_at"',
+    )
+    assert links == [(None,), ("회원(회원번호)",), (None,)], _FIX
+
+
 # --- 값의 형식 ---
 
 
