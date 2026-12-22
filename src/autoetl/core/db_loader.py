@@ -135,7 +135,7 @@ AUDIT_COLUMNS: tuple[str, ...] = (
 
 # `postgresql://…`(드라이버 이름이 붙은 것 포함)이나 `host=… dbname=…` 모양의 접속 주소.
 _POSTGRES_ADDRESS_RE = re.compile(
-    r"^\s*postgres(?:ql)?(?:\+\w+)?:/|(?:^|\s)(?:dbname|host)\s*=", re.IGNORECASE
+    r"(?:^\s*postgres(?:ql)?(?:\+\w+)?:/)|(?:^|\s)(?:dbname|host)\s*=", re.IGNORECASE
 )
 _CURRENCY_SHAPE_RE = re.compile(CURRENCY_DECIMAL_SHAPE)
 _CURRENCY_STRIP_RE = re.compile(r"[₩$원,\s]")
