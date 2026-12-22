@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 
-from autoetl.contracts import DbLoadResult, SchemaOverrideSpec
+from autoetl.contracts import ColumnOverride, DbLoadResult, SchemaOverrideSpec
 from autoetl.core.db_loader import _DbAdapter, load_tables
 
 ENGINES = ["sqlite", "duckdb", "postgres"]
@@ -60,6 +60,10 @@ class AppendDb:
         finally:
             adapter.close()
 
+    def count(self, table: str) -> int:
+        ((count,),) = self.rows(f'SELECT COUNT(*) FROM "{table}"')
+        return int(count)
+
     def columns(self, table: str) -> list[str]:
         adapter = _DbAdapter(self.target, self.engine, read_only=True)
         try:
@@ -73,6 +77,16 @@ class AppendDb:
             return adapter.required_columns(table)
         finally:
             adapter.close()
+
+
+def choose(table: str, column: str, **chosen: Any) -> SchemaOverrideSpec:
+    """What a user sets for one column."""
+    return SchemaOverrideSpec(columns=[ColumnOverride(table=table, source_column=column, **chosen)])
+
+
+def saved(result: DbLoadResult) -> dict[str, tuple[int, int]]:
+    """How many rows of each table were saved and set aside."""
+    return {o.target_table: (o.rows_loaded, o.rows_quarantined) for o in result.tables}
 
 
 @contextmanager

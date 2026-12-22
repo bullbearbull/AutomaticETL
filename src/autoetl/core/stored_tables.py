@@ -1,6 +1,6 @@
-"""이어서 저장할 DB에 이미 있는 표의 키, 자동 번호, 유일 제약, 표 연결을 읽는다.
+"""이어서 저장할 DB에 이미 있는 표의 열 형식, 키, 자동 번호, 유일 제약, 표 연결을 읽는다.
 
-새 파일만 보고 정한 키는 앞서 만든 표의 키와 다를 수 있다. 저장 계획을 앞서 만든 표에
+새 파일만 보고 정한 키와 열 형식은 앞서 만든 표와 다를 수 있다. 저장 계획을 앞서 만든 표에
 맞추려면 DB가 실제로 지키는 구조를 알아야 한다. 여기서는 조회만 하고 표도 값도 바꾸지 않는다.
 """
 
@@ -25,6 +25,44 @@ _NUMBER_ROLE = "surrogate_key"
 _SEQUENCE_DEFAULT = "nextval("
 _DUCKDB_TABLE = "database_name=current_database() AND schema_name='main' AND table_name=?"
 _INTEGER_ENDINGS = ("int", "integer")
+_TEXT = "text"
+# 세 DB가 쓰는 형식 이름과, 저장 계획이 쓰는 이름. 괄호 안의 한도는 떼고 찾는다.
+_TYPE_NAMES: dict[str, tuple[PhysicalType, str]] = {
+    "smallint": (PhysicalType.INTEGER, "smallint"),
+    "int": (PhysicalType.INTEGER, "int"),
+    "integer": (PhysicalType.INTEGER, "int"),
+    "bigint": (PhysicalType.INTEGER, "bigint"),
+    "decimal": (PhysicalType.DECIMAL, "decimal"),
+    "numeric": (PhysicalType.DECIMAL, "decimal"),
+    "real": (PhysicalType.FLOAT, "real"),
+    "float": (PhysicalType.FLOAT, "real"),
+    "double": (PhysicalType.FLOAT, "double precision"),
+    "double precision": (PhysicalType.FLOAT, "double precision"),
+    "boolean": (PhysicalType.BOOLEAN, "boolean"),
+    "date": (PhysicalType.DATE, "date"),
+    "time": (PhysicalType.TIME, "time"),
+    "time without time zone": (PhysicalType.TIME, "time"),
+    "timestamp": (PhysicalType.TIMESTAMP, "timestamp"),
+    "timestamp without time zone": (PhysicalType.TIMESTAMP, "timestamp"),
+    "timestamptz": (PhysicalType.TIMESTAMPTZ, "timestamptz"),
+    "timestamp with time zone": (PhysicalType.TIMESTAMPTZ, "timestamptz"),
+    "varchar": (PhysicalType.STRING, "varchar"),
+    "character varying": (PhysicalType.STRING, "varchar"),
+    _TEXT: (PhysicalType.STRING, _TEXT),
+}
+_INTEGER_BITS = {"smallint": 15, "int": 31, "bigint": 63}
+# 적재기가 SQLite 열에 적는 형식과, 그 열에 담을 수 있는 값의 종류.
+_SQLITE_KINDS = {
+    "integer": {PhysicalType.INTEGER, PhysicalType.BOOLEAN},
+    "real": {PhysicalType.DECIMAL, PhysicalType.FLOAT},
+    _TEXT: {
+        PhysicalType.STRING,
+        PhysicalType.DATE,
+        PhysicalType.TIME,
+        PhysicalType.TIMESTAMP,
+        PhysicalType.TIMESTAMPTZ,
+    },
+}
 
 
 class Catalog(Protocol):
@@ -43,6 +81,40 @@ class Catalog(Protocol):
     def index_signature(
         self, table_name: str, index_name: str
     ) -> tuple[tuple[str, ...], bool] | None: ...
+
+
+@dataclass(frozen=True)
+class ColumnType:
+    """열의 형식과 그 열에 담을 수 있는 한도."""
+
+    kind: PhysicalType
+    # 저장 계획과 열 사전에 적는 이름.
+    label: str
+    # 글자 수, 정수의 비트 수, 또는 숫자의 전체 자릿수와 소수 자릿수. 한도가 없으면 비어 있다.
+    size: tuple[int, ...] = ()
+    # 형식에 맞지 않는 값도 그대로 받는 열인지(SQLite).
+    flexible: bool = False
+
+
+def parse_column_type(label: str) -> ColumnType | None:
+    """형식 이름을 읽는다. 적재기가 만들지 않는 형식이면 None이다."""
+    name, _, rest = label.strip().lower().partition("(")
+    numbers, _, ending = rest.partition(")")
+    found = _TYPE_NAMES.get(" ".join(f"{name} {ending}".split()))
+    if found is None:
+        return None
+    kind, short = found
+    if kind is PhysicalType.INTEGER:
+        return ColumnType(kind, short, (_INTEGER_BITS[short],))
+    if kind not in {PhysicalType.STRING, PhysicalType.DECIMAL}:
+        return ColumnType(kind, short)
+    size = tuple(int(number) for number in numbers.split(",") if number.strip())
+    if kind is PhysicalType.DECIMAL and len(size) == 1:
+        # 소수 자릿수를 적지 않으면 0이다.
+        size = (*size, 0)
+    if size:
+        return ColumnType(kind, f"{short}({', '.join(map(str, size))})", size)
+    return ColumnType(kind, _TEXT if kind is PhysicalType.STRING else short)
 
 
 @dataclass(frozen=True)
@@ -71,6 +143,8 @@ class StoredTable:
     maybe_numbered: frozenset[str] = frozenset()
     # 앞서 키로 해시해 저장한 열과, 그때 값을 맞춘 형식(형식, 통화 표시를 떼었는지).
     key_hashes: Mapping[str, tuple[PhysicalType, bool]] = field(default_factory=dict)
+    # 값을 맞출 수 있는 열의 형식. 적재기가 만들지 않는 형식의 열은 넣지 않는다.
+    column_types: Mapping[str, ColumnType] = field(default_factory=dict)
 
     @property
     def numbered(self) -> frozenset[str]:
@@ -90,11 +164,20 @@ class StoredTable:
 def read_stored_tables(catalog: Catalog, names: Iterable[str]) -> dict[str, StoredTable]:
     """`names` 가운데 DB에 이미 있는 표의 구조를 읽는다."""
     read = _READERS[catalog.engine]
-    return {
-        name: replace(read(catalog, name), key_hashes=_key_hashes(catalog, name))
-        for name in names
-        if catalog.table_exists(name)
-    }
+    tables: dict[str, StoredTable] = {}
+    for name in names:
+        if not catalog.table_exists(name):
+            continue
+        table = read(catalog, name)
+        types = {column: parse_column_type(label) for column, label in table.types.items()}
+        if catalog.engine == "sqlite":
+            types = _sqlite_column_types(catalog, name, table.types)
+        tables[name] = replace(
+            table,
+            key_hashes=_key_hashes(catalog, name),
+            column_types={column: found for column, found in types.items() if found is not None},
+        )
+    return tables
 
 
 def _mark(catalog: Catalog) -> str:
@@ -180,6 +263,37 @@ def _read_sqlite(catalog: Catalog, table: str) -> StoredTable:
         links=_sqlite_links(catalog, table),
         maybe_numbered=_maybe_numbered(key, types, [*numbered, *defaults, *roles]),
     )
+
+
+def _sqlite_column_types(
+    catalog: Catalog, table: str, declared: Mapping[str, str]
+) -> dict[str, ColumnType | None]:
+    """SQLite 열에 담기로 한 값의 형식을 읽는다.
+
+    SQLite에는 날짜나 예/아니오 형식이 없어, 적재기가 그 열을 처음 만들 때 적어 둔 형식을 본다.
+    기록이 없는 글자 열은 날짜인지 글인지 알 수 없으므로 뺀다.
+    """
+    recorded: dict[str, str] = {}
+    if catalog.table_exists(_COLUMN_REGISTRY):
+        for column, label in catalog.fetchall(
+            f'SELECT "target_column", "db_type" FROM "{_COLUMN_REGISTRY}" '
+            'WHERE "target_table" = ? ORDER BY rowid',
+            (table,),
+        ):
+            recorded.setdefault(str(column), str(label))
+    types: dict[str, ColumnType | None] = {}
+    for column, label in declared.items():
+        found = parse_column_type(recorded.get(column, ""))
+        if found is None or found.kind not in _SQLITE_KINDS.get(label, ()):
+            found = parse_column_type(label) if label in {"integer", "real"} else None
+        if found is None:
+            continue
+        # SQLite는 글자 수와 자릿수를 지키지 않고, 정수는 모두 64비트로 담는다.
+        size = (_INTEGER_BITS["bigint"],) if found.kind is PhysicalType.INTEGER else ()
+        # 행 번호로 쓰는 정수 키만은 다른 형식의 값을 거절한다.
+        flexible = not catalog.sqlite_single_identity_pk(table, column)
+        types[column] = replace(found, size=size, flexible=flexible)
+    return types
 
 
 def _sqlite_numbered(

@@ -27,6 +27,7 @@ import re
 import sqlite3
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -63,6 +64,7 @@ from autoetl.contracts import (
     TargetTable,
 )
 from autoetl.core.append_plan import follow_stored_keys, reject_masked_links
+from autoetl.core.append_types import REFUSED, Fit, fit_notices, follow_stored_types
 from autoetl.core.context import RAW_TABLE, quote_identifier
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
 from autoetl.core.embedded_values import EMBEDDED_DETECTOR
@@ -2004,8 +2006,12 @@ def _transform_cell(
     engine: str,
     db_type_cast: str | None = None,
     hash_key: bytes | None = None,
+    fit: Fit | None = None,
 ) -> tuple[bool, Any, str]:
-    """단일 원본 셀을 결정론적으로 변환·마스킹한다. 반환: `(ok, value, error_detail)`."""
+    """단일 원본 셀을 결정론적으로 변환·마스킹한다. 반환: `(ok, value, error_detail)`.
+
+    ``fit``을 주면 이미 있는 열의 형식에 맞추고, 값이 달라졌으면 알릴 말을 함께 돌려준다.
+    """
     if _is_missing_raw(raw):
         return True, None, ""
 
@@ -2038,6 +2044,9 @@ def _transform_cell(
     ):
         masked = mask_value(s, sensitive_type, mask_policy, hash_key=hash_key)
         return True, masked, ""
+
+    if fit is not None:
+        return fit.value(s)
 
     # 3. 변환식·물리 타입별 파싱
     type_cast = mapping.type_cast.strip().lower()
@@ -2855,6 +2864,7 @@ def _load_single_table(
     skipped_key_masking: Mapping[str, MaskingPolicy] | None = None,
     hash_key: bytes | None = None,
     stored: StoredTable | None = None,
+    fits: Mapping[str, Fit] | None = None,
 ) -> tuple[
     int,
     int,
@@ -2981,9 +2991,12 @@ def _load_single_table(
     valid_rows: list[list[Any]] = []
     dedup_replaced = 0
     quarantine_entries: list[tuple[Any, ...]] = []
+    fits = fits or {}
+    fit_counts: Counter[tuple[str, str]] = Counter()
 
     for row_idx, raw_row in enumerate(raw_rows, start=1):
         converted: dict[str, Any] = {}
+        fit_notes: list[tuple[str, str]] = []
         err_cat: str | None = None
         err_col = ""
         err_detail = ""
@@ -3008,12 +3021,16 @@ def _load_single_table(
                 engine=adapter.engine,
                 db_type_cast=db_numeric_types.get(col.name),
                 hash_key=hash_key,
+                fit=fits.get(col.name),
             )
             if not ok:
                 err_cat = "cast_error"
                 err_col = col.name
                 err_detail = detail
+                fit_notes = [(col.name, REFUSED)] if col.name in fits else []
                 break
+            if detail:
+                fit_notes.append((col.name, detail))
             if val is None and (not col.nullable or col.name in db_not_null_cols):
                 err_cat = "not_null_violation"
                 err_col = col.name
@@ -3131,8 +3148,11 @@ def _load_single_table(
                     loaded_at,
                 )
             )
+            if err_cat == "cast_error":
+                fit_counts.update(fit_notes)
             continue
 
+        fit_counts.update(fit_notes)
         for uq_col in confirmed_uq_cols:
             if previous_row is not None:
                 old_uq = previous_row[uq_positions[uq_col]]
@@ -3169,6 +3189,7 @@ def _load_single_table(
             f"`{target_table.name}` 동일 파일 내 PK 중복 {dedup_replaced:,}건을 "
             "마지막 유효 행으로 대체했습니다."
         )
+    table_warnings.extend(fit_notices(target_table.name, fits, fit_counts))
     if valid_rows:
         unmade_slots = (
             _unmade_slots(adapter, target_table.name, insert_col_names)
@@ -3489,6 +3510,15 @@ def load_tables(
                         int(col.key_hash_currency),
                     )
         reject_masked_links(stored, selected_cand.tables, column_policies)
+        fitted_tables = {
+            tp.target_table: follow_stored_types(
+                stored,
+                cand_table_by_name[tp.target_table],
+                tp,
+                column_policies[tp.target_table],
+            )
+            for tp in load_plan.table_plans
+        }
         name_aliases = protection_name_aliases(tables, load_plan.table_plans)
         masking_key, created = _prepare_masking_key(
             db_path,
@@ -3615,6 +3645,8 @@ def load_tables(
                 src_sha = source_hashes[t_name]
                 schema_fp = compute_schema_fingerprint(tp)
                 dataset_kind = classify_dataset_kind(t_name, selected_cand, relations, tp)
+                fitted = fitted_tables[t_name]
+                target_tbl, tp = fitted.table, fitted.plan
                 dataset_id = (
                     f"ds_{t_name}_{batch_stamp.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"
                 )
@@ -3761,6 +3793,7 @@ def load_tables(
                     orphan_policy=spec.orphan_policy,
                     table_existed_before=existed,
                     stored=stored.get(t_name),
+                    fits=fitted.fits,
                     hash_key=masking_key.key if masking_key is not None else None,
                     capture_rollback_snapshots=(
                         spec.include_management_tables and spec.include_audit_columns
@@ -3976,6 +4009,9 @@ def load_tables(
                 load_warnings.append(
                     f"변환·제약 오류 행 {total_quarantined}건을 `_etl_quarantine_rows` 격리함에 "
                     "분리 저장했습니다."
+                    if spec.include_management_tables
+                    else f"변환·제약 오류 행 {total_quarantined}건은 저장하지 않았습니다. "
+                    "관리 표를 만들지 않는 설정이라 격리함에도 남지 않습니다."
                 )
             else:
                 final_status = "succeeded"

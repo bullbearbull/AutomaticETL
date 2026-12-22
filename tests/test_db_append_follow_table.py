@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from autoetl.cli import main as cli_main
-from autoetl.contracts import ColumnOverride, DbLoadResult, MaskingPolicy, SchemaOverrideSpec
+from autoetl.contracts import MaskingPolicy, SchemaOverrideSpec
 from autoetl.core.db_loader import inspect_db_catalog, load_tables
 from autoetl.core.errors import InputError
-from tests._append_db import ENGINES, AppendDb, open_append_db
+from tests._append_db import ENGINES, AppendDb, choose, open_append_db, saved
 
 _PURCHASES = "회원,상품,수량"
 _VALUES = "번호,코드,점수"
@@ -27,19 +26,6 @@ _REPEATING = [
 def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[AppendDb]:
     with open_append_db(request.param, tmp_path) as opened:
         yield opened
-
-
-def _column(table: str, column: str, **chosen: Any) -> SchemaOverrideSpec:
-    return SchemaOverrideSpec(columns=[ColumnOverride(table=table, source_column=column, **chosen)])
-
-
-def _count(db: AppendDb, table: str) -> int:
-    ((count,),) = db.rows(f'SELECT COUNT(*) FROM "{table}"')
-    return int(count)
-
-
-def _saved(result: DbLoadResult) -> dict[str, tuple[int, int]]:
-    return {o.target_table: (o.rows_loaded, o.rows_quarantined) for o in result.tables}
 
 
 # ── 대표 키 ──────────────────────────────────────────────────────────────
@@ -80,10 +66,10 @@ def test_exported_numbers_update_their_rows(db: AppendDb) -> None:
         # PostgreSQL의 번호 열은 늘 DB가 채우므로 파일의 번호를 넣을 수 없다.
         with pytest.raises(InputError, match=r"DB가 스스로 채우는 열\(`구매_id`\)"):
             db.load(exported)
-        assert _count(db, "구매") == 30
+        assert db.count("구매") == 30
         return
     db.load(exported)
-    assert _count(db, "구매") == 32
+    assert db.count("구매") == 32
     assert db.rows('SELECT "수량" FROM "구매" WHERE "구매_id" IN (1, 31) ORDER BY "구매_id"') == [
         (9,),
         (2,),
@@ -132,7 +118,7 @@ def test_blank_keys_are_set_aside_instead_of_stopping(db: AppendDb) -> None:
         db.write([",공책,2", ",자,3", "M002,자,9", "M003,자,3"], header=header, name="구매")
     )
 
-    assert _saved(result) == {"구매": (2, 2)}
+    assert saved(result) == {"구매": (2, 2)}
     assert db.rows('SELECT "회원번호", "수량" FROM "구매" ORDER BY 1') == [
         ("M001", 1),
         ("M002", 9),
@@ -157,7 +143,7 @@ def test_file_without_the_key_column_stops(db: AppendDb, keys: str) -> None:
     with pytest.raises(InputError, match=r"이번 파일에는 `회원번호` 열이 없습니다"):
         db.load(keyless)
 
-    assert _count(db, "구매") == 2
+    assert db.count("구매") == 2
 
 
 def test_rows_are_matched_by_the_composite_key_of_the_table(db: AppendDb) -> None:
@@ -208,7 +194,7 @@ def test_other_key_of_the_file_does_not_replace_the_key_of_the_table(db: AppendD
     )
     rows = db.write(["1,b,25", "2,c,30", "3,d,30"], header=_VALUES, name="값")
 
-    masked = _column("값", "코드", masking=MaskingPolicy.MASK)
+    masked = choose("값", "코드", masking=MaskingPolicy.MASK)
     with pytest.raises(
         InputError, match=r"`코드` 열은 이 표에서 행을 구분하는 키라서.*해시\(hash\)"
     ):
@@ -247,7 +233,7 @@ def test_unique_column_of_a_numbered_table_matches_rows(db: AppendDb) -> None:
         (1, "a", 10),
         (2, "b", 25),
     ]
-    assert _count(db, "값") == 4
+    assert db.count("값") == 4
 
 
 @pytest.mark.parametrize("number", ["내 번호", "번호_"])
@@ -289,7 +275,7 @@ def test_number_column_of_unknown_origin_is_not_made_up(db: AppendDb) -> None:
         return
     with pytest.raises(InputError, match=r"이번 파일에는 `순번` 열이 없습니다"):
         db.load(rows)
-    assert _count(db, "값") == 1
+    assert db.count("값") == 1
 
 
 def test_analytics_load_keeps_the_key_of_the_table(db: AppendDb) -> None:
@@ -305,8 +291,8 @@ def test_analytics_load_keeps_the_key_of_the_table(db: AppendDb) -> None:
     # 분석용 계획은 새 표라면 `주문일`까지 키에 넣는다.
     result = db.load(customers(31), orders(46), purpose="analytics")
 
-    assert _saved(result) == {"고객": (31, 0), "주문": (90, 0)}
-    assert _count(db, "주문") == 135
+    assert saved(result) == {"고객": (31, 0), "주문": (90, 0)}
+    assert db.count("주문") == 135
 
 
 # ── DB가 지키는 다른 제약 ─────────────────────────────────────────────────
@@ -340,18 +326,18 @@ def test_refused_rows_name_the_unique_column(db: AppendDb, unique: str) -> None:
         db.load(rows)
 
     assert "저장한 것은 없습니다" in str(caught.value)
-    assert _count(db, "값") == 2
+    assert db.count("값") == 2
 
 
 def test_uniqueness_confirmed_over_repeated_values_stops(db: AppendDb) -> None:
     db.load(db.write(["1,a,10", "2,a,20", "3,b,20"], header=_VALUES, name="값"))
     rows = db.write(["4,c,25", "5,d,30"], header=_VALUES, name="값")
-    confirmed = _column("값", "코드", unique=True)
+    confirmed = choose("값", "코드", unique=True)
 
     with pytest.raises(InputError, match="DB가 받지 않았습니다"):
         db.load(rows, overrides=confirmed)
 
-    assert _count(db, "값") == 3
+    assert db.count("값") == 3
 
 
 def test_column_names_that_differ_only_in_case(db: AppendDb) -> None:
@@ -375,11 +361,11 @@ def test_table_names_that_differ_only_in_case(db: AppendDb) -> None:
     if db.engine == "postgres":
         # PostgreSQL에서는 대소문자가 다르면 다른 표다.
         db.load(rows)
-        assert (_count(db, "items"), _count(db, "Items")) == (2, 0)
+        assert (db.count("items"), db.count("Items")) == (2, 0)
         return
     with pytest.raises(InputError, match=r"대소문자만 다른 `Items` 표가 있어 `items` 표에"):
         db.load(rows)
-    assert _count(db, "Items") == 0
+    assert db.count("Items") == 0
 
 
 # ── 표 연결 ──────────────────────────────────────────────────────────────
@@ -413,7 +399,7 @@ def test_new_parents_are_saved_before_their_children(db: AppendDb) -> None:
     # 두 파일의 겹치는 회원이 적어 파일만 봐서는 연결을 찾지 못한다.
     result = db.load(_members(db, range(30, 35)), _joins(db, range(200, 260), lambda i: 5 + i % 30))
 
-    assert _saved(result) == {"회원": (5, 0), "가입": (60, 0)}
+    assert saved(result) == {"회원": (5, 0), "가입": (60, 0)}
     assert _joined(db) == 150
 
 
@@ -422,7 +408,7 @@ def test_child_of_an_unknown_parent_is_set_aside(db: AppendDb) -> None:
 
     result = db.load(_joins(db, range(200, 230), lambda i: 999 if i == 210 else i % 30))
 
-    assert _saved(result) == {"가입": (29, 1)}
+    assert saved(result) == {"가입": (29, 1)}
     assert db.rows('SELECT "error_category", "error_column" FROM "_etl_quarantine_rows"') == [
         ("fk_orphan", "전화번호")
     ]
@@ -440,7 +426,7 @@ def test_link_between_columns_of_different_types(db: AppendDb) -> None:
 
     result = db.load(db.write(["1,1,3", "2,2,3", "3,9,4"], header="번호,코드,수량", name="판매"))
 
-    assert _saved(result) == {"판매": (2, 1)}
+    assert saved(result) == {"판매": (2, 1)}
     assert db.rows('SELECT "번호" FROM "판매" ORDER BY 1') == [(1,), (2,)]
 
 
@@ -458,7 +444,7 @@ def test_sqlite_decides_which_values_link(tmp_path: Path) -> None:
             db.write(["1,ab1,3", "2,AB2,3", "3,ab9,4"], header="번호,코드,수량", name="판매")
         )
 
-        assert _saved(result) == {"판매": (2, 1)}
+        assert saved(result) == {"판매": (2, 1)}
 
 
 def test_new_child_table_of_a_numbered_parent(db: AppendDb) -> None:
@@ -473,7 +459,7 @@ def test_new_child_table_of_a_numbered_parent(db: AppendDb) -> None:
         db.write(orders, header="주문번호,고객번호,수량"),
     )
 
-    assert _saved(result) == {"고객": (30, 0), "주문": (90, 0)}
+    assert saved(result) == {"고객": (30, 0), "주문": (90, 0)}
 
 
 @pytest.mark.parametrize("with_parent", [False, True], ids=["child-only", "with-parent-file"])
@@ -483,7 +469,7 @@ def test_hashed_link_still_matches_after_appending(
 ) -> None:
     members = _members(db, range(30))
     db.load(members, _joins(db, range(1, 91)), auto_mask_pii=True)
-    hashed = _column("가입", "전화번호", masking=MaskingPolicy.HASH) if by_user else None
+    hashed = choose("가입", "전화번호", masking=MaskingPolicy.HASH) if by_user else None
 
     # 회원마다 가입이 하나뿐이라 파일만 봐서는 `전화번호`가 다른 표를 가리키는 열이 아니다.
     result = db.load(
@@ -493,7 +479,7 @@ def test_hashed_link_still_matches_after_appending(
         auto_mask_pii=not by_user,
     )
 
-    assert _saved(result)["가입"] == (30, 0)
+    assert saved(result)["가입"] == (30, 0)
     assert _joined(db) == 120
     assert db.rows('SELECT COUNT(*) FROM "가입" WHERE "전화번호" LIKE \'010%\'') == [(0,)]
 
@@ -517,14 +503,14 @@ def test_protecting_only_the_child_of_a_link_stops(
 ) -> None:
     db.load(_members(db, range(30)), _joins(db, range(1, 91)))
     more = _joins(db, range(200, 230))
-    chosen = _column("가입", "전화번호", masking=policy) if policy is not None else None
+    chosen = choose("가입", "전화번호", masking=policy) if policy is not None else None
 
     with pytest.raises(
         InputError, match=r"`가입` 표에.*`회원` 표의 `전화번호` 열과 이어져 있어 이 표에서만 가리면"
     ):
         db.load(more, overrides=chosen, auto_mask_pii=policy is None)
 
-    assert _count(db, "가입") == 90
+    assert db.count("가입") == 90
 
 
 def test_file_already_saved_is_skipped_instead_of_refused(db: AppendDb) -> None:
@@ -534,7 +520,7 @@ def test_file_already_saved_is_skipped_instead_of_refused(db: AppendDb) -> None:
     result = db.load(joins, auto_mask_pii=True)
 
     assert result.status == "skipped_duplicate"
-    assert _count(db, "가입") == 90
+    assert db.count("가입") == 90
 
 
 # ── 저장할 곳 ─────────────────────────────────────────────────────────────
