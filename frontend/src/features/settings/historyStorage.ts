@@ -6,7 +6,6 @@
  */
 import { isAppError } from '../../lib/errors.ts';
 import { formatInsertDate } from '../../lib/fileHistory.ts';
-import { HISTORY_CHANGED_EVENT } from '../../lib/historyPolicy.ts';
 import { historyStorageCopy } from './historyStorageCopy.ts';
 import type {
   HistoryListing,
@@ -193,4 +192,4 @@ export function deletedNoticeFor(dialog: DeleteDialog): string {
 
 /** The browser event that tells the other tabs the stored history changed, and how it is sent. */
 export { announceHistoryChanged } from '../../lib/historySync.ts';
-export { HISTORY_CHANGED_EVENT };
+export { HISTORY_CHANGED_EVENT } from '../../lib/historyPolicy.ts';

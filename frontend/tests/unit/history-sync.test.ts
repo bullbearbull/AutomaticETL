@@ -214,14 +214,16 @@ describe('the change event between the tabs', () => {
   });
 
   test('without a window, or with a listener that throws, nothing breaks', () => {
-    announceHistoryChanged();
-    announceHistoryChanged({ target: null });
-    announceHistoryChanged({
-      target: {
-        dispatchEvent: () => {
-          throw new Error('listener');
-        },
+    assert.doesNotThrow(() => announceHistoryChanged());
+    assert.doesNotThrow(() => announceHistoryChanged({ target: null }));
+    let asked = 0;
+    const target = {
+      dispatchEvent: () => {
+        asked += 1;
+        throw new Error('listener');
       },
-    });
+    };
+    assert.doesNotThrow(() => announceHistoryChanged({ target }));
+    assert.equal(asked, 1);
   });
 });
