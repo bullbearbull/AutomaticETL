@@ -2276,7 +2276,10 @@ export default function DatabaseTab({
   });
   const piiGroups = groupPiiByTable(unmaskedForPrompt);
   const piiExamples = formatPiiPreviewList(unmaskedForPrompt);
-  const piiKeyItems = unmaskedForPrompt.filter((item) => item.keyKind !== null);
+  const piiTextItems = unmaskedForPrompt.filter((item) => item.textSources.length > 0);
+  const piiKeyItems = unmaskedForPrompt.filter(
+    (item) => item.keyKind !== null && item.textSources.length === 0,
+  );
   const piiKeyKinds = new Set<KeyColumnKind>(
     piiKeyItems.flatMap((item) => (item.keyKind === null ? [] : [item.keyKind])),
   );
@@ -2472,16 +2475,25 @@ export default function DatabaseTab({
           </ul>
           {piiExamples ? <p>{piiDialogCopy.previewLine(piiExamples)}</p> : null}
           {piiKeyItems.length > 0 ? (
-            <>
-              <p>
-                {piiDialogCopy.keyLine(
-                  piiKeyItems.map((item) => piiDialogCopy.keyColumnName(item.displayName, item.sourceColumn)),
-                  piiKeyKinds,
-                )}
-              </p>
-              <p className={styles.dialogNote}>{maskingKeyCopy.hashSelectedTitle}</p>
-            </>
+            <p>
+              {piiDialogCopy.keyLine(
+                piiKeyItems.map((item) => piiDialogCopy.keyColumnName(item.displayName, item.sourceColumn)),
+                piiKeyKinds,
+              )}
+            </p>
           ) : null}
+          {piiTextItems.length > 0 ? (
+            <p>
+              {piiDialogCopy.textLine(
+                piiTextItems.map((item) => piiDialogCopy.keyColumnName(item.displayName, item.sourceColumn)),
+                [...new Set(piiTextItems.flatMap((item) => item.textSources))],
+              )}
+            </p>
+          ) : null}
+          {piiKeyItems.length + piiTextItems.length > 0 ? (
+            <p className={styles.dialogNote}>{maskingKeyCopy.hashSelectedTitle}</p>
+          ) : null}
+          <p className={styles.dialogNote}>{piiDialogCopy.foundOnlyNote}</p>
           <p className={styles.dialogNote}>{piiDialogCopy.noteArchiveTip}</p>
         </div>
       </ConfirmDialog>

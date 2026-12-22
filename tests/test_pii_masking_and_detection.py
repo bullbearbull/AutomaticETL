@@ -274,6 +274,102 @@ def test_person_name_header_hints_detect_managers_writers_applicants_and_guardia
     assert assignment.detector == "name_hint"
 
 
+_PERSON_ROLE_HEADERS = (
+    "주문자",
+    "구매자",
+    "입금자명",
+    "받는 사람",
+    "보내는 사람",
+    "환자명",
+    "학생명",
+    "참석자",
+    "참가자",
+    "수강생",
+    "예약자",
+    "계약자",
+    "세입자",
+    "대리인",
+    "buyer_name",
+    "student_name",
+    "patient",
+    # 같은 낱말을 다르게 적은 제목
+    "구매자명",
+    "받는_분",
+    "보내시는 분",
+    "상담사",
+    "자녀명",
+    "법정대리인",
+    "상품 구매자",
+    "참석자1",
+    "참석자 2",
+    "환자명 (필수)",
+    "성 명",
+    "patientName",
+    "Guest Name",
+    "buyername",
+    "attendee_3",
+    "sender_name_required",
+)
+
+
+@pytest.mark.parametrize("header", _PERSON_ROLE_HEADERS)
+def test_headers_that_end_with_a_person_role_are_names(header: str) -> None:
+    result = _detect({header: ["synthetic person"]})
+
+    (assignment,) = result.assignments
+    assert assignment.column == header
+    assert assignment.types == [SensitiveType.NAME]
+    assert assignment.level is SensitivityLevel.L2
+    assert assignment.detector == "name_hint"
+
+
+def test_headers_with_more_words_after_a_person_role_are_not_names() -> None:
+    """`환자번호`·`학생학년`·`강사료`는 사람에 딸린 다른 정보다."""
+    headers = (
+        "환자번호",
+        "환자유형",
+        "환자수",
+        "학생번호",
+        "학생학년",
+        "구매자등급",
+        "예약자 국적",
+        "참가자구분",
+        "강사료",
+        "자녀",
+        "자녀수",
+        "배우자",
+        "patient_id",
+        "patient_type",
+        "student_grade",
+        "buyer_count",
+        "outpatient",
+        "parent_name",
+    )
+
+    assert _detect({header: ["synthetic value"] for header in headers}).assignments == []
+
+
+def test_person_role_headers_of_other_personal_data_keep_their_type() -> None:
+    result = _detect(
+        {
+            "받는 사람 주소": [""],
+            "구매자 연락처": [""],
+            "환자생년월일": [""],
+            "student_email": [""],
+            "주문자": ["010-0000-0000"],
+        }
+    )
+
+    assert {item.column: item.types for item in result.assignments} == {
+        "받는 사람 주소": [SensitiveType.ADDRESS],
+        "구매자 연락처": [SensitiveType.PHONE_NUMBER],
+        "환자생년월일": [SensitiveType.DATE_OF_BIRTH],
+        "student_email": [SensitiveType.EMAIL],
+        # 값이 전화번호면 전화번호로 가린다. 첫 유형이 가리는 방법을 정한다.
+        "주문자": [SensitiveType.PHONE_NUMBER, SensitiveType.NAME],
+    }
+
+
 _REQUIRED_MARK_NAME_HEADERS = (
     "성명_필수",
     "고객명 필수",

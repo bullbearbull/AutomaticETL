@@ -197,6 +197,10 @@ export const resultCopy = {
     keyKind === 'primary'
       ? '표의 대표 키라서 일부만 가릴 수 없어요. 가리려면 "알아볼 수 없게 바꾸기"를 골라 주세요.'
       : '다른 표와 잇는 열이라 일부만 가릴 수 없어요. 가리려면 "알아볼 수 없게 바꾸기"를 골라 주세요.',
+  /** Takes the place of "그대로" on a text that carries the values of protected columns. */
+  textFollowOptionLabel: '함께 바꾸기 (자동)',
+  textFollowHint: (sources: readonly string[]) =>
+    `글 속에 ${sources.join(', ')} 열의 값이 들어 있어요. 그 열을 가리면 이 글도 함께 알아볼 수 없게 바꿔 저장해요.`,
   missingRate: (count: number, rate: number) =>
     count === 0 ? '빈 칸 없음' : `빈 칸 ${count.toLocaleString('ko-KR')}개 (${Math.round(rate * 100)}%)`,
   revalidatingNotice: '고친 내용에 맞춰 다시 확인하는 중이에요…',
@@ -206,6 +210,8 @@ export const resultCopy = {
       pkRowCopy(tableName, cols, surrogate),
     fkHeading: '표끼리 연결된 관계',
     fkNone: '표 사이에 연결된 관계가 없어요. 각 표를 따로 저장해요.',
+    /** Shown when links were found but none of them is made in the DB. */
+    fkNoneSaved: 'DB에 만드는 연결이 없어요. 각 표를 따로 저장해요.',
     fkCard: (child: string, childCols: string[], parent: string, parentCols: string[], cardinality: string) =>
       `${child} (${childCols.join(', ')}) → ${parent} (${parentCols.join(', ')}) · ${cardinalityLabel(cardinality)}`,
     fkMatch: (rate: number, orphans: number) => {
@@ -214,6 +220,9 @@ export const resultCopy = {
         ? `일치율 ${pct}% · 연결되지 않는 행 ${orphans.toLocaleString('ko-KR')}개`
         : `일치율 ${pct}% · 연결되지 않는 행 없음`;
     },
+    droppedHeading: '저장한 DB에는 만들지 않는 연결',
+    droppedReason: (column: string) =>
+      `${column} 열을 따로 가리기로 해서, 그 글 속에서 찾은 이 연결은 DB에 만들지 않아요.`,
   },
   plan: {
     orderHeading: '저장하는 순서',
@@ -310,6 +319,11 @@ export const piiDialogCopy = {
     return `${columns.join(', ')} 열은 ${reason} 일부만 가리지 않고 h_a1b2c3d4…처럼 알아볼 수 없게 바꿔 저장해요.`;
   },
   keyColumnName: (tableName: string, column: string) => `${tableName}의 ${column}`,
+  /** Texts that carry the values of the columns above change as a whole. */
+  textLine: (columns: readonly string[], sources: readonly string[]) =>
+    `${columns.join(', ')} 열은 글 속에 ${sources.join(', ')} 열의 값이 들어 있어, 글 전체를 h_a1b2c3d4…처럼 알아볼 수 없게 바꿔 저장해요.`,
+  foundOnlyNote:
+    '찾아낸 열만 가려요. 메모처럼 자유롭게 쓴 글에 들어 있는 이름은 그대로 남을 수 있어요.',
   noteArchiveTip: '열별 가리기 방식은 표 구조의 "저장할 때"에서 언제든 따로 정할 수 있어요.',
   primaryAction: '가리고 저장하기',
   secondaryAction: '그대로 저장하기',
@@ -333,6 +347,8 @@ export const evidenceCopy = {
     const levelText = level ? ` · 등급: ${levelLabel(level)}` : '';
     return `${columnName} 열 — 유형: ${typeLabels.join(', ')}${levelText}`;
   },
+  textReasonText: (columnName: string, sources: readonly string[]) =>
+    `${columnName} 열 — 글 속에 ${sources.join(', ')} 열의 값이 들어 있어요.`,
   piiPreviewValue: (policy: MaskingPolicy, maskExample: string, hashExample: string) => {
     if (policy === 'mask') return `가리기 적용 중 — ${maskExample}`;
     if (policy === 'hash') return `알아볼 수 없게 바꾸기 적용 중 — ${hashExample}`;
@@ -497,7 +513,11 @@ export function formatDatabaseWarning(
       return quoted !== undefined ? `'${mapped}'` : mapped;
     });
   }
-  return text;
+  return text.replace(
+    /^가린 값이 글 속에 든 열도 해시로 저장합니다\. '([^']+)'\.'([^']+)'$/,
+    (_match, table: string, column: string) =>
+      `${table}의 ${column} 열은 글 속에 가린 열의 값이 들어 있어, 글 전체를 알아볼 수 없게 바꿔 저장해요.`,
+  );
 }
 
 /**

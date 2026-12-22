@@ -111,6 +111,134 @@ _PERSON_NAME_HINTS = (
     "representative_name",
 )
 
+# 맡은 일이나 처지로 사람을 가리키는 낱말. `환자번호`·`학생학년`·`강사료`처럼 뒤에 다른 말이
+# 붙은 열이 많아, 제목이 이 낱말이나 이 낱말+`명`으로 끝날 때만 성명 열로 본다.
+_PERSON_ROLE_WORDS = (
+    "주문자",
+    "주문인",
+    "구매자",
+    "구매인",
+    "매수인",
+    "매도인",
+    "입금자",
+    "입금인",
+    "송금인",
+    "예약자",
+    "예약인",
+    "계약자",
+    "계약인",
+    "임차인",
+    "임대인",
+    "세입자",
+    "대리인",
+    "의뢰인",
+    "의뢰자",
+    "수신인",
+    "수신자",
+    "발신인",
+    "발신자",
+    "발송인",
+    "받는사람",
+    "받는분",
+    "받을사람",
+    "받을분",
+    "받으실분",
+    "받으시는분",
+    "보내는사람",
+    "보내는분",
+    "보내시는분",
+    "보낸사람",
+    "보낸분",
+    "환자",
+    "피보험자",
+    "수익자",
+    "수급자",
+    "학생",
+    "수강생",
+    "수강자",
+    "수험생",
+    "응시자",
+    "지원자",
+    "후보자",
+    "당첨자",
+    "참석자",
+    "참가자",
+    "참여자",
+    "가입자",
+    "방문자",
+    "방문객",
+    "투숙객",
+    "탑승객",
+    "탑승자",
+    "승객",
+    "강사",
+    "교사",
+    "근로자",
+    "상담사",
+    "상담원",
+    "문의자",
+    "민원인",
+    "신고자",
+    "접수자",
+    "등록자",
+    "요청자",
+    "승인자",
+    "결재자",
+)
+_PERSON_ROLE_TITLES = (
+    *_PERSON_ROLE_WORDS,
+    *(f"{word}명" for word in _PERSON_ROLE_WORDS),
+    # `자녀`·`배우자`만 있는 열은 이름보다 있고 없음이나 수를 적는 일이 많다.
+    "자녀명",
+    "배우자명",
+    "학부모명",
+    "원아명",
+)
+_PERSON_ROLE_TOKENS = frozenset(
+    {
+        "buyer",
+        "purchaser",
+        "payer",
+        "payee",
+        "depositor",
+        "sender",
+        "receiver",
+        "addressee",
+        "consignee",
+        "patient",
+        "student",
+        "pupil",
+        "attendee",
+        "participant",
+        "passenger",
+        "guest",
+        "visitor",
+        "lessee",
+        "lessor",
+        "subscriber",
+        "cardholder",
+        "policyholder",
+        "beneficiary",
+        "candidate",
+        "examinee",
+        "instructor",
+        "teacher",
+        "tutor",
+        "counselor",
+        "counsellor",
+        "doctor",
+        "nurse",
+        "approver",
+        "requester",
+        "reviewer",
+        "assignee",
+        "registrant",
+    }
+)
+# `성 명`처럼 글자 사이를 띄운 제목
+_SPACED_NAME_TITLES = frozenset({"성명", "이름", "성함"})
+_TITLE_SEPARATOR_RE = re.compile(r"[\W_]+")
+
 # 사람 힌트와 함께 쓰이지만 성명 자체가 아닌 열: 소속·구분·수량·동의 여부 같은 부가 정보
 _PERSON_NAME_NON_NAME_SUFFIXES = (
     "구분",
@@ -349,7 +477,24 @@ def _strip_required_field_mark(value: str) -> str:
     return value[:end]
 
 
+def _ends_with_person_role(tokenized_name: str) -> bool:
+    """제목이 `구매자`·`받는 사람`·`buyer_name`처럼 사람을 가리키는 말로 끝나는지 본다."""
+    title = _strip_required_field_mark(tokenized_name.lower())
+    words = [word for word in _TITLE_SEPARATOR_RE.split(title) if word]
+    # `참석자1`·`attendee_2`처럼 같은 열이 여러 개일 때 붙는 번호
+    while words and words[-1].isdecimal():
+        words.pop()
+    joined = "".join(words).rstrip("0123456789")
+    if joined in _SPACED_NAME_TITLES or joined.endswith(_PERSON_ROLE_TITLES):
+        return True
+    if words and words[-1] == "name":
+        words.pop()
+    return bool(words) and words[-1].removesuffix("name") in _PERSON_ROLE_TOKENS
+
+
 def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
+    if _ends_with_person_role(tokenized_name):
+        return True
     low = col_name.strip().lower()
     if any(ex in low for ex in _ENTITY_NAME_EXCLUSIONS):
         return False

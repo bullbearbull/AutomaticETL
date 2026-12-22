@@ -157,6 +157,13 @@ export interface ColumnMappingInfo {
   nullHandling: string;
 }
 
+/** A text column (`column`) that carries values of another column, such as a name in a file name. */
+export interface EmbeddedValueInfo {
+  column: string;
+  sourceTable: string;
+  sourceColumn: string;
+}
+
 export interface TableLoadPlanInfo {
   sourceTable: string;
   targetTable: string;
@@ -169,6 +176,8 @@ export interface TableLoadPlanInfo {
   columnMappings: ColumnMappingInfo[];
   sensitiveColumns: string[];
   columnMasking: Record<string, MaskingPolicy>;
+  /** Protecting a source column makes the server save the whole text as a code too. */
+  embeddedValues: EmbeddedValueInfo[];
   confirmedUniqueColumns: string[];
   expectedRowCount: number;
   notes: string[];
@@ -676,6 +685,14 @@ export function normalizeAnalyzeResponse(raw: unknown): AnalyzeResult {
       }),
       sensitiveColumns: strList(tp.sensitive_columns),
       columnMasking,
+      embeddedValues: arr(tp.embedded_values).map((item) => {
+        const embedded = rec(item);
+        return {
+          column: str(embedded.column),
+          sourceTable: str(embedded.source_table),
+          sourceColumn: str(embedded.source_column),
+        };
+      }),
       confirmedUniqueColumns: strList(tp.confirmed_unique_columns),
       expectedRowCount: nonNegInt(tp.expected_row_count),
       notes: strList(tp.notes),

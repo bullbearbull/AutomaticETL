@@ -160,6 +160,20 @@ None of these 6 files, nor the `--format json` / `report` output, contains indiv
 
 Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback.
 
+#### Mask personal information while saving
+
+Add `--mask-pii` to `autoetl load`, or press **가리고 저장하기** (mask and save) on the new screen, and the columns that look like personal information are found and changed before they are saved:
+
+| Column | What is saved |
+| --- | --- |
+| A column that looks like personal information | Only some of the letters are kept (for example `홍길동` → `홍*동`). |
+| One of those that is a primary key or links to another table | A code that starts with `h_`. The same value always gets the same code, so the links between tables stay. |
+| A text column that contains values of the columns above, such as a file name | The whole text becomes a code. |
+
+The codes are made with the secret key on this computer. To get the same codes on another computer, back up the key as described in **Back up and move the ETL masking key** below.
+
+Only the columns that were found are changed. A name written in free text, such as a memo, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
+
 #### DB table and column naming rules
 
 When loading into a DB, table and column names default to the original name (`original`). Korean names are preserved, and single-table loads and multi-table loads use the same rules.

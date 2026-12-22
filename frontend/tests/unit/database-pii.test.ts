@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeAnalyzeResponse, normalizeLoadDbResponse } from '../../src/features/database/api.ts';
-import { evidenceCopy, levelLabel } from '../../src/features/database/copy.ts';
+import {
+  evidenceCopy,
+  formatDatabaseWarning,
+  levelLabel,
+  piiDialogCopy,
+} from '../../src/features/database/copy.ts';
 import { setOverrideDraft } from '../../src/features/database/overrides.ts';
 import {
   appliedMasking,
@@ -10,6 +15,9 @@ import {
   groupPiiByTable,
   hasHashMaskingSelection,
   keyColumnsByTable,
+  maskingResolver,
+  protectedTextSources,
+  splitLinksBySave,
   unmaskedAfterSave,
   unmaskedPiiColumns,
 } from '../../src/features/database/pii.ts';
@@ -292,4 +300,175 @@ test('unmaskedAfterSave trusts the columns the server reports as changed', () =>
     unmaskedAfterSave(items, outcome).map((item) => `${item.table}.${item.sourceColumn}`),
     ['applicants.이름', 'consults.전화번호', 'consults.상담 내용'],
   );
+});
+
+/**
+ * Two made-up lists. Every file name in `files` holds a person's name and a
+ * member number, and the member number inside it links to `members`. The server
+ * splits that number out of the text as `파일명_seg1` unless the text itself is
+ * protected; `isSplit` stands for that answer.
+ */
+function textAnalysis({ isSplit = true }: { isSplit?: boolean } = {}) {
+  const mapping = (table: string, column: string, target = column) => ({
+    source_column: column,
+    target_table: table,
+    target_column: target,
+    type_cast: 'varchar',
+    null_handling: 'null',
+  });
+  return normalizeAnalyzeResponse({
+    session_id: 's1',
+    bundle_id: 'b1',
+    purpose: 'oltp',
+    tables: ['members', 'files'].map((name) => ({
+      source: {
+        table_id: name,
+        table_name: name,
+        display_name: `${name}.csv`,
+        source_path: `${name}.csv`,
+        source_kind: 'csv',
+        row_count: 3,
+        column_count: 2,
+      },
+      profiles: [],
+      classifications: [],
+    })),
+    relations: {
+      primary_keys: {
+        members: { table_name: 'members', columns: ['회원번호'], recommend_surrogate: false },
+        files: { table_name: 'files', columns: ['접수번호'], recommend_surrogate: false },
+      },
+      foreign_keys: [
+        {
+          child_table: 'files',
+          child_columns: ['파일명'],
+          child_slot_name: '파일명_seg1',
+          parent_table: 'members',
+          parent_columns: ['회원번호'],
+        },
+      ],
+    },
+    load_plan: {
+      table_plans: [
+        {
+          source_table: 'members',
+          target_table: 'members',
+          primary_key: ['회원번호'],
+          column_mappings: [mapping('members', '회원번호'), mapping('members', '이름')],
+          sensitive_columns: ['이름'],
+          column_masking: {},
+          notes: ['민감(PII) 컬럼 `이름` [L2 / name]: 가운데 글자 마스킹'],
+        },
+        {
+          source_table: 'files',
+          target_table: 'files',
+          primary_key: ['접수번호'],
+          column_mappings: [
+            mapping('files', '접수번호'),
+            mapping('files', '파일명'),
+            ...(isSplit ? [mapping('files', '파일명', '파일명_seg1')] : []),
+          ],
+          sensitive_columns: ['파일명'],
+          column_masking: {},
+          embedded_values: [{ column: '파일명', source_table: 'members', source_column: '이름' }],
+          notes: ['민감(PII) 컬럼 `파일명` [L2 / name]: 글 전체를 해시로 저장'],
+        },
+      ],
+    },
+  });
+}
+
+test('a text that carries a protected value is saved as a code with it', () => {
+  const analysis = textAnalysis();
+  const asIs = maskingResolver(analysis);
+  assert.equal(asIs('members', '이름'), 'none');
+  assert.equal(asIs('files', '파일명'), 'none');
+  assert.deepEqual(protectedTextSources(analysis, asIs, 'files', '파일명'), []);
+  assert.equal(hasHashMaskingSelection(analysis), false);
+
+  const drafts = setOverrideDraft({}, 'members', '이름', { masking: 'mask' });
+  const masked = maskingResolver(analysis, drafts);
+  assert.equal(masked('members', '이름'), 'mask');
+  assert.equal(masked('files', '파일명'), 'hash');
+  assert.equal(masked('files', '접수번호'), 'none');
+  assert.deepEqual(protectedTextSources(analysis, masked, 'files', '파일명'), ['이름']);
+  assert.deepEqual(protectedTextSources(analysis, masked, 'members', '이름'), []);
+  // The code needs the secret key, so the backup note has to show.
+  assert.equal(hasHashMaskingSelection(analysis, drafts), true);
+  assert.deepEqual(unmaskedPiiColumns(analysis, drafts), []);
+
+  // Leaving the text "as it is" does not keep the name in it, but its own choice counts.
+  const textAsIs = setOverrideDraft(drafts, 'files', '파일명', { masking: 'none' });
+  assert.equal(maskingResolver(analysis, textAsIs)('files', '파일명'), 'hash');
+  const textMasked = setOverrideDraft(drafts, 'files', '파일명', { masking: 'mask' });
+  assert.equal(maskingResolver(analysis, textMasked)('files', '파일명'), 'mask');
+});
+
+test('texts that carry each other follow a protected column without looping', () => {
+  const analysis = textAnalysis();
+  const [members, files] = analysis.loadPlan.tablePlans;
+  assert.ok(members && files);
+  // 접수번호 carries 파일명, which carries 이름 and, in turn, 접수번호.
+  files.embeddedValues.push(
+    { column: '접수번호', sourceTable: 'files', sourceColumn: '파일명' },
+    { column: '파일명', sourceTable: 'files', sourceColumn: '접수번호' },
+  );
+  assert.equal(maskingResolver(analysis)('files', '접수번호'), 'none');
+  const drafts = setOverrideDraft({}, 'members', '이름', { masking: 'mask' });
+  assert.equal(maskingResolver(analysis, drafts)('files', '접수번호'), 'hash');
+});
+
+test('extractPiiColumns tells a text by the columns whose values it carries', () => {
+  const items = extractPiiColumns(textAnalysis());
+  assert.deepEqual(
+    items.map((item) => [item.sourceColumn, item.textSources]),
+    [
+      ['이름', []],
+      ['파일명', ['이름']],
+    ],
+  );
+  // The whole text changes into a code, so it gives no partly masked example.
+  assert.equal(formatPiiPreviewList(items), '김*수');
+  assert.equal(
+    evidenceCopy.textReasonText('파일명', ['이름']),
+    '파일명 열 — 글 속에 이름 열의 값이 들어 있어요.',
+  );
+  assert.match(piiDialogCopy.textLine(['files.csv의 파일명'], ['이름']), /글 전체를 h_/);
+});
+
+test('splitLinksBySave leaves out a link whose text the save does not split', () => {
+  const names = (links: ReadonlyArray<{ childColumns: string[] }>) =>
+    links.map((link) => link.childColumns.join(','));
+  const save = (analysis: ReturnType<typeof textAnalysis>, drafts = {}) => {
+    const { kept, dropped } = splitLinksBySave(analysis, maskingResolver(analysis, drafts));
+    return { kept: names(kept), dropped: names(dropped) };
+  };
+  assert.deepEqual(save(textAnalysis()), { kept: ['파일명'], dropped: [] });
+
+  // The text follows the name: its number is still split out, so the link stays.
+  const nameMasked = setOverrideDraft({}, 'members', '이름', { masking: 'mask' });
+  assert.deepEqual(save(textAnalysis(), nameMasked), { kept: ['파일명'], dropped: [] });
+
+  // Protecting the text itself stops the split, and the link with it.
+  const textMasked = setOverrideDraft({}, 'files', '파일명', { masking: 'mask' });
+  assert.deepEqual(save(textAnalysis({ isSplit: false }), textMasked), {
+    kept: [],
+    dropped: ['파일명'],
+  });
+  // An unprotected text is not the reason a split is missing.
+  assert.deepEqual(save(textAnalysis({ isSplit: false })), { kept: ['파일명'], dropped: [] });
+  // A link on the column itself never depends on a split.
+  assert.deepEqual(splitLinksBySave(linkedAnalysis(), () => 'hash').kept.length, 1);
+});
+
+test('formatDatabaseWarning says in plain words that a text changed as a whole', () => {
+  const shown = formatDatabaseWarning(
+    "가린 값이 글 속에 든 열도 해시로 저장합니다. 'table_2'.'파일명'",
+    new Map([['table_2', '첨부 목록.csv']]),
+  );
+  assert.equal(
+    shown,
+    '첨부 목록.csv의 파일명 열은 글 속에 가린 열의 값이 들어 있어, 글 전체를 알아볼 수 없게 바꿔 저장해요.',
+  );
+  assert.equal(formatDatabaseWarning('다른 안내'), '다른 안내');
 });

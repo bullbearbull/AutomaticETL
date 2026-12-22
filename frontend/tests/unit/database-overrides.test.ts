@@ -106,6 +106,16 @@ test('applyMaskToUnmaskedColumns changes key columns into codes, since part of a
   assert.equal(masked['applicants\0이메일']?.masking, 'mask');
 });
 
+test('applyMaskToUnmaskedColumns leaves a text that carries other values to the server', () => {
+  const masked = applyMaskToUnmaskedColumns({}, [
+    { table: 'members', sourceColumn: '이름', textSources: [] },
+    { table: 'files', sourceColumn: '파일명', textSources: ['이름'] },
+  ]);
+  assert.equal(masked['members\0이름']?.masking, 'mask');
+  // A policy on the text itself would drop the link found in it.
+  assert.equal(masked['files\0파일명'], undefined);
+});
+
 test('classifyTableMappings isolates surrogate and decomposed rows from editable columns', () => {
   const classified = classifyTableMappings([
     {
