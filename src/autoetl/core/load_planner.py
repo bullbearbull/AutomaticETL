@@ -93,6 +93,7 @@ from autoetl.core.naming_english import english_ident
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity, masking_recommendation
+from autoetl.core.stored_tables import StoredTable
 
 if TYPE_CHECKING:
     from autoetl.core.multi_context import MultiTableContext
@@ -197,6 +198,56 @@ def _reserve_ident(raw: str, *, used: set[str]) -> str:
         suffix += 1
     used.add(candidate)
     return candidate
+
+
+def surrogate_ident(
+    name: str, *, used: set[str], stored: StoredTable | None, name_style: NameStyle | str
+) -> str:
+    """자동 번호 열의 DB 이름을 정한다. 이미 있는 표의 열을 가리키면 저장된 이름을 그대로 쓴다."""
+    if stored is not None and name in stored.types:
+        return _reserve_ident(name, used=used)
+    return _to_sql_ident(name, used=used, fallback_prefix="id", name_style=name_style)
+
+
+def chosen_column_names(overrides: SchemaOverrideSpec | None) -> dict[str, dict[str, str]]:
+    """사용자가 고른 DB 열 이름을 `{표: {원본 열: 이름}}`으로 모은다."""
+    chosen: dict[str, dict[str, str]] = {}
+    for ov in overrides.columns if overrides is not None else ():
+        if ov.target_column:
+            chosen.setdefault(ov.table, {})[ov.source_column] = ov.target_column
+    return chosen
+
+
+def planned_column_names(
+    bundle: TableProfileBundle,
+    chosen: Mapping[str, str],
+    *,
+    used: set[str],
+    stored: StoredTable | None,
+    name_style: NameStyle | str,
+) -> dict[str, str]:
+    """원본 열마다 DB에 쓸 이름을 정한다.
+
+    ``chosen``은 사용자가 고른 이름이고 ``used``에는 자동 번호 열처럼 먼저 차지한 이름이 들어
+    있다. 이미 있는 표에 DB가 같은 열로 보는 이름이 있으면 저장된 이름을 그대로 쓴다.
+    """
+    mapping: dict[str, str] = {}
+    # 사용자가 명시적으로 지정한 영문 컬럼명을 우선 배정해 불필요한 _2 접미 충돌을 방지한다.
+    for col_info in bundle.ingest.columns:
+        if col_info.name in chosen:
+            mapping[col_info.name] = _reserve_ident(chosen[col_info.name], used=used)
+    for col_info in bundle.ingest.columns:
+        if col_info.name in mapping:
+            continue
+        mapping[col_info.name] = _to_sql_ident(
+            col_info.name,
+            used=used,
+            fallback_prefix=f"c{col_info.index}",
+            name_style=name_style,
+        )
+    if stored is None:
+        return mapping
+    return {source: stored.column(name) or name for source, name in mapping.items()}
 
 
 def _legacy_sql_ident(raw: str, *, used: set[str], fallback_prefix: str) -> str:
@@ -760,7 +811,7 @@ def _build_candidate(
     analytics_mode: bool,
     overrides: SchemaOverrideSpec | None = None,
     name_style: NameStyle | str = NameStyle.ORIGINAL,
-    stored_columns: Mapping[str, Collection[str]] | None = None,
+    stored_tables: Mapping[str, StoredTable] | None = None,
 ) -> _BuiltCandidate:
     """단일 후보 SchemaCandidate와 변환/원본 매핑 메타데이터를 결정론적으로 조립한다."""
     acyclic_fks = scope.links
@@ -771,6 +822,8 @@ def _build_candidate(
         else {}
     )
     records_slots = overrides is None or overrides.include_management_tables
+    chosen_names = chosen_column_names(overrides)
+    stored_by_name = stored_tables or {}
 
     # 테이블별 원본 컬럼명 -> SQL 식별자 맵을 먼저 확정(FK가 부모 SQL 컬럼명을 참조해야 함)
     col_sql_map: dict[str, dict[str, str]] = {}
@@ -778,30 +831,21 @@ def _build_candidate(
     for bundle in bundles:
         t_name = bundle.source.table_name
         used: set[str] = set()
-        mapping: dict[str, str] = {}
         pk_rec = pk_map.get(t_name)
         if pk_rec is not None and pk_rec.recommend_surrogate and pk_rec.surrogate_column_name:
-            _to_sql_ident(
+            surrogate_ident(
                 pk_rec.surrogate_column_name,
                 used=used,
-                fallback_prefix="id",
+                stored=stored_by_name.get(t_name),
                 name_style=name_style,
             )
-        # 사용자가 명시적으로 지정한 영문 컬럼명을 우선 배정해 불필요한 _2 접미 충돌을 방지한다.
-        for col_info in bundle.ingest.columns:
-            ov = override_by_col.get((t_name, col_info.name))
-            if ov is not None and ov.target_column:
-                mapping[col_info.name] = _reserve_ident(ov.target_column, used=used)
-        for col_info in bundle.ingest.columns:
-            if col_info.name in mapping:
-                continue
-            mapping[col_info.name] = _to_sql_ident(
-                col_info.name,
-                used=used,
-                fallback_prefix=f"c{col_info.index}",
-                name_style=name_style,
-            )
-        col_sql_map[t_name] = mapping
+        col_sql_map[t_name] = planned_column_names(
+            bundle,
+            chosen_names.get(t_name, {}),
+            used=used,
+            stored=stored_by_name.get(t_name),
+            name_style=name_style,
+        )
         used_cols_by_table[t_name] = used
 
     # 부모 PK 물리 타입 조회용 맵
@@ -858,17 +902,17 @@ def _build_candidate(
         stat_by_col = {s.column: s for s in bundle.stats}
         assign_by_col = {t.column: t for t in bundle.types}
         rel_graph = relations.table_relations.get(t_name)
+        stored = stored_by_name.get(t_name)
 
         # 정규화 후보(C2)에서는 PK/FK에 속하지 않는 정확한 산술 파생 컬럼을 생략(뷰/계산식 위임).
         # 이어서 저장할 표에 이미 있는 열은 빼지 않는다. 빼면 고친 행에 바뀌기 전 값이 남는다.
         derived_drop: set[str] = set()
         if omit_derivations and rel_graph is not None:
-            stored = (stored_columns or {}).get(t_name, ())
             for d in rel_graph.derivations:
                 if (
                     d.target not in pk_set
                     and (t_name, d.target) not in direct_fk_by_col
-                    and col_sql_map[t_name][d.target] not in stored
+                    and (stored is None or col_sql_map[t_name][d.target] not in stored.types)
                 ):
                     derived_drop.add(d.target)
                     omitted_derivations.setdefault(t_name, []).append(f"{d.target} ({d.rule_hint})")
@@ -879,10 +923,7 @@ def _build_candidate(
         # 1. 자연 PK가 없으면 BIGINT GENERATED ALWAYS AS IDENTITY 서로게이트 PK를 첫 컬럼으로 추가
         if table_pk is not None and table_pk.recommend_surrogate:
             raw_surr = table_pk.surrogate_column_name or f"{t_name}_id"
-            surr_used: set[str] = set()
-            surr_sql = _to_sql_ident(
-                raw_surr, used=surr_used, fallback_prefix="surr", name_style=name_style
-            )
+            surr_sql = surrogate_ident(raw_surr, used=set(), stored=stored, name_style=name_style)
             if surr_sql in col_sql_map[t_name].values():
                 surr_sql = _to_sql_ident(
                     f"{t_name}_surrogate_id", used=used_cols, name_style=name_style
@@ -935,11 +976,16 @@ def _build_candidate(
                     transform = f"cast_to_{p_phys.value}"
                 fk_spec = f"{p_table}({p_col_sql})"
 
+            key_hash: tuple[PhysicalType, bool] | None = None
             if ov is not None and ov.masking is not MaskingPolicy.NONE:
                 if not is_pk and direct_fk is None:
                     phys = PhysicalType.STRING
                     transform = f"pii_{ov.masking.value}"
                     column_masking.setdefault(t_name, {})[col_name] = ov.masking
+                    # 이번 파일만 보면 키가 아니어도, 앞서 키로 해시해 저장한 열은 그때와 같은
+                    # 방식으로 해시해야 이어진 표의 값과 맞는다.
+                    if ov.masking is MaskingPolicy.HASH and stored is not None:
+                        key_hash = stored.key_hashes.get(sql_col)
                 elif ov.masking is MaskingPolicy.MASK:
                     skipped_key_masking.setdefault(t_name, {})[col_name] = ov.masking
 
@@ -973,6 +1019,8 @@ def _build_candidate(
                     nullable=nullable,
                     is_primary_key=is_pk,
                     foreign_key=fk_spec,
+                    key_hash_source_type=key_hash[0] if key_hash is not None else None,
+                    key_hash_currency=key_hash is not None and key_hash[1],
                     description=" · ".join(desc_parts),
                 )
             )
@@ -1090,6 +1138,10 @@ def _build_candidate(
         hash_columns = {col.name for col in table.columns if col.key_hash_source_type is not None}
         partition_col = next((name for name in choices if name not in hash_columns), None)
         if partition_col is None:
+            continue
+        existing = stored_by_name.get(table.name)
+        # 이미 있는 표의 키는 바꿀 수 없으므로 파티션 때문에 키를 넓히지 않는다.
+        if existing is not None and partition_col not in existing.primary_key:
             continue
         pk_names = [col.name for col in table.columns if col.is_primary_key]
         # 자식이 단일 PK를 참조 중인 부모의 PK를 복합 키로 바꾸면 FK가 깨진다.
@@ -2043,11 +2095,20 @@ def _score_candidate(
     return scorecard, ddl_sql, col_types
 
 
-def _topological_order(candidate: SchemaCandidate) -> list[LoadOrder]:
-    """후보 스키마의 FK 의존성으로 Kahn 위상 적재 순서를 계산한다(부모 먼저)."""
+def _topological_order(
+    candidate: SchemaCandidate, stored_tables: Mapping[str, StoredTable] | None = None
+) -> list[LoadOrder]:
+    """후보 스키마의 FK 의존성으로 Kahn 위상 적재 순서를 계산한다(부모 먼저).
+
+    이미 있는 표끼리 DB가 이어 둔 연결도 따른다. 파일 사이에서 그 연결을 다시 찾지 못해도
+    부모의 새 행을 먼저 넣어야 자식 행이 들어간다.
+    """
+    names = {table.name for table in candidate.tables}
     depends: dict[str, set[str]] = {}
     for table in candidate.tables:
-        deps: set[str] = set()
+        existing = (stored_tables or {}).get(table.name)
+        deps = {parent for parent, _ in existing.links.values()} if existing is not None else set()
+        deps = (deps & names) - {table.name}
         for col in table.columns:
             if col.foreign_key is None:
                 continue
@@ -2681,7 +2742,7 @@ def build_multi_table_load_plan(
     overrides: SchemaOverrideSpec | None,
     name_style: NameStyle | str = NameStyle.ORIGINAL,
     overrides_resolved: bool = False,
-    stored_columns: Mapping[str, Collection[str]] | None = None,
+    stored_tables: Mapping[str, StoredTable] | None = None,
 ) -> LoadPlanningResult:
     """적재 계획 및 관계 분석과 별도로 보고할 마스킹 경고를 만든다.
 
@@ -2689,8 +2750,8 @@ def build_multi_table_load_plan(
     이름으로 확정된 것으로 보고 다시 해석하지 않는다. 한 번 확정한 결과는 표준
     이름이 다른 표의 별칭과 겹칠 수 있어 재해석하면 모호해지기 때문이다.
 
-    ``stored_columns``는 이어서 저장할 DB의 표마다 이미 있는 열 이름이다. 다른 열로
-    계산할 수 있는 열도 여기에 있으면 계획에서 빼지 않는다.
+    ``stored_tables``는 이어서 저장할 DB에 이미 있는 표다. 다른 열로 계산할 수 있는 열도
+    그 표에 있으면 계획에서 빼지 않고, 열 이름·키·적재 순서를 그 표에 맞춘다.
     """
     override_warnings: list[str] = []
     masking: dict[tuple[str, str], MaskingPolicy] = {}
@@ -2753,6 +2814,7 @@ def build_multi_table_load_plan(
         analytics_mode=False,
         overrides=overrides,
         name_style=name_style,
+        stored_tables=stored_tables,
     )
     built_candidates.append(c1)
 
@@ -2773,7 +2835,7 @@ def build_multi_table_load_plan(
             analytics_mode=False,
             overrides=overrides,
             name_style=name_style,
-            stored_columns=stored_columns,
+            stored_tables=stored_tables,
         )
         built_candidates.append(c2)
 
@@ -2793,6 +2855,7 @@ def build_multi_table_load_plan(
             analytics_mode=False,
             overrides=overrides,
             name_style=name_style,
+            stored_tables=stored_tables,
         )
         built_candidates.append(c2_raw)
 
@@ -2812,6 +2875,7 @@ def build_multi_table_load_plan(
         analytics_mode=True,
         overrides=overrides,
         name_style=name_style,
+        stored_tables=stored_tables,
     )
     built_candidates.append(c3)
 
@@ -2842,7 +2906,7 @@ def build_multi_table_load_plan(
     )
     best_sc, best_built, best_ddl, best_col_types = scored[0]
 
-    load_order = _topological_order(best_built.candidate)
+    load_order = _topological_order(best_built.candidate, stored_tables)
     table_plans, index_ddl, comment_ddl = _build_table_load_strategies(
         best_built,
         load_order,

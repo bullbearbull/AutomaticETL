@@ -93,7 +93,9 @@ def test_unmanaged_hashed_key_can_be_reloaded_with_the_same_type(
         adapter.close()
 
 
-def test_previously_hashed_key_cannot_be_reloaded_as_a_non_key(tmp_path: Path) -> None:
+def test_repeated_values_cannot_be_added_to_a_table_keyed_by_the_hashed_column(
+    tmp_path: Path,
+) -> None:
     database = tmp_path / "items.sqlite"
     overrides = SchemaOverrideSpec(columns=[_ITEM_HASH])
     _, initial = load_tables(
@@ -105,7 +107,7 @@ def test_previously_hashed_key_cannot_be_reloaded_as_a_non_key(tmp_path: Path) -
     before = database.read_bytes()
 
     changed_tables = [_items(("12001", "12001", "12002"))]
-    with pytest.raises(InputError, match=r"items\.item_no.*정규화 타입"):
+    with pytest.raises(InputError, match=r"`item_no` 값으로 행을 구분하는데.*두 번 이상"):
         load_tables(
             extra_tables=changed_tables,
             db_path=database,
