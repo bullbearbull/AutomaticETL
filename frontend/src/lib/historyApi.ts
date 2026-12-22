@@ -38,6 +38,38 @@ export interface HistoryListing {
 }
 
 /**
+ * The screen's files whose stored version is no longer in `listing`, because
+ * the settings tab deleted it. Only versions in `known` (the ids the screen
+ * had when the list was asked for) count: a file stored after that is not in
+ * the list yet and stays.
+ */
+export function filesGoneFromListing(
+  files: ReadonlyArray<{ id: string; serverVersionId?: string }>,
+  listing: HistoryListing,
+  known: ReadonlySet<string>,
+): string[] {
+  const kept = new Set<string>();
+  for (const group of listing.names) {
+    for (const version of group.versions) kept.add(version.versionId);
+  }
+  return files
+    .filter(
+      (file) =>
+        file.serverVersionId !== undefined &&
+        known.has(file.serverVersionId) &&
+        !kept.has(file.serverVersionId),
+    )
+    .map((file) => file.id);
+}
+
+/** The stored version ids of the screen's files, to pass as `known` above. */
+export function storedVersionIds(files: ReadonlyArray<{ serverVersionId?: string }>): Set<string> {
+  const ids = new Set<string>();
+  for (const file of files) if (file.serverVersionId !== undefined) ids.add(file.serverVersionId);
+  return ids;
+}
+
+/**
  * True when the server cannot keep history at all for this client: remote
  * access is not allowed (403) or the history folder can't be read or written
  * (409). The screen then keeps files in memory only.

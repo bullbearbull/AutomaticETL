@@ -16,7 +16,9 @@ import {
   addHistoryFile,
   fetchHistoryFile,
   fetchHistoryListing,
+  filesGoneFromListing,
   pinHistoryVersion,
+  storedVersionIds,
   type HistoryListing,
 } from '../../lib/historyApi.ts';
 import {
@@ -30,7 +32,7 @@ import {
   type HistoryState,
   type ListingHistoryVersion,
 } from '../../lib/historyList.ts';
-import { PICKED_POLICY_EVENT, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
+import { HISTORY_CHANGED_EVENT, PICKED_POLICY_EVENT, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
 import { saveHistoryFiles } from '../../lib/historySave.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
 import {
@@ -939,6 +941,41 @@ export default function SearchTab({
     return () => window.removeEventListener(PICKED_POLICY_EVENT, onPicked);
   }, []);
 
+  /**
+   * Takes the stored versions the settings tab deleted off the screen, then
+   * shows the list and pins the server holds now. A version stored after the
+   * list was asked for is not in it yet and stays.
+   */
+  const readHistoryAfterDelete = () => {
+    const askedAt = pinAnswerSeq.current;
+    const known = storedVersionIds(stateRef.current.files);
+    void fetchHistoryListing()
+      .then((listing) => {
+        if (closedRef.current) return;
+        const own = searchListing(listing);
+        // The user is on the settings tab: removing files must not move focus.
+        const focusBefore = pendingFocus.current;
+        removeFiles(filesGoneFromListing(stateRef.current.files, own, known));
+        pendingFocus.current = focusBefore;
+        applyStoredListing(own, [], askedAt);
+      })
+      .catch(() => {
+        // The screen keeps what it shows; the next add or reopen reads the list.
+      });
+  };
+  // The listener below is set once, so it calls the latest render's reader.
+  const historyChangedWorkRef = useRef(readHistoryAfterDelete);
+  historyChangedWorkRef.current = readHistoryAfterDelete;
+
+  // The settings tab deleted stored versions: read the list again.
+  useEffect(() => {
+    const onChanged = () => {
+      if (!closedRef.current) historyChangedWorkRef.current();
+    };
+    window.addEventListener(HISTORY_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(HISTORY_CHANGED_EVENT, onChanged);
+  }, []);
+
   /** After a press the server may have changed: show the pins it holds now. */
   const syncPinsFromServer = (listing: HistoryListing, askedAt: number) => {
     const own = searchListing(listing);
@@ -1123,10 +1160,14 @@ export default function SearchTab({
     }
   };
 
-  const removeFile = (id: string) => {
+  const removeFile = (id: string) => removeFiles([id]);
+
+  /** Takes files off the screen and builds the index once for those that stay. */
+  const removeFiles = (ids: readonly string[]) => {
+    if (ids.length === 0) return;
     setHandoffState(null);
-    const remaining = stateRef.current.files.filter((f) => f.id !== id);
-    const nextFileRevision = stateRef.current.fileRevision + 1;
+    const removing = new Set(ids);
+    const remaining = stateRef.current.files.filter((f) => !removing.has(f.id));
     const prevDocFilterId = stateRef.current.docFilterId;
     expiredRebuildRef.current = null;
     resetSubViews();
@@ -1139,12 +1180,15 @@ export default function SearchTab({
       setLastSearchedSettings(null);
       setEvidenceOpen(false);
       pendingFocus.current = 'start';
-      dispatch({ type: 'removeFile', id });
+      for (const id of ids) dispatchSynced({ type: 'removeFile', id });
       return;
     }
 
-    dispatch({ type: 'removeFile', id });
-    void buildIndexForFiles(remaining, nextFileRevision, { preferredDocFilterId: prevDocFilterId });
+    for (const id of ids) dispatchSynced({ type: 'removeFile', id });
+    // Each removal moves the revision on; the build belongs to the last one.
+    void buildIndexForFiles(remaining, stateRef.current.fileRevision, {
+      preferredDocFilterId: prevDocFilterId,
+    });
   };
 
   const executeSearch = async (

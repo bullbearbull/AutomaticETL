@@ -247,6 +247,12 @@ export function revertedPolicy<S extends PolicyState>(
 export const PICKED_POLICY_EVENT = 'autoetl:history-policy';
 
 /**
+ * The browser event the settings tab sends after it deleted stored versions.
+ * It carries no detail: each tab that holds files reads the list again.
+ */
+export const HISTORY_CHANGED_EVENT = 'autoetl:history-changed';
+
+/**
  * Tells the other tabs mounted in this page that the value was saved, so the
  * DB tab lists the new baseline at once. A page without `window` (a unit
  * test without a target) does nothing.
