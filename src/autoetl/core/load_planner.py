@@ -2095,6 +2095,15 @@ def _score_candidate(
     return scorecard, ddl_sql, col_types
 
 
+def _parent_tables(
+    table: TargetTable, stored: StoredTable | None, names: Collection[str]
+) -> set[str]:
+    """이 표보다 먼저 넣어야 하는 표 이름. DB가 이어 둔 표는 이번에 넣는 표만 본다."""
+    linked = {parent for parent, _ in stored.links.values()} if stored is not None else set()
+    planned = {c.foreign_key.split("(", 1)[0] for c in table.columns if c.foreign_key is not None}
+    return (linked.intersection(names) | planned) - {table.name}
+
+
 def _topological_order(
     candidate: SchemaCandidate, stored_tables: Mapping[str, StoredTable] | None = None
 ) -> list[LoadOrder]:
@@ -2104,18 +2113,10 @@ def _topological_order(
     부모의 새 행을 먼저 넣어야 자식 행이 들어간다.
     """
     names = {table.name for table in candidate.tables}
-    depends: dict[str, set[str]] = {}
-    for table in candidate.tables:
-        existing = (stored_tables or {}).get(table.name)
-        deps = {parent for parent, _ in existing.links.values()} if existing is not None else set()
-        deps = (deps & names) - {table.name}
-        for col in table.columns:
-            if col.foreign_key is None:
-                continue
-            parent = col.foreign_key.split("(", 1)[0]
-            if parent != table.name:
-                deps.add(parent)
-        depends[table.name] = deps
+    depends = {
+        table.name: _parent_tables(table, (stored_tables or {}).get(table.name), names)
+        for table in candidate.tables
+    }
 
     ordered: list[LoadOrder] = []
     done: set[str] = set()
