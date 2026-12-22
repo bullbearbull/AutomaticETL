@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import '../styles/tokens.css';
 import '../styles/base.css';
 import { App } from '../app/App.tsx';
+import { KeepsFilesContext } from '../lib/keepsFiles.ts';
 import { createDemoFetch } from './bridge.ts';
 import { WHEEL_MANIFEST_PATH } from './config.ts';
 import { demoCopy } from './copy.ts';
@@ -49,7 +50,9 @@ if (root) {
   createRoot(root).render(
     <StrictMode>
       <DemoBanner engine={engine} ocr={ocrStatus} />
-      <App />
+      <KeepsFilesContext value={false}>
+        <App />
+      </KeepsFilesContext>
     </StrictMode>,
   );
 }

@@ -6,7 +6,6 @@
  */
 import { isAppError } from '../../lib/errors.ts';
 import { formatInsertDate } from '../../lib/fileHistory.ts';
-import { HISTORY_CHANGED_EVENT } from '../../lib/historyPolicy.ts';
 import { historyStorageCopy } from './historyStorageCopy.ts';
 import type {
   HistoryListing,
@@ -191,21 +190,6 @@ export function deletedNoticeFor(dialog: DeleteDialog): string {
   return historyStorageCopy.deletedAllNotice(pinned);
 }
 
-/** The browser event that tells the other tabs the stored history changed. */
-export { HISTORY_CHANGED_EVENT };
-
-/**
- * Tells the other tabs the history changed, carrying no detail. A page
- * without `window` (a unit test without a target) does nothing.
- */
-export function announceHistoryChanged(
-  options: { target?: { dispatchEvent: (event: Event) => boolean } | null } = {},
-): void {
-  const target = options.target === undefined ? globalThis.window : options.target;
-  if (!target) return;
-  try {
-    target.dispatchEvent(new CustomEvent(HISTORY_CHANGED_EVENT));
-  } catch {
-    // No listener is fine: a tab that opens later reads the history itself.
-  }
-}
+/** The browser event that tells the other tabs the stored history changed, and how it is sent. */
+export { announceHistoryChanged } from '../../lib/historySync.ts';
+export { HISTORY_CHANGED_EVENT } from '../../lib/historyPolicy.ts';

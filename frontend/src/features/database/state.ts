@@ -164,7 +164,11 @@ export const initialDatabaseState: DatabaseState = {
 
 export type DatabaseAction =
   | { type: 'mergeFiles'; items: DatabaseFileItemWithHistory[]; skippedNotice?: AppError | null }
-  | { type: 'restoreHistory'; items: DatabaseFileItemWithHistory[] }
+  /**
+   * Stored versions join the list. `sameBaseline` says that each name still
+   * sends the same file, so the results on screen stay valid.
+   */
+  | { type: 'restoreHistory'; items: DatabaseFileItemWithHistory[]; sameBaseline?: boolean }
   /**
    * The pinned baseline of one or more names changed, so the input of the next
    * request is a different file set: the file revision moves on (the old
@@ -495,6 +499,9 @@ export function databaseReducer(state: DatabaseState, action: DatabaseAction): D
       }
       if (added.length === 0) return state;
       const files = [...state.files, ...added].sort((a, b) => a.insertedAt - b.insertedAt);
+      // Versions that only join a name's history send the same files as
+      // before, so the analysis on screen still describes them.
+      if (action.sameBaseline === true) return { ...state, files };
       return { ...state, files, fileRevision: state.fileRevision + 1 };
     }
     case 'invalidateForBaseline':

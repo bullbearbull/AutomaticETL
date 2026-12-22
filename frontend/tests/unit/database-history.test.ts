@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import {
   baselineIdsChanged,
+  baselinesDiffer,
   collectRequestFiles,
   collectedFailedIds,
   collectedRejectedEntries,
@@ -1028,6 +1029,29 @@ describe('DB tab history duplicate detection by server version', () => {
       ['f1', 'history-v-x'],
     );
   });
+
+  test('a version that only joins a name keeps the analysis on screen current', () => {
+    const newest = item('f1', 'a.csv', 2_000);
+    const older = {
+      id: 'history-v-x',
+      file: new File([], 'a.csv', { type: 'text/csv' }),
+      name: 'a.csv',
+      size: 10,
+      insertedAt: 1_000,
+      source: 'server' as const,
+      serverVersionId: 'v-x',
+    };
+    const before = databaseReducer(initialDatabaseState, { type: 'mergeFiles', items: [newest] });
+    const joined = databaseReducer(before, { type: 'restoreHistory', items: [older], sameBaseline: true });
+    assert.deepEqual(
+      joined.files.map((file) => file.id),
+      ['history-v-x', 'f1'],
+    );
+    assert.equal(joined.fileRevision, before.fileRevision);
+    // Without the promise the request may send another file, so the analysis is old.
+    const other = databaseReducer(before, { type: 'restoreHistory', items: [older] });
+    assert.equal(other.fileRevision, before.fileRevision + 1);
+  });
 });
 
 describe('DB tab history compares by server version id first', () => {
@@ -1642,6 +1666,18 @@ describe('DB tab history baseline change', () => {
     const missing: HistoryState = { ...initialHistoryState, pins: { 'customers.csv': 'zzz' } };
     // A pin that is not on screen leaves the baseline as it is.
     assert.equal(baselineIdsChanged(files, initialHistoryState, missing), false);
+  });
+
+  test('a list change moves the baseline only when a request would send other files', () => {
+    const state = initialHistoryState;
+    const newest = item('f1', 'a.csv', 2_000);
+    const before = { files: [newest], state };
+    const withOlder = [item('f0', 'a.csv', 1_000), newest];
+    assert.equal(baselinesDiffer(before, { files: withOlder, state }), false);
+    assert.equal(baselinesDiffer(before, { files: withOlder, state: { ...state, policy: 'oldest' } }), true);
+    assert.equal(baselinesDiffer(before, { files: [newest, item('f2', 'a.csv', 3_000)], state }), true);
+    assert.equal(baselinesDiffer(before, { files: [newest, item('f3', 'b.csv', 3_000)], state }), true);
+    assert.equal(baselinesDiffer(before, { files: [], state }), true);
   });
 });
 

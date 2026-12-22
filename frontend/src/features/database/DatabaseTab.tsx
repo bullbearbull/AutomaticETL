@@ -39,7 +39,6 @@ import {
 } from './api.ts';
 import { databaseHolds } from '../../lib/leaveGuard.ts';
 import {
-  HISTORY_CHANGED_EVENT,
   PICKED_POLICY_EVENT,
   claimPickedPolicy,
   historyPolicyIdle,
@@ -54,6 +53,7 @@ import {
   type HandoffOffer,
   type HandoffState,
 } from '../../lib/tabFormats.ts';
+import { useHistorySync } from '../../lib/useHistorySync.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import {
   loadRememberedDatabaseSettings,
@@ -93,6 +93,7 @@ import {
 import { PurposeSelector } from './PurposeSelector.tsx';
 import {
   baselineIdsChanged,
+  baselinesDiffer,
   collectRequestFiles,
   collectedFailedIds,
   collectedRejectedEntries,
@@ -481,6 +482,27 @@ export default function DatabaseTab({
 
   useTabFocusRestore(pendingFocus, lastFocused, resultHeading, startHeading);
 
+  // Another tab stored a file or changed a pin, or the settings tab deleted
+  // versions: the list is read again and shown here too. An analysis, a save
+  // or the DB download that runs ends first, so its result is not thrown away.
+  const historySync = useHistorySync('database', state.files, {
+    ask: async () => {
+      const askedAt = pinAnswerSeq.current;
+      const known = storedVersionIds(stateRef.current.files);
+      return { listing: await fetchDatabaseHistoryListing(), askedAt, known };
+    },
+    apply: ({ listing, askedAt, known }) => {
+      if (!closedRef.current) showHistoryChange(listing, askedAt, known);
+    },
+    isBusy: () =>
+      pendingRestoreRef.current !== null ||
+      !historyPolicyIdle({
+        savingDb: stateRef.current.savingDb,
+        phase: stateRef.current.phase,
+        autoDownloading: autoDownloadingRef.current,
+      }),
+  });
+
   /**
    * Records that the server cannot keep history here (403/409) and shows the
    * short notice once; analysis continues with the files on screen.
@@ -556,33 +578,36 @@ export default function DatabaseTab({
    * the run ends.
    */
   const pushHistoryFiles = (items: readonly DatabaseFileItemWithHistory[]) => {
-    void saveHistoryFiles(items, {
-      isClosed: () => closedRef.current,
-      read: (file) => readFileAsBase64(file),
-      add: (request) => addHistoryFile(request),
-      saved: (mapping) => {
-        const before = stateRef.current.files;
-        dispatchSynced({
-          type: 'markFilesSaved',
-          // The server's own insert time replaces the one this screen picked,
-          // so a later read finds exactly this version. Pair by the file's id:
-          // two files of one name keep separate versions.
-          mappings: [mapping],
-        });
-        if (savedBaselineChanged(before, stateRef.current.files, historyRef.current)) {
-          analyzeAfterSavedReorder();
-        }
-      },
-      unavailable: (status) => {
-        // This PC cannot keep history (403/409), so nothing is tried again.
-        historyFailedIdsRef.current.clear();
-        setHistoryUnavailableNotice(status);
-      },
-      failed: (names, retryIds) => {
-        for (const id of retryIds) historyFailedIdsRef.current.add(id);
-        dispatchSynced({ type: 'showTransientNoticeError', error: historySaveFailedNotice(names) });
-      },
-    }).finally(() => {
+    const save = (stored: (versionId: string) => void) =>
+      saveHistoryFiles(items, {
+        isClosed: () => closedRef.current,
+        read: (file) => readFileAsBase64(file),
+        add: (request) => addHistoryFile(request),
+        saved: (mapping) => {
+          stored(mapping.versionId);
+          const before = stateRef.current.files;
+          dispatchSynced({
+            type: 'markFilesSaved',
+            // The server's own insert time replaces the one this screen picked,
+            // so a later read finds exactly this version. Pair by the file's id:
+            // two files of one name keep separate versions.
+            mappings: [mapping],
+          });
+          if (savedBaselineChanged(before, stateRef.current.files, historyRef.current)) {
+            analyzeAfterSavedReorder();
+          }
+        },
+        unavailable: (status) => {
+          // This PC cannot keep history (403/409), so nothing is tried again.
+          historyFailedIdsRef.current.clear();
+          setHistoryUnavailableNotice(status);
+        },
+        failed: (names, retryIds) => {
+          for (const id of retryIds) historyFailedIdsRef.current.add(id);
+          dispatchSynced({ type: 'showTransientNoticeError', error: historySaveFailedNotice(names) });
+        },
+      });
+    void historySync.whileSaving(save).finally(() => {
       // The new versions now have the server's applied period.
       if (!closedRef.current) refreshHistoryPeriods();
     });
@@ -764,7 +789,8 @@ export default function DatabaseTab({
     void fetchDatabaseHistoryListing()
       .then((listing) => {
         if (closedRef.current) return;
-        applyHistoryListing(listing, restore, askedAt);
+        const onScreen = storedVersionIds(stateRef.current.files);
+        applyHistoryListing(historySync.forScreen(listing, onScreen), restore, askedAt);
       })
       .catch(() => {
         // A failed list only means there is nothing to restore; the first add
@@ -808,57 +834,32 @@ export default function DatabaseTab({
   }, []);
 
   /**
-   * Takes the stored versions the settings tab deleted off the screen and
-   * shows the list the server holds now. A version stored after the list was
-   * asked for is not in it yet and stays. A save that started while the list
-   * was read waits: the list is read again once the tab is idle.
+   * Shows the list the server holds after another tab changed it: deleted
+   * versions leave the screen (one stored after the list was asked for is not
+   * in it yet and stays), new ones join, and a name whose baseline is another
+   * version now is analyzed again. A version that only joins a name's history
+   * leaves the analysis and the saved DB as they are.
    */
-  const readHistoryAfterDelete = () => {
-    const askedAt = pinAnswerSeq.current;
-    const known = storedVersionIds(stateRef.current.files);
-    void fetchDatabaseHistoryListing()
-      .then((listing) => {
-        if (closedRef.current) return;
-        if (stateRef.current.savingDb) {
-          listingWorkRef.current = () => historyChangedWorkRef.current();
-          setPendingListing(true);
-          return;
-        }
-        const before = historyRef.current;
-        applyHistoryListing(listing, false, askedAt);
-        const gone = filesGoneFromListing(stateRef.current.files, listing, known);
-        // The user is on the settings tab: removing files must not move focus.
-        const focusBefore = pendingFocus.current;
-        for (const id of gone) removeFile(id);
-        pendingFocus.current = focusBefore;
-        if (
-          gone.length === 0 &&
-          stateRef.current.files.length > 0 &&
-          baselineIdsChanged(stateRef.current.files, before, historyRef.current)
-        ) {
-          analyzeForNewBaseline();
-        }
-      })
-      .catch(() => {
-        // The screen keeps what it shows; the next add or reopen reads the list.
-      });
-  };
-  // The listener below is set once, so it calls the latest render's reader.
-  const historyChangedWorkRef = useRef(readHistoryAfterDelete);
-  historyChangedWorkRef.current = readHistoryAfterDelete;
+  const showHistoryChange = (listing: HistoryListing, askedAt: number, known: ReadonlySet<string>) => {
+    const before = historyRef.current;
+    const taken = historySync.forScreen(listing, storedVersionIds(stateRef.current.files));
+    applyHistoryListing(taken, false, askedAt);
+    // The user is on another tab: removing files must not move focus.
+    const focusBefore = pendingFocus.current;
+    const gone = filesGoneFromListing(stateRef.current.files, listing, known);
+    for (const id of gone) removeFile(id);
+    pendingFocus.current = focusBefore;
 
-  // The settings tab deleted stored versions: read the list once the tab is
-  // idle, like a policy the settings tab saved.
-  useEffect(() => {
-    const onChanged = () => {
-      if (closedRef.current) return;
-      listingWorkRef.current = () => historyChangedWorkRef.current();
-      startListingWork();
-      if (listingWorkRef.current !== null) setPendingListing(true);
-    };
-    window.addEventListener(HISTORY_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(HISTORY_CHANGED_EVENT, onChanged);
-  }, []);
+    const files = stateRef.current.files;
+    const added = mergeRestoredFiles(files, taken).filter((file) => !files.includes(file));
+    const moved = baselinesDiffer(
+      { files, state: before },
+      { files: [...files, ...added], state: historyRef.current },
+    );
+    if (added.length > 0) dispatchSynced({ type: 'restoreHistory', items: added, sameBaseline: !moved });
+    // Taking a file off already analyzes the files that stay.
+    if (moved && (gone.length === 0 || added.length > 0)) analyzeForNewBaseline();
+  };
 
   // A stored list that arrived during an analysis, a save, or the DB
   // auto-download is merged (and a listing another tab asked for is read) as
@@ -873,7 +874,8 @@ export default function DatabaseTab({
     if (!ready) return;
     takePendingRestore();
     startListingWork();
-  }, [state.savingDb, state.phase, autoDownloadingDb, pendingListing]);
+    historySync.resume();
+  }, [state.savingDb, state.phase, autoDownloadingDb, pendingListing, historySync]);
 
   // A baseline that storing a file moved while the DB saved or downloaded is
   // analyzed once both end.
@@ -1294,6 +1296,7 @@ export default function DatabaseTab({
     if (missing.length > 0 || baselineIdsChanged(stateRef.current.files, before, next)) {
       analyzeForNewBaseline(true);
     }
+    historySync.pinsRead(listing);
   };
 
   const consumedHandoffId = useRef<number | null>(null);
@@ -1467,6 +1470,15 @@ export default function DatabaseTab({
     );
   };
 
+  /** [빼기] in the list. A stored version stays in this PC's history, and the list says so. */
+  const handleRemoveVersion = (id: string) => {
+    const file = stateRef.current.files.find((item) => item.id === id);
+    if (file?.serverVersionId !== undefined) {
+      setLiveMessage(announceFor({ kind: 'removed', name: file.name }));
+    }
+    removeFile(id);
+  };
+
   /**
    * One press of a version's Set box: pin it (or unpin the name) on the
    * server, then re-run the current analysis with the new baseline.
@@ -1528,6 +1540,7 @@ export default function DatabaseTab({
         setLiveMessage(
           announceFor({ kind: 'pin', name: press.name, set: decision.versionId !== null }),
         );
+        historySync.pinAnswered(press.name, outcome.pinned);
         if (!baselineIdsChanged(stateRef.current.files, current, next)) return;
         // Changing the active baseline replaces the saved DB context, so stop any
         // active auto-download or manual redownload without aborting DB saves.
@@ -2292,7 +2305,7 @@ export default function DatabaseTab({
       onToggleSet={handleToggleSet}
       expandedKeys={expandedNames}
       onToggleExpanded={toggleExpanded}
-      onRemoveVersion={(fileId) => removeFile(fileId)}
+      onRemoveVersion={handleRemoveVersion}
       removeButton={listCopy.removeButton}
       liveMessage={liveMessage}
       disabled={state.savingDb}
