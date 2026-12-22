@@ -1,4 +1,4 @@
-import type { AnalyzeResult, MaskingPolicy } from './api.ts';
+import type { AnalyzeResult, LoadDbResult, MaskingPolicy } from './api.ts';
 import type { ColumnOverrideDraft } from './overrides.ts';
 import { getOverrideDraft } from './overrides.ts';
 
@@ -14,8 +14,52 @@ export interface PiiColumnInfo {
   recommendation: string;
   patternMask: string | null;
   effectiveMasking: MaskingPolicy;
+  /** Set when the column is the table's own key or links to another table. */
+  keyKind: KeyColumnKind | null;
   maskExample: string;
   hashExample: string;
+}
+
+/** `primary`: the table's own key. `link`: a column that points at another table's key. */
+export type KeyColumnKind = 'primary' | 'link';
+
+/**
+ * Source columns the server keeps whole as keys, per source table: the
+ * table's own key (unless a generated number replaces it) and the columns
+ * that link to another table. The server cannot mask part of a key, since
+ * masked values could collide, so `mask` leaves these unchanged; `hash` does
+ * change them, and the same value on both sides of a link gets the same code.
+ */
+export function keyColumnsByTable(analysis: AnalyzeResult | null): Map<string, Map<string, KeyColumnKind>> {
+  const keys = new Map<string, Map<string, KeyColumnKind>>();
+  if (!analysis) return keys;
+  const surrogateTables = new Set(
+    analysis.loadPlan.tablePlans.filter((plan) => plan.usesSurrogateKey).map((plan) => plan.sourceTable),
+  );
+  const add = (table: string, column: string, kind: KeyColumnKind) => {
+    let columns = keys.get(table);
+    if (!columns) {
+      columns = new Map();
+      keys.set(table, columns);
+    }
+    if (columns.get(column) !== 'primary') columns.set(column, kind);
+  };
+  for (const [table, pk] of Object.entries(analysis.relations.primaryKeys)) {
+    if (pk.recommendSurrogate || surrogateTables.has(table)) continue;
+    for (const column of pk.columns) add(table, column, 'primary');
+  }
+  for (const fk of analysis.relations.foreignKeys) {
+    // A link found inside a split string column is a separate derived column;
+    // the source column itself stays an ordinary column.
+    if (fk.childSlotName !== null) continue;
+    for (const column of fk.childColumns) add(fk.childTable, column, 'link');
+  }
+  return keys;
+}
+
+/** The policy the server really applies: `mask` on a key column leaves it unchanged. */
+export function appliedMasking(policy: MaskingPolicy, keyKind: KeyColumnKind | null): MaskingPolicy {
+  return keyKind !== null && policy === 'mask' ? 'none' : policy;
 }
 
 /**
@@ -175,6 +219,7 @@ export function extractPiiColumns(
   const results: PiiColumnInfo[] = [];
   const profileByTable = new Map(analysis.tables.map((t) => [t.source.tableName, t.profiles]));
   const displayNameByTable = buildTableDisplayNameMap(analysis);
+  const keysByTable = keyColumnsByTable(analysis);
 
   for (const plan of analysis.loadPlan.tablePlans) {
     const parsedNotes = new Map<string, { level: 'L1' | 'L2' | 'L3'; types: string[]; recommendation: string }>();
@@ -204,7 +249,8 @@ export function extractPiiColumns(
       const typeLabels = types.length > 0 ? types.map(labelForSensitiveType) : ['개인정보'];
       const draft = getOverrideDraft(overrides, plan.sourceTable, sourceColumn);
       const serverPolicy = plan.columnMasking[sourceColumn] ?? 'none';
-      const effectiveMasking: MaskingPolicy = draft.masking ?? serverPolicy;
+      const keyKind = keysByTable.get(plan.sourceTable)?.get(sourceColumn) ?? null;
+      const effectiveMasking = appliedMasking(draft.masking ?? serverPolicy, keyKind);
       const profile = profileMap.get(sourceColumn);
       const mapping = mappingMap.get(sourceColumn);
 
@@ -220,6 +266,7 @@ export function extractPiiColumns(
         recommendation: noteInfo?.recommendation ?? '',
         patternMask: profile?.topPatterns[0]?.mask ?? null,
         effectiveMasking,
+        keyKind,
         maskExample: maskPreviewForTypes(types, sourceColumn),
         hashExample: HASH_PREVIEW_EXAMPLE,
       });
@@ -235,6 +282,24 @@ export function unmaskedPiiColumns(
   overrides: Readonly<Record<string, ColumnOverrideDraft>> = {},
 ): PiiColumnInfo[] {
   return extractPiiColumns(analysis, overrides).filter((item) => item.effectiveMasking === 'none');
+}
+
+/**
+ * PII columns a finished save left with their original values. A table the
+ * server reported on is judged by its `maskedColumns`; any other table falls
+ * back to the policy chosen on screen.
+ */
+export function unmaskedAfterSave(
+  items: readonly PiiColumnInfo[],
+  outcome: LoadDbResult,
+): PiiColumnInfo[] {
+  const maskedByTable = new Map(
+    outcome.loadResult.tables.map((table) => [table.targetTable, new Set(table.maskedColumns)]),
+  );
+  return items.filter((item) => {
+    const masked = maskedByTable.get(item.targetTable);
+    return masked ? !masked.has(item.sourceColumn) : item.effectiveMasking === 'none';
+  });
 }
 
 /** Groups PII items by source table for display in modals and banners. */
@@ -278,11 +343,15 @@ export function hasHashMaskingSelection(
   return false;
 }
 
-/** Builds up to 3 distinct synthetic masked examples (e.g. `김*수, 010-****-5678`). */
+/**
+ * Builds up to 3 distinct synthetic masked examples (e.g. `김*수, 010-****-5678`).
+ * Key columns are left out: they are not masked but changed into codes.
+ */
 export function formatPiiPreviewList(items: readonly PiiColumnInfo[], limit = 3): string {
   const seen = new Set<string>();
   const examples: string[] = [];
   for (const item of items) {
+    if (item.keyKind !== null) continue;
     if (seen.has(item.maskExample)) continue;
     seen.add(item.maskExample);
     examples.push(item.maskExample);

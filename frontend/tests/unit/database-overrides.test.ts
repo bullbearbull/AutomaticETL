@@ -95,6 +95,17 @@ test('applyMaskToUnmaskedColumns preserves existing target names while masking P
   assert.equal(masked['customers\0phone']?.masking, 'mask');
 });
 
+test('applyMaskToUnmaskedColumns changes key columns into codes, since part of a key cannot be masked', () => {
+  const masked = applyMaskToUnmaskedColumns({}, [
+    { table: 'applicants', sourceColumn: '이름', keyKind: 'primary' },
+    { table: 'consults', sourceColumn: '전화번호', keyKind: 'link' },
+    { table: 'applicants', sourceColumn: '이메일', keyKind: null },
+  ]);
+  assert.equal(masked['applicants\0이름']?.masking, 'hash');
+  assert.equal(masked['consults\0전화번호']?.masking, 'hash');
+  assert.equal(masked['applicants\0이메일']?.masking, 'mask');
+});
+
 test('classifyTableMappings isolates surrogate and decomposed rows from editable columns', () => {
   const classified = classifyTableMappings([
     {

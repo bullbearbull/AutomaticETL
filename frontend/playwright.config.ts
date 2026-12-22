@@ -37,6 +37,12 @@ process.env.AUTOETL_E2E_HISTORY_DIR ??= join(tmpdir(), `autoetl-e2e-history-${ra
 const HISTORY_DIR = process.env.AUTOETL_E2E_HISTORY_DIR;
 mkdirSync(HISTORY_DIR, { recursive: true });
 
+// Saving with "알아볼 수 없게 바꾸기" creates a secret key under the user's real
+// config folder by default. Give the server a key file of this run instead,
+// shared with the workers the same way.
+process.env.AUTOETL_E2E_MASKING_KEY_FILE ??= join(tmpdir(), `autoetl-e2e-key-${randomUUID()}`, 'masking_key.json');
+const MASKING_KEY_FILE = process.env.AUTOETL_E2E_MASKING_KEY_FILE;
+
 export default defineConfig({
   testDir: './e2e',
   // The server keeps the last 10 ZIPs for all clients, so tests run one at a time.
@@ -74,6 +80,7 @@ export default defineConfig({
       PYTHONIOENCODING: 'utf-8',
       AUTOETL_UI_TOKEN: ACCESS_TOKEN,
       AUTOETL_HISTORY_DIR: HISTORY_DIR,
+      AUTOETL_MASKING_KEY_FILE: MASKING_KEY_FILE,
     },
   },
 });
