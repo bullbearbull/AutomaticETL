@@ -36,6 +36,7 @@ import {
   extractPiiColumns,
   hasHashMaskingSelection,
   keyColumnsByTable,
+  type KeyColumnKind,
 } from './pii.ts';
 import type {
   AnalyzeResult,
@@ -218,6 +219,56 @@ function savedEngineLabel(loadEngine: DbEngine | undefined, dbEngine: DbEngine):
  *   surrogate & decomposed string-slot rows are keyed by table + `targetColumn`
  * - Relations (`표 연결`), save order + folded SQL/report (`저장 순서·정리`), and save summary (`저장 결과`)
  */
+interface MaskCellProps {
+  column: string;
+  masking: MaskingPolicy;
+  keyKind: KeyColumnKind | null;
+  /** Whether a key column says why it cannot be partly masked. */
+  showKeyHint: boolean;
+  hintId: string;
+  isDisabled: boolean;
+  onChange: (policy: MaskingPolicy) => void;
+}
+
+function MaskCell({
+  column,
+  masking,
+  keyKind,
+  showKeyHint,
+  hintId,
+  isDisabled,
+  onChange,
+}: MaskCellProps) {
+  const hint = keyKind !== null && showKeyHint ? resultCopy.keyMaskingHint(keyKind) : null;
+  return (
+    <div className={styles.maskCell}>
+      <select
+        value={masking}
+        disabled={isDisabled}
+        aria-label={resultCopy.maskingInputLabel(column)}
+        aria-describedby={hint ? hintId : undefined}
+        onChange={(e) => onChange(e.target.value as MaskingPolicy)}
+        className={styles.maskSelect}
+      >
+        {MASKING_OPTIONS.map((policy) => {
+          // The server cannot mask part of a key, so that choice is closed.
+          const closed = policy === 'mask' && keyKind !== null;
+          return (
+            <option key={policy} value={policy} disabled={closed}>
+              {closed ? resultCopy.keyMaskOptionLabel : maskingCopy[policy].label}
+            </option>
+          );
+        })}
+      </select>
+      {hint ? (
+        <span id={hintId} className={styles.maskHint}>
+          {hint}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export function ResultPanel({
   headingRef,
   phase,
@@ -606,8 +657,6 @@ export function ResultPanel({
                     draft.masking ?? currentPlan?.columnMasking[col] ?? 'none',
                     keyKind,
                   );
-                  const maskHintId = `${nameHintBaseId}-mask-${idx}`;
-                  const showKeyHint = keyKind !== null && (pii !== undefined || draft.masking === 'mask');
 
                   return (
                     <tr key={`ed:${currentTable.source.tableName}:${col}`}>
@@ -681,37 +730,15 @@ export function ResultPanel({
                       </td>
 
                       <td>
-                        <div className={styles.maskCell}>
-                          <select
-                            value={effectiveMasking}
-                            disabled={savingDb}
-                            aria-label={resultCopy.maskingInputLabel(col)}
-                            aria-describedby={showKeyHint ? maskHintId : undefined}
-                            onChange={(e) =>
-                              onChangeMasking(
-                                currentTable.source.tableName,
-                                col,
-                                e.target.value as MaskingPolicy,
-                              )
-                            }
-                            className={styles.maskSelect}
-                          >
-                            {MASKING_OPTIONS.map((policy) => {
-                              // The server cannot mask part of a key, so that choice is closed.
-                              const closed = policy === 'mask' && keyKind !== null;
-                              return (
-                                <option key={policy} value={policy} disabled={closed}>
-                                  {closed ? resultCopy.keyMaskOptionLabel : maskingCopy[policy].label}
-                                </option>
-                              );
-                            })}
-                          </select>
-                          {showKeyHint ? (
-                            <span id={maskHintId} className={styles.maskHint}>
-                              {resultCopy.keyMaskingHint(keyKind)}
-                            </span>
-                          ) : null}
-                        </div>
+                        <MaskCell
+                          column={col}
+                          masking={effectiveMasking}
+                          keyKind={keyKind}
+                          showKeyHint={pii !== undefined || draft.masking === 'mask'}
+                          hintId={`${nameHintBaseId}-mask-${idx}`}
+                          isDisabled={savingDb}
+                          onChange={(policy) => onChangeMasking(currentTable.source.tableName, col, policy)}
+                        />
                       </td>
                     </tr>
                   );
