@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { fileHistoryCopy } from '../../src/copy/fileHistory.ts';
+import { formatInsertDate } from '../../src/lib/fileHistory.ts';
 import {
   groupsOf,
   initialHistoryState,
@@ -17,8 +18,8 @@ const history: ListHistory = {
   pinned: {},
 };
 
-describe('the shared file list row takes its labels from the tab', () => {
-  test('a row names each version remove button with the label the tab passes', () => {
+describe('the shared file list row', () => {
+  test('every version names its remove button with its insert time', () => {
     const [group] = groupsOf(history);
     assert.ok(group);
     const baseline = resolveBaseline(history, group.name, initialHistoryState.policy);
@@ -30,7 +31,6 @@ describe('the shared file list row takes its labels from the tab', () => {
       {
         serverIds: new Map([['v1', 'v1']]),
         fileIds: new Map(),
-        removeLabel: (name) => `take ${name} out`,
       },
       null,
       0,
@@ -38,8 +38,8 @@ describe('the shared file list row takes its labels from the tab', () => {
     assert.deepEqual(
       row.versions.map((version) => [version.id, version.fileId, version.serverId, version.removeLabel]),
       [
-        ['v2', 'v2', null, 'take notes.pdf out'],
-        ['v1', 'v1', 'v1', 'take notes.pdf out'],
+        ['v2', 'v2', null, fileHistoryCopy.removeLabel('notes.pdf', formatInsertDate(200))],
+        ['v1', 'v1', 'v1', fileHistoryCopy.removeLabel('notes.pdf', formatInsertDate(100))],
       ],
     );
     assert.equal(row.baselineIsLatest, true);

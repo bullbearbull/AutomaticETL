@@ -6,9 +6,10 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { appCopy, errorTemplateCopy, tabLabels, workspaceCopy } from '../src/copy/common.ts';
+import { fileStorageCopy } from '../src/copy/fileHistory.ts';
 import { demoCopy } from '../src/demo/copy.ts';
 import { exportCopy as databaseExportCopy, piiDialogCopy } from '../src/features/database/copy.ts';
-import { exportCopy as extractExportCopy, listCopy, statusText } from '../src/features/extract/copy.ts';
+import { exportCopy as extractExportCopy, listCopy, startCopy, statusText } from '../src/features/extract/copy.ts';
 import { resultCopy as searchResultCopy } from '../src/features/search/copy.ts';
 import { hwpxFile } from '../e2e/support/hwpx.ts';
 import { DEMO_ORIGIN } from '../playwright.demo.config.ts';
@@ -47,6 +48,9 @@ test.afterAll(async () => {
 test('starts the engine under a strict page policy', async () => {
   await expect(page.getByRole('region', { name: demoCopy.regionLabel })).toContainText(demoCopy.lead);
   await expect(page.getByRole('heading', { level: 1, name: appCopy.name })).toBeVisible();
+  // The demo keeps no file after a reload, so it does not say that files stay on this PC.
+  await expect(panel(tabLabels.extract).getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+  await expect(page.getByText(fileStorageCopy.beforeAdd)).toHaveCount(0);
   const policy = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
   // WebAssembly may compile, but no JavaScript eval.
   expect(policy).toContain("script-src 'self' 'wasm-unsafe-eval';");

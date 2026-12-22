@@ -32,7 +32,7 @@ import {
   type HistoryState,
   type ListingHistoryVersion,
 } from '../../lib/historyList.ts';
-import { HISTORY_CHANGED_EVENT, PICKED_POLICY_EVENT, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
+import { PICKED_POLICY_EVENT, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
 import { saveHistoryFiles } from '../../lib/historySave.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
 import {
@@ -42,6 +42,7 @@ import {
   type HandoffOffer,
   type HandoffState,
 } from '../../lib/tabFormats.ts';
+import { useHistorySync } from '../../lib/useHistorySync.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import {
   loadRememberedSearchSettings,
@@ -538,7 +539,6 @@ export default function SearchTab({
       screenHistoryRows(state.files, state.history, historyListing, {
         busyName: setBusyName,
         pressSeq,
-        removeLabel: listCopy.removeFile,
       }),
     [state.files, state.history, historyListing, setBusyName, pressSeq],
   );
@@ -828,6 +828,34 @@ export default function SearchTab({
     });
   };
 
+  // Another tab stored a document or changed a pin, or the settings tab
+  // deleted versions: the list is read again and shown here too.
+  const historySync = useHistorySync('search', state.files, {
+    ask: async () => {
+      const askedAt = pinAnswerSeq.current;
+      const known = storedVersionIds(stateRef.current.files);
+      return { own: searchListing(await fetchHistoryListing()), askedAt, known };
+    },
+    apply: ({ own, askedAt, known }) => {
+      if (closedRef.current) return;
+      // The user is on another tab: removing files must not move focus. A
+      // version stored after the list was asked for is not in it yet and stays.
+      const focusBefore = pendingFocus.current;
+      removeFiles(filesGoneFromListing(stateRef.current.files, own, known));
+      pendingFocus.current = focusBefore;
+      restoreFromListing(own, askedAt);
+    },
+    // Another baseline builds the index again, which ends a build, a search
+    // or a date save that still runs; those finish first.
+    isBusy: () =>
+      stateRef.current.buildPhase === 'building' ||
+      stateRef.current.searching ||
+      savingProvisionDocId !== null,
+  });
+  useEffect(() => {
+    historySync.resume();
+  }, [historySync, state.buildPhase, state.searching, savingProvisionDocId]);
+
   /** Applies another history (pins or policy); a new baseline rebuilds the index. */
   const applyHistory = (history: HistoryState) => {
     const before = stateRef.current;
@@ -859,6 +887,24 @@ export default function SearchTab({
     if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
   };
 
+  /**
+   * Shows the stored versions this screen has not met yet. The index build
+   * takes 50MB at most, so the oldest names that would not fit stay in this
+   * PC's history only and are named once.
+   */
+  const restoreFromListing = (own: HistoryListing, askedAt: number) => {
+    const listing = historySync.forScreen(own, storedVersionIds(stateRef.current.files));
+    const stored = restoredSearchFiles(listing);
+    const { items, skippedNames } = restorableSearchFiles(
+      stateRef.current.files,
+      stored,
+      historyFromListing(listing),
+    );
+    historySync.met(storedVersionIds(stored));
+    applyStoredListing(listing, items, askedAt);
+    if (skippedNames.length > 0) showHistoryNotice(historyRestoreTooLargeNotice(skippedNames));
+  };
+
   /** Re-reads the stored list for the applied dates the rows show. */
   const refreshHistoryDates = () => {
     void fetchHistoryListing()
@@ -879,20 +925,27 @@ export default function SearchTab({
    */
   const storeInHistory = (items: readonly SearchFileItem[]) => {
     if (historyUnavailableRef.current || items.length === 0) return;
-    historySaveChain.current = historySaveChain.current
-      .then(() => {
-        if (closedRef.current || historyUnavailableRef.current) return;
-        return saveBatchInHistory(items);
-      })
-      .catch(() => undefined);
+    void historySync.whileSaving((noteStored) => {
+      historySaveChain.current = historySaveChain.current
+        .then(() => {
+          if (closedRef.current || historyUnavailableRef.current) return;
+          return saveBatchInHistory(items, noteStored);
+        })
+        .catch(() => undefined);
+      return historySaveChain.current;
+    });
   };
 
-  const saveBatchInHistory = (items: readonly SearchFileItem[]) =>
+  const saveBatchInHistory = (
+    items: readonly SearchFileItem[],
+    noteStored: (versionId: string) => void,
+  ) =>
     saveHistoryFiles(items, {
       isClosed: () => closedRef.current,
       read: (file) => readFileAsBase64(file),
       add: (request) => addHistoryFile(request),
       saved: (stored) => {
+        noteStored(stored.versionId);
         const before = stateRef.current;
         const next = dispatchSynced({ type: 'historySaved', id: stored.id, versionId: stored.versionId });
         if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
@@ -913,16 +966,7 @@ export default function SearchTab({
     void fetchHistoryListing()
       .then((listing) => {
         if (closedRef.current) return;
-        const own = searchListing(listing);
-        // The index build takes 50MB at most, so the oldest names that would
-        // not fit stay in this PC's history only.
-        const { items, skippedNames } = restorableSearchFiles(
-          stateRef.current.files,
-          restoredSearchFiles(own),
-          historyFromListing(own),
-        );
-        applyStoredListing(own, items, askedAt);
-        if (skippedNames.length > 0) showHistoryNotice(historyRestoreTooLargeNotice(skippedNames));
+        restoreFromListing(searchListing(listing), askedAt);
       })
       .catch(() => {
         // Nothing to restore: the first add that meets the same failure says so.
@@ -941,45 +985,11 @@ export default function SearchTab({
     return () => window.removeEventListener(PICKED_POLICY_EVENT, onPicked);
   }, []);
 
-  /**
-   * Takes the stored versions the settings tab deleted off the screen, then
-   * shows the list and pins the server holds now. A version stored after the
-   * list was asked for is not in it yet and stays.
-   */
-  const readHistoryAfterDelete = () => {
-    const askedAt = pinAnswerSeq.current;
-    const known = storedVersionIds(stateRef.current.files);
-    void fetchHistoryListing()
-      .then((listing) => {
-        if (closedRef.current) return;
-        const own = searchListing(listing);
-        // The user is on the settings tab: removing files must not move focus.
-        const focusBefore = pendingFocus.current;
-        removeFiles(filesGoneFromListing(stateRef.current.files, own, known));
-        pendingFocus.current = focusBefore;
-        applyStoredListing(own, [], askedAt);
-      })
-      .catch(() => {
-        // The screen keeps what it shows; the next add or reopen reads the list.
-      });
-  };
-  // The listener below is set once, so it calls the latest render's reader.
-  const historyChangedWorkRef = useRef(readHistoryAfterDelete);
-  historyChangedWorkRef.current = readHistoryAfterDelete;
-
-  // The settings tab deleted stored versions: read the list again.
-  useEffect(() => {
-    const onChanged = () => {
-      if (!closedRef.current) historyChangedWorkRef.current();
-    };
-    window.addEventListener(HISTORY_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(HISTORY_CHANGED_EVENT, onChanged);
-  }, []);
-
   /** After a press the server may have changed: show the pins it holds now. */
   const syncPinsFromServer = (listing: HistoryListing, askedAt: number) => {
     const own = searchListing(listing);
     applyStoredListing(own, missingPinnedFiles(stateRef.current.files, own), askedAt);
+    historySync.pinsRead(own);
   };
 
   /**
@@ -1031,6 +1041,7 @@ export default function SearchTab({
         // Applied to the history as it is now, not to the snapshot at the press.
         notePinAnswer(press.name);
         applyHistory(applyServerPin(stateRef.current.history, press.name, outcome.pinned));
+        historySync.pinAnswered(press.name, outcome.pinned);
       })
       .catch(async () => {
         if (closedRef.current) return;
@@ -1160,7 +1171,14 @@ export default function SearchTab({
     }
   };
 
-  const removeFile = (id: string) => removeFiles([id]);
+  /** [빼기] in the list. A stored version stays in this PC's history, and the list says so. */
+  const handleRemoveVersion = (id: string) => {
+    const file = stateRef.current.files.find((item) => item.id === id);
+    if (file?.serverVersionId !== undefined) {
+      setLiveMessage(announceFor({ kind: 'removed', name: file.name }));
+    }
+    removeFiles([id]);
+  };
 
   /** Takes files off the screen and builds the index once for those that stay. */
   const removeFiles = (ids: readonly string[]) => {
@@ -1820,7 +1838,7 @@ export default function SearchTab({
                   onToggleSet={handleToggleSet}
                   expandedKeys={expandedNames}
                   onToggleExpanded={toggleExpanded}
-                  onRemoveVersion={removeFile}
+                  onRemoveVersion={handleRemoveVersion}
                   removeButton={listCopy.removeButton}
                   liveMessage={liveMessage}
                   disabled={state.buildPhase === 'building'}

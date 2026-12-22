@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { fileHistoryCopy } from '../../src/copy/fileHistory.ts';
-import { listCopy, searchErrorCopy } from '../../src/features/search/copy.ts';
+import { searchErrorCopy } from '../../src/features/search/copy.ts';
 import {
   baselineChanged,
   baselineSearchFiles,
@@ -148,11 +148,7 @@ describe('one baseline version per name goes into the index', () => {
   });
 
   test('the list shows one row per name with the baseline the index gets', () => {
-    const rows = screenHistoryRows(files, LATEST, [], {
-      busyName: null,
-      pressSeq: 0,
-      removeLabel: listCopy.removeFile,
-    });
+    const rows = screenHistoryRows(files, LATEST, [], { busyName: null, pressSeq: 0 });
     assert.deepEqual(
       rows.map((row) => [row.name, row.versions.length, row.baselineIsLatest]),
       [
@@ -160,7 +156,6 @@ describe('one baseline version per name goes into the index', () => {
         ['안내.docx', 1, true],
       ],
     );
-    assert.equal(rows[0]?.versions[0]?.removeLabel, listCopy.removeFile('규정.docx'));
   });
 });
 
@@ -258,6 +253,27 @@ describe('opening the tab restores what the index can take', () => {
     const oldest = restorableSearchFiles([], restored, { policy: 'oldest', pins: {} }, 50);
     assert.deepEqual(oldest.items.map((file) => file.id), ['history-new']);
     assert.deepEqual(oldest.skippedNames, ['mid.docx', 'old.docx']);
+  });
+
+  test('a larger version from another tab stays in history when the index could not take it', () => {
+    const onScreen = [
+      stored('a1', 'a.xlsx', 1, 10),
+      stored('b1', 'b.xlsx', 2, 30),
+    ];
+    const newer = stored('a2', 'a.xlsx', 5, 30);
+    // 30 + 30 is over the limit, so a.xlsx keeps the version it shows.
+    const over = restorableSearchFiles(onScreen, [...onScreen, newer], LATEST, 50);
+    assert.deepEqual(over.items.map((file) => file.id), ['history-b1']);
+    assert.deepEqual(over.skippedNames, ['a.xlsx']);
+    // It comes in when it fits, and when it is not the baseline.
+    const fits = restorableSearchFiles(onScreen, [...onScreen, newer], LATEST, 60);
+    assert.deepEqual(fits.items.map((file) => file.id), ['history-a1', 'history-b1', 'history-a2']);
+    const oldest = restorableSearchFiles(onScreen, [newer], { policy: 'oldest', pins: {} }, 50);
+    assert.deepEqual(oldest.items.map((file) => file.id), ['history-a2']);
+    assert.deepEqual(oldest.skippedNames, []);
+    // A screen that is over the limit already may still get smaller.
+    const smaller = stored('b2', 'b.xlsx', 6, 25);
+    assert.deepEqual(restorableSearchFiles(onScreen, [smaller], LATEST, 30).skippedNames, []);
   });
 
   test('names on screen keep every stored version and count toward the limit', () => {

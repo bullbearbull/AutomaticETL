@@ -138,7 +138,6 @@ export const listCopy = {
   /** The picker shown when more than one name has its own result. */
   viewingFileLabel: '결과로 볼 파일',
   removeButton: '빼기',
-  removeFile: (name: string) => `${withParticle(name, '을/를')} 목록에서 빼기`,
   queued: '기다리는 중',
   reading: '읽는 중',
   unsupported: '읽을 수 없어요',

@@ -23,6 +23,7 @@ export { MarkdownView, type MarkdownViewProps } from './MarkdownView/MarkdownVie
 export { StartScreen, type StartScreenProps } from './StartScreen/StartScreen.tsx';
 export { StatusBar, type StatusBarProps, type StatusTone } from './StatusBar/StatusBar.tsx';
 export { StepIndicator, type StepIndicatorProps, type StepNumber } from './StepIndicator/StepIndicator.tsx';
+export { StorageNote, type StorageNoteProps } from './StorageNote/StorageNote.tsx';
 export { TrustBadge } from './TrustBadge/TrustBadge.tsx';
 export { VisuallyHidden, type VisuallyHiddenProps } from './VisuallyHidden/VisuallyHidden.tsx';
 export { Workspace, type WorkspaceProps } from './Workspace/Workspace.tsx';

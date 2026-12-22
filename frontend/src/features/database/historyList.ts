@@ -15,7 +15,6 @@ import {
   type ListHistory,
   type ListingHistoryVersion,
 } from '../../lib/historyList.ts';
-import { listCopy } from './copy.ts';
 import type { DatabaseFileItemWithHistory } from './state.ts';
 
 /** The screen's files as the list history under `state`. */
@@ -50,11 +49,7 @@ export function fileHistoryRows(
   busyName: string | null,
   pressSeq: number,
 ): HistoryRow[] {
-  return screenHistoryRows(files, state, listing, {
-    busyName,
-    pressSeq,
-    removeLabel: listCopy.removeFile,
-  });
+  return screenHistoryRows(files, state, listing, { busyName, pressSeq });
 }
 
 /** The on-screen file each name's baseline version is, in first-inserted order. */

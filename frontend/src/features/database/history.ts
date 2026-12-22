@@ -669,8 +669,20 @@ export function baselineIdsChanged(
   before: HistoryState,
   after: HistoryState,
 ): boolean {
-  const prev = baselineIds(files, before);
-  const next = baselineIds(files, after);
+  return baselinesDiffer({ files, state: before }, { files, state: after });
+}
+
+/**
+ * True when a request would send other files after the list changed: a new
+ * name, or a new version or pin that moved a name's baseline. A version that
+ * only joins a name's history sends the same files as before.
+ */
+export function baselinesDiffer(
+  before: { files: readonly DatabaseFileViewItem[]; state: HistoryState },
+  after: { files: readonly DatabaseFileViewItem[]; state: HistoryState },
+): boolean {
+  const prev = baselineIds(before.files, before.state);
+  const next = baselineIds(after.files, after.state);
   return prev.length !== next.length || prev.some((id, index) => id !== next[index]);
 }
 

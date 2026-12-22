@@ -23,7 +23,8 @@ import {
   sendPinPress,
   serverPinOf,
 } from '../../src/lib/historyList.ts';
-import { listCopy } from '../../src/features/database/copy.ts';
+import { fileHistoryCopy } from '../../src/copy/fileHistory.ts';
+import { formatInsertDate } from '../../src/lib/fileHistory.ts';
 import type { DatabaseFileItemWithHistory } from '../../src/features/database/state.ts';
 import { removeVersion, setPinned } from '../../src/lib/fileHistory.ts';
 
@@ -56,8 +57,8 @@ function state(pins: Record<string, string> = {}, policy: 'latest' | 'oldest' = 
 
 const NO_LISTING: ListingHistoryVersion[] = [];
 
-describe('the DB tab names each version remove button with its own label', () => {
-  test('every version of a row carries the DB list remove label of its name', () => {
+describe('the remove buttons of one name can be told apart', () => {
+  test('every version names its remove button with its own insert time', () => {
     const rows = fileHistoryRows(
       [file('a', 'report.csv', 100), file('b', 'report.csv', 300)],
       state(),
@@ -67,7 +68,7 @@ describe('the DB tab names each version remove button with its own label', () =>
     );
     assert.deepEqual(
       rows[0]?.versions.map((version) => version.removeLabel),
-      [listCopy.removeFile('report.csv'), listCopy.removeFile('report.csv')],
+      [300, 100].map((insertedAt) => fileHistoryCopy.removeLabel('report.csv', formatInsertDate(insertedAt))),
     );
   });
 });
@@ -134,6 +135,24 @@ describe('the file list shows one row per name with the baseline version', () =>
     assert.equal(
       appliedPeriodText({ id: 'a', name: 'a.csv', insertedAt: 1, effectiveStartDate: '2026-01-02' }),
       '쓰는 기간: 2026-01-02부터',
+    );
+  });
+
+  test('the open end of the server is not shown as a date', () => {
+    const version = { id: 'a', name: 'a.csv', insertedAt: 1, effectiveStartDate: '2026-01-02' };
+    assert.equal(
+      appliedPeriodText({ ...version, effectiveEndDate: '2999-12-31' }),
+      '쓰는 기간: 2026-01-02 ~ 끝나는 날 없음',
+    );
+  });
+
+  test('a version replaced on its own first day says so instead of ending before it starts', () => {
+    const version = { id: 'a', name: 'a.csv', insertedAt: 1, effectiveStartDate: '2026-01-02' };
+    assert.equal(appliedPeriodText({ ...version, effectiveEndDate: '2026-01-01' }), fileHistoryCopy.appliedReplaced);
+    // A version used for exactly one day keeps both dates.
+    assert.equal(
+      appliedPeriodText({ ...version, effectiveEndDate: '2026-01-02' }),
+      '쓰는 기간: 2026-01-02 ~ 2026-01-02',
     );
   });
 
