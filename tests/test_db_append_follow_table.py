@@ -116,12 +116,41 @@ def test_repeated_keys_stop_before_a_row_is_lost(db: AppendDb) -> None:
     )
 
     with pytest.raises(
-        InputError, match=r"`구매` 표에 이어서.*`회원번호` 값으로 행을 구분하는데.*값이 7개"
+        InputError, match=r"`구매` 표에 이어서.*`회원번호` 값으로 행을 구분하는데.*행이 23개"
     ):
         db.load(repeated)
 
     assert db.rows('SELECT * FROM "구매" WHERE "회원번호" > \'M003\'') == []
     assert db.rows('SELECT "status" FROM "_etl_load_batches"') == [("succeeded",)]
+
+
+@pytest.mark.parametrize("again", ["+1104", "01104", '"1,104"'])
+def test_numbers_written_differently_are_the_same_key(db: AppendDb, again: str) -> None:
+    header = "회원번호,상품,수량"
+    db.load(db.write(["1101,연필,1", "1102,공책,2", "1103,자,3"], header=header, name="구매"))
+    # 글자로는 다른 번호지만 저장하면 같은 정수라, 앞 행이 뒤 행으로 바뀐다.
+    repeated = db.write(
+        ["1104,연필,1", f"{again},연필,2", "1105,자,3", "1106,자,3"], header=header, name="구매"
+    )
+
+    with pytest.raises(InputError, match=r"`회원번호` 값으로 행을 구분하는데.*행이 1개"):
+        db.load(repeated)
+
+    assert db.rows('SELECT "회원번호" FROM "구매" ORDER BY 1') == [(1101,), (1102,), (1103,)]
+
+
+def test_days_written_differently_are_the_same_key(db: AppendDb) -> None:
+    db.run('CREATE TABLE "방문" ("날짜" DATE PRIMARY KEY, "매장" VARCHAR(10), "수" INTEGER)')
+    repeated = db.write(
+        ["2026-01-04,본점,1", "2026.01.04,본점,2", "2026-01-05,본점,2", "2026-01-06,별관,1"],
+        header="날짜,매장,수",
+        name="방문",
+    )
+
+    with pytest.raises(InputError, match=r"`날짜` 값으로 행을 구분하는데.*행이 1개"):
+        db.load(repeated)
+
+    assert _count(db, "방문") == 0
 
 
 def test_blank_keys_are_set_aside_instead_of_stopping(db: AppendDb) -> None:

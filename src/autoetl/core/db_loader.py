@@ -62,7 +62,11 @@ from autoetl.contracts import (
     TargetColumn,
     TargetTable,
 )
-from autoetl.core.append_plan import follow_stored_keys, reject_masked_links
+from autoetl.core.append_plan import (
+    follow_stored_keys,
+    reject_masked_links,
+    repeated_key_refusal,
+)
 from autoetl.core.context import RAW_TABLE, quote_identifier
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
 from autoetl.core.embedded_values import EMBEDDED_DETECTOR
@@ -3165,6 +3169,8 @@ def _load_single_table(
     actual_updated = 0
     table_warnings: list[str] = []
     if dedup_replaced > 0:
+        if stored is not None:
+            raise repeated_key_refusal(stored, pk_cols, dedup_replaced)
         table_warnings.append(
             f"`{target_table.name}` 동일 파일 내 PK 중복 {dedup_replaced:,}건을 "
             "마지막 유효 행으로 대체했습니다."
@@ -3411,7 +3417,7 @@ def load_tables(
         )
         stored = _stored_tables(db_path, norm_engine, list(source_hashes), duplicate_sources)
         relations, key_notices, hashed_before = follow_stored_keys(
-            mctx, tables, relations, spec, stored, name_style=resolved_name_style
+            tables, relations, spec, stored, name_style=resolved_name_style
         )
         override_warnings: list[str] = []
         if auto_mask_pii:
