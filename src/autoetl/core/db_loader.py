@@ -62,6 +62,11 @@ from autoetl.contracts import (
     TargetColumn,
     TargetTable,
 )
+from autoetl.core.append_plan import (
+    follow_stored_keys,
+    reject_masked_links,
+    repeated_key_refusal,
+)
 from autoetl.core.context import RAW_TABLE, quote_identifier
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
 from autoetl.core.embedded_values import EMBEDDED_DETECTOR
@@ -87,6 +92,7 @@ from autoetl.core.relations_multi import MIN_INCLUSION_RATE, analyze_multi_table
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity
+from autoetl.core.stored_tables import StoredTable, read_stored_tables
 from autoetl.security.masking_key import MaskingKey, get_or_create_masking_key, read_masking_key
 
 _parse_temporal_date = parse_temporal_date
@@ -127,6 +133,9 @@ AUDIT_COLUMNS: tuple[str, ...] = (
     "_etl_loaded_at",
 )
 
+# `postgresql://…`(드라이버 이름이 붙은 것 포함)과 `host=… dbname=…` 모양의 접속 주소.
+_POSTGRES_URL_RE = re.compile(r"\s*postgres(?:ql)?(?:\+\w+)?:/", re.IGNORECASE)
+_POSTGRES_KEYWORDS_RE = re.compile(r"(?:^|\s)(?:dbname|host)\s*=", re.IGNORECASE)
 _CURRENCY_SHAPE_RE = re.compile(CURRENCY_DECIMAL_SHAPE)
 _CURRENCY_STRIP_RE = re.compile(r"[₩$원,\s]")
 _INT_RE = re.compile(r"^[+-]?\d+$")
@@ -622,11 +631,27 @@ def _connect_duckdb(target: str | Path, *, read_only: bool = False) -> Any:
     return conn
 
 
+def _is_postgres_address(target: str) -> bool:
+    return bool(_POSTGRES_URL_RE.match(target) or _POSTGRES_KEYWORDS_RE.search(target))
+
+
+def _reject_postgres_address(target: str | Path, engine: str) -> None:
+    """PostgreSQL 주소를 파일 DB의 이름으로 받아 엉뚱한 파일을 만들지 않는다."""
+    if engine != "postgres" and _is_postgres_address(str(target)):
+        # 주소에는 비밀번호가 들어 있을 수 있어 그대로 보여 주지 않는다.
+        raise InputError(
+            f"PostgreSQL 주소인데 DB 종류가 {engine}로 되어 있습니다. PostgreSQL에 저장하려면 "
+            "DB 종류를 postgres로 고르고(명령줄에서는 --engine postgres), 파일에 저장하려면 "
+            "DB 파일 경로를 적어 주세요."
+        )
+
+
 class _DbAdapter:
     """SQLite · DuckDB · 선택적 PostgreSQL(psycopg) 공통 경량 DB 어댑터."""
 
     def __init__(self, target: str | Path, engine: str, *, read_only: bool = False) -> None:
         self.engine = _normalize_engine(engine)
+        _reject_postgres_address(target, self.engine)
         self.target_str = str(target)
         self.placeholder = "%s" if self.engine == "postgres" else "?"
         self._conn: Any = None
@@ -2628,12 +2653,18 @@ def _is_integrity_error(exc: Exception, engine: str) -> bool:
     }
 
 
-def _stored_columns(
-    db_path: str | Path, engine: str, tables: Collection[str]
-) -> dict[str, list[str]]:
-    """이어서 저장할 DB가 이미 있으면 지정한 표마다 열 이름을 읽는다."""
+def _stored_tables(
+    db_path: str | Path,
+    engine: str,
+    tables: Collection[str],
+    duplicate_sources: Mapping[str, str],
+) -> dict[str, StoredTable]:
+    """이어서 저장할 DB가 이미 있으면 이번에 저장할 표의 구조를 읽는다.
+
+    같은 원본을 이미 저장해 이번에 건너뛸 표는 맞출 것이 없으므로 넣지 않는다.
+    """
     is_new = engine != "postgres" and (_is_memory_target(db_path) or not Path(db_path).exists())
-    if is_new or not tables:
+    if is_new:
         return {}
     try:
         adapter = _DbAdapter(db_path, engine, read_only=True)
@@ -2641,9 +2672,35 @@ def _stored_columns(
         # 읽기 전용으로 열 수 없는 파일은 적재와 같은 일반 연결로 조회만 한다.
         adapter = _DbAdapter(db_path, engine)
     try:
-        return {table: adapter.existing_columns(table) for table in tables}
+        wanted = [
+            table
+            for table in tables
+            if table not in duplicate_sources
+            or not _has_loaded_source(adapter, table, duplicate_sources[table])
+        ]
+        return read_stored_tables(adapter, wanted)
     finally:
         adapter.close()
+
+
+def _reject_case_variant(adapter: _DbAdapter, table: str, columns: Iterable[str]) -> None:
+    """이름의 대소문자만 다른 표가 있는데 거기에 넣을 열이 모자라면 까닭을 알린다.
+
+    SQLite와 DuckDB는 두 이름을 같은 표로 보아 새 표를 만들지 않는다. 열이 모두 있으면 그 표에
+    그대로 저장된다.
+    """
+    if adapter.engine == "postgres":
+        return
+    key = _name_key(adapter, table)
+    for name in adapter.list_user_tables():
+        if name == table or _name_key(adapter, name) != key:
+            continue
+        there = {_name_key(adapter, column) for column in adapter.existing_columns(name)}
+        if any(_name_key(adapter, column) not in there for column in columns):
+            raise InputError(
+                f"DB에 대소문자만 다른 `{name}` 표가 있어 `{table}` 표에 저장할 수 없습니다. "
+                "DB에서 그 표의 이름을 소문자로 바꾸거나 새 DB에 저장해 주세요."
+            )
 
 
 def _unmade_slots(adapter: _DbAdapter, table_name: str, columns: Collection[str]) -> dict[str, str]:
@@ -2679,17 +2736,112 @@ def _insert_rows(
     """행을 저장한다. 값을 꼭 넣어야 하는 열을 채울 수 없어 실패하면 그 열과 할 일을 알린다."""
     # PostgreSQL과 DuckDB는 오류가 난 트랜잭션에서 조회할 수 없어 저장하기 전에 확인해 둔다.
     unfilled = [f"`{c}`" for c in adapter.required_columns(table_name) if c not in columns]
+    refusal = InputError(
+        f"`{table_name}` 표에 이어서 저장할 수 없습니다. 이 표의 {', '.join(unfilled)} 열은 "
+        "빈칸을 받지 않는데 이번에는 넣을 값이 없습니다. 파일의 열과 저장 설정이 앞서 저장할 "
+        "때와 같은지 확인해 주세요. 같은데도 멈추면 새 DB에 기본 설정(관리 테이블 포함)으로 "
+        "앞서 저장한 파일부터 차례로 저장해 주세요."
+    )
+    # DuckDB는 있던 행을 고칠 때 빠진 필수 열을 거절하지 않고 옛 값을 남긴다. 어느 열이 떼어 낸
+    # 조각인지 적어 둔 기록도 없으면 바뀌기 전 조각이 남을 수 있어 먼저 멈춘다.
+    if unfilled and adapter.engine == "duckdb" and not _has_column_records(adapter, table_name):
+        raise refusal
     try:
         adapter.executemany(insert_sql, rows)
     except Exception as exc:
         if not unfilled or exc.__class__.__name__ not in _NOT_NULL_ERRORS:
             raise
+        raise refusal from exc
+
+
+def _has_column_records(adapter: _DbAdapter, table_name: str) -> bool:
+    """앞서 이 표에 저장할 때 열마다 무엇을 넣었는지 적어 둔 기록이 있는지 본다."""
+    return adapter.table_exists("_etl_column_registry") and bool(
+        adapter.fetchall(
+            f'SELECT 1 FROM "_etl_column_registry" WHERE "target_table" = {adapter.placeholder} '
+            "LIMIT 1",
+            (table_name,),
+        )
+    )
+
+
+# 앞서 만든 표가 값이나 열을 받지 않을 때 DB가 내는 오류와 그 상위 오류의 이름.
+_REFUSALS = frozenset(
+    {
+        # 세 DB에 함께 있는 상위 이름: 제약 위반, 열 형식에 맞지 않는 값
+        "IntegrityError",
+        "DataError",
+        # SQLite: 64비트를 넘는 정수
+        "OverflowError",
+        # DuckDB와 PostgreSQL: 맞는 키나 열이 없음, 값의 형식이 다름, DB가 매기는 번호
+        "BinderException",
+        "InvalidColumnReference",
+        "DatatypeMismatch",
+        "GeneratedAlways",
+    }
+)
+
+
+@contextmanager
+def _explained_refusal(stored: StoredTable | None) -> Iterator[None]:
+    """앞서 만든 표가 이번 값을 받지 않으면 내부 오류 대신 까닭과 할 일을 알린다.
+
+    디스크가 꽉 찼거나 DB가 잠긴 것처럼 표와 상관없는 오류는 그대로 둔다.
+    """
+    try:
+        yield
+    except Exception as exc:
+        names = {cls.__name__ for cls in type(exc).__mro__}
+        # SQLite는 맞는 키가 없다는 오류를 잠김 오류와 같은 종류로 낸다.
+        refused = names & _REFUSALS or "ON CONFLICT clause does not match" in str(exc)
+        if stored is None or not refused:
+            raise
+        unique = ", ".join(dict.fromkeys(f"`{c}`" for cols in stored.unique_sets for c in cols))
         raise InputError(
-            f"`{table_name}` 표에 이어서 저장할 수 없습니다. 이 표의 {', '.join(unfilled)} 열은 "
-            "빈칸을 받지 않는데 이번에는 넣을 값이 없습니다. 파일의 열과 저장 설정이 앞서 저장할 "
-            "때와 같은지 확인해 주세요. 같은데도 멈추면 새 DB에 기본 설정(관리 테이블 포함)으로 "
-            "앞서 저장한 파일부터 차례로 저장해 주세요."
+            f"`{stored.name}` 표에 이어서 저장할 수 없습니다. 이번 파일의 값이나 저장 설정이 앞서 "
+            "만든 표의 키, 유일 제약, 열 형식, 다른 표와의 연결 가운데 하나에 맞지 않아 DB가 받지 "
+            "않았습니다."
+            + (f" 이 표는 {unique} 값이 겹치는 행을 받지 않습니다." if unique else "")
+            + " 저장한 것은 없습니다. 파일의 열과 저장 설정이 앞서 저장할 때와 같은지 확인하거나 "
+            "새 DB에 저장해 주세요."
         ) from exc
+
+
+def _references(
+    target_table: TargetTable, stored: StoredTable | None
+) -> dict[str, tuple[str, str]]:
+    """열마다 가리키는 다른 표의 열을 모은다. DB가 이미 지키는 연결이 있으면 그것을 따른다."""
+    links = stored.links if stored is not None else {}
+    references: dict[str, tuple[str, str]] = {}
+    for col in target_table.columns:
+        # 자기 표를 가리키는 열은 같은 파일의 행끼리 이어질 수 있어 DB가 판단하게 둔다.
+        if col.name in links and links[col.name][0] != target_table.name:
+            references[col.name] = links[col.name]
+        elif col.foreign_key is not None:
+            parent, rest = col.foreign_key.split("(", 1)
+            references[col.name] = (parent, rest.rstrip(")"))
+    return references
+
+
+def _link_text(value: Any) -> str:
+    """이어진 두 열의 값을 비교할 글자로 바꾼다. 한쪽이 숫자, 다른 쪽이 글자여도 DB는 잇는다."""
+    if isinstance(value, (int, float, Decimal)) and math.isfinite(value):
+        number = Decimal(int(value)) if isinstance(value, bool) else Decimal(str(value))
+        return format(number.normalize(), "f")
+    return str(_normalize_key_for_lookup(value))
+
+
+def _sqlite_links_to(adapter: _DbAdapter, table: str, column: str, value: Any) -> bool:
+    """SQLite가 `value`를 부모 열의 값과 같다고 보는지 DB에 묻는다.
+
+    SQLite는 부모 열의 형식과 대소문자 규칙으로 견주어 글자 `007`을 숫자 7에 잇기도 한다.
+    """
+    return adapter.engine == "sqlite" and bool(
+        adapter.fetchall(
+            f"SELECT 1 FROM {_qi(table)} WHERE {_qi(column)} = ? LIMIT 1",
+            (value,),
+        )
+    )
 
 
 def _load_single_table(
@@ -2709,6 +2861,7 @@ def _load_single_table(
     capture_rollback_snapshots: bool = True,
     skipped_key_masking: Mapping[str, MaskingPolicy] | None = None,
     hash_key: bytes | None = None,
+    stored: StoredTable | None = None,
 ) -> tuple[
     int,
     int,
@@ -2749,16 +2902,13 @@ def _load_single_table(
         slot_rx_by_target[col.name] = _resolve_slot_regex(mapping, cls_by_col)
 
     # 라이브 DB에서 부모 FK 키 집합 조회
-    parent_keys: dict[str, set[Any]] = {}
-    for col in target_table.columns:
-        if col.foreign_key is None:
-            continue
-        p_tbl, rest = col.foreign_key.split("(", 1)
-        p_col = rest.rstrip(")")
+    references = _references(target_table, stored)
+    parent_keys: dict[str, set[str]] = {}
+    for col_name, (p_tbl, p_col) in references.items():
         rows_p = adapter.fetchall(
             f"SELECT DISTINCT {_qi(p_col)} FROM {_qi(p_tbl)} WHERE {_qi(p_col)} IS NOT NULL"
         )
-        parent_keys[col.name] = {_normalize_key_for_lookup(r[0]) for r in rows_p}
+        parent_keys[col_name] = {_link_text(r[0]) for r in rows_p}
 
     # 서로게이트 IDENTITY 컬럼이 포함된 PK(단일 또는 Analytics 파티션 복합 PK)는
     # 모든 신규 행이 고유 시퀀스 ID를 받으므로 비-IDENTITY 파티션 컬럼 단독 중복 검사를 하지 않는다.
@@ -2811,6 +2961,8 @@ def _load_single_table(
         and not adapter.sqlite_single_identity_pk(target_table.name, surr_col.name)
     ):
         omit_identity_in_insert = False
+    if surr_col is not None and stored is not None and surr_col.name in stored.numbered_by_db:
+        omit_identity_in_insert = True
     insert_cols = [
         c for c in target_table.columns if not (omit_identity_in_insert and c.is_identity)
     ]
@@ -2915,16 +3067,18 @@ def _load_single_table(
 
         # FK 부모 존재 검사
         if err_cat is None:
-            for col in target_table.columns:
-                if col.foreign_key is None:
-                    continue
-                fk_val = converted.get(col.name)
+            for col_name, (p_tbl, p_col) in references.items():
+                fk_val = converted.get(col_name)
                 if fk_val is None:
                     continue
-                if _normalize_key_for_lookup(fk_val) not in parent_keys.get(col.name, set()):
+                if _link_text(fk_val) not in parent_keys[col_name] and not (
+                    stored is not None
+                    and col_name in stored.links
+                    and _sqlite_links_to(adapter, p_tbl, p_col, fk_val)
+                ):
                     err_cat = "fk_orphan"
-                    err_col = col.name
-                    err_detail = f"참조 부모({col.foreign_key})에 존재하지 않는 고아 외래 키"
+                    err_col = col_name
+                    err_detail = f"참조 부모({p_tbl}({p_col}))에 존재하지 않는 고아 외래 키"
                     break
 
         if err_cat is not None:
@@ -3018,6 +3172,8 @@ def _load_single_table(
     actual_updated = 0
     table_warnings: list[str] = []
     if dedup_replaced > 0:
+        if stored is not None:
+            raise repeated_key_refusal(stored, pk_cols, dedup_replaced)
         table_warnings.append(
             f"`{target_table.name}` 동일 파일 내 PK 중복 {dedup_replaced:,}건을 "
             "마지막 유효 행으로 대체했습니다."
@@ -3103,7 +3259,8 @@ def _load_single_table(
                     incoming_pks,
                 )
 
-        _insert_rows(adapter, target_table.name, insert_col_names, insert_sql, valid_rows)
+        with _explained_refusal(stored):
+            _insert_rows(adapter, target_table.name, insert_col_names, insert_sql, valid_rows)
 
         if do_upsert_update and table_existed_before and count_before is not None:
             cnt_after_row = adapter.fetchone(f"SELECT COUNT(*) FROM {_qi(target_table.name)}")
@@ -3167,10 +3324,12 @@ def _with_auto_masking(
     tables: Sequence[TableProfileBundle],
     relations: MultiTableRelationAnalysis,
     spec: SchemaOverrideSpec,
+    hashed_before: Collection[tuple[str, str]],
 ) -> SchemaOverrideSpec:
     """찾아낸 개인정보(L2/L3) 열에 보호 정책을 더한다. 키 열은 ``hash``, 나머지는 ``mask``다.
 
     적재 계획은 키 열의 ``mask``를 적용하지 않으므로, 키 열에 ``mask``를 주면 원래 값이 남는다.
+    ``hashed_before``는 앞서 키로 해시해 저장한 원본 열이라 이번에도 키 열로 본다.
     """
     detected = [
         (tb.source.table_name, item.column)
@@ -3181,7 +3340,7 @@ def _with_auto_masking(
     requested = {
         (ov.table, ov.source_column) for ov in spec.columns if ov.masking is not MaskingPolicy.NONE
     }
-    key_columns = planned_key_columns(relations, requested.union(detected))
+    key_columns = planned_key_columns(relations, requested.union(detected)).union(hashed_before)
     policies = {
         key: MaskingPolicy.HASH if key in key_columns else MaskingPolicy.MASK for key in detected
     }
@@ -3229,6 +3388,7 @@ def load_tables(
     resolved_purpose = purpose if isinstance(purpose, Purpose) else Purpose(purpose)
     resolved_name_style = NameStyle(name_style)
     spec = overrides if overrides is not None else SchemaOverrideSpec()
+    _reject_postgres_address(db_path, norm_engine)
 
     batch_stamp = datetime.now(timezone.utc)
     loaded_at = batch_stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3247,16 +3407,30 @@ def load_tables(
             tables,
             min_inclusion_rate=min_inclusion_rate,
         )
+        source_hashes: dict[str, str | None] = {}
+        for tb in tables:
+            slot = mctx.get_by_name(tb.source.table_name)
+            source_hashes[tb.source.table_name] = slot.source_sha256 or _sha256_path(
+                slot.spec.load_path
+            )
+        duplicate_sources = (
+            {table: sha for table, sha in source_hashes.items() if sha}
+            if spec.include_management_tables and skip_duplicate_files and not force_reload
+            else {}
+        )
+        stored = _stored_tables(db_path, norm_engine, list(source_hashes), duplicate_sources)
+        relations, key_notices, hashed_before = follow_stored_keys(
+            tables, relations, spec, stored, name_style=resolved_name_style
+        )
         override_warnings: list[str] = []
         if auto_mask_pii:
             spec, override_warnings = resolve_column_overrides(
                 tables, relations, spec, name_style=resolved_name_style
             )
-            spec = _with_auto_masking(mctx, tables, relations, spec)
+            spec = _with_auto_masking(mctx, tables, relations, spec, hashed_before)
 
         overrides_json = spec.model_dump_json()
 
-        computable = [name for name, rel in relations.table_relations.items() if rel.derivations]
         planning = build_multi_table_load_plan(
             tables,
             relations,
@@ -3268,7 +3442,7 @@ def load_tables(
             # `auto_mask_pii`는 위에서 표준 표 이름·원본 열 이름으로 확정했으므로 다시
             # 해석하지 않는다. 재해석은 표준 이름과 다른 표의 별칭 충돌로 모호해질 수 있다.
             overrides_resolved=auto_mask_pii,
-            stored_columns=_stored_columns(db_path, norm_engine, computable),
+            stored_tables=stored,
         )
         load_plan = planning.plan
 
@@ -3276,6 +3450,7 @@ def load_tables(
         for tb in tables:
             analysis_warnings.extend(tb.warnings)
         analysis_warnings.extend(relations.notes)
+        analysis_warnings.extend(key_notices)
         analysis_warnings.extend(override_warnings)
         analysis_warnings.extend(planning.warnings)
 
@@ -3296,16 +3471,13 @@ def load_tables(
             t.name: sum(1 for c in t.columns if c.is_primary_key) for t in selected_cand.tables
         }
 
-        load_warnings = [*override_warnings, *planning.warnings]
+        load_warnings = [*key_notices, *override_warnings, *planning.warnings]
         column_policies: dict[str, dict[str, MaskingPolicy]] = {}
         hash_columns: dict[str, list[str]] = {}
-        source_hashes: dict[str, str | None] = {}
         source_names: dict[str, str] = {}
         key_hash_columns: dict[str, dict[str, tuple[str, int]]] = {}
         for tp in load_plan.table_plans:
             target = cand_table_by_name[tp.target_table]
-            slot = mctx.get_by_name(tp.source_table)
-            source_hashes[target.name] = slot.source_sha256 or _sha256_path(slot.spec.load_path)
             source_names[target.name] = bundle_by_name[tp.source_table].source.display_name
             source_by_target = {cm.target_column: cm.source_column for cm in tp.column_mappings}
             column_policies[target.name] = {
@@ -3325,12 +3497,8 @@ def load_tables(
                         normalization,
                         int(col.key_hash_currency),
                     )
+        reject_masked_links(stored, selected_cand.tables, column_policies)
         name_aliases = protection_name_aliases(tables, load_plan.table_plans)
-        duplicate_sources = (
-            {table: sha for table, sha in source_hashes.items() if sha}
-            if spec.include_management_tables and skip_duplicate_files and not force_reload
-            else {}
-        )
         masking_key, created = _prepare_masking_key(
             db_path,
             norm_engine,
@@ -3525,6 +3693,10 @@ def load_tables(
                         f"`{t_name}` 잠금 이후에 대상 표가 생성되었습니다. 다시 적재해 주세요."
                     )
                 if not existed:
+                    audit_columns = AUDIT_COLUMNS if spec.include_audit_columns else ()
+                    _reject_case_variant(
+                        adapter, t_name, [*(col.name for col in target_tbl.columns), *audit_columns]
+                    )
                     ddl_stmt = _build_business_table_ddl(
                         target_tbl,
                         tp,
@@ -3566,10 +3738,11 @@ def load_tables(
                         continue
                     uq_kw = "UNIQUE " if idx_rec.unique else ""
                     idx_cols_sql = ", ".join(_qi(c) for c in idx_rec.columns)
-                    adapter.execute(
-                        f"CREATE {uq_kw}INDEX IF NOT EXISTS {_qi(idx_name)} "
-                        f"ON {_qi(t_name)} ({idx_cols_sql})"
-                    )
+                    with _explained_refusal(stored.get(t_name)):
+                        adapter.execute(
+                            f"CREATE {uq_kw}INDEX IF NOT EXISTS {_qi(idx_name)} "
+                            f"ON {_qi(t_name)} ({idx_cols_sql})"
+                        )
 
                 # 3d. 실제 행 변환·검증·적재
                 smap = planning.sensitivity_by_table[tp.source_table]
@@ -3596,6 +3769,7 @@ def load_tables(
                     include_audit_columns=spec.include_audit_columns,
                     orphan_policy=spec.orphan_policy,
                     table_existed_before=existed,
+                    stored=stored.get(t_name),
                     hash_key=masking_key.key if masking_key is not None else None,
                     capture_rollback_snapshots=(
                         spec.include_management_tables and spec.include_audit_columns

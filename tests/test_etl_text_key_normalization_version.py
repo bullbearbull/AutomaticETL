@@ -151,6 +151,8 @@ def test_postgres_preflight_rejects_the_unversioned_text_key(
         pytest.fail("Preflight accepted a PostgreSQL table using the old text normalization")
 
     monkeypatch.setattr(db_loader, "_DbAdapter", PostgresCatalog)
+    # Only the hash check is under test, so the plan does not look at the stored table.
+    monkeypatch.setattr(db_loader, "_stored_tables", lambda *args: {})
     monkeypatch.setattr(db_loader, "read_masking_key", unexpected_key_read)
     tables = [_items()]
     overrides = _overrides(management=False)

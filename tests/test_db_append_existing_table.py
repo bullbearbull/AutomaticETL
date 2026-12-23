@@ -2,25 +2,20 @@
 
 from __future__ import annotations
 
-import importlib
-import os
 import sqlite3
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import duckdb
 import pytest
 
 from autoetl.cli import main as cli_main
 from autoetl.contracts import ColumnOverride, DbLoadResult, MaskingPolicy, SchemaOverrideSpec
-from autoetl.core.db_loader import _DbAdapter, _insert_rows, load_tables, rollback_batch
+from autoetl.core.db_loader import _DbAdapter, _insert_rows, rollback_batch
 from autoetl.core.errors import InputError
+from tests._append_db import ENGINES, AppendDb, open_append_db
 
-_DSN_ENV = "AUTOETL_TEST_POSTGRES_DSN"
-_HEADER = "주문번호,회원번호,주문일,금액"
 _PIECE = "회원번호_code_0"
 _ORDERS = [f"{1000 + i},M00{i % 3 + 1},2031-04-{i:02d},{i * 1000 + 500}" for i in range(1, 21)]
 _ORDERS_TABLE = (
@@ -29,83 +24,18 @@ _ORDERS_TABLE = (
 )
 
 
-@dataclass(frozen=True)
-class _Db:
-    engine: str
-    target: str
-    folder: Path
-
-    def write(self, rows: Sequence[str], *, header: str = _HEADER, name: str = "주문") -> Path:
-        path = self.folder / uuid4().hex / f"{name}.csv"
-        path.parent.mkdir()
-        path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
-        return path
-
-    def load(self, *paths: Path, overrides: SchemaOverrideSpec | None = None) -> DbLoadResult:
-        _, result = load_tables(paths, db_path=self.target, engine=self.engine, overrides=overrides)
-        return result
-
-    def run(self, *statements: str) -> None:
-        adapter = _DbAdapter(self.target, self.engine)
-        try:
-            adapter.begin()
-            for statement in statements:
-                adapter.execute(statement)
-            adapter.commit()
-        finally:
-            adapter.close()
-
-    def rows(self, sql: str) -> list[tuple[Any, ...]]:
-        adapter = _DbAdapter(self.target, self.engine, read_only=True)
-        try:
-            return adapter.fetchall(sql)
-        finally:
-            adapter.close()
-
-    def pieces(self, *order_numbers: int) -> list[tuple[Any, ...]]:
-        numbers = ", ".join(map(str, order_numbers))
-        return self.rows(
-            f'SELECT "주문번호", "회원번호", "{_PIECE}" FROM "주문" '
-            f'WHERE "주문번호" IN ({numbers}) ORDER BY 1'
-        )
-
-    def columns(self, table: str) -> list[str]:
-        adapter = _DbAdapter(self.target, self.engine, read_only=True)
-        try:
-            return adapter.existing_columns(table)
-        finally:
-            adapter.close()
-
-    def required_columns(self, table: str) -> list[str]:
-        adapter = _DbAdapter(self.target, self.engine, read_only=True)
-        try:
-            return adapter.required_columns(table)
-        finally:
-            adapter.close()
+@pytest.fixture(params=ENGINES)
+def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[AppendDb]:
+    with open_append_db(request.param, tmp_path) as opened:
+        yield opened
 
 
-@pytest.fixture(params=["sqlite", "duckdb", "postgres"])
-def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_Db]:
-    if request.param != "postgres":
-        yield _Db(request.param, str(tmp_path / f"shop.{request.param}"), tmp_path)
-        return
-    dsn = os.environ.get(_DSN_ENV)
-    try:
-        psycopg = importlib.import_module("psycopg")
-    except ImportError:
-        psycopg = None
-    if not dsn or psycopg is None:
-        pytest.skip(f"{_DSN_ENV} is not set or psycopg is not installed")
-    schema = f"autoetl_test_{uuid4().hex[:12]}"
-    with psycopg.connect(dsn) as admin:
-        admin.execute(f'CREATE SCHEMA "{schema}"')
-    try:
-        options = f"-c search_path={schema}"
-        target = str(psycopg.conninfo.make_conninfo(dsn, options=options))
-        yield _Db("postgres", target, tmp_path)
-    finally:
-        with psycopg.connect(dsn) as admin:
-            admin.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+def _pieces(db: AppendDb, *order_numbers: int) -> list[tuple[Any, ...]]:
+    numbers = ", ".join(map(str, order_numbers))
+    return db.rows(
+        f'SELECT "주문번호", "회원번호", "{_PIECE}" FROM "주문" '
+        f'WHERE "주문번호" IN ({numbers}) ORDER BY 1'
+    )
 
 
 def _notices(result: DbLoadResult) -> list[str]:
@@ -134,7 +64,7 @@ def _totals(base: int, count: int, *, raised: int = 0, discount: int = 0) -> lis
         ),
     ],
 )
-def test_file_that_yields_no_piece_is_appended(db: _Db, rows: list[str]) -> None:
+def test_file_that_yields_no_piece_is_appended(db: AppendDb, rows: list[str]) -> None:
     first = db.load(db.write(_ORDERS))
     assert (first.status, _notices(first)) == ("succeeded", [])
 
@@ -144,20 +74,20 @@ def test_file_that_yields_no_piece_is_appended(db: _Db, rows: list[str]) -> None
     (notice,) = _notices(result)
     assert f"`{_PIECE}` 열은 `회원번호` 값의 일부" in notice
     code = rows[0].split(",")[1]
-    assert db.pieces(1001, 2001) == [(1001, "M002", "002"), (2001, code, None)]
+    assert _pieces(db, 1001, 2001) == [(1001, "M002", "002"), (2001, code, None)]
     assert db.rows('SELECT COUNT(*) FROM "주문"') == [(len(_ORDERS) + len(rows),)]
 
 
-def test_file_with_the_same_codes_fills_the_piece_without_a_notice(db: _Db) -> None:
+def test_file_with_the_same_codes_fills_the_piece_without_a_notice(db: AppendDb) -> None:
     db.load(db.write(_ORDERS))
 
     result = db.load(db.write([row.replace("10", "20", 1) for row in _ORDERS]))
 
     assert (result.status, _notices(result)) == ("succeeded", [])
-    assert db.pieces(1001, 2001) == [(1001, "M002", "002"), (2001, "M002", "002")]
+    assert _pieces(db, 1001, 2001) == [(1001, "M002", "002"), (2001, "M002", "002")]
 
 
-def test_changed_row_drops_its_outdated_piece_and_rollback_restores_it(db: _Db) -> None:
+def test_changed_row_drops_its_outdated_piece_and_rollback_restores_it(db: AppendDb) -> None:
     db.load(db.write(_ORDERS))
     before = db.rows('SELECT * FROM "주문" ORDER BY "주문번호"')
 
@@ -165,7 +95,7 @@ def test_changed_row_drops_its_outdated_piece_and_rollback_restores_it(db: _Db) 
         db.write(["1002,M009,2031-05-01,7", "1003,VIP,2031-05-02,8", "1004,M002,2031-05-03,9"])
     )
 
-    assert db.pieces(1002, 1003, 1004, 1005) == [
+    assert _pieces(db, 1002, 1003, 1004, 1005) == [
         (1002, "M009", None),
         (1003, "VIP", None),
         (1004, "M002", "002"),
@@ -175,7 +105,7 @@ def test_changed_row_drops_its_outdated_piece_and_rollback_restores_it(db: _Db) 
     assert db.rows('SELECT * FROM "주문" ORDER BY "주문번호"') == before
 
 
-def test_protecting_the_source_later_also_clears_its_piece(db: _Db) -> None:
+def test_protecting_the_source_later_also_clears_its_piece(db: AppendDb) -> None:
     db.load(db.write(_ORDERS))
     protect = ColumnOverride(table="주문", source_column="회원번호", masking=MaskingPolicy.MASK)
 
@@ -184,13 +114,13 @@ def test_protecting_the_source_later_also_clears_its_piece(db: _Db) -> None:
         overrides=SchemaOverrideSpec(columns=[protect]),
     )
 
-    changed, untouched, added = db.pieces(1002, 1004, 2001)
+    changed, untouched, added = _pieces(db, 1002, 1004, 2001)
     assert (changed[2], added[2]) == (None, None)
     assert not {"M003", "M001"} & {changed[1], added[1]}
     assert untouched == (1004, "M002", "002")
 
 
-def test_linked_piece_stays_on_updated_rows_and_is_blank_on_new_rows(db: _Db) -> None:
+def test_linked_piece_stays_on_updated_rows_and_is_blank_on_new_rows(db: AppendDb) -> None:
     branches = db.write(
         [f"BR{i:02d},{name}점" for i, name in enumerate("가나다라마바", 1)],
         header="지점코드,지점명",
@@ -217,7 +147,7 @@ def test_linked_piece_stays_on_updated_rows_and_is_blank_on_new_rows(db: _Db) ->
 
 @pytest.mark.parametrize("total", ["합계", "total"], ids=["same-name", "renamed"])
 def test_total_the_table_already_has_is_saved_even_if_it_can_be_computed(
-    db: _Db, total: str
+    db: AppendDb, total: str
 ) -> None:
     renamed = ColumnOverride(table="주문", source_column="합계", target_column=total)
     spec = SchemaOverrideSpec(columns=[renamed])
@@ -231,7 +161,7 @@ def test_total_the_table_already_has_is_saved_even_if_it_can_be_computed(
     ) == [(23, 23)]
 
 
-def test_total_is_still_left_out_of_a_table_without_it(db: _Db) -> None:
+def test_total_is_still_left_out_of_a_table_without_it(db: AppendDb) -> None:
     for base in (1000, 2000):
         db.load(db.write(_totals(base, 20), header=_TOTALS_HEADER))
 
@@ -239,7 +169,7 @@ def test_total_is_still_left_out_of_a_table_without_it(db: _Db) -> None:
     assert "합계" not in db.columns("주문")
 
 
-def test_changed_row_gets_its_new_total_and_rollback_restores_the_old_one(db: _Db) -> None:
+def test_changed_row_gets_its_new_total_and_rollback_restores_the_old_one(db: AppendDb) -> None:
     first = _totals(1000, 20, discount=3)
     first[-1] = first[-1].rsplit(",", 1)[0] + ","
     db.load(db.write(first, header=_TOTALS_HEADER))
@@ -259,7 +189,7 @@ def test_changed_row_gets_its_new_total_and_rollback_restores_the_old_one(db: _D
 
 def test_total_is_saved_while_another_connection_keeps_the_db_open(tmp_path: Path) -> None:
     # 같은 프로세스가 열어 둔 DuckDB 파일은 읽기 전용으로 다시 열 수 없다.
-    db = _Db("duckdb", str(tmp_path / "shop.duckdb"), tmp_path)
+    db = AppendDb("duckdb", str(tmp_path / "shop.duckdb"), tmp_path)
     db.load(db.write(_totals(1000, 3), header=_TOTALS_HEADER))
     with duckdb.connect(db.target):
         result = db.load(db.write(_totals(2000, 20), header=_TOTALS_HEADER))
@@ -268,7 +198,7 @@ def test_total_is_saved_while_another_connection_keeps_the_db_open(tmp_path: Pat
     assert db.rows('SELECT COUNT("합계") FROM "주문"') == [(23,)]
 
 
-def test_missing_required_column_is_named_and_nothing_is_saved(db: _Db) -> None:
+def test_missing_required_column_is_named_and_nothing_is_saved(db: AppendDb) -> None:
     db.load(db.write(_ORDERS))
     before = db.rows('SELECT * FROM "주문" ORDER BY "주문번호"')
     rows = [row.replace("10", "20", 1).rsplit(",", 1)[0] for row in _ORDERS]
@@ -282,7 +212,7 @@ def test_missing_required_column_is_named_and_nothing_is_saved(db: _Db) -> None:
 
 
 def test_piece_that_refuses_blanks_in_an_older_db_is_named(
-    db: _Db, capsys: pytest.CaptureFixture[str]
+    db: AppendDb, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # 앞선 버전은 표본에 빈칸이 없으면 떼어 낸 열이 빈칸을 받지 않게 만들었다.
     db.run(_ORDERS_TABLE)
@@ -296,7 +226,7 @@ def test_piece_that_refuses_blanks_in_an_older_db_is_named(
     assert db.rows('SELECT COUNT(*) FROM "주문"') == [(len(_ORDERS),)]
 
 
-def test_db_without_history_tables_stops_instead_of_keeping_an_outdated_piece(db: _Db) -> None:
+def test_db_without_history_tables_stops_instead_of_keeping_an_outdated_piece(db: AppendDb) -> None:
     no_history = SchemaOverrideSpec(include_management_tables=False)
     db.load(db.write(_ORDERS), overrides=no_history)
     changed = db.write(["1002,M009,2031-05-01,7"])
@@ -305,11 +235,11 @@ def test_db_without_history_tables_stops_instead_of_keeping_an_outdated_piece(db
     with pytest.raises(InputError, match=f"이 표의 `{_PIECE}` 열은 빈칸을 받지 않는데"):
         db.load(changed, overrides=no_history)
 
-    assert db.pieces(1002) == [(1002, "M003", "003")]
+    assert _pieces(db, 1002) == [(1002, "M003", "003")]
 
 
 def test_codes_that_differ_after_the_sample_still_yield_no_piece(tmp_path: Path) -> None:
-    db = _Db("sqlite", str(tmp_path / "shop.sqlite"), tmp_path)
+    db = AppendDb("sqlite", str(tmp_path / "shop.sqlite"), tmp_path)
     rows = [f"{i},M00{i % 3 + 1},{i * 10}" for i in range(1, 2999)] + ["2999,모름,1", "3000,모름,2"]
 
     result = db.load(db.write(rows, header="주문번호,회원번호,금액"))
@@ -345,7 +275,7 @@ _SELF_FILLED_TABLES = {
 }
 
 
-def test_columns_the_db_fills_itself_are_not_required(db: _Db) -> None:
+def test_columns_the_db_fills_itself_are_not_required(db: AppendDb) -> None:
     if db.engine == "duckdb":
         db.run('CREATE SEQUENCE "순번"')
     db.run(_SELF_FILLED_TABLES[db.engine])
@@ -353,7 +283,7 @@ def test_columns_the_db_fills_itself_are_not_required(db: _Db) -> None:
     assert db.required_columns("표") == ["이름"]
 
 
-def test_other_save_errors_are_passed_on_unchanged(db: _Db) -> None:
+def test_other_save_errors_are_passed_on_unchanged(db: AppendDb) -> None:
     db.run('CREATE TABLE "표" ("번호" BIGINT PRIMARY KEY, "이름" VARCHAR NOT NULL)')
     adapter = _DbAdapter(db.target, db.engine)
     mark = adapter.placeholder
@@ -373,7 +303,7 @@ def test_other_save_errors_are_passed_on_unchanged(db: _Db) -> None:
 def test_failure_unrelated_to_blanks_is_not_blamed_on_a_missing_column(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db = _Db("sqlite", str(tmp_path / "shop.sqlite"), tmp_path)
+    db = AppendDb("sqlite", str(tmp_path / "shop.sqlite"), tmp_path)
     db.run('CREATE TABLE "표" ("번호" BIGINT PRIMARY KEY, "이름" VARCHAR NOT NULL)')
     adapter = _DbAdapter(db.target, db.engine)
 

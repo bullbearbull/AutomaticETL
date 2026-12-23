@@ -75,6 +75,8 @@ def test_results_show_the_address_without_its_password(
             super().__init__(tmp_path / "shop.sqlite", engine, read_only=read_only)
 
     monkeypatch.setattr(db_loader, "_DbAdapter", _LocalFileAdapter)
+    # The local file stands in for the server, so the address may go with the default engine here.
+    monkeypatch.setattr(db_loader, "_reject_postgres_address", lambda target, engine: None)
     source = tmp_path / "지점.csv"
     reject_all = SchemaOverrideSpec(orphan_policy=OrphanPolicy.REJECT_ALL)
 
