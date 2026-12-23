@@ -83,7 +83,8 @@ class TextLine:
     is_bold: bool
     is_monospace: bool
     span_indices: tuple[int, ...]
-    # 마지막 글자 뒤에 공백이 그려져 있었는지. text는 앞뒤 공백을 뗀 글자라 따로 남긴다.
+    # 줄 앞과 뒤에 공백이 그려져 있었는지. text는 앞뒤 공백을 뗀 글자라 따로 남긴다.
+    starts_with_space: bool = False
     ends_with_space: bool = False
 
     @property
@@ -188,7 +189,7 @@ def keeps_line_end_spaces(pages: list[RawPageData]) -> bool:
             kept += line.ends_with_space
             if _SPACE_REQUIRED_WRAP_RE.fullmatch(line.text[-1] + below.text[0]):
                 required += 1
-                dropped += not line.ends_with_space
+                dropped += not (line.ends_with_space or below.starts_with_space)
     return (
         kept >= _LINE_END_SPACE_MIN_KEPT and dropped <= required * _LINE_END_SPACE_MAX_DROPPED_RATIO
     )
@@ -290,6 +291,7 @@ def _build_lines_from_spans(
                     is_bold=(bold_chars / max(1, total_chars)) >= 0.6,
                     is_monospace=(mono_chars / max(1, total_chars)) >= 0.6,
                     span_indices=tuple(i for i, _ in seg),
+                    starts_with_space=seg[0][1].text.startswith(" "),
                     ends_with_space=seg[-1][1].text.endswith(" "),
                 )
             )
@@ -935,6 +937,7 @@ def _absorb_inline_superscripts(
             is_bold=target.is_bold,
             is_monospace=target.is_monospace,
             span_indices=tuple(combined_indices),
+            starts_with_space=page_spans[combined_indices[0]].text.startswith(" "),
             ends_with_space=page_spans[combined_indices[-1]].text.endswith(" "),
         )
 
@@ -1089,6 +1092,7 @@ def _rejoin_split_words(lines: list[TextLine], column_x1: float) -> list[str]:
         if (
             reaches_edge
             and not prev.ends_with_space
+            and not cur.starts_with_space
             and _is_line_right_below(prev, cur)
             and _is_hangul_syllable(prev.text[-1])
             and _is_hangul_syllable(cur.text[0])

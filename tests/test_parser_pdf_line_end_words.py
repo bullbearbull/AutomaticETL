@@ -101,6 +101,16 @@ def test_list_item_lines_are_joined_too(tmp_path: Path) -> None:
     assert _texts(path) == [(ElementKind.LIST_ITEM, item)]
 
 
+def test_space_drawn_at_the_start_of_the_next_line_is_kept(tmp_path: Path) -> None:
+    """넘어간 자리의 공백이 다음 줄 앞에 그려져 있으면 낱말 사이이므로 붙이지 않는다."""
+    lines = _wrap(_BODY, keep_spaces=True)
+    moved = next(i for i, line in enumerate(lines) if line.endswith(" "))
+    lines[moved] = lines[moved].rstrip()
+    lines[moved + 1] = " " + lines[moved + 1]
+
+    assert _texts(_write_pdf(tmp_path / "moved.pdf", [lines])) == [(ElementKind.PARAGRAPH, _BODY)]
+
+
 def test_lines_stay_spaced_when_the_pdf_drops_line_end_spaces(tmp_path: Path) -> None:
     lines = _wrap(_BODY, keep_spaces=False)
     path = _write_pdf(tmp_path / "dropped.pdf", [lines])
