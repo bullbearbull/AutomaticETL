@@ -15,7 +15,7 @@ import hashlib
 import math
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -41,12 +41,88 @@ from autoetl.parser.pdf.geometry import (
     to_matrix6,
 )
 
+# 글자를 그리는 연산자.
+_TEXT_SHOW_OPS = frozenset({b"TJ", b"Tj", b"'", b'"'})
+# 다음 글자를 그릴 자리를 옮기는 연산자.
+_TEXT_MOVE_OPS = frozenset({b"Td", b"TD", b"Tm", b"T*"})
+# pypdf가 그때까지 모은 글자를 visitor_text로 넘기는 연산자.
+_TEXT_FLUSH_OPS = frozenset({b"BT", b"ET", b"Tf", b"cm"})
+
 
 @dataclass
 class _FormFrame:
     ctm: Matrix6
     resources: Any
     active: bool = False
+
+
+@dataclass
+class _ShownRun:
+    """한자리에서 이어 그린 글자의 수와, 그 글자를 칸으로 나눌 때 쓰는 힌트."""
+
+    # 글자를 그린 자리. pypdf가 알려 주는 자리를 쓰면 되는 첫 묶음은 None.
+    origin: tuple[Any, Any] | None = None
+    # 자리를 옮긴 뒤 플러시가 있고 나서 그리기 시작했는지
+    after_flush: bool = False
+    byte_count: int = 0
+    nonspace_count: int = 0
+    space_count: int = 0
+    ascii_exact: bool = True
+    tj_kern_em: float = 0.0
+    # 대간격 TJ/Tc 점프 힌트: (nonspace_idx 또는 nonleading_space_idx, jump_em)
+    glyph_cuts: list[tuple[int, float]] = field(default_factory=list)
+    space_cuts: list[tuple[int, float]] = field(default_factory=list)
+    td_lead: tuple[float, float] | None = None
+    td_jumps: list[tuple[float, float]] = field(default_factory=list)
+
+
+def _uses_two_byte_codes(font_dict: Any) -> bool:
+    """글자 하나를 늘 2바이트로 적는 Type0 글꼴인지 본다."""
+    if font_dict is None or not hasattr(font_dict, "get"):
+        return False
+    if font_dict.get("/Subtype") != "/Type0":
+        return False
+    encoding = str(_resolve_obj(font_dict.get("/Encoding")))
+    return any(name in encoding for name in ("Identity", "UCS2", "UTF16"))
+
+
+def _split_by_code_count(body: str, runs: list[_ShownRun]) -> list[str] | None:
+    """한 글자가 늘 2바이트인 글꼴의 글자를, 묶음마다 그린 코드 수만큼 나눈다."""
+    # 그린 글자보다 많은 글자는 pypdf가 묶음 사이에 넣은 공백이다.
+    added = len(body) - sum(run.byte_count // 2 for run in runs)
+    pieces: list[str] = []
+    pos = 0
+    for run in runs:
+        if pieces and added > 0 and body[pos : pos + 1] == " ":
+            pos += 1
+            added -= 1
+        end = pos + run.byte_count // 2
+        pieces.append(body[pos:end])
+        pos = end
+    return pieces if added == 0 else None
+
+
+def _split_by_nonspace_count(body: str, runs: list[_ShownRun]) -> list[str] | None:
+    """한 글자가 1바이트인 글꼴의 글자를, 묶음마다 그린 공백 아닌 글자 수만큼 나눈다."""
+    ends = [0] + [i + 1 for i, ch in enumerate(body) if ch != " "]
+    if len(ends) - 1 != sum(run.nonspace_count for run in runs):
+        return None
+    pieces: list[str] = []
+    shown = 0
+    for run in runs:
+        piece = body[ends[shown] : ends[shown + run.nonspace_count]]
+        # 뒤 묶음 앞의 공백은 pypdf가 묶음 사이에 넣은 것일 수 있어 뺀다.
+        pieces.append(piece.lstrip(" ") if pieces else piece)
+        shown += run.nonspace_count
+    return pieces
+
+
+def _split_text_by_runs(text: str, runs: list[_ShownRun], font_dict: Any) -> list[str]:
+    """pypdf가 한 번에 넘긴 글자를 그린 자리마다 나눈다. 글자 수가 맞지 않으면 그대로 둔다."""
+    if len(runs) < 2:
+        return [text]
+    split = _split_by_code_count if _uses_two_byte_codes(font_dict) else _split_by_nonspace_count
+    return split(text.rstrip("\n"), runs) or [text]
 
 
 @dataclass(frozen=True)
@@ -429,20 +505,15 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
     h_scale_stack: list[float] = [100.0]
     fill_color_stack: list[tuple[float, float, float] | None] = [None]
 
-    # 현재 visitor_text 플러시 사이클 동안 누적된 대간격 TJ/Tc/Td 점프 힌트
-    pending_glyph_cuts: list[tuple[int, float]] = []  # (nonspace_idx, jump_em)
-    pending_space_cuts: list[tuple[int, float]] = []  # (nonleading_space_idx, jump_em)
-    pending_nonspace_count = 0
-    pending_space_count = 0
-    pending_tj_kern_em = 0.0
-    pending_ascii_exact = True
-    pending_td_lead: tuple[float, float] | None = None
-    pending_td_jumps: list[tuple[float, float]] = []
-    saw_text_draw_since_flush = False
-    saw_nonspace_since_flush = False
+    # 현재 visitor_text 플러시 사이클 동안 그린 글자(그린 자리마다 한 묶음, 마지막이 지금 묶음)
+    shown_runs: list[_ShownRun] = []
     last_draw_tm: Matrix6 | None = None
     last_draw_cm: Matrix6 | None = None
     last_draw_fs: float = 10.0
+    last_draw_h_scale: float = 100.0
+    moved_since_draw = False  # 마지막으로 글자를 그린 뒤 자리를 옮겼는지
+    left_line_since_draw = False  # 그 사이에 다른 줄에 들렀는지
+    flushed_after_move = False  # 자리를 옮긴 뒤에 플러시가 있었는지
 
     # 현재 구성 중인 벡터 경로 버퍼(각 항목은 (op_kind, points_in_pdf_space))
     cur_point: tuple[float, float] | None = None
@@ -572,9 +643,7 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
                 )
         clear_path()
 
-    def _record_text_show_splits(elems: list[Any]) -> None:
-        nonlocal pending_nonspace_count, pending_space_count
-        nonlocal pending_ascii_exact, saw_nonspace_since_flush, pending_tj_kern_em
+    def _record_text_show_splits(run: _ShownRun, elems: list[Any]) -> None:
         cur_tc = char_spacing_stack[-1] if char_spacing_stack else 0.0
         cur_fs = last_draw_fs if last_draw_fs > 1e-4 else 1.0
         tc_em = cur_tc / cur_fs
@@ -589,43 +658,44 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
                 if all(0x20 <= b <= 0x7E for b in elem):
                     txt_s = elem.decode("ascii")
                 else:
-                    pending_ascii_exact = False
+                    run.ascii_exact = False
                     txt_s = elem.decode("latin-1")
             else:
                 txt_s = str(elem)
                 if not all(0x20 <= ord(ch) <= 0x7E for ch in txt_s):
-                    pending_ascii_exact = False
+                    run.ascii_exact = False
+
+            run.byte_count += len(elem)
 
             # PDF 명세(ISO 32000-1 9.4.4): 글자 간 추가 전진 = Tc - TJ/1000 (em 환산)
-            if pending_nonspace_count > 0:
+            if run.nonspace_count > 0:
                 if abs(tj_num) < 150.0 and tj_num != 0.0:
-                    pending_tj_kern_em += -tj_num / 1000.0
+                    run.tj_kern_em += -tj_num / 1000.0
                 if txt_s.strip():
                     extra_em = tc_em - (tj_num / 1000.0)
                     if extra_em >= 0.95:
-                        pending_glyph_cuts.append((pending_nonspace_count, extra_em))
+                        run.glyph_cuts.append((run.nonspace_count, extra_em))
                 if -tj_num >= 190.0:
                     if -tj_num >= 950.0 and txt_s.strip():
-                        pending_space_cuts.append((pending_space_count, -tj_num / 1000.0))
-                    pending_space_count += 1
+                        run.space_cuts.append((run.space_count, -tj_num / 1000.0))
+                    run.space_count += 1
             tj_num = 0.0
 
             prev_in_str_nonspace = False
             for ch in txt_s:
                 if ch == " ":
-                    if pending_nonspace_count > 0:
-                        pending_space_count += 1
+                    if run.nonspace_count > 0:
+                        run.space_count += 1
                     prev_in_str_nonspace = False
                     continue
                 if prev_in_str_nonspace and tc_em >= 0.95:
-                    pending_glyph_cuts.append((pending_nonspace_count, tc_em))
-                pending_nonspace_count += 1
-                saw_nonspace_since_flush = True
+                    run.glyph_cuts.append((run.nonspace_count, tc_em))
+                run.nonspace_count += 1
                 prev_in_str_nonspace = True
 
     def on_op_before(op: Any, args: Any, cm: Any, tm: Any) -> None:
         nonlocal cur_point, subpath_start, pending_curve_count
-        nonlocal saw_text_draw_since_flush, last_draw_tm, last_draw_cm, last_draw_fs
+        nonlocal last_draw_fs
 
         # 이전 Do가 Form XObject를 열었다면, Form 내부 첫 연산자 진입 시점에 스택 활성화
         if form_stack and not form_stack[-1].active:
@@ -689,23 +759,6 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
         if op == b"Tf" and len(args) >= 2:
             with contextlib.suppress(TypeError, ValueError):
                 last_draw_fs = abs(_float_operand(args[1])) or last_draw_fs
-            return
-
-        if op == b"TJ" and args:
-            saw_text_draw_since_flush = True
-            last_draw_tm = to_matrix6(tm)
-            last_draw_cm = effective_cm(cm)
-            arr = args[0]
-            if isinstance(arr, list):
-                _record_text_show_splits(arr)
-            return
-
-        if op in (b"Tj", b"'", b'"'):
-            saw_text_draw_since_flush = True
-            last_draw_tm = to_matrix6(tm)
-            last_draw_cm = effective_cm(cm)
-            if args:
-                _record_text_show_splits([args[-1]])
             return
 
         if op == b"Do" and args:
@@ -806,15 +859,36 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
             clear_path()
 
     def on_op_after(op: Any, args: Any, cm: Any, tm: Any) -> None:
-        nonlocal pending_td_lead
+        nonlocal last_draw_tm, last_draw_cm, last_draw_h_scale
+        nonlocal moved_since_draw, left_line_since_draw, flushed_after_move
         if op == b"Do" and form_stack:
             form_stack.pop()
             return
+        # pypdf는 줄을 옮긴 뒤 다음 글자를 그릴 때에야 앞줄을 visitor_text로 넘긴다. 새로 그린
+        # 글자를 그리기 전에 기록하면 앞줄의 분할 힌트와 섞이므로, 다 그린 뒤에 기록한다.
+        if op in _TEXT_SHOW_OPS and args:
+            if not shown_runs:
+                shown_runs.append(_ShownRun(after_flush=flushed_after_move))
+            elif left_line_since_draw:
+                # 다른 줄에 들렀다가 같은 줄로 돌아오면 pypdf는 두 자리의 글자를 이어서 넘긴다.
+                shown_runs.append(_ShownRun(origin=(cm.copy(), tm.copy())))
+            moved_since_draw = left_line_since_draw = flushed_after_move = False
+            last_draw_tm = to_matrix6(tm)
+            last_draw_cm = effective_cm(cm)
+            last_draw_h_scale = h_scale_stack[-1] if h_scale_stack else 100.0
+            shown = args[0] if op == b"TJ" else [args[-1]]
+            if isinstance(shown, list):
+                _record_text_show_splits(shown_runs[-1], shown)
+            return
+        if op in _TEXT_MOVE_OPS:
+            moved_since_draw = True
+        elif op in _TEXT_FLUSH_OPS and moved_since_draw:
+            flushed_after_move = True
         # 같은 줄에서 Td/TD/Tm이 크게 수평 이동했는데 pypdf가 visitor_text를 플러시하지
         # 않았을 때(예: Word 표 셀 경계 점프), 새 절대 좌표를 분할/이동 힌트로 기록한다.
         if (
-            op in (b"Td", b"TD", b"Tm")
-            and saw_text_draw_since_flush
+            op in _TEXT_MOVE_OPS
+            and shown_runs
             and last_draw_tm is not None
             and last_draw_cm is not None
         ):
@@ -826,11 +900,14 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
             eff_fs = max(4.0, last_draw_fs * scale_y)
             dx = new_trm[4] - old_trm[4]
             dy = abs(new_trm[5] - old_trm[5])
-            if dy <= max(2.5, eff_fs * 0.25):
-                if not saw_nonspace_since_flush and dx >= max(12.0, eff_fs * 1.1):
-                    pending_td_lead = (new_trm[4], new_trm[5])
-                elif saw_nonspace_since_flush and dx >= max(24.0, eff_fs * 2.2):
-                    pending_td_jumps.append((new_trm[4], new_trm[5]))
+            if dy > last_draw_fs * scale_y * 0.8:
+                left_line_since_draw = True
+            elif not left_line_since_draw and op != b"T*" and dy <= max(2.5, eff_fs * 0.25):
+                run = shown_runs[-1]
+                if not run.nonspace_count and dx >= max(12.0, eff_fs * 1.1):
+                    run.td_lead = (new_trm[4], new_trm[5])
+                elif run.nonspace_count and dx >= max(24.0, eff_fs * 2.2):
+                    run.td_jumps.append((new_trm[4], new_trm[5]))
 
     _WINGDING_BULLETS = frozenset({"n", "l", "u", "v", "q", "p", "Ÿ", "Ø", "§", "¨", "ü", "þ", "w"})
 
@@ -882,7 +959,7 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
         text_w = estimate_text_width(piece, eff_size, font_dict, width_cache=font_width_cache)
         if tj_kern_em != 0.0:
             text_w = max(eff_size * 0.25, text_w + tj_kern_em * eff_size)
-        h_scale = (h_scale_stack[-1] / 100.0) if h_scale_stack else 1.0
+        h_scale = last_draw_h_scale / 100.0
         if 0.1 <= h_scale <= 5.0 and abs(h_scale - 1.0) > 1e-4:
             text_w *= h_scale
         if scale_x > 1e-4 and scale_y > 1e-4:
@@ -983,33 +1060,48 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
         )
         return text_w
 
+    def _text_origin(cm: Any, tm: Any, font_size: float) -> tuple[float, float, float]:
+        """글자를 그리기 시작한 자리의 (x, top, 글자 크기)를 구한다."""
+        trm = compose_matrix(to_matrix6(tm), effective_cm(cm))
+        scale_y = math.hypot(trm[2], trm[3])
+        eff_fs = float(font_size) * (scale_y if scale_y > 1e-4 else 1.0)
+        if eff_fs <= 0.5:
+            eff_fs = max(1.0, float(font_size) if font_size else 10.0)
+        x, top = coord.point(trm[4], trm[5] + eff_fs * 0.82)
+        return x, top, eff_fs
+
+    def _starts_after_gap(cm: Any, tm: Any, font_size: float) -> bool:
+        """직전 스팬과 같은 줄에서, 그 끝과 떨어진 자리에 그리기 시작했는지 본다."""
+        if not spans or spans[-1].orientation != 0 or spans[-1].text.endswith(" "):
+            return False
+        x, top, eff_fs = _text_origin(cm, tm, font_size)
+        prev = spans[-1]
+        return abs(top - prev.top) <= max(2.5, eff_fs * 0.3) and x > prev.x1 + eff_fs * 0.1
+
+    def _keep_space_on_previous_span(cm: Any, tm: Any, font_size: float) -> None:
+        """직전 스팬 바로 뒤의 공백을 그 스팬 글자 끝에 남긴다."""
+        if not spans or spans[-1].orientation != 0 or spans[-1].text.endswith(" "):
+            return
+        x, top, eff_fs = _text_origin(cm, tm, font_size)
+        prev = spans[-1]
+        if abs(top - prev.top) <= max(2.5, eff_fs * 0.3) and (
+            prev.x0 <= x <= prev.x1 + eff_fs * 0.8
+        ):
+            spans[-1] = replace(prev, text=prev.text + " ")
+
     def on_text(text: str, cm: Any, tm: Any, font_dict: Any, font_size: float) -> None:
-        nonlocal saw_text_draw_since_flush, saw_nonspace_since_flush
-        nonlocal pending_nonspace_count, pending_space_count, pending_tj_kern_em
-        nonlocal pending_ascii_exact, pending_td_lead
-
-        glyph_cuts = list(pending_glyph_cuts)
-        space_cuts = list(pending_space_cuts)
-        tracked_nonspace = pending_nonspace_count
-        tj_kern_em = pending_tj_kern_em
-        ascii_exact = pending_ascii_exact
-        td_lead = pending_td_lead
-        td_jumps_raw = list(pending_td_jumps)
-
-        pending_glyph_cuts.clear()
-        pending_space_cuts.clear()
-        pending_nonspace_count = 0
-        pending_space_count = 0
-        pending_tj_kern_em = 0.0
-        pending_ascii_exact = True
-        pending_td_lead = None
-        pending_td_jumps.clear()
-        saw_text_draw_since_flush = False
-        saw_nonspace_since_flush = False
-
+        runs = shown_runs.copy() or [_ShownRun()]
+        shown_runs.clear()
         if not text:
             return
 
+        for piece, run in zip(_split_text_by_runs(text, runs, font_dict), runs, strict=False):
+            run_cm, run_tm = run.origin or (cm, tm)
+            _emit_run(piece, run, run_cm, run_tm, font_dict, font_size)
+
+    def _emit_run(
+        text: str, run: _ShownRun, cm: Any, tm: Any, font_dict: Any, font_size: float
+    ) -> None:
         font_name = ""
         if font_dict is not None and hasattr(font_dict, "get"):
             bf = font_dict.get("/BaseFont")
@@ -1019,37 +1111,15 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
         cleaned = _sanitize_pdf_text(text, font_name)
         if not cleaned.strip():
             # 글꼴·굵기 전환 직전에 단독 공백(' ')만 분리 플러시된 경우 직전 스팬에 공백 힌트 보존
-            if (
-                " " in cleaned
-                and spans
-                and spans[-1].orientation == 0
-                and not spans[-1].text.endswith(" ")
-            ):
-                eff_cm_sp = effective_cm(cm)
-                trm_sp = compose_matrix(to_matrix6(tm), eff_cm_sp)
-                scale_y_sp = math.hypot(trm_sp[2], trm_sp[3])
-                eff_fs_sp = float(font_size) * (scale_y_sp if scale_y_sp > 1e-4 else 1.0)
-                if eff_fs_sp <= 0.5:
-                    eff_fs_sp = max(1.0, float(font_size) if font_size else 10.0)
-                sp_x, sp_top = coord.point(trm_sp[4], trm_sp[5] + eff_fs_sp * 0.82)
-                prev_sp = spans[-1]
-                if (
-                    abs(sp_top - prev_sp.top) <= max(2.5, eff_fs_sp * 0.3)
-                    and prev_sp.x0 <= sp_x <= prev_sp.x1 + eff_fs_sp * 0.8
-                ):
-                    spans[-1] = RawTextSpan(
-                        text=prev_sp.text + " ",
-                        x0=prev_sp.x0,
-                        top=prev_sp.top,
-                        x1=prev_sp.x1,
-                        bottom=prev_sp.bottom,
-                        font_name=prev_sp.font_name,
-                        font_size=prev_sp.font_size,
-                        is_bold=prev_sp.is_bold,
-                        is_italic=prev_sp.is_italic,
-                        orientation=prev_sp.orientation,
-                    )
+            if " " in cleaned:
+                _keep_space_on_previous_span(cm, tm, font_size)
             return
+
+        # pypdf는 같은 줄에서 떨어진 자리에 그린 글자 앞에 공백을 하나 붙인다. 그려지지 않은
+        # 공백이라 폭에 넣지 않고, 단독 공백처럼 직전 스팬의 힌트로만 남긴다.
+        if run.after_flush and cleaned.startswith(" ") and _starts_after_gap(cm, tm, font_size):
+            _keep_space_on_previous_span(cm, tm, font_size)
+            cleaned = cleaned[1:]
 
         eff_cm = effective_cm(cm)
         tm_mat = to_matrix6(tm)
@@ -1069,23 +1139,23 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
         allow_pen = True
 
         # 0) 공백만 먼저 그린 뒤 Td로 다음 셀까지 점프해 실제 단어를 그린 경우(예: Word ' AI ')
-        if orientation == 0 and td_lead is not None and td_lead[0] > base_x + 10.0:
-            base_x, base_y = td_lead
+        if orientation == 0 and run.td_lead is not None and run.td_lead[0] > base_x + 10.0:
+            base_x, base_y = run.td_lead
             cleaned = cleaned.lstrip(" ")
             allow_pen = False
 
         # 1) Tc + TJ 대간격 점프로 합쳐진 다중 셀 문자열을 각 셀의 정확한 x 좌표로 분할
         body = cleaned.lstrip(" ")
-        if orientation == 0 and (glyph_cuts or space_cuts) and body:
+        if orientation == 0 and (run.glyph_cuts or run.space_cuts) and body:
             valid_cuts: list[tuple[int, float]] = []
             nonspace_pos = [i for i, ch in enumerate(body) if ch != " "]
-            if glyph_cuts and ascii_exact and len(nonspace_pos) == tracked_nonspace:
-                for ns_idx, jump_em in glyph_cuts:
+            if run.glyph_cuts and run.ascii_exact and len(nonspace_pos) == run.nonspace_count:
+                for ns_idx, jump_em in run.glyph_cuts:
                     if 1 <= ns_idx < len(nonspace_pos):
                         valid_cuts.append((nonspace_pos[ns_idx - 1] + 1, jump_em))
-            elif space_cuts and " " in body:
+            elif run.space_cuts and " " in body:
                 space_positions = [i for i, ch in enumerate(body) if ch == " "]
-                for sp_idx, jump_em in space_cuts:
+                for sp_idx, jump_em in run.space_cuts:
                     if 0 <= sp_idx < len(space_positions):
                         valid_cuts.append((space_positions[sp_idx], jump_em))
 
@@ -1139,7 +1209,7 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
                 return
 
         # 2) 같은 글꼴에서 Td/Tm 수평 대점프로 합쳐진 두 셀 문자열 분할(예: ' (1) AI ')
-        td_jumps = [(a, b) for a, b in td_jumps_raw if a > base_x + 12.0]
+        td_jumps = [(a, b) for a, b in run.td_jumps if a > base_x + 12.0]
         if orientation == 0 and td_jumps and len(cleaned.strip().split()) >= 2:
             tokens = cleaned.strip().split()
             if len(td_jumps) == 1:
@@ -1189,7 +1259,7 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
             is_bold,
             is_italic,
             allow_pen_advance=allow_pen,
-            tj_kern_em=tj_kern_em,
+            tj_kern_em=run.tj_kern_em,
         )
 
     page.extract_text(

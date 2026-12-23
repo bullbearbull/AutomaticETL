@@ -31,6 +31,22 @@ export function UploadNotices({
   pickOtherLabel,
   dismissLabel,
 }: Readonly<UploadNoticesProps>) {
+  /** The button that picks another file, on a notice about a format the tab does not open. */
+  const pickOther = (notice: AppError, source: HandoffSource) =>
+    notice.kind === 'unsupportedFile' ? (
+      <FileTrigger
+        allowsMultiple
+        onSelect={(list) => {
+          const files = list ? Array.from(list) : [];
+          if (files.length > 0) onPickOther(files);
+        }}
+      >
+        <Button variant={handoffSource === source && handoffOffers.length > 0 ? 'secondary' : 'primary'}>
+          {pickOtherLabel}
+        </Button>
+      </FileTrigger>
+    ) : null;
+
   return (
     <>
       {skippedFilesNotice ? (
@@ -41,23 +57,7 @@ export function UploadNotices({
               {handoffSource === 'skipped' && onHandoff ? (
                 <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
               ) : null}
-              {skippedFilesNotice.kind === 'unsupportedFile' ? (
-                <FileTrigger
-                  allowsMultiple
-                  onSelect={(list) => {
-                    const files = list ? Array.from(list) : [];
-                    if (files.length > 0) onPickOther(files);
-                  }}
-                >
-                  <Button
-                    variant={
-                      handoffSource === 'skipped' && handoffOffers.length > 0 ? 'secondary' : 'primary'
-                    }
-                  >
-                    {pickOtherLabel}
-                  </Button>
-                </FileTrigger>
-              ) : null}
+              {pickOther(skippedFilesNotice, 'skipped')}
               <Button onPress={onDismissSkippedNotice}>{dismissLabel}</Button>
             </>
           }
@@ -72,6 +72,7 @@ export function UploadNotices({
               {handoffSource === 'notice' && onHandoff ? (
                 <HandoffButtons offers={handoffOffers} onHandoff={onHandoff} />
               ) : null}
+              {pickOther(noticeError, 'notice')}
               <Button onPress={onDismissNotice}>{dismissLabel}</Button>
             </>
           }

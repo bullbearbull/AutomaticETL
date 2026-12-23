@@ -8,6 +8,7 @@ import {
 } from '../../components/index.ts';
 import { isAbortError, isAppError } from '../../lib/errors.ts';
 import { formatInsertDate } from '../../lib/fileHistory.ts';
+import { keepSearchVersionEdits } from '../../lib/searchVersionEdits.ts';
 import {
   announceHistoryChanged,
   canClearAll,
@@ -159,6 +160,8 @@ export function HistoryStorageSection({ isActive = true }: Readonly<{ isActive?:
         setBusy(false);
         return;
       }
+      // The dates and type set by hand for a deleted version go with its record.
+      keepSearchVersionEdits((id) => plan.kind === 'version' && id !== plan.versionId);
       announceHistoryChanged();
       try {
         const [nextUsage, nextListing] = await Promise.all([

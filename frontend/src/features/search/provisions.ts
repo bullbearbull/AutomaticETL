@@ -34,6 +34,8 @@ export type TreeKeyAction =
 
 export interface SavedProvisionDateOverride {
   docId: string;
+  /** The provision's label when the dates were set ("제5조"). */
+  label?: string;
   startDate?: string;
   endDate?: string;
 }
@@ -388,10 +390,14 @@ export function updateSavedDateOverrides(
   provision: Pick<
     ProvisionNodeInfo,
     'provisionId' | 'effectiveStartDate' | 'effectiveEndDate' | 'startSource' | 'endSource'
-  >,
+  > &
+    Partial<Pick<ProvisionNodeInfo, 'label'>>,
 ): Map<string, SavedProvisionDateOverride> {
   const next = new Map(prevMap);
-  const entry: SavedProvisionDateOverride = { docId };
+  const entry: SavedProvisionDateOverride = {
+    docId,
+    ...(provision.label === undefined ? {} : { label: provision.label }),
+  };
   if (provision.startSource === 'user') entry.startDate = provision.effectiveStartDate;
   if (provision.endSource === 'user') entry.endDate = provision.effectiveEndDate;
   if (entry.startDate === undefined && entry.endDate === undefined) {
@@ -410,6 +416,7 @@ export function collectReplayableDateOverrides(
   retained: Map<string, SavedProvisionDateOverride>;
   replayList: Array<{
     provisionId: string;
+    label?: string;
     patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'>;
   }>;
 } {
@@ -417,6 +424,7 @@ export function collectReplayableDateOverrides(
   const retained = new Map<string, SavedProvisionDateOverride>();
   const replayList: Array<{
     provisionId: string;
+    label?: string;
     patch: Pick<ProvisionDateEditRequest, 'start_date' | 'end_date'>;
   }> = [];
 
@@ -428,7 +436,11 @@ export function collectReplayableDateOverrides(
     if (override.startDate !== undefined) patch.start_date = override.startDate;
     if (override.endDate !== undefined) patch.end_date = override.endDate;
     if (patch.start_date !== undefined || patch.end_date !== undefined) {
-      replayList.push({ provisionId, patch });
+      replayList.push({
+        provisionId,
+        ...(override.label === undefined ? {} : { label: override.label }),
+        patch,
+      });
     }
   }
   return { retained, replayList };
