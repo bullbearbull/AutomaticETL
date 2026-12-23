@@ -259,6 +259,8 @@ test('a table condition that fails leaves the keyboard on its button', async ({ 
   await search.getByRole('button', { name: resultCopy.tables.sqlSummary }).click();
   await search.getByRole('textbox', { name: resultCopy.tables.sqlLabel }).fill('SELECT nothing FROM');
   const run = search.getByRole('button', { name: resultCopy.tables.runSql });
+  // Opening the tables reads the whole table first; the button waits for that answer.
+  await expect(run).not.toHaveAttribute('aria-disabled', 'true');
   await run.focus();
   await answeredWithError(page, '/api/docindex/table-sql', () => page.keyboard.press('Enter'));
   await expect(search.getByRole('alert')).toContainText(searchErrorCopy.sqlFailed.what);
