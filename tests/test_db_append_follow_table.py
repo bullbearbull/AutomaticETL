@@ -136,7 +136,7 @@ def test_days_written_differently_are_the_same_key(db: AppendDb) -> None:
     with pytest.raises(InputError, match=r"`날짜` 값으로 행을 구분하는데.*행이 1개"):
         db.load(repeated)
 
-    assert _count(db, "방문") == 0
+    assert db.count("방문") == 0
 
 
 def test_blank_keys_are_set_aside_instead_of_stopping(db: AppendDb) -> None:
