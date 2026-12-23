@@ -28,6 +28,8 @@ from autoetl.ui.server import _MAX_REQUEST_BYTES, LocalParserUiServer
 _BUILD = "/api/docindex/build"
 _PROVISIONS = "/api/docindex/provisions"
 _DATES = "/api/docindex/provision-dates"
+# Only catches a hang. Shared CI machines can stall for tens of seconds.
+_WAIT_SECONDS = 60
 _START = "2041-02-03"
 _END = "2042-11-30"
 _RULES = (
@@ -78,7 +80,7 @@ def _post(
     if authenticated:
         request_headers["X-AutoETL-Token"] = server.access_token
     request_headers.update(headers or {})
-    connection = http.client.HTTPConnection(server.host, server.port, timeout=5)
+    connection = http.client.HTTPConnection(server.host, server.port, timeout=_WAIT_SECONDS)
     try:
         connection.request("POST", path, json.dumps(dict(payload)).encode(), request_headers)
         response = connection.getresponse()
@@ -96,7 +98,7 @@ def _post(
 
 
 def _download(server: LocalParserUiServer, token: str) -> bytes:
-    connection = http.client.HTTPConnection(server.host, server.port, timeout=5)
+    connection = http.client.HTTPConnection(server.host, server.port, timeout=_WAIT_SECONDS)
     try:
         connection.request(
             "GET", f"/api/download/{token}", headers={"X-AutoETL-Token": server.access_token}
@@ -399,9 +401,9 @@ def test_concurrent_edits_each_download_their_own_committed_date(
     start_dates = ("2041-04-01", "2041-09-01")
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(_post, server, _DATES, {**request, "start_date": start_dates[0]})
-        assert first_copy.wait(timeout=5)
+        assert first_copy.wait(timeout=_WAIT_SECONDS)
         second = pool.submit(_post, server, _DATES, {**request, "start_date": start_dates[1]})
-        results = (first.result(timeout=5), second.result(timeout=5))
+        results = (first.result(timeout=_WAIT_SECONDS), second.result(timeout=_WAIT_SECONDS))
 
     assert results[0]["download_token"] != results[1]["download_token"]
     for result, expected_start in zip(results, start_dates, strict=True):
@@ -430,7 +432,7 @@ def test_build_never_evicts_an_index_while_its_edit_snapshot_is_pending(
 
     def pause_snapshot(source: Path, target: Path) -> None:
         copying.set()
-        if not release.wait(timeout=5):
+        if not release.wait(timeout=_WAIT_SECONDS):
             raise TimeoutError("fictional snapshot was not released")
         real_snapshot(source, target)
 
@@ -438,7 +440,7 @@ def test_build_never_evicts_an_index_while_its_edit_snapshot_is_pending(
     with ThreadPoolExecutor(max_workers=1) as pool:
         edit = pool.submit(_post, server, _DATES, {**active, "start_date": "2041-04-01"})
         try:
-            assert copying.wait(timeout=5)
+            assert copying.wait(timeout=_WAIT_SECONDS)
             if idle_selection is None:
                 result = _post(server, _BUILD, {"files": [_docx_file()]}, expected=503)
                 assert "사용 중" in result["error"]
@@ -448,7 +450,7 @@ def test_build_never_evicts_an_index_while_its_edit_snapshot_is_pending(
                 _post(server, _PROVISIONS, idle_selection, expected=404)
         finally:
             release.set()
-        edited = edit.result(timeout=5)
+        edited = edit.result(timeout=_WAIT_SECONDS)
 
     assert edited["download_error"] is None
     selection = {"index_id": active_id, "doc_id": active_doc["doc_id"]}

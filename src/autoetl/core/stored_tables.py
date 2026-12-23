@@ -20,8 +20,11 @@ from autoetl.core.context import quote_identifier
 from autoetl.core.naming import ascii_lower
 
 _COLUMN_REGISTRY = "_etl_column_registry"
+_DATASETS = "_etl_datasets"
+_BATCHES = "_etl_load_batches"
 _KEY_HASHES = "_etl_key_hash_columns"
 _NUMBER_ROLE = "surrogate_key"
+_PIECE_ROLE = "extracted_slot"
 _SEQUENCE_DEFAULT = "nextval("
 _DUCKDB_TABLE = "database_name=current_database() AND schema_name='main' AND table_name=?"
 _INTEGER_ENDINGS = ("int", "integer")
@@ -119,6 +122,29 @@ def parse_column_type(label: str) -> ColumnType | None:
 
 
 @dataclass(frozen=True)
+class StoredPiece:
+    """다른 열의 글에서 일부를 떼어 채운 열."""
+
+    # 떼어 온 글이 든 열.
+    source: str
+    # 떼는 규칙을 적은 글.
+    rule: str
+    # 처음 저장할 때 적어 둔 열 형식의 이름.
+    label: str
+    # 떼어 낸 값이 가리키는 다른 표의 열(`표(열)`). 표를 만든 뒤에 더한 열이면 DB는 이 연결을
+    # 지키지 않고 기록만 남아 있다.
+    link: str | None = None
+
+    @property
+    def parent(self) -> tuple[str, str] | None:
+        """떼어 낸 값이 가리키는 다른 표와 그 열. 잇지 않은 조각이면 None이다."""
+        if self.link is None:
+            return None
+        table, _, column = self.link.partition("(")
+        return table, column.removesuffix(")")
+
+
+@dataclass(frozen=True)
 class StoredTable:
     """이미 있는 표에서 DB가 지키는 구조."""
 
@@ -146,6 +172,8 @@ class StoredTable:
     key_hashes: Mapping[str, tuple[PhysicalType, bool]] = field(default_factory=dict)
     # 값을 맞출 수 있는 열의 형식. 적재기가 만들지 않는 형식의 열은 넣지 않는다.
     column_types: Mapping[str, ColumnType] = field(default_factory=dict)
+    # 앞서 다른 열의 글에서 떼어 채운 열. 차례는 표의 열 차례다.
+    pieces: Mapping[str, StoredPiece] = field(default_factory=dict)
 
     @property
     def numbered(self) -> frozenset[str]:
@@ -173,10 +201,12 @@ def read_stored_tables(catalog: Catalog, names: Iterable[str]) -> dict[str, Stor
         types = {column: parse_column_type(label) for column, label in table.types.items()}
         if catalog.engine == "sqlite":
             types = _sqlite_column_types(catalog, name, table.types)
+        hashes = _key_hashes(catalog, name)
         tables[name] = replace(
             table,
-            key_hashes=_key_hashes(catalog, name),
+            key_hashes=hashes,
             column_types={column: found for column, found in types.items() if found is not None},
+            pieces=_recorded_pieces(catalog, table, hashes),
         )
     return tables
 
@@ -212,6 +242,43 @@ def _recorded_roles(catalog: Catalog, table: str) -> dict[str, set[str]]:
     ):
         roles.setdefault(str(column), set()).add(str(role))
     return roles
+
+
+def _recorded_pieces(
+    catalog: Catalog, table: StoredTable, key_hashes: Iterable[str]
+) -> dict[str, StoredPiece]:
+    """앞서 저장할 때 다른 열의 글에서 떼어 채운 열과 그 규칙을 찾는다.
+
+    같은 열을 여러 번 채웠으면 처음 적은 규칙을 따른다. 되돌린 적재는 남긴 값이 없으므로 보지
+    않는다. 가려서 저장한 열은 다른 표와 잇는 키로 해시했을 때만 다시 채울 수 있다.
+    """
+    if not all(catalog.table_exists(name) for name in (_COLUMN_REGISTRY, _DATASETS, _BATCHES)):
+        return {}
+    rows = catalog.fetchall(
+        'SELECT r."target_column", r."data_role", r."dataset_id", r."source_column", '
+        'r."transform_rule", r."db_type", r."foreign_key_ref", r."masking_policy" '
+        f'FROM "{_COLUMN_REGISTRY}" r '
+        f'JOIN "{_DATASETS}" d ON r."dataset_id" = d."dataset_id" '
+        f'JOIN "{_BATCHES}" b ON d."batch_id" = b."batch_id" '
+        f'WHERE r."target_table" = {_mark(catalog)} '
+        "AND b.\"status\" IN ('succeeded', 'partial') "
+        'ORDER BY d."loaded_at", r."column_order"',
+        (table.name,),
+    )
+    first: dict[str, tuple[Any, ...]] = {}
+    for row in rows:
+        first.setdefault(str(row[0]), row)
+    saved_as = {(row[2], row[3]): str(row[0]) for row in rows if row[1] != _PIECE_ROLE}
+    masked = {str(row[0]) for row in rows if row[-1] != "none"}.difference(key_hashes)
+    pieces: dict[str, StoredPiece] = {}
+    for column in table.types:
+        if column not in first or column in masked or column in table.computed:
+            continue
+        _, role, dataset, origin, rule, label, link, _ = first[column]
+        source = saved_as.get((dataset, origin), "")
+        if role == _PIECE_ROLE and source in table.types:
+            pieces[column] = StoredPiece(source, str(rule), str(label), link)
+    return pieces
 
 
 def _numbered_by_loader(key: Sequence[str], roles: Mapping[str, set[str]]) -> frozenset[str]:

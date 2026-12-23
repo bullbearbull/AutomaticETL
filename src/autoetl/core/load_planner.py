@@ -12,7 +12,7 @@ import hashlib
 import math
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import Decimal, InvalidOperation
@@ -71,6 +71,7 @@ from autoetl.contracts import (
     TypeAssignment,
     ValidationSummary,
 )
+from autoetl.core.append_pieces import PieceLink, follow_pieces
 from autoetl.core.context import RAW_TABLE, quote_identifier
 from autoetl.core.ddl.postgres import (
     INT4_MAX,
@@ -90,6 +91,7 @@ from autoetl.core.embedded_values import (
 from autoetl.core.errors import InputError
 from autoetl.core.naming import MAX_IDENT_BYTES, ascii_lower, original_ident
 from autoetl.core.naming_english import english_ident
+from autoetl.core.split_rules import is_split_rule
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity, masking_recommendation
@@ -502,7 +504,8 @@ def protection_name_aliases(
             continue
         source_to_targets: dict[str, list[str]] = {}
         for mapping in plan.column_mappings:
-            if mapping.source_column == "__surrogate__":
+            # 글에서 떼어 낸 열은 원본 열의 이전 이름을 물려받지 않는다.
+            if mapping.source_column == "__surrogate__" or is_split_rule(mapping.transform):
                 continue
             source_to_targets.setdefault(mapping.source_column, []).append(mapping.target_column)
         variant_maps = [maker(bundle) for maker in column_variants]
@@ -744,6 +747,8 @@ class _BuiltCandidate:
     slot_extract_specs: dict[tuple[str, str], tuple[str, str, int]]
     # 표본에서 이미 빈칸이나 규칙에 맞지 않는 값이 나온 슬롯 (target_table, target_col)
     partial_slots: set[tuple[str, str]]
+    # 앞서 만든 표에 떼어 둔 열이라, 맞지 않는 값은 비우고 저장하는 슬롯 (target_table, target_col)
+    followed_slots: set[tuple[str, str]]
     # target_table -> source_table
     source_table_map: dict[str, str]
     # target_table -> surrogate key used?
@@ -874,6 +879,15 @@ def _build_candidate(
             continue
         slot_fk_by_key[(fk.child_table, fk.child_columns[0], fk.child_slot_name)] = fk
 
+    guarded_texts = scope.sealed_sources | scope.linked_texts
+    slot_links = {
+        key: PieceLink(
+            f"{fk.parent_table}({col_sql_map[fk.parent_table][fk.parent_columns[0]]})",
+            parent_pk_phys[(fk.parent_table, fk.parent_columns[0])],
+        )
+        for key, fk in slot_fk_by_key.items()
+    }
+
     referenced_parents: set[str] = {fk.parent_table for fk in direct_fk_by_col.values()}
     if decompose_strings:
         referenced_parents.update(fk.parent_table for fk in slot_fk_by_key.values())
@@ -882,6 +896,7 @@ def _build_candidate(
     transforms: dict[tuple[str, str], str] = {}
     slot_extract_specs: dict[tuple[str, str], tuple[str, str, int]] = {}
     partial_slots: set[tuple[str, str]] = set()
+    followed_slots: set[tuple[str, str]] = set()
     source_table_map: dict[str, str] = {}
     surrogate_tables: set[str] = set()
     omitted_derivations: dict[str, list[str]] = {}
@@ -919,6 +934,8 @@ def _build_candidate(
 
         target_cols: list[TargetColumn] = []
         used_cols = set(used_cols_by_table[t_name])
+        if stored is not None:
+            used_cols.update(stored.pieces)
 
         # 1. 자연 PK가 없으면 BIGINT GENERATED ALWAYS AS IDENTITY 서로게이트 PK를 첫 컬럼으로 추가
         if table_pk is not None and table_pk.recommend_surrogate:
@@ -1047,6 +1064,29 @@ def _build_candidate(
             ):
                 index_cols.append(sql_col)
 
+            # 앞서 만든 표에 떼어 둔 열은 그때 적어 둔 규칙으로 채운다.
+            segments = cls.string_pattern.segments if cls.string_pattern is not None else []
+            followed = follow_pieces(
+                stored,
+                sql_col,
+                col_name,
+                {
+                    seg.extract_sql_hint: slot_links.get((t_name, col_name, seg.slot_name or ""))
+                    for seg in segments
+                    if seg.extract_sql_hint is not None
+                },
+                guarded=(t_name, col_name) in guarded_texts,
+                taken=col_sql_map[t_name].values(),
+            )
+            for piece, rule in followed.columns:
+                target_cols.append(piece)
+                transforms[(t_name, piece.name)] = rule.text
+                slot_extract_specs[(t_name, piece.name)] = (col_name, rule.regex, rule.group)
+                followed_slots.add((t_name, piece.name))
+                materialized_slot_count += 1
+                if piece.foreign_key is not None:
+                    index_cols.append(piece.name)
+
             # 보호 정책을 요청한 원본에서 보호되지 않은 파생 슬롯을 따로 저장하지 않는다.
             if (
                 decompose_strings
@@ -1062,16 +1102,19 @@ def _build_candidate(
                     # 가린 값이 든 글에서는 다른 표와 잇는 조각만 남긴다.
                     if slot_fk is None and (t_name, col_name) in scope.linked_texts:
                         continue
+                    if seg.extract_sql_hint in followed.covered:
+                        continue
+                    names = used_cols | followed.reserved
                     if slot_fk is not None:
                         p_table = slot_fk.parent_table
                         p_col_src = slot_fk.parent_columns[0]
                         p_col_sql = col_sql_map[p_table][p_col_src]
                         p_phys = parent_pk_phys[(p_table, p_col_src)]
                         preferred_name = (
-                            p_col_sql if p_col_sql not in used_cols else f"{sql_col}_{p_col_sql}"
+                            p_col_sql if p_col_sql not in names else f"{sql_col}_{p_col_sql}"
                         )
                         slot_sql_col = _to_sql_ident(
-                            preferred_name, used=used_cols, name_style=name_style
+                            preferred_name, used=names, name_style=name_style
                         )
                         slot_fk_spec = f"{p_table}({p_col_sql})"
                         slot_phys = p_phys
@@ -1081,7 +1124,7 @@ def _build_candidate(
                         )
                     else:
                         slot_sql_col = _to_sql_ident(
-                            f"{sql_col}_{seg.slot_name}", used=used_cols, name_style=name_style
+                            f"{sql_col}_{seg.slot_name}", used=names, name_style=name_style
                         )
                         slot_fk_spec = None
                         slot_phys = seg.slot_physical_type or PhysicalType.STRING
@@ -1089,6 +1132,7 @@ def _build_candidate(
                             f"`{col_name}` 규칙 문자열의 가변 슬롯 `{seg.slot_name}` 파싱 컬럼"
                         )
 
+                    used_cols.add(slot_sql_col)
                     cap_group = seg.capture_group or 1
                     extract_expr = seg.extract_sql_hint or (
                         f"NULLIF(regexp_extract({col_name}, '{cls.string_pattern.regex_pattern}', "
@@ -1172,6 +1216,7 @@ def _build_candidate(
         transforms=transforms,
         slot_extract_specs=slot_extract_specs,
         partial_slots=partial_slots,
+        followed_slots=followed_slots,
         source_table_map=source_table_map,
         surrogate_tables=surrogate_tables,
         omitted_derivations=omitted_derivations,
@@ -1746,7 +1791,8 @@ def _run_trial_load(
                         f"(({wrapped}) IS NOT NULL AND "
                         f"(({wrapped}) < {INT4_MIN} OR ({wrapped}) > {INT4_MAX}))"
                     )
-                fail_predicates.append("(" + " OR ".join(fail_parts) + ")")
+                if (t_name, col.name) not in built.followed_slots:
+                    fail_predicates.append("(" + " OR ".join(fail_parts) + ")")
 
             col_alias_by_table[t_name] = col_aliases
             from_sql = " ".join([src_rel, *joins])
@@ -2104,19 +2150,29 @@ def _parent_tables(
     return (linked.intersection(names) | planned) - {table.name}
 
 
+def _recorded_parents(stored: StoredTable | None, names: Collection[str]) -> set[str]:
+    """떼어 둔 열이 가리킨다고 적어 둔 표 가운데 이번에 넣는 표. DB가 지키지 않는 연결도 있다."""
+    pieces = stored.pieces.values() if stored is not None else ()
+    linked = {piece.parent[0] for piece in pieces if piece.parent is not None}
+    return linked.intersection(names)
+
+
 def _topological_order(
     candidate: SchemaCandidate, stored_tables: Mapping[str, StoredTable] | None = None
 ) -> list[LoadOrder]:
     """후보 스키마의 FK 의존성으로 Kahn 위상 적재 순서를 계산한다(부모 먼저).
 
     이미 있는 표끼리 DB가 이어 둔 연결도 따른다. 파일 사이에서 그 연결을 다시 찾지 못해도
-    부모의 새 행을 먼저 넣어야 자식 행이 들어간다.
+    부모의 새 행을 먼저 넣어야 자식 행이 들어간다. 앞서 떼어 둔 열의 연결은 기록만 있어도
+    따르되, 표가 서로 물려 차례를 정할 수 없으면 DB가 지키는 연결을 앞세운다.
     """
     names = {table.name for table in candidate.tables}
-    depends = {
-        table.name: _parent_tables(table, (stored_tables or {}).get(table.name), names)
-        for table in candidate.tables
-    }
+    needed: dict[str, set[str]] = {}
+    depends: dict[str, set[str]] = {}
+    for table in candidate.tables:
+        stored = (stored_tables or {}).get(table.name)
+        needed[table.name] = _parent_tables(table, stored, names)
+        depends[table.name] = needed[table.name] | _recorded_parents(stored, names)
 
     ordered: list[LoadOrder] = []
     done: set[str] = set()
@@ -2124,7 +2180,7 @@ def _topological_order(
     while remaining:
         ready = [name for name in remaining if depends[name] <= done]
         if not ready:
-            ready = [remaining[0]]
+            ready = [next((n for n in remaining if needed[n] <= done), remaining[0])]
         for name in ready:
             ordered.append(LoadOrder(table=name, depends_on=sorted(depends[name])))
             done.add(name)
@@ -2752,8 +2808,13 @@ def build_multi_table_load_plan(
     이름이 다른 표의 별칭과 겹칠 수 있어 재해석하면 모호해지기 때문이다.
 
     ``stored_tables``는 이어서 저장할 DB에 이미 있는 표다. 다른 열로 계산할 수 있는 열도
-    그 표에 있으면 계획에서 빼지 않고, 열 이름·키·적재 순서를 그 표에 맞춘다.
+    그 표에 있으면 계획에서 빼지 않고, 열 이름·키·적재 순서를 그 표에 맞춘다. 앞서 글에서
+    떼어 둔 열도 그때의 규칙으로 채우며, ``decompose_strings``가 거짓이면 떼지 않는다.
     """
+    if not decompose_strings:
+        stored_tables = {
+            name: replace(table, pieces={}) for name, table in (stored_tables or {}).items()
+        }
     override_warnings: list[str] = []
     masking: dict[tuple[str, str], MaskingPolicy] = {}
     if overrides is not None:

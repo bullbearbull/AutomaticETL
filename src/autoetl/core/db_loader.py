@@ -39,7 +39,6 @@ from typing import Any, TypeVar, cast
 import duckdb
 
 from autoetl.contracts import (
-    ColumnClassification,
     ColumnMapping,
     ColumnOverride,
     DatasetKind,
@@ -62,6 +61,13 @@ from autoetl.contracts import (
     TableProfileBundle,
     TargetColumn,
     TargetTable,
+)
+from autoetl.core.append_pieces import (
+    UNLINKED,
+    UNMATCHED,
+    blank_notices,
+    filled_pieces,
+    with_recorded_types,
 )
 from autoetl.core.append_plan import (
     follow_stored_keys,
@@ -91,10 +97,11 @@ from autoetl.core.multi_context import (
 )
 from autoetl.core.naming import ascii_lower, shorten_identifier
 from autoetl.core.relations_multi import MIN_INCLUSION_RATE, analyze_multi_table_relations
+from autoetl.core.split_rules import is_split_rule, read_rule
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity
-from autoetl.core.stored_tables import StoredTable, read_stored_tables
+from autoetl.core.stored_tables import StoredPiece, StoredTable, read_stored_tables
 from autoetl.security.masking_key import MaskingKey, get_or_create_masking_key, read_masking_key
 
 _parse_temporal_date = parse_temporal_date
@@ -2164,24 +2171,10 @@ def _transform_cell(
     return True, val, ""
 
 
-def _resolve_slot_regex(
-    mapping: ColumnMapping,
-    cls_by_col: Mapping[str, ColumnClassification],
-) -> tuple[re.Pattern[str], int] | None:
-    cls = cls_by_col.get(mapping.source_column)
-    if cls is None or cls.string_pattern is None:
-        return None
-    sp = cls.string_pattern
-    for seg in sp.segments:
-        if seg.capture_group is not None and (
-            seg.extract_sql_hint == mapping.transform
-            or (
-                mapping.transform.startswith("NULLIF(regexp_extract(")
-                and f", {seg.capture_group}), '')" in mapping.transform
-            )
-        ):
-            return re.compile(sp.regex_pattern), int(seg.capture_group)
-    return None
+def _resolve_slot_regex(mapping: ColumnMapping) -> tuple[re.Pattern[str], int] | None:
+    """글에서 조각을 떼어 채우는 열이면 그 규칙의 정규식과 떼어 낼 자리를 돌려준다."""
+    rule = read_rule(mapping.transform)
+    return (re.compile(rule.regex), rule.group) if rule is not None else None
 
 
 def _safe_quarantine_row_json(
@@ -2731,6 +2724,34 @@ def _unmade_slots(adapter: _DbAdapter, table_name: str, columns: Collection[str]
     }
 
 
+def _kept_piece(table: str, piece: str, source: str) -> str:
+    """행을 고칠 때, 원본 글이 그대로인 행에서만 앞서 떼어 둔 값을 남기는 식을 만든다."""
+    old, new = f"{_qi(table)}.{_qi(source)}", f"excluded.{_qi(source)}"
+    return f"CASE WHEN {old} = {new} THEN {_qi(table)}.{_qi(piece)} END"
+
+
+def _unrecorded_leftovers(
+    adapter: _DbAdapter, stored: StoredTable, columns: Collection[str]
+) -> list[str]:
+    """이번 파일로 채우지 않지만 값이 든 열 가운데, 무엇을 넣은 열인지 기록이 없는 것을 찾는다."""
+    known = {*columns, *AUDIT_COLUMNS, *stored.numbered_by_db, *stored.computed}
+    if adapter.table_exists("_etl_column_registry"):
+        rows = adapter.fetchall(
+            'SELECT DISTINCT "target_column" FROM "_etl_column_registry" '
+            f'WHERE "target_table" = {adapter.placeholder}',
+            (stored.name,),
+        )
+        known.update(str(row[0]) for row in rows)
+    return [
+        column
+        for column in stored.types
+        if column not in known
+        and adapter.fetchone(
+            f"SELECT 1 FROM {_qi(stored.name)} WHERE {_qi(column)} IS NOT NULL LIMIT 1"
+        )
+    ]
+
+
 # 빈칸 금지 위반을 알리는 오류 이름(SQLite, DuckDB, PostgreSQL 차례).
 _NOT_NULL_ERRORS = {"IntegrityError", "ConstraintException", "NotNullViolation"}
 
@@ -2817,9 +2838,16 @@ def _explained_refusal(stored: StoredTable | None) -> Iterator[None]:
 
 
 def _references(
-    target_table: TargetTable, stored: StoredTable | None
+    adapter: _DbAdapter,
+    target_table: TargetTable,
+    stored: StoredTable | None,
+    pieces: Mapping[str, StoredPiece],
 ) -> dict[str, tuple[str, str]]:
-    """열마다 가리키는 다른 표의 열을 모은다. DB가 이미 지키는 연결이 있으면 그것을 따른다."""
+    """열마다 가리키는 다른 표의 열을 모은다. DB가 이미 지키는 연결이 있으면 그것을 따른다.
+
+    `pieces`는 앞서 떼어 둔 열 가운데 이번에도 채우는 것이다. DB가 연결을 지키지 않아도 앞서
+    적어 둔 표가 아직 있으면 그 표를 본다.
+    """
     links = stored.links if stored is not None else {}
     references: dict[str, tuple[str, str]] = {}
     for col in target_table.columns:
@@ -2829,6 +2857,10 @@ def _references(
         elif col.foreign_key is not None:
             parent, rest = col.foreign_key.split("(", 1)
             references[col.name] = (parent, rest.rstrip(")"))
+        elif col.name in pieces and (recorded := pieces[col.name].parent) is not None:
+            parent, parent_column = recorded
+            if parent_column in adapter.existing_columns(parent):
+                references[col.name] = recorded
     return references
 
 
@@ -2893,7 +2925,6 @@ def _load_single_table(
     sel_sql = ", ".join(quote_identifier(cid) for cid in raw_col_ids)
     raw_rows = mctx.connection.execute(f"SELECT {sel_sql} FROM {src_rel}").fetchall()
 
-    cls_by_col = {c.column: c for c in bundle.classifications}
     map_by_target = {m.target_column: m for m in table_plan.column_mappings}
     pii_type_by_col = {
         # 글의 어디에 값이 들었는지 알 수 없어, 글 전체를 이름처럼 첫 글자와 끝 글자만 남긴다.
@@ -2909,10 +2940,11 @@ def _load_single_table(
     slot_rx_by_target: dict[str, tuple[re.Pattern[str], int] | None] = {}
     for col in target_table.columns:
         mapping = map_by_target[col.name]
-        slot_rx_by_target[col.name] = _resolve_slot_regex(mapping, cls_by_col)
+        slot_rx_by_target[col.name] = _resolve_slot_regex(mapping)
 
     # 라이브 DB에서 부모 FK 키 집합 조회
-    references = _references(target_table, stored)
+    pieces = filled_pieces(stored, table_plan)
+    references = _references(adapter, target_table, stored, pieces)
     parent_keys: dict[str, set[str]] = {}
     for col_name, (p_tbl, p_col) in references.items():
         rows_p = adapter.fetchall(
@@ -3000,10 +3032,16 @@ def _load_single_table(
     quarantine_entries: list[tuple[Any, ...]] = []
     fits = fits or {}
     fit_counts: Counter[tuple[str, str]] = Counter()
+    # 이번 파일만으로는 이어진 표를 찾지 못한 조각. 맞는 값이 없어도 행은 버리지 않는다.
+    loose_pieces = {
+        c.name for c in target_table.columns if c.name in pieces and c.foreign_key is None
+    }.difference(db_not_null_cols)
+    blank_counts: Counter[tuple[str, str]] = Counter()
 
     for row_idx, raw_row in enumerate(raw_rows, start=1):
         converted: dict[str, Any] = {}
         fit_notes: list[tuple[str, str]] = []
+        blank_notes: list[tuple[str, str]] = []
         err_cat: str | None = None
         err_col = ""
         err_detail = ""
@@ -3030,6 +3068,11 @@ def _load_single_table(
                 hash_key=hash_key,
                 fit=fits.get(col.name),
             )
+            unread = val is None and not (ok and detail) and not _is_missing_raw(raw_val)
+            if unread and col.name in pieces:
+                # 앞서 떼어 낸 것과 모양이 다른 글이다. 글은 원본 열에 남으므로 조각만 비운다.
+                ok, detail = True, ""
+                blank_notes.append((col.name, UNMATCHED))
             if not ok:
                 err_cat = "cast_error"
                 err_col = col.name
@@ -3093,6 +3136,10 @@ def _load_single_table(
                     and col_name in stored.links
                     and _sqlite_links_to(adapter, p_tbl, p_col, fk_val)
                 ):
+                    if col_name in loose_pieces:
+                        converted[col_name] = None
+                        blank_notes.append((col_name, UNLINKED))
+                        continue
                     err_cat = "fk_orphan"
                     err_col = col_name
                     err_detail = f"참조 부모({p_tbl}({p_col}))에 존재하지 않는 고아 외래 키"
@@ -3160,6 +3207,7 @@ def _load_single_table(
             continue
 
         fit_counts.update(fit_notes)
+        blank_counts.update(blank_notes)
         for uq_col in confirmed_uq_cols:
             if previous_row is not None:
                 old_uq = previous_row[uq_positions[uq_col]]
@@ -3199,6 +3247,8 @@ def _load_single_table(
             "마지막 유효 행으로 대체했습니다."
         )
     table_warnings.extend(fit_notices(target_table.name, fits, fit_counts))
+    parents = {name: parent for name, (parent, _) in references.items()}
+    table_warnings.extend(blank_notices(target_table.name, pieces, parents, blank_counts))
     if valid_rows:
         unmade_slots = (
             _unmade_slots(adapter, target_table.name, insert_col_names)
@@ -3222,14 +3272,15 @@ def _load_single_table(
             pk_sql = ", ".join(_qi(c) for c in pk_cols)
             if non_pk_cols:
                 do_upsert_update = True
-                set_items = [f"{_qi(c)} = excluded.{_qi(c)}" for c in non_pk_cols]
-                # 이번에 만들지 않는 조각 열에 바뀌기 전 값이 남지 않게 한다.
-                old = _qi(target_table.name)
-                set_items.extend(
-                    f"{_qi(c)} = CASE WHEN {old}.{_qi(src)} = excluded.{_qi(src)} "
-                    f"THEN {old}.{_qi(c)} END"
-                    for c, src in unmade_slots.items()
-                )
+                new_values = {c: f"excluded.{_qi(c)}" for c in non_pk_cols}
+                # 조각을 떼지 못한 행에는 원본 글이 그대로일 때만 앞서 떼어 둔 값을 남긴다.
+                for c, new_value in new_values.items():
+                    if c in pieces:
+                        kept = _kept_piece(target_table.name, c, pieces[c].source)
+                        new_values[c] = f"COALESCE({new_value}, {kept})"
+                for c, src in unmade_slots.items():
+                    new_values[c] = _kept_piece(target_table.name, c, src)
+                set_items = [f"{_qi(c)} = {value}" for c, value in new_values.items()]
                 insert_sql += f" ON CONFLICT ({pk_sql}) DO UPDATE SET {', '.join(set_items)}"
             else:
                 insert_sql += f" ON CONFLICT ({pk_sql}) DO NOTHING"
@@ -3288,6 +3339,18 @@ def _load_single_table(
             count_after = int(cnt_after_row[0]) if cnt_after_row is not None else count_before
             actual_inserted = max(0, count_after - count_before)
             actual_updated = max(0, len(valid_rows) - actual_inserted)
+            leftovers = (
+                _unrecorded_leftovers(adapter, stored, insert_col_names)
+                if stored is not None and actual_updated > 0
+                else []
+            )
+            if leftovers:
+                table_warnings.append(
+                    f"`{target_table.name}` 표의 {', '.join(f'`{c}`' for c in leftovers)} 열은 "
+                    "이번 파일로 채우지 않아, 이번에 고친 행에도 앞서 저장한 값이 그대로 남아 "
+                    "있습니다. 다른 열의 일부를 떼어 만든 열이라면 바뀐 값과 맞지 않을 수 있으니 "
+                    "확인해 주세요."
+                )
             if capture_rollback_snapshots:
                 if pre_update_snapshots is None:
                     if snap_omit_reason == "bytes":
@@ -3652,7 +3715,7 @@ def load_tables(
                 )
                 tb = bundle_by_name[tp.source_table]
                 src_sha = source_hashes[t_name]
-                schema_fp = compute_schema_fingerprint(tp)
+                schema_fp = compute_schema_fingerprint(with_recorded_types(stored.get(t_name), tp))
                 dataset_kind = classify_dataset_kind(t_name, selected_cand, relations, tp)
                 fitted = fitted_tables[t_name]
                 target_tbl, tp = fitted.table, fitted.plan
@@ -3877,7 +3940,7 @@ def load_tables(
                         src_cls = cls_by_col.get(cm.source_column)
                         if tcol.is_identity:
                             role = "surrogate_key"
-                        elif cm.transform.startswith("NULLIF(regexp_extract("):
+                        elif is_split_rule(cm.transform):
                             role = "extracted_slot"
                         elif src_cls is not None:
                             role = src_cls.category.value

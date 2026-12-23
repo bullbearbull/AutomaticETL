@@ -8,10 +8,11 @@ from typing import Any
 
 import pytest
 
-from autoetl.contracts import PhysicalType
-from autoetl.core.db_loader import _DbAdapter
+from autoetl.contracts import PhysicalType, SchemaOverrideSpec
+from autoetl.core.db_loader import _DbAdapter, rollback_batch
 from autoetl.core.stored_tables import (
     ColumnType,
+    StoredPiece,
     StoredTable,
     parse_column_type,
     read_stored_tables,
@@ -173,6 +174,71 @@ def test_sqlite_types_come_from_the_first_record(tmp_path: Path) -> None:
             "수량": ("int", (63,)),
             "단가": ("real", ()),
         }
+
+
+_PIECE = "상품_코드_code_0"
+
+
+def _codes(db: AppendDb, shape: str, numbers: range) -> Path:
+    return db.write(
+        [f"{i},{shape.format(i % 3 + 1)},{'가나'[i % 2]}" for i in numbers],
+        header="번호,상품 코드,등급",
+    )
+
+
+def test_split_off_columns_come_from_the_first_load_that_still_counts(db: AppendDb) -> None:
+    undone = db.load(_codes(db, "M{:03d}", range(1, 21)))
+    piece = StoredPiece(
+        "상품_코드", "NULLIF(regexp_extract(col, '^M([0-9]{3})$', 1), '')", "varchar(24)"
+    )
+    assert _read(db, "주문")["주문"].pieces == {_PIECE: piece}
+    rollback_batch(db.target, undone.batch_id, engine=db.engine)
+    assert _read(db, "주문")["주문"].pieces == {}
+
+    db.load(_codes(db, "N{:04d}", range(1, 21)))
+    db.load(_codes(db, "N{:05d}", range(21, 41)))
+
+    (kept,) = _read(db, "주문")["주문"].pieces.values()
+    assert kept.rule == "NULLIF(regexp_extract(col, '^N([0-9]{4})$', 1), '')"
+    # 가려서 저장했다고 적힌 조각은 다시 채우지 않는다.
+    db.run('UPDATE "_etl_column_registry" SET "masking_policy" = \'mask\'')
+    assert _read(db, "주문")["주문"].pieces == {}
+
+
+def test_split_off_columns_are_unknown_without_management_tables(db: AppendDb) -> None:
+    plain = SchemaOverrideSpec(include_management_tables=False)
+    db.load(_codes(db, "M{:03d}", range(1, 21)), overrides=plain)
+
+    codes = _read(db, "주문")["주문"]
+
+    assert (_PIECE in codes.types, codes.pieces) == (True, {})
+
+
+def test_split_off_column_without_its_text_is_not_filled(db: AppendDb) -> None:
+    db.load(_codes(db, "M{:03d}", range(1, 21)))
+    db.run('ALTER TABLE "주문" RENAME COLUMN "상품_코드" TO "옛_코드"')
+
+    codes = _read(db, "주문")["주문"]
+
+    assert (_PIECE in codes.types, codes.pieces) == (True, {})
+
+
+def test_split_off_column_changed_by_hand_is_no_longer_filled(db: AppendDb) -> None:
+    if db.engine == "duckdb":
+        pytest.skip("DuckDB cannot add a computed column to a table")
+    db.load(_codes(db, "M{:03d}", range(1, 21)))
+    computed = "STORED" if db.engine == "postgres" else "VIRTUAL"
+    db.run(
+        f'ALTER TABLE "주문" DROP COLUMN "{_PIECE}"',
+        f'ALTER TABLE "주문" ADD COLUMN "{_PIECE}" TEXT '
+        f'GENERATED ALWAYS AS (substr("상품_코드", 2)) {computed}',
+    )
+    assert _read(db, "주문")["주문"].pieces == {}
+
+    result = db.load(db.write(["21,M0021,가"], header="번호,상품 코드,등급"))
+
+    assert (result.status, db.count("주문")) == ("succeeded", 21)
+    assert db.rows(f'SELECT "{_PIECE}" FROM "주문" WHERE "번호" = 21') == [("0021",)]
 
 
 def test_sqlite_links_without_a_single_known_target(tmp_path: Path) -> None:
