@@ -29,6 +29,7 @@ _SEQUENCE_DEFAULT = "nextval("
 _DUCKDB_TABLE = "database_name=current_database() AND schema_name='main' AND table_name=?"
 _INTEGER_ENDINGS = ("int", "integer")
 _TEXT = "text"
+_DOUBLE = "double precision"
 # 세 DB가 쓰는 형식 이름과, 저장 계획이 쓰는 이름. 괄호 안의 한도는 떼고 찾는다.
 _TYPE_NAMES: dict[str, tuple[PhysicalType, str]] = {
     "smallint": (PhysicalType.INTEGER, "smallint"),
@@ -39,8 +40,8 @@ _TYPE_NAMES: dict[str, tuple[PhysicalType, str]] = {
     "numeric": (PhysicalType.DECIMAL, "decimal"),
     "real": (PhysicalType.FLOAT, "real"),
     "float": (PhysicalType.FLOAT, "real"),
-    "double": (PhysicalType.FLOAT, "double precision"),
-    "double precision": (PhysicalType.FLOAT, "double precision"),
+    "double": (PhysicalType.FLOAT, _DOUBLE),
+    _DOUBLE: (PhysicalType.FLOAT, _DOUBLE),
     "boolean": (PhysicalType.BOOLEAN, "boolean"),
     "date": (PhysicalType.DATE, "date"),
     "time": (PhysicalType.TIME, "time"),
