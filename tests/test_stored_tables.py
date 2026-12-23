@@ -10,7 +10,12 @@ import pytest
 
 from autoetl.contracts import PhysicalType
 from autoetl.core.db_loader import _DbAdapter
-from autoetl.core.stored_tables import StoredTable, read_stored_tables
+from autoetl.core.stored_tables import (
+    ColumnType,
+    StoredTable,
+    parse_column_type,
+    read_stored_tables,
+)
 from tests._append_db import ENGINES, AppendDb, open_append_db
 
 
@@ -76,6 +81,98 @@ def test_hashed_keys_are_read_with_the_form_they_were_hashed_in(db: AppendDb) ->
     )
 
     assert _read(db, "주문")["주문"].key_hashes == {"전화번호": (PhysicalType.STRING, False)}
+
+
+def _types(table: StoredTable) -> dict[str, tuple[str, tuple[int, ...]]]:
+    return {name: (found.label, found.size) for name, found in table.column_types.items()}
+
+
+def test_types_of_a_table_made_by_hand(db: AppendDb) -> None:
+    db.run(
+        'CREATE TABLE "값" ("번호" INTEGER PRIMARY KEY, "작은수" SMALLINT, "큰수" BIGINT, '
+        '"금액" DECIMAL(10,2), "비율" DOUBLE PRECISION, "실수" REAL, "여부" BOOLEAN, '
+        '"날짜" DATE, "시각" TIME, "때" TIMESTAMP, "이름표" VARCHAR(20), "고유값" UUID)'
+    )
+
+    found = _read(db, "값")["값"]
+
+    if db.engine == "sqlite":
+        # 기록이 없으면 SQLite가 지키는 형식만 안다. 정수 키는 다른 형식의 값을 받지 않는다.
+        assert _types(found) == {"번호": ("int", (63,)), "실수": ("real", ())}
+        assert not found.column_types["번호"].flexible
+        assert found.column_types["실수"].flexible
+        return
+    # DuckDB는 글자 수를 기억하지 않는다. `고유값`처럼 적재기가 만들지 않는 형식은 빠진다.
+    name = ("varchar(20)", (20,)) if db.engine == "postgres" else ("text", ())
+    assert _types(found) == {
+        "번호": ("int", (31,)),
+        "작은수": ("smallint", (15,)),
+        "큰수": ("bigint", (63,)),
+        "금액": ("decimal(10, 2)", (10, 2)),
+        "비율": ("double precision", ()),
+        "실수": ("real", ()),
+        "여부": ("boolean", ()),
+        "날짜": ("date", ()),
+        "시각": ("time", ()),
+        "때": ("timestamp", ()),
+        "이름표": name,
+    }
+    assert not any(column.flexible for column in found.column_types.values())
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("DECIMAL(5)", ColumnType(PhysicalType.DECIMAL, "decimal(5, 0)", (5, 0))),
+        (
+            "timestamp(3) with time zone",
+            ColumnType(PhysicalType.TIMESTAMPTZ, "timestamptz"),
+        ),
+        ("character varying", ColumnType(PhysicalType.STRING, "text")),
+        ("character(5)", None),
+        ("integer[]", None),
+        ("", None),
+    ],
+)
+def test_type_names_are_read_with_their_limits(label: str, expected: ColumnType | None) -> None:
+    assert parse_column_type(label) == expected
+
+
+def test_sqlite_types_come_from_the_first_record(tmp_path: Path) -> None:
+    header = "번호,날짜,여부,수량,단가"
+    with open_append_db("sqlite", tmp_path) as db:
+        db.load(
+            db.write(
+                [f"{i},2031-01-{i:02d},{'YN'[i % 2]},{i * 3},{i}.25" for i in range(1, 13)],
+                header=header,
+                name="값",
+            )
+        )
+        db.load(
+            db.write(
+                [f"{i},2031-01-{i} 10:30,{i},{i}.5,{i * 2}" for i in range(13, 25)],
+                header=header,
+                name="값",
+            )
+        )
+
+        assert _types(_read(db, "값")["값"]) == {
+            "번호": ("int", (63,)),
+            "날짜": ("date", ()),
+            "여부": ("boolean", ()),
+            "수량": ("int", (63,)),
+            "단가": ("decimal(6, 3)", ()),
+        }
+
+        # 기록이 열의 형식과 맞지 않으면 믿지 않는다.
+        db.run('UPDATE "_etl_column_registry" SET "db_type" = \'date\'')
+        assert _types(_read(db, "값")["값"]) == {
+            "번호": ("int", (63,)),
+            "날짜": ("date", ()),
+            "여부": ("int", (63,)),
+            "수량": ("int", (63,)),
+            "단가": ("real", ()),
+        }
 
 
 def test_sqlite_links_without_a_single_known_target(tmp_path: Path) -> None:
@@ -165,3 +262,12 @@ def test_postgres_answers_are_read_without_a_server() -> None:
     assert joins.unique_sets == (("코드",),)
     # 다른 스키마의 표를 가리키는 연결과 여러 열을 묶은 연결은 빠진다.
     assert joins.links == {"전화번호": ("회원", "전화번호")}
+    assert _types(joins) == {
+        "가입번호": ("bigint", (63,)),
+        "지점": ("varchar(10)", (10,)),
+        "전화번호": ("varchar(20)", (20,)),
+        "코드": ("varchar(10)", (10,)),
+        "일련": ("int", (31,)),
+        "금액": ("decimal(10, 2)", (10, 2)),
+        "순번": ("int", (31,)),
+    }
