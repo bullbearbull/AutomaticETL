@@ -298,6 +298,18 @@ def test_codes_do_not_enter_a_number_key(db: AppendDb) -> None:
     assert db.count("회원") == 4
 
 
+def test_keys_that_become_the_same_value_of_the_table_stop(db: AppendDb) -> None:
+    db.load(_members(db, ["101", "102", "103", "104"]))
+    # `M001` 때문에 이 파일의 번호는 글자로 읽히지만, 표에 넣을 때는 둘 다 정수 105가 된다.
+    more = _members(db, ["105", "+105", "M001", "106"], "새이름")
+
+    with pytest.raises(InputError, match=r"`회원번호` 값으로 행을 구분하는데.*행이 1개"):
+        db.load(more)
+
+    assert db.count("회원") == 4
+    assert db.rows('SELECT "status" FROM "_etl_load_batches"') == [("succeeded",)]
+
+
 @pytest.mark.parametrize(
     ("before", "kind"),
     [(["30000000001", "30000000002"], "bigint"), (["M001", "M002"], "varchar")],
