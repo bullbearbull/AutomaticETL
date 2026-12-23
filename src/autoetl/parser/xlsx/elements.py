@@ -55,14 +55,10 @@ _MAX_CELLS_PER_SHEET = 200_000
 # 엑셀 머리글·바닥글의 `&` 코드. 글꼴(`&"이름,모양"`)·크기(`&12`)·색(`&K` + RRGGBB 또는
 # 테마 번호 두 자리와 ±밝기 세 자리)은 뒤따르는 값까지 한 코드다.
 _EXCEL_HF_CODE_RE = re.compile(
-    r"""&(?:
-        (?P<literal>&)
-        | (?P<section>[LCR])
-        | (?P<field>[PN](?:[+-]\d+)?|[DTFAZG])
-        | "[^"]*" | \d{1,3} | K(?:[0-9A-Fa-f]{6}|\d{2}[+-]\d{3}) | [BIUESXYOHK+-]
-    )""",
-    re.VERBOSE,
+    r'&(?:"[^"]*"|\d{1,3}|K[0-9A-Fa-f]{6}|K\d\d[+-]\d\d\d|[PN][+-]\d+|[LCRPNDTFAZGBIUESXYOHK&+-])'
 )
+# 빈칸으로 바꿀 코드: 구역(L·C·R)과 값(쪽 번호, 날짜, 시트 이름 등)
+_EXCEL_HF_SPACE_CODES = frozenset("LCRPNDTFAZG")
 
 
 class _XlsxChartPkgAdapter:
@@ -86,9 +82,10 @@ class _CellValue:
 
 
 def _replace_excel_hf_code(match: re.Match[str]) -> str:
-    if match["literal"]:
+    code = match[0][1]
+    if code == "&":
         return "&"
-    return " " if match["section"] or match["field"] else ""
+    return " " if code in _EXCEL_HF_SPACE_CODES else ""
 
 
 def _clean_excel_hf_text(raw: str) -> str:

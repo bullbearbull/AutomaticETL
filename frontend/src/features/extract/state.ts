@@ -484,10 +484,9 @@ export function failedFiles(
 
 /** What the status line says. It never uses the word "단계". */
 export function statusFor(state: ExtractState, baselineIds?: ReadonlySet<string>): StatusLine {
-  const { entries } = state;
   const shown = countedEntries(state, baselineIds);
   // A queued file is about to start, so it reads as busy too (never "다 읽었어요" too early).
-  const active = entries.find((entry) => entry.status === 'reading') ?? nextQueued(state);
+  const active = state.entries.find((entry) => entry.status === 'reading') ?? nextQueued(state);
   if (active) {
     const index = shown.indexOf(active);
     // A version that lost its baseline while it was being read is not one of the counted files.
@@ -498,9 +497,6 @@ export function statusFor(state: ExtractState, baselineIds?: ReadonlySet<string>
       startedAt: active.status === 'reading' ? active.startedAt : null,
       endedAt: null,
     };
-  }
-  if (entries.length === 0) {
-    return { message: statusText.ready, tone: 'idle', startedAt: null, endedAt: null };
   }
   if (shown.length === 0) {
     return { message: statusText.ready, tone: 'idle', startedAt: null, endedAt: null };

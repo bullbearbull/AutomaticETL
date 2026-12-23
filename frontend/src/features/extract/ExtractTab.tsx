@@ -88,6 +88,8 @@ import {
   stepFor,
   type ExtractAction,
   type ExtractEntry,
+  type ExtractState,
+  type StatusLine,
 } from './state.ts';
 import styles from './ExtractTab.module.css';
 
@@ -112,6 +114,32 @@ function FailedFileButtons({ files, onShow }: Readonly<{
       {rest > 0 ? <span>{statusText.moreFailed(rest)}</span> : null}
     </>
   );
+}
+
+/** The status line and the unread files it names. A ZIP that was not saved comes first. */
+function statusWithFiles(
+  state: ExtractState,
+  baselineIds: ReadonlySet<string>,
+  zipFailed: boolean,
+): { status: StatusLine; unreadFiles: ReturnType<typeof failedFiles> } {
+  if (zipFailed) {
+    return {
+      status: { message: exportCopy.zipFailedStatus, tone: 'error', startedAt: null, endedAt: null },
+      unreadFiles: [],
+    };
+  }
+  return { status: statusFor(state, baselineIds), unreadFiles: failedFiles(state, baselineIds) };
+}
+
+/** The short reason of every file that could not be read, by entry id. */
+function unreadReasons(entries: readonly ExtractEntry[]): ReadonlyMap<string, string> {
+  const reasons = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.status === 'error' && entry.error) {
+      reasons.set(entry.id, listCopy.problem(shortReason(entry.error)));
+    }
+  }
+  return reasons;
 }
 
 export type ExtractTabProps = Pick<
@@ -207,22 +235,8 @@ export default function ExtractTab({
     () => new Set(historyRows.flatMap((row) => row.versions.filter((v) => v.isBaseline).map((v) => v.fileId))),
     [historyRows],
   );
-  const status = statusFor(state, baselineIds);
-  const effectiveStatus = selectedZipError
-    ? { message: exportCopy.zipFailedStatus, tone: 'error' as const, startedAt: null, endedAt: null }
-    : status;
-  const unreadFiles = selectedZipError ? [] : failedFiles(state, baselineIds);
-  const problems = useMemo(
-    () =>
-      new Map(
-        state.entries.flatMap((entry) =>
-          entry.status === 'error' && entry.error
-            ? [[entry.id, listCopy.problem(shortReason(entry.error))] as const]
-            : [],
-        ),
-      ),
-    [state.entries],
-  );
+  const { status, unreadFiles } = statusWithFiles(state, baselineIds, selectedZipError !== null);
+  const problems = useMemo(() => unreadReasons(state.entries), [state.entries]);
 
   useEffect(() => {
     const anyBusy = state.entries.some((e) => e.status === 'reading' || e.status === 'queued');
@@ -881,10 +895,10 @@ export default function ExtractTab({
       {/* One status line for both screens, so its live region stays in place and every change is read out. */}
       <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
         <StatusBar
-          message={effectiveStatus.message}
-          tone={effectiveStatus.tone}
-          startedAt={effectiveStatus.startedAt}
-          endedAt={effectiveStatus.endedAt}
+          message={status.message}
+          tone={status.tone}
+          startedAt={status.startedAt}
+          endedAt={status.endedAt}
           actions={unreadFiles.length > 0 ? <FailedFileButtons files={unreadFiles} onShow={showFailedFile} /> : null}
         />
       </div>
