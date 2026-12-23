@@ -133,10 +133,9 @@ AUDIT_COLUMNS: tuple[str, ...] = (
     "_etl_loaded_at",
 )
 
-# `postgresql://…`(드라이버 이름이 붙은 것 포함)이나 `host=… dbname=…` 모양의 접속 주소.
-_POSTGRES_ADDRESS_RE = re.compile(
-    r"(?:^\s*postgres(?:ql)?(?:\+\w+)?:/)|(?:^|\s)(?:dbname|host)\s*=", re.IGNORECASE
-)
+# `postgresql://…`(드라이버 이름이 붙은 것 포함)과 `host=… dbname=…` 모양의 접속 주소.
+_POSTGRES_URL_RE = re.compile(r"\s*postgres(?:ql)?(?:\+\w+)?:/", re.IGNORECASE)
+_POSTGRES_KEYWORDS_RE = re.compile(r"(?:^|\s)(?:dbname|host)\s*=", re.IGNORECASE)
 _CURRENCY_SHAPE_RE = re.compile(CURRENCY_DECIMAL_SHAPE)
 _CURRENCY_STRIP_RE = re.compile(r"[₩$원,\s]")
 _INT_RE = re.compile(r"^[+-]?\d+$")
@@ -632,9 +631,13 @@ def _connect_duckdb(target: str | Path, *, read_only: bool = False) -> Any:
     return conn
 
 
+def _is_postgres_address(target: str) -> bool:
+    return bool(_POSTGRES_URL_RE.match(target) or _POSTGRES_KEYWORDS_RE.search(target))
+
+
 def _reject_postgres_address(target: str | Path, engine: str) -> None:
     """PostgreSQL 주소를 파일 DB의 이름으로 받아 엉뚱한 파일을 만들지 않는다."""
-    if engine != "postgres" and _POSTGRES_ADDRESS_RE.search(str(target)):
+    if engine != "postgres" and _is_postgres_address(str(target)):
         # 주소에는 비밀번호가 들어 있을 수 있어 그대로 보여 주지 않는다.
         raise InputError(
             f"PostgreSQL 주소인데 DB 종류가 {engine}로 되어 있습니다. PostgreSQL에 저장하려면 "

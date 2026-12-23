@@ -572,11 +572,21 @@ def test_file_already_saved_is_skipped_instead_of_refused(db: AppendDb) -> None:
 _ADDRESS = "postgresql://someone:hidden@localhost/shop"
 
 
-def test_postgres_address_is_refused_before_any_work(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "address",
+    [
+        _ADDRESS,
+        "postgres://localhost/shop",
+        " postgresql+psycopg://localhost/shop",
+        "host=localhost dbname=shop",
+        "user=someone dbname = shop",
+    ],
+)
+def test_postgres_address_is_refused_before_any_work(tmp_path: Path, address: str) -> None:
     with pytest.raises(InputError, match="--engine postgres"):
-        load_tables([tmp_path / "없는파일.csv"], db_path=_ADDRESS)
+        load_tables([tmp_path / "없는파일.csv"], db_path=address)
     with pytest.raises(InputError, match="--engine postgres"):
-        inspect_db_catalog(_ADDRESS)
+        inspect_db_catalog(address)
 
 
 def test_postgres_address_needs_the_postgres_engine(
