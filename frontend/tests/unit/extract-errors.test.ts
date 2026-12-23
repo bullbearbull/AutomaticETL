@@ -6,7 +6,9 @@ import {
   lastPageFromMessage,
   pageSpecError,
   refineReadError,
+  shortReason,
 } from '../../src/features/extract/errors.ts';
+import { checkExtractFile } from '../../src/features/extract/formats.ts';
 import { AppError, errorFromResponse } from '../../src/lib/errors.ts';
 
 test('page-range messages from each reader give the last page', () => {
@@ -82,4 +84,17 @@ test('a non-Error cause is shown as displayText shows it', () => {
   const circular: Record<string, unknown> = { name: 'loop' };
   circular.self = circular;
   assert.equal(fileReadError(circular).detail, undefined);
+});
+
+test('the short reason is the first sentence of why', () => {
+  const xls = checkExtractFile({ name: '거래처_목록.xls', size: 10 });
+  assert.ok(xls);
+  assert.equal(shortReason(xls), '구형 엑셀(.xls) 파일은 아직 지원하지 않아요.');
+  const other = checkExtractFile({ name: '메모.txt', size: 10 });
+  assert.ok(other);
+  assert.equal(shortReason(other), '.txt 파일은 아직 지원하지 않아요.');
+  const empty = checkExtractFile({ name: '빈.pdf', size: 0 });
+  assert.ok(empty);
+  assert.equal(shortReason(empty), '이 파일은 크기가 0바이트예요.');
+  assert.equal(shortReason({ why: '이유 하나' }), '이유 하나');
 });

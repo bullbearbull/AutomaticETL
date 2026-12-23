@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS } from '../../src/features/extract/settings.ts';
 import {
   entryMeta,
   extractReducer,
+  failedFiles,
   initialState,
   isZipExpired,
   nextQueued,
@@ -340,4 +341,44 @@ test('adding files sequentially keeps earlier queued entries in pendingBatchIds'
     { type: 'succeed', id: 'b', result: RESULT, now: 4 },
   ], state);
   assert.equal(state.selectedId, 'b');
+});
+
+test('two versions of one name count as one file in the status line', () => {
+  const read = (id: string, now: number): ExtractAction[] => [
+    { type: 'add', files: [file(id, '보고서.pdf')] },
+    { type: 'start', id, settings: DEFAULT_SETTINGS, now },
+    { type: 'succeed', id, result: RESULT, now: now + 1000 },
+  ];
+  const state = run([...read('old', 1000), ...read('new', 5000)]);
+  // The list shows one name, whose shown version is the new one.
+  assert.equal(statusFor(state, new Set(['new'])).message, '“보고서.pdf”를 다 읽었어요 · 표 1개 · 그림·차트 1개');
+  assert.equal(statusFor(state, new Set(['new'])).startedAt, 5000);
+
+  const withOther = run(read('b', 9000).map((action) =>
+    action.type === 'add' ? { ...action, files: [file('b', '나.pdf')] } : action,
+  ), state);
+  assert.match(statusFor(withOther, new Set(['new', 'b'])).message, /^파일 2개를 다 읽었어요/);
+});
+
+test('reading a version that is not counted gives no file position', () => {
+  const state = run([
+    { type: 'add', files: [file('a', '가.pdf'), file('b', '나.pdf'), file('c', '다.pdf')] },
+    { type: 'start', id: 'c', settings: DEFAULT_SETTINGS, now: 1 },
+  ]);
+  assert.equal(statusFor(state, new Set(['a', 'b'])).message, '“다.pdf”를 읽는 중이에요');
+  assert.equal(statusFor(state, new Set(['a', 'b', 'c'])).message, '“다.pdf”를 읽는 중이에요 · 파일 3개 중 3번째');
+});
+
+test('the status line names the files that were not read once reading is over', () => {
+  const reading = run([
+    { type: 'add', files: [file('a', '가.pdf'), file('x', '거래처_목록.xls')] },
+    { type: 'start', id: 'a', settings: DEFAULT_SETTINGS, now: 1 },
+  ]);
+  assert.deepEqual(failedFiles(reading), []);
+  const over = run([{ type: 'succeed', id: 'a', result: RESULT, now: 2 }], reading);
+  assert.deepEqual(failedFiles(over), [{ id: 'x', name: '거래처_목록.xls' }]);
+  // A failed version its name no longer shows is not named.
+  assert.deepEqual(failedFiles(over, new Set(['a'])), []);
+  // One file alone: its name is in the message and its reason is on screen.
+  assert.deepEqual(failedFiles(run([{ type: 'add', files: [file('x', '거래처_목록.xls')] }])), []);
 });

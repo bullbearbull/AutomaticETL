@@ -131,6 +131,17 @@ function pageCommentNumber(line: string): number | null {
   return start ? Number(start[1]) : null;
 }
 
+/**
+ * The document's markdown without the `<!-- Page N … -->` lines the server
+ * writes for its own use. Every other line stays as it is.
+ */
+export function markdownForView(markdown: string): string {
+  return markdown
+    .split('\n')
+    .filter((line) => pageCommentNumber(line) === null)
+    .join('\n');
+}
+
 /** The page number of `## Page N …`, or null when the line is not one. */
 function pageHeadingNumber(line: string): number | null {
   const start = PAGE_HEADING_START.exec(line);

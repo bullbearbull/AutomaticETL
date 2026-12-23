@@ -4,7 +4,7 @@ import { Button, ErrorNotice, Icon } from '../../components/index.ts';
 import { errorCopy, tabLabels } from '../../copy/common.ts';
 import { formatBytes } from '../../lib/files.ts';
 import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
-import type { BodyModel } from './body.ts';
+import { markdownForView, type BodyModel } from './body.ts';
 import { BodyView } from './BodyView.tsx';
 import { ChunksView } from './ChunksView.tsx';
 import { extractErrorCopy, resultCopy } from './copy.ts';
@@ -188,7 +188,7 @@ export function ResultView({
             />
           </TabPanel>
           <TabPanel id="markdown" className={styles.panel}>
-            <pre className={styles.raw}>{entry.result.markdown}</pre>
+            <pre className={styles.raw}>{markdownForView(entry.result.markdown)}</pre>
           </TabPanel>
         </Tabs>
       ) : null}

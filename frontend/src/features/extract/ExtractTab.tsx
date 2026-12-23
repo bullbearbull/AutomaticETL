@@ -43,7 +43,8 @@ import { useHistorySync } from '../../lib/useHistorySync.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import { fetchZip } from './api.ts';
 import { buildBody } from './body.ts';
-import { exportCopy, startCopy } from './copy.ts';
+import { exportCopy, extractErrorCopy, listCopy, rereadCopy, startCopy, statusText } from './copy.ts';
+import { shortReason } from './errors.ts';
 import { EvidencePanel, hasEvidence } from './EvidencePanel.tsx';
 import { ExportBar, saveBlob, type ZipNotice } from './ExportBar.tsx';
 import { FileList } from './FileList.tsx';
@@ -68,10 +69,17 @@ import {
 import { fileHistoryRows } from './historyList.ts';
 import { readEntry, type ReadOutcome } from './reader.ts';
 import { ResultView, type ResultViewId } from './ResultView.tsx';
-import { DEFAULT_SETTINGS, parsePageSpec, sameReadSettings, type ExtractSettings } from './settings.ts';
+import {
+  DEFAULT_SETTINGS,
+  pagesPastEnd,
+  parsePageSpec,
+  sameReadSettings,
+  type ExtractSettings,
+} from './settings.ts';
 import { SettingsPanel } from './SettingsPanel.tsx';
 import {
   extractReducer,
+  failedFiles,
   initialState,
   isZipExpired,
   nextQueued,
@@ -80,10 +88,59 @@ import {
   stepFor,
   type ExtractAction,
   type ExtractEntry,
+  type ExtractState,
+  type StatusLine,
 } from './state.ts';
 import styles from './ExtractTab.module.css';
 
 type FocusTarget = TabFocusTarget;
+
+/** How many unread files the status line names; the list marks every one. */
+const NAMED_FAILURES = 2;
+
+/** The status line's buttons: one per unread file, opening its reason. */
+function FailedFileButtons({ files, onShow }: Readonly<{
+  files: readonly Pick<ExtractEntry, 'id' | 'name'>[];
+  onShow: (id: string) => void;
+}>) {
+  const rest = files.length - NAMED_FAILURES;
+  return (
+    <>
+      {files.slice(0, NAMED_FAILURES).map((file) => (
+        <Button key={file.id} variant="quiet" className={styles.failedFile} onPress={() => onShow(file.id)}>
+          {statusText.showReason(file.name)}
+        </Button>
+      ))}
+      {rest > 0 ? <span>{statusText.moreFailed(rest)}</span> : null}
+    </>
+  );
+}
+
+/** The status line and the unread files it names. A ZIP that was not saved comes first. */
+function statusWithFiles(
+  state: ExtractState,
+  baselineIds: ReadonlySet<string>,
+  zipFailed: boolean,
+): { status: StatusLine; unreadFiles: ReturnType<typeof failedFiles> } {
+  if (zipFailed) {
+    return {
+      status: { message: exportCopy.zipFailedStatus, tone: 'error', startedAt: null, endedAt: null },
+      unreadFiles: [],
+    };
+  }
+  return { status: statusFor(state, baselineIds), unreadFiles: failedFiles(state, baselineIds) };
+}
+
+/** The short reason of every file that could not be read, by entry id. */
+function unreadReasons(entries: readonly ExtractEntry[]): ReadonlyMap<string, string> {
+  const reasons = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.status === 'error' && entry.error) {
+      reasons.set(entry.id, listCopy.problem(shortReason(entry.error)));
+    }
+  }
+  return reasons;
+}
 
 export type ExtractTabProps = Pick<
   TabProps,
@@ -160,12 +217,7 @@ export default function ExtractTab({
   const lastFocused = useRef<Element | null>(null);
 
   const selected = selectedEntry(state);
-  const status = statusFor(state);
   const selectedZipError = selected ? (zipErrorsById[selected.id] ?? null) : null;
-  const effectiveStatus = selectedZipError
-    ? { message: exportCopy.zipFailedStatus, tone: 'error' as const, startedAt: null, endedAt: null }
-    : status;
-
   const historyRows = useMemo(
     () => fileHistoryRows(state.entries, historyRef.current, historyListing, setBusyName, pressSeq),
     // `pinsRevision` stands for `historyRef.current.pins`, which a Set press
@@ -177,6 +229,14 @@ export default function ExtractTab({
     [historyRows],
   );
   const activeNameKey = selected ? nameKey(selected.name) : null;
+
+  // The status line counts names like the list: the version each row shows.
+  const baselineIds = useMemo(
+    () => new Set(historyRows.flatMap((row) => row.versions.filter((v) => v.isBaseline).map((v) => v.fileId))),
+    [historyRows],
+  );
+  const { status, unreadFiles } = statusWithFiles(state, baselineIds, selectedZipError !== null);
+  const problems = useMemo(() => unreadReasons(state.entries), [state.entries]);
 
   useEffect(() => {
     const anyBusy = state.entries.some((e) => e.status === 'reading' || e.status === 'queued');
@@ -497,6 +557,12 @@ export default function ExtractTab({
     syncBaselines({ preferName: row.name });
   };
 
+  /** The status line's button: show why this file could not be read. */
+  const showFailedFile = (id: string) => {
+    pendingFocus.current = 'result';
+    dispatchSynced({ type: 'select', id });
+  };
+
   const consumedHandoffId = useRef<number | null>(null);
   const addFiles = (files: File[], focus?: FocusTarget, replaceId?: string) => {
     if (files.length === 0) return;
@@ -670,6 +736,11 @@ export default function ExtractTab({
   };
 
   const pagesValid = parsePageSpec(settings.pages).ok;
+  /** The last page of a read file when the page list goes past it, or null. */
+  const missingPageLimit = (entry: ExtractEntry | null): number | null => {
+    const last = entry?.status === 'done' ? (entry.result?.document.pageCount ?? 0) : 0;
+    return pagesPastEnd(settings.pages, last) ? last : null;
+  };
 
   const handleHandoffToTab = (targetTab: FileTabId) => {
     const matching = state.entries.filter(
@@ -693,7 +764,8 @@ export default function ExtractTab({
 
   const rereadEntry = (id: string) => {
     const target = state.entries.find((entry) => entry.id === id);
-    if (!pagesValid && target?.status === 'done') return;
+    // A read that is sure to fail must not replace a good result with an error.
+    if (target?.status === 'done' && (!pagesValid || missingPageLimit(target) !== null)) return;
     abortZipSave(id);
     pendingFocus.current = 'result';
     dispatchSynced({ type: 'retry', id });
@@ -722,9 +794,16 @@ export default function ExtractTab({
     />
   );
 
+  const pageLimit = missingPageLimit(selected);
+  const rereadBlocked = !pagesValid || pageLimit !== null;
+  const rereadMessage = (entry: ExtractEntry): string => {
+    if (pageLimit === null) return rereadCopy.changed(entry.name);
+    const unit = unitForFormat(entry.result?.document.format || formatFromName(entry.name));
+    return rereadCopy.pageRange(extractErrorCopy.pageRange.why[unit](pageLimit));
+  };
   const rereadOffer =
     selected?.status === 'done' && selected.settings && !sameReadSettings(selected.settings, settings)
-      ? { name: selected.name, onReread: () => rereadEntry(selected.id), disabled: !pagesValid }
+      ? { message: rereadMessage(selected), onReread: () => rereadEntry(selected.id), disabled: rereadBlocked }
       : null;
 
   return (
@@ -758,6 +837,7 @@ export default function ExtractTab({
               onToggleExpanded={toggleExpanded}
               onRemoveVersion={handleRemoveVersion}
               liveMessage={liveMessage}
+              problems={problems}
               nameChoices={nameChoices}
               activeNameKey={activeNameKey}
               onSelectName={selectNameByKey}
@@ -796,7 +876,7 @@ export default function ExtractTab({
                 onExported={() => dispatchSynced({ type: 'exported', id: selected.id })}
                 onSaveZip={() => void saveZipForEntry(selected.id, selected.result!.bundleId)}
                 onClearZipNotice={() => clearZipNotice(selected.id)}
-                rereadDisabled={!pagesValid}
+                rereadDisabled={rereadBlocked}
                 onReread={() => rereadEntry(selected.id)}
               />
             ) : undefined
@@ -815,10 +895,11 @@ export default function ExtractTab({
       {/* One status line for both screens, so its live region stays in place and every change is read out. */}
       <div ref={(node) => { statusRef.current = node; }} className={styles.status} data-tab-status>
         <StatusBar
-          message={effectiveStatus.message}
-          tone={effectiveStatus.tone}
-          startedAt={effectiveStatus.startedAt}
-          endedAt={effectiveStatus.endedAt}
+          message={status.message}
+          tone={status.tone}
+          startedAt={status.startedAt}
+          endedAt={status.endedAt}
+          actions={unreadFiles.length > 0 ? <FailedFileButtons files={unreadFiles} onShow={showFailedFile} /> : null}
         />
       </div>
     </div>

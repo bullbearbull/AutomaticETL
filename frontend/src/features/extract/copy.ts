@@ -36,6 +36,9 @@ export const statusText = {
     `파일 ${total}개 중 ${done}개를 다 읽었어요 · ${failed}개는 읽지 못했어요`,
   failedAll: (total: number) => `파일 ${total}개를 모두 읽지 못했어요`,
   autoSwitchedTail: '새로 넣은 파일을 보여 줘요',
+  /** The status line's button for a file it counts as not read. */
+  showReason: (name: string) => `${quoted(name)} 이유 보기`,
+  moreFailed: (count: number) => `외 ${count}개`,
 } as const;
 
 export const formatCopy = {
@@ -142,6 +145,8 @@ export const listCopy = {
   reading: '읽는 중',
   unsupported: '읽을 수 없어요',
   failed: '읽지 못했어요',
+  /** On the row of a file that could not be read. */
+  problem: (reason: string) => `읽지 못했어요 · ${reason}`,
   tables: (count: number) => `표 ${count}개`,
   onlyRead: (pages: string) => `${pages}만 읽음`,
 } as const;
@@ -168,6 +173,9 @@ export const settingsCopy = {
 export const rereadCopy = {
   changed: (name: string) =>
     `설정을 바꿨어요. ${quoted(name)}에 새 설정을 쓰려면 [다시 읽기]를 눌러 주세요.`,
+  /** The page list names a page the shown file does not have, so reading again would only fail. */
+  pageRange: (why: string) =>
+    `고른 쪽이 이 파일에 없어서 지금 결과를 그대로 뒀어요. ${why} 세부 설정의 ‘일부 쪽만 읽기’를 고치거나 비워 주세요.`,
   button: '다시 읽기',
 } as const;
 
@@ -250,7 +258,7 @@ export const exportCopy = {
   },
   zipFiles: {
     body: '본문 (document.md)',
-    tables: '표 (tables 폴더, tables.xlsx)',
+    tables: '표 (tables 폴더, tables_날짜_시각.xlsx)',
     images: '그림 (crops 폴더)',
     chunks: 'AI용 문단 (chunks.jsonl)',
     report: '처리 기록 (routing_report.md, routing_report.json)',

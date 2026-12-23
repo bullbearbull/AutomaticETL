@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { statusCopy } from '../../copy/common.ts';
 import { hasSecondsInMessage } from '../../lib/elapsedMessage.ts';
 import { Icon, type IconName } from '../Icon/Icon.tsx';
@@ -19,6 +19,11 @@ export interface StatusBarProps {
   startedAt?: number | null;
   /** `Date.now()` when the work ended. Freezes the elapsed time. */
   endedAt?: number | null;
+  /**
+   * Buttons after the message, for example one that opens a file that could
+   * not be read. They sit outside the live region.
+   */
+  actions?: ReactNode;
 }
 
 const toneIcon: Partial<Record<StatusTone, IconName>> = {
@@ -40,7 +45,13 @@ const toneWord: Partial<Record<StatusTone, string>> = {
  * The elapsed seconds sit outside it, so the ticking clock is not read out
  * every second.
  */
-export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = null }: Readonly<StatusBarProps>) {
+export function StatusBar({
+  message,
+  tone = 'idle',
+  startedAt = null,
+  endedAt = null,
+  actions = null,
+}: Readonly<StatusBarProps>) {
   const running = startedAt !== null && endedAt === null;
   const [now, setNow] = useState(() => Date.now());
 
@@ -71,6 +82,7 @@ export function StatusBar({ message, tone = 'idle', startedAt = null, endedAt = 
           {statusCopy.elapsed(elapsed)}
         </span>
       ) : null}
+      {actions ? <span className={styles.actions}>{actions}</span> : null}
     </div>
   );
 }

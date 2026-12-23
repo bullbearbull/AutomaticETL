@@ -2,6 +2,7 @@ import { buttonCopy, tableCopy, workspaceCopy } from '../src/copy/common.ts';
 import {
   evidenceCopy,
   exportCopy,
+  extractErrorCopy,
   rereadCopy,
   resultCopy,
   routingCopy,
@@ -329,4 +330,33 @@ test('invalid page spec shows immediately while typing, disables [다시 읽기]
   await expect(page.getByRole('button', { name: rereadCopy.button, exact: true })).toBeDisabled();
   await expect(resultRegion(page).getByRole('alert')).toHaveCount(0);
   await expect(resultRegion(page).getByText(docxText.paragraph)).toBeVisible();
+});
+
+test('a page the file does not have cannot replace a good result with an error', async ({ page, pageLog }) => {
+  await openWithDocx(page);
+  const parses = () => pageLog.requests.filter((url) => new URL(url).pathname === '/api/parse').length;
+  const before = parses();
+
+  await page.getByRole('button', { name: settingsCopy.summary }).click();
+  const pagesInput = page.getByLabel(settingsCopy.pagesLabel);
+  await pagesInput.fill('9');
+  await expect(page.getByText(rereadCopy.pageRange(extractErrorCopy.pageRange.why.page(1)))).toBeVisible();
+  const reread = page.getByRole('button', { name: rereadCopy.button, exact: true });
+  await expect(reread).toBeDisabled();
+  await expect(resultRegion(page).getByText(docxText.paragraph)).toBeVisible();
+  expect(parses()).toBe(before);
+
+  // A page the file has can be read again.
+  await pagesInput.fill('1');
+  await reread.click();
+  await expect.poll(parses).toBe(before + 1);
+  await expect(resultRegion(page).getByText(docxText.paragraph)).toBeVisible();
+});
+
+test('the markdown view shows no page comments', async ({ page }) => {
+  await openWithDocx(page);
+  await page.getByRole('tab', { name: resultCopy.markdown }).click();
+  const panel = resultRegion(page).getByRole('tabpanel', { name: resultCopy.markdown });
+  await expect(panel).toContainText(docxText.paragraph);
+  await expect(panel).not.toContainText('<!--');
 });
