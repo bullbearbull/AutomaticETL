@@ -25,10 +25,10 @@ _KINDS = {
 }
 _DELIMITERS = "-_/:.| "
 
-_SLOT_RE = re.compile(r"(\()?(\[[^]]+\])(\+|\{[1-9][0-9]{0,2}(?:,[0-9]{1,3})?\})(\))?")
+_SLOT_RE = re.compile(r"(\()?(\[[^]]+\])(\+|\{[1-9]\d{0,2}(?:,\d{1,3})?\})(\))?", re.ASCII)
 _RUNS = {letters: re.compile(f"{letters}+") for letters in _SINGLE}
 _MARK_RE = re.compile(r"\\[^0-9A-Za-z]|[^\\()\[\]{}?*+|^$.]", re.DOTALL)
-_GROUP_RE = re.compile(r"[0-9]{1,2}")
+_GROUP_RE = re.compile(r"\d{1,2}", re.ASCII)
 
 
 def is_split_rule(transform: str) -> bool:
@@ -94,7 +94,7 @@ class SplitRule:
                 return self
             stays = shared or not part.count or (keep_length and position == index)
             texts.append((part if stays else replace(part, count="+")).text)
-        return replace(self, regex=f"^{''.join(texts)}$")
+        return SplitRule(f"^{''.join(texts)}$", self.group)
 
     def _index(self, parts: list[_Part]) -> int | None:
         captured = [position for position, part in enumerate(parts) if part.captured]

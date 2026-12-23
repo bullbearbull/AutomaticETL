@@ -19,7 +19,7 @@ UNMATCHED = "unmatched"
 UNLINKED = "unlinked"
 
 # 날짜, 연도, 월처럼 글자 수가 정해진 조각의 이름.
-_SET_LENGTH_RE = re.compile(r"_(?:date|year|month)(?:_[0-9]+)?$")
+_SET_LENGTH_RE = re.compile(r"_(?:date|year|month)(?:_\d+)?$", re.ASCII)
 
 
 @dataclass(frozen=True)
