@@ -1,7 +1,7 @@
 """계약 공통 타입과 버전 상수.
 
 모든 계약은 extra 필드를 금지한다(닫힌 계약). LLM 출력 검증과 JSON Schema
-내보내기가 같은 정의를 쓴다. 버전 규칙은 contracts/README.md에 있다.
+내보내기가 같은 정의를 쓴다. 버전 규칙은 docs/loaded-database-format.md 10절에 있다.
 """
 
 from __future__ import annotations
