@@ -54,6 +54,19 @@ _CAPTION_FIGURE_RE = re.compile(
     r"^\s*(?:[<\[]\s*)?(?:그림|도표|차트|figure|fig\.?)\s*\d+(?:[-.]\d+)*\s*[>\]:.]?",
     re.IGNORECASE,
 )
+# 줄 끝 공백을 남기는 PDF인지 가릴 때: 표 칸처럼 짧은 줄은 빼고 볼 최소 줄 폭(글자 크기 배수)
+_WRAP_MIN_WIDTH_EM = 10.0
+# 줄 끝에 공백이 남은 자리가 이만큼은 있어야 공백을 남기는 PDF로 본다
+_LINE_END_SPACE_MIN_KEPT = 3
+# 앞줄 마지막 글자와 다음 줄 첫 글자가 이러면 그 사이에는 공백이 있었어야 한다
+_SPACE_REQUIRED_WRAP_RE = re.compile(r",.|[A-Za-z]{2}", re.DOTALL)
+# 그 자리들 가운데 공백이 빠진 비율이 이보다 크면 줄 끝 공백을 믿지 않는다. 글쓴이가 쉼표 뒤를
+# 띄지 않았거나 표 칸에서 줄을 바꾼 자리도 섞이므로 조금은 봐준다.
+_LINE_END_SPACE_MAX_DROPPED_RATIO = 0.2
+# 다음 글자가 들어갈 자리가 없어 넘어간 줄인지 볼 때 오른쪽 끝에서 허용하는 거리(글자 크기 배수).
+# 영문이나 숫자 덩어리가 통째로 넘어가면 줄 끝이 몇 글자 비므로 조금 넉넉하게 둔다.
+_WRAP_BLOCK_EDGE_EM = 3.0
+_WRAP_COLUMN_EDGE_EM = 6.0
 _MONOSPACE_HINTS = ("courier", "consolas", "mono", "menlo", "inconsolata", "fira code", "d2coding")
 
 
@@ -70,6 +83,8 @@ class TextLine:
     is_bold: bool
     is_monospace: bool
     span_indices: tuple[int, ...]
+    # 마지막 글자 뒤에 공백이 그려져 있었는지. text는 앞뒤 공백을 뗀 글자라 따로 남긴다.
+    ends_with_space: bool = False
 
     @property
     def width(self) -> float:
@@ -129,6 +144,54 @@ def estimate_document_body_font_size(pages: list[RawPageData]) -> float | None:
     if not weights:
         return None
     return weights.most_common(1)[0][0]
+
+
+def _is_hangul_syllable(ch: str) -> bool:
+    return "가" <= ch <= "힣"
+
+
+def _is_line_right_below(line: TextLine, below: TextLine) -> bool:
+    """같은 문단의 바로 다음 줄로 볼 수 있는 자리인지(시작 위치·글자 크기·줄 간격)."""
+    size = line.font_size
+    return (
+        abs(below.x0 - line.x0) <= size * 2.2
+        and abs(below.font_size - size) <= 1.2
+        and -size * 0.3 <= below.top - line.bottom <= size * 0.95
+    )
+
+
+def _iter_wrapped_line_pairs(lines: list[TextLine]) -> Iterable[tuple[TextLine, TextLine]]:
+    """한 문단에서 이어진 것으로 보이는 위아래 줄 쌍을 돌려준다(짧은 줄은 표 칸일 수 있어 뺀다)."""
+    for i, line in enumerate(lines):
+        if line.width < line.font_size * _WRAP_MIN_WIDTH_EM:
+            continue
+        for below in lines[i + 1 : i + 6]:
+            if _is_line_right_below(line, below):
+                yield line, below
+                break
+
+
+def keeps_line_end_spaces(pages: list[RawPageData]) -> bool:
+    """줄이 넘어간 자리의 공백을 글자로 남긴 PDF인지 문서 전체를 보고 판단한다.
+
+    한글·워드·LibreOffice가 만든 PDF는 줄 끝 공백을 남기고, 크롬이 만든 PDF는 남기지 않는다.
+    공백을 남기는 PDF에서만 "공백 없이 끝난 줄은 낱말 가운데서 넘어간 줄"이라고 말할 수 있다.
+    쉼표 뒤와 영어 낱말 사이는 공백이 꼭 있어야 하는 자리이므로, 여기서 공백이 자주 빠지면
+    믿지 않는다.
+    """
+    kept = 0
+    required = 0
+    dropped = 0
+    for page in pages:
+        horizontal = [i for i, sp in enumerate(page.spans) if sp.orientation == 0]
+        for line, below in _iter_wrapped_line_pairs(_build_lines_from_spans(page, horizontal)):
+            kept += line.ends_with_space
+            if _SPACE_REQUIRED_WRAP_RE.fullmatch(line.text[-1] + below.text[0]):
+                required += 1
+                dropped += not line.ends_with_space
+    return (
+        kept >= _LINE_END_SPACE_MIN_KEPT and dropped <= required * _LINE_END_SPACE_MAX_DROPPED_RATIO
+    )
 
 
 def _normalize_hf_text(text: str) -> str:
@@ -227,6 +290,7 @@ def _build_lines_from_spans(
                     is_bold=(bold_chars / max(1, total_chars)) >= 0.6,
                     is_monospace=(mono_chars / max(1, total_chars)) >= 0.6,
                     span_indices=tuple(i for i, _ in seg),
+                    ends_with_space=seg[-1][1].text.endswith(" "),
                 )
             )
     return lines
@@ -871,6 +935,7 @@ def _absorb_inline_superscripts(
             is_bold=target.is_bold,
             is_monospace=target.is_monospace,
             span_indices=tuple(combined_indices),
+            ends_with_space=page_spans[combined_indices[-1]].text.endswith(" "),
         )
 
     out: list[TextLine] = []
@@ -903,12 +968,14 @@ def _merge_column_lines_into_blocks(
     body_font_size: float,
     outline_titles: set[str],
     strategy: ParseStrategy,
+    line_end_spaces_kept: bool,
 ) -> list[LayoutTextBlock]:
     """같은 컬럼 안의 연속된 텍스트 줄들을 의미 블록(제목·문단·목록·캡션)으로 병합한다."""
     if not lines:
         return []
 
     lines = _absorb_inline_superscripts(list(lines), body_font_size, page.spans)
+    column_x1 = max(ln.x1 for ln in lines)
 
     blocks: list[LayoutTextBlock] = []
     cur_lines: list[TextLine] = []
@@ -920,7 +987,10 @@ def _merge_column_lines_into_blocks(
         nonlocal cur_lines, cur_kind, cur_level
         if not cur_lines or cur_kind is None:
             return
-        joined_text = _join_paragraph_lines([ln.text for ln in cur_lines], cur_kind)
+        line_texts = [ln.text for ln in cur_lines]
+        if line_end_spaces_kept and cur_kind in (ElementKind.PARAGRAPH, ElementKind.LIST_ITEM):
+            line_texts = _rejoin_split_words(cur_lines, column_x1)
+        joined_text = _join_paragraph_lines(line_texts, cur_kind)
         bx0 = min(ln.x0 for ln in cur_lines)
         btop = min(ln.top for ln in cur_lines)
         bx1 = max(ln.x1 for ln in cur_lines)
@@ -1003,6 +1073,32 @@ def _merge_column_lines_into_blocks(
     return blocks
 
 
+def _rejoin_split_words(lines: list[TextLine], column_x1: float) -> list[str]:
+    """낱말 가운데서 넘어간 한글 줄을 다음 줄과 붙인 글자 목록을 돌려준다.
+
+    줄 끝 공백을 남기는 PDF에서만 부른다. 오른쪽 끝까지 차지 않은 줄은 사람이 줄을 바꾼
+    것일 수 있으므로 붙이지 않는다.
+    """
+    block_x1 = max(ln.x1 for ln in lines)
+    texts = [lines[0].text]
+    for prev, cur in pairwise(lines):
+        reaches_edge = (
+            block_x1 - prev.x1 <= prev.font_size * _WRAP_BLOCK_EDGE_EM
+            and column_x1 - prev.x1 <= prev.font_size * _WRAP_COLUMN_EDGE_EM
+        )
+        if (
+            reaches_edge
+            and not prev.ends_with_space
+            and _is_line_right_below(prev, cur)
+            and _is_hangul_syllable(prev.text[-1])
+            and _is_hangul_syllable(cur.text[0])
+        ):
+            texts[-1] += cur.text
+        else:
+            texts.append(cur.text)
+    return texts
+
+
 def _join_paragraph_lines(lines: list[str], kind: ElementKind) -> str:
     if kind == ElementKind.FORMULA_OR_CODE:
         return "\n".join(lines)
@@ -1029,6 +1125,7 @@ def analyze_page_layout(
     body_font_size: float | None,
     outline: list[OutlineEntry],
     excluded_boxes: tuple[tuple[float, float, float, float], ...] = (),
+    line_end_spaces_kept: bool = False,
 ) -> PageLayoutResult:
     """한 페이지의 텍스트 레이아웃(다단·읽기 순서·제목·목록·머리글/바닥글)을 분석한다."""
     all_sizes = [sp.font_size for sp in page.spans if sp.text.strip() and sp.font_size > 0]
@@ -1086,6 +1183,7 @@ def analyze_page_layout(
                 body_font_size=ref_body_size,
                 outline_titles=outline_titles,
                 strategy=text_strategy,
+                line_end_spaces_kept=line_end_spaces_kept,
             )
         )
 

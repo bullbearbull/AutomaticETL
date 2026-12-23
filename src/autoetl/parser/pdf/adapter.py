@@ -59,6 +59,7 @@ from autoetl.parser.pdf.layout import (
     detect_running_headers_footers,
     estimate_document_body_font_size,
     find_certain_header_footer_spans,
+    keeps_line_end_spaces,
     link_captions_to_elements,
 )
 from autoetl.parser.pdf.router import build_page_route_decision, build_routing_plan
@@ -872,6 +873,7 @@ class PdfDocumentAdapter:
         renderer: PageRenderer | None = None,
     ) -> tuple[list[_AnalyzedPage], RoutingPlan]:
         body_font_size = estimate_document_body_font_size(extracted.pages)
+        line_end_spaces_kept = keeps_line_end_spaces(extracted.pages)
         repeating_logos = find_repeating_logo_signatures(extracted.pages)
 
         certain_spans: dict[int, frozenset[int]] = {}
@@ -990,6 +992,7 @@ class PdfDocumentAdapter:
                 body_font_size=body_font_size,
                 outline=extracted.outline,
                 excluded_boxes=excluded_boxes,
+                line_end_spaces_kept=line_end_spaces_kept,
             )
 
             tables, visuals = link_captions_to_elements(
