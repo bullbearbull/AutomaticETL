@@ -70,7 +70,11 @@ _FORMS = {
 _LEADING_ZERO_RE = re.compile(r"[+-]?0\d")
 # SQLite가 숫자 열에 넣으면서 다른 모양으로 바꾸는 글자: 0으로 시작하는 수, 지수로 적은 수,
 # 64비트를 넘는 정수.
-_RESHAPED_RE = re.compile(r"[+-]?(?:0\d+(?:\.\d*)?|\d+(?:\.\d*)?e[+-]?\d+|\d{19,})", re.IGNORECASE)
+_RESHAPED_RES = (
+    re.compile(r"[+-]?0\d+(?:\.\d*)?"),
+    re.compile(r"[+-]?\d+(?:\.\d*)?e[+-]?\d+", re.IGNORECASE),
+    re.compile(r"[+-]?\d{19,}"),
+)
 
 _KEPT = "에 맞지 않는 값 {count:,}개를 파일에 적힌 그대로 저장했습니다."
 _LEFT_BLANK = "에 맞지 않는 값 {count:,}개를 비워 두었습니다."
@@ -110,9 +114,8 @@ class Fit:
         found = self._converted(text)
         if found is not None:
             return found
-        reshaped = (
-            self.stored.kind in {*_NUMBERS, PhysicalType.BOOLEAN}
-            and _RESHAPED_RE.fullmatch(text.strip()) is not None
+        reshaped = self.stored.kind in {*_NUMBERS, PhysicalType.BOOLEAN} and any(
+            shape.fullmatch(text.strip()) for shape in _RESHAPED_RES
         )
         if self.stored.flexible and not reshaped:
             return True, text, _KEPT
