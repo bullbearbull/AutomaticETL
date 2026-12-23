@@ -107,7 +107,7 @@ def test_repeated_values_cannot_be_added_to_a_table_keyed_by_the_hashed_column(
     before = database.read_bytes()
 
     changed_tables = [_items(("12001", "12001", "12002"))]
-    with pytest.raises(InputError, match=r"`item_no` 값으로 행을 구분하는데.*두 번 이상"):
+    with pytest.raises(InputError, match=r"`item_no` 값으로 행을 구분하는데.*행이 1개"):
         load_tables(
             extra_tables=changed_tables,
             db_path=database,
