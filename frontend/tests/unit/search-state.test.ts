@@ -101,11 +101,12 @@ test('search step transitions and status messages follow copy rules (never menti
     fileRevision: state.fileRevision,
     now: 200,
   });
-  assert.equal(stepFor(state), 1);
-  assert.equal(stepFor(state, 'outline'), 2);
+  assert.equal(stepFor(state), 2);
   assert.equal(canSearch(state), true);
   assert.equal(isIndexStale(state), false);
   assert.equal(statusFor(state).tone, 'done');
+  const quick = { ...state, index: { ...sampleBuild(), elapsedSeconds: 0.02 } };
+  assert.match(statusFor(quick).message, /0\.1초 미만$/);
 
   state = searchReducer(state, { type: 'startSearch', query: '보관 기간', now: 300 });
   assert.equal(stepFor(state), 2);

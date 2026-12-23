@@ -31,7 +31,8 @@ const VALID_ENGINES = new Set<string>(['sqlite', 'duckdb']);
 const VALID_ORPHAN_POLICIES = new Set<string>(['quarantine', 'reject_all']);
 const VALID_RERANKERS = new Set<string>(['none', 'onnx']);
 
-function resolveStorage(storage?: StorageLike | null): StorageLike | null {
+/** The storage to use: the given one, or this browser's; null when it is blocked. */
+export function resolveStorage(storage?: StorageLike | null): StorageLike | null {
   if (storage !== undefined) return storage;
   try {
     return typeof globalThis.localStorage === 'object' ? globalThis.localStorage : null;
@@ -40,7 +41,7 @@ function resolveStorage(storage?: StorageLike | null): StorageLike | null {
   }
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
+export function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
 }

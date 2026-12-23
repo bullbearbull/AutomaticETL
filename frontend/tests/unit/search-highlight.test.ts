@@ -5,6 +5,7 @@ import {
   analyzeHitMatch,
   cleanPreviewText,
   collectHighlightTerms,
+  extractQueryWords,
   extractSurroundingPassage,
   filterDisplayMatchedTerms,
   formatCitationCopyText,
@@ -420,4 +421,91 @@ test('normalizes Korean particles/sentence queries and folds fragment-only top h
     '보관 기간',
   );
   assert.equal(resultCopy.results.matchLabel(titleAndBodyInfo, 1), '제목·본문 모두 일치');
+});
+
+test('a question that ends in a verb looks for the noun before it', () => {
+  const cases: Array<[string, string[]]> = [
+    ['얼마나 보관해', ['보관']],
+    ['누가 승인해', ['승인']],
+    ['비용은 누가 승인해요?', ['비용', '승인']],
+    ['언제 폐기해야 해', ['폐기']],
+    ['언제 보관하나요', ['보관']],
+    ['휴가를 신청해도 돼', ['휴가', '신청']],
+    ['보관하는 기간', ['보관', '기간']],
+    ['보상해', ['보상']],
+    // Here "해" belongs to the noun itself.
+    ['산업재해', ['산업재해']],
+    ['지난해 예산', ['지난해', '예산']],
+    ['올해', ['올해']],
+    ['이해', ['이해']],
+  ];
+  for (const [query, words] of cases) assert.deepEqual(extractQueryWords(query), words, query);
+});
+
+test('a question that ends in a verb shows the right paragraph, and only fragments stay folded', () => {
+  const storage = {
+    id: 'storage',
+    title: '제5조(보관 기간)',
+    sectionPath: ['제5조(보관 기간)'],
+    fullText: '계약서는 5년 동안 보관한다.',
+    matchedTerms: ['보관'],
+    rerankScore: null,
+    finalScore: 0.52,
+  };
+  const phone = {
+    id: 'phone',
+    title: '제2조 내선 번호 안내',
+    sectionPath: ['제2조 내선 번호 안내'],
+    fullText: '대표 접수 번호는 사내 포털에서 확인한다.',
+    matchedTerms: ['번호'],
+    rerankScore: null,
+    finalScore: 0.45,
+  };
+  assert.equal(analyzeHitMatch(storage, '얼마나 보관해').kind, 'all_words');
+  const found = partitionHitsByRelevance([storage], '얼마나 보관해');
+  assert.deepEqual(found.primary.map((h) => h.id), ['storage']);
+  assert.deepEqual(found.lowRelevance, []);
+
+  // Words the documents do not hold are still not found.
+  assert.deepEqual(partitionHitsByRelevance([phone], '주민번호는 누가 폐기해').primary, []);
+  assert.deepEqual(partitionHitsByRelevance([phone], '전화번호부 어떻게 배포해').primary, []);
+});
+
+test('a hit with half of the words folds once another hit holds them all', () => {
+  const hit = (id: string, fullText: string, matchedTerms: string[], finalScore: number) => ({
+    id,
+    title: id,
+    sectionPath: [id],
+    fullText,
+    matchedTerms,
+    rerankScore: null as number | null,
+    finalScore,
+  });
+  const both = hit('both', '계약서의 보관 기간은 5년이다.', ['보관', '기간'], 0.6);
+  const trip = hit('trip', '출장 기간이 5일을 넘으면 미리 알린다.', ['기간'], 0.55);
+  const split = partitionHitsByRelevance([both, trip], '보관 기간');
+  assert.deepEqual(split.primary.map((h) => h.id), ['both']);
+  assert.deepEqual(split.lowRelevance.map((h) => h.id), ['trip']);
+
+  // Without a full match the half match is the best there is.
+  assert.deepEqual(partitionHitsByRelevance([trip], '보관 기간').primary.map((h) => h.id), ['trip']);
+
+  // A synonym set for the search stands for the missing word.
+  const kept = { ...trip, id: 'kept', fullText: '기록의 보존 기간은 5년이다.', matchedTerms: ['보존', '기간'] };
+  const withSynonym = partitionHitsByRelevance([both, kept, trip], '보관 기간');
+  assert.deepEqual(withSynonym.primary.map((h) => h.id), ['both', 'kept']);
+  assert.deepEqual(withSynonym.lowRelevance.map((h) => h.id), ['trip']);
+
+  // Two of three words, or a reranker's own score, still count by score.
+  const two = hit('two', '출장 식비는 하루 단위로 준다.', ['출장', '식비'], 0.5);
+  const three = hit('three', '출장 식비 한도는 하루 3만원이다.', ['출장', '식비', '한도'], 0.6);
+  assert.deepEqual(
+    partitionHitsByRelevance([three, two], '출장 식비 한도').primary.map((h) => h.id),
+    ['three', 'two'],
+  );
+  const reranked = { ...trip, rerankScore: 0.8 };
+  assert.deepEqual(
+    partitionHitsByRelevance([both, reranked], '보관 기간').primary.map((h) => h.id),
+    ['both', 'trip'],
+  );
 });

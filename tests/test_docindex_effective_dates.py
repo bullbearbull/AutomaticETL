@@ -258,6 +258,18 @@ def test_general_document_start_from_opening_lines(date_label: str) -> None:
     assert start.needs_review is False
 
 
+def test_provision_document_without_a_commencement_clause_keeps_its_opening_date() -> None:
+    opening = ["가상 기록 관리 규정", "시행일: 2031-04-02", "제1조(목적) 가상의 기록을 관리한다."]
+
+    start = detect_document_start(opening, "provision")
+
+    assert start == detect_document_start(opening, "general")
+    assert start.start_date == "2031-04-02"
+
+    clause = [*opening, "부칙", "이 규정은 2031년 6월 1일부터 시행한다."]
+    assert detect_document_start(clause, "provision").start_date == "2031-06-01"
+
+
 def test_document_without_commencement_wording_leaves_date_for_caller() -> None:
     document = ["가상 기록 관리 안내", *(["내용"] * 12), "시행일: 2031-04-02"]
 

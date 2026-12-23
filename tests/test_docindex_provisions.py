@@ -100,6 +100,15 @@ def test_articles_without_categories_support_empty_titles_and_inline_paragraphs(
     assert parse_provisions(["가상 안내문", "", "번호가 없는 본문"]) == []
 
 
+def test_title_lines_before_the_first_provision_belong_to_no_provision() -> None:
+    provisions = parse_provisions(
+        ["가상 기록 관리 규정", "2031년 개정판", "제1조(목적) 기록을 관리한다.", "둘째 줄이다."]
+    )
+
+    assert [item.label for item in provisions] == ["제1조"]
+    assert provisions[0].text == "제1조(목적) 기록을 관리한다.\n둘째 줄이다."
+
+
 def test_compatibility_headings_normalize_labels_and_preserve_source_slices() -> None:
     inline_article = " 제０１조\uff08종이 ㎖\uff09"
     inline_paragraph = "　①. 상자를 준비한다."
