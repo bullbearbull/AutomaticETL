@@ -12,7 +12,11 @@ from autoetl.contracts import (
     IncrementMode,
     NullHandling,
     PhysicalType,
+    SchemaCandidate,
+    SchemaPattern,
     TableLoadStrategy,
+    TargetColumn,
+    TargetTable,
 )
 from autoetl.core.append_pieces import (
     UNLINKED,
@@ -24,6 +28,7 @@ from autoetl.core.append_pieces import (
     follow_pieces,
     with_recorded_types,
 )
+from autoetl.core.load_planner import _topological_order
 from autoetl.core.split_rules import SplitRule
 from autoetl.core.stored_tables import ColumnType, StoredPiece, StoredTable
 
@@ -321,3 +326,35 @@ def test_notices_say_why_a_piece_is_blank() -> None:
         "`지점` 표에 없는 값이 1개 있어, 그 값이 든 새 행과 바뀐 행에서는 비워 두었습니다."
     )
     assert blank_notices("거래", pieces, {}, {}) == []
+
+
+@pytest.mark.parametrize(
+    ("kept_by_db", "recorded"),
+    [
+        pytest.param({}, {"거래": "지점(지점코드)"}, id="only-recorded"),
+        # 그 차례를 어기면 행이 들어가지 않으므로 DB가 지키는 연결을 따른다.
+        pytest.param({"거래": "지점"}, {"지점": "거래(거래번호)"}, id="both-ways"),
+    ],
+)
+def test_table_that_another_points_at_is_saved_first(
+    kept_by_db: Mapping[str, str], recorded: Mapping[str, str]
+) -> None:
+    names = ("거래", "지점")
+    stored = {
+        name: StoredTable(
+            name=name,
+            types={},
+            links={"이은열": (kept_by_db[name], "번호")} if name in kept_by_db else {},
+            pieces={"조각": StoredPiece("글", _SHOP_RULE.text, "text", recorded.get(name))},
+        )
+        for name in names
+    }
+    column = TargetColumn(name="번호", physical_type=_TEXT, source_columns=["번호"], nullable=False)
+    tables = [TargetTable(name=name, columns=[column]) for name in names]
+    candidate = SchemaCandidate(
+        id="C1", pattern=SchemaPattern.WIDE, tables=tables, rationale="시험"
+    )
+
+    order = _topological_order(candidate, stored)
+
+    assert [step.table for step in order] == ["지점", "거래"]

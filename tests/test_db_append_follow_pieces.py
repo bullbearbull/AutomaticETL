@@ -203,6 +203,27 @@ def test_link_to_a_table_saved_later_gets_its_own_column(db: AppendDb) -> None:
     ]
 
 
+def test_link_the_db_does_not_keep_is_checked_too(db: AppendDb) -> None:
+    # 표를 만든 뒤에 더한 열에는 외래 키가 없어, 어느 표와 이었는지 기록에만 남는다.
+    db.load(_sales(db, range(1, 61)))
+    db.load(_shops(db), _sales(db, range(101, 161)))
+
+    alone = db.load(_sales(db, [201, 202], "BR01", "BR99"))
+    # 지점 파일이 함께 있으면 지점부터 저장해, 처음 나온 지점도 찾는다.
+    branches = [*["BR01"] * 28, "BR07", "BR99"]
+    both = db.load(_shops(db, "BR01", "BR07"), _sales(db, range(300, 330), *branches))
+    for result in (alone, both):
+        (notice,) = _notices(result)
+        assert "`지점` 표와 이은 열인데 `지점` 표에 없는 값이 1개 있어" in notice
+    # 이은 표가 없어졌으면 견줄 것이 없으므로 떼어 낸 값을 그대로 둔다.
+    db.run('DROP TABLE "지점"')
+    result = db.load(_sales(db, [401], "BR98"))
+    assert (result.status, _notices(result)) == ("succeeded", [])
+
+    blank = [row for row in _split_wrong(db) if int(row[0][-4:]) > 100]
+    assert blank == [("TX-BR99-0201", None), ("TX-BR99-0329", None)]
+
+
 def test_codes_of_a_new_shape_are_split_through_the_link(db: AppendDb) -> None:
     db.load(_shops(db), _sales(db, range(1, 61)))
     columns = db.columns("거래")

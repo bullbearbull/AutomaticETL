@@ -131,8 +131,17 @@ class StoredPiece:
     rule: str
     # 처음 저장할 때 적어 둔 열 형식의 이름.
     label: str
-    # 떼어 낸 값이 가리키는 다른 표의 열(`표(열)`).
+    # 떼어 낸 값이 가리키는 다른 표의 열(`표(열)`). 표를 만든 뒤에 더한 열이면 DB는 이 연결을
+    # 지키지 않고 기록만 남아 있다.
     link: str | None = None
+
+    @property
+    def parent(self) -> tuple[str, str] | None:
+        """떼어 낸 값이 가리키는 다른 표와 그 열. 잇지 않은 조각이면 None이다."""
+        if self.link is None:
+            return None
+        table, _, column = self.link.partition("(")
+        return table, column.removesuffix(")")
 
 
 @dataclass(frozen=True)

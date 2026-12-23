@@ -2150,19 +2150,29 @@ def _parent_tables(
     return (linked.intersection(names) | planned) - {table.name}
 
 
+def _recorded_parents(stored: StoredTable | None, names: Collection[str]) -> set[str]:
+    """떼어 둔 열이 가리킨다고 적어 둔 표 가운데 이번에 넣는 표. DB가 지키지 않는 연결도 있다."""
+    pieces = stored.pieces.values() if stored is not None else ()
+    linked = {piece.parent[0] for piece in pieces if piece.parent is not None}
+    return linked.intersection(names)
+
+
 def _topological_order(
     candidate: SchemaCandidate, stored_tables: Mapping[str, StoredTable] | None = None
 ) -> list[LoadOrder]:
     """후보 스키마의 FK 의존성으로 Kahn 위상 적재 순서를 계산한다(부모 먼저).
 
     이미 있는 표끼리 DB가 이어 둔 연결도 따른다. 파일 사이에서 그 연결을 다시 찾지 못해도
-    부모의 새 행을 먼저 넣어야 자식 행이 들어간다.
+    부모의 새 행을 먼저 넣어야 자식 행이 들어간다. 앞서 떼어 둔 열의 연결은 기록만 있어도
+    따르되, 표가 서로 물려 차례를 정할 수 없으면 DB가 지키는 연결을 앞세운다.
     """
     names = {table.name for table in candidate.tables}
-    depends = {
-        table.name: _parent_tables(table, (stored_tables or {}).get(table.name), names)
-        for table in candidate.tables
-    }
+    needed: dict[str, set[str]] = {}
+    depends: dict[str, set[str]] = {}
+    for table in candidate.tables:
+        stored = (stored_tables or {}).get(table.name)
+        needed[table.name] = _parent_tables(table, stored, names)
+        depends[table.name] = needed[table.name] | _recorded_parents(stored, names)
 
     ordered: list[LoadOrder] = []
     done: set[str] = set()
@@ -2170,7 +2180,7 @@ def _topological_order(
     while remaining:
         ready = [name for name in remaining if depends[name] <= done]
         if not ready:
-            ready = [remaining[0]]
+            ready = [next((n for n in remaining if needed[n] <= done), remaining[0])]
         for name in ready:
             ordered.append(LoadOrder(table=name, depends_on=sorted(depends[name])))
             done.add(name)

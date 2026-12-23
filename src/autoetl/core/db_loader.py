@@ -101,7 +101,7 @@ from autoetl.core.split_rules import is_split_rule, read_rule
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity
-from autoetl.core.stored_tables import StoredTable, read_stored_tables
+from autoetl.core.stored_tables import StoredPiece, StoredTable, read_stored_tables
 from autoetl.security.masking_key import MaskingKey, get_or_create_masking_key, read_masking_key
 
 _parse_temporal_date = parse_temporal_date
@@ -2838,9 +2838,16 @@ def _explained_refusal(stored: StoredTable | None) -> Iterator[None]:
 
 
 def _references(
-    target_table: TargetTable, stored: StoredTable | None
+    adapter: _DbAdapter,
+    target_table: TargetTable,
+    stored: StoredTable | None,
+    pieces: Mapping[str, StoredPiece],
 ) -> dict[str, tuple[str, str]]:
-    """열마다 가리키는 다른 표의 열을 모은다. DB가 이미 지키는 연결이 있으면 그것을 따른다."""
+    """열마다 가리키는 다른 표의 열을 모은다. DB가 이미 지키는 연결이 있으면 그것을 따른다.
+
+    `pieces`는 앞서 떼어 둔 열 가운데 이번에도 채우는 것이다. DB가 연결을 지키지 않아도 앞서
+    적어 둔 표가 아직 있으면 그 표를 본다.
+    """
     links = stored.links if stored is not None else {}
     references: dict[str, tuple[str, str]] = {}
     for col in target_table.columns:
@@ -2850,6 +2857,10 @@ def _references(
         elif col.foreign_key is not None:
             parent, rest = col.foreign_key.split("(", 1)
             references[col.name] = (parent, rest.rstrip(")"))
+        elif col.name in pieces and (recorded := pieces[col.name].parent) is not None:
+            parent, parent_column = recorded
+            if parent_column in adapter.existing_columns(parent):
+                references[col.name] = recorded
     return references
 
 
@@ -2932,7 +2943,8 @@ def _load_single_table(
         slot_rx_by_target[col.name] = _resolve_slot_regex(mapping)
 
     # 라이브 DB에서 부모 FK 키 집합 조회
-    references = _references(target_table, stored)
+    pieces = filled_pieces(stored, table_plan)
+    references = _references(adapter, target_table, stored, pieces)
     parent_keys: dict[str, set[str]] = {}
     for col_name, (p_tbl, p_col) in references.items():
         rows_p = adapter.fetchall(
@@ -3020,7 +3032,6 @@ def _load_single_table(
     quarantine_entries: list[tuple[Any, ...]] = []
     fits = fits or {}
     fit_counts: Counter[tuple[str, str]] = Counter()
-    pieces = filled_pieces(stored, table_plan)
     # 이번 파일만으로는 이어진 표를 찾지 못한 조각. 맞는 값이 없어도 행은 버리지 않는다.
     loose_pieces = {
         c.name for c in target_table.columns if c.name in pieces and c.foreign_key is None
