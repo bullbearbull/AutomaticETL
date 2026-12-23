@@ -510,23 +510,10 @@ export function isReusableExpiredRebuild(
   return active.fileRevision === startFileRev && active.expiredIndexId === expiredIndexId;
 }
 
-/** Step 1 until search/browsing starts, Step 2 while searching/refining, Step 3 after copying an excerpt/table. */
-export function stepFor(
-  state: SearchState,
-  activeTab: 'results' | 'outline' | 'tables' | 'provisions' = 'results',
-): StepNumber {
+/** Step 1 until the documents are ready to search, Step 2 from then on, Step 3 after copying an excerpt/table. */
+export function stepFor(state: SearchState): StepNumber {
   if (!state.index || isIndexStale(state)) return 1;
-  if (state.copied) return 3;
-  if (
-    state.searching ||
-    state.searchResult !== null ||
-    activeTab === 'outline' ||
-    activeTab === 'tables' ||
-    activeTab === 'provisions'
-  ) {
-    return 2;
-  }
-  return 1;
+  return state.copied ? 3 : 2;
 }
 
 export interface SearchStatusSummary {

@@ -45,6 +45,11 @@ import {
 import { useHistorySync } from '../../lib/useHistorySync.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
 import {
+  keepSearchVersionEdits,
+  loadSearchVersionEdits,
+  saveSearchVersionEdits,
+} from '../../lib/searchVersionEdits.ts';
+import {
   loadRememberedSearchSettings,
   saveRememberedSearchSettings,
 } from '../../lib/tabMemory.ts';
@@ -62,7 +67,14 @@ import {
   type DocumentTypeSelection,
   type ProvisionDateEditRequest,
 } from './api.ts';
-import { listCopy, provisionCopy, searchErrorCopy, settingsCopy, startCopy } from './copy.ts';
+import {
+  evidenceCopy,
+  listCopy,
+  provisionCopy,
+  searchErrorCopy,
+  settingsCopy,
+  startCopy,
+} from './copy.ts';
 import { DocumentList } from './DocumentList.tsx';
 import { EvidencePanel } from './EvidencePanel.tsx';
 import {
@@ -115,6 +127,12 @@ import {
   type SearchSettings,
   type SearchState,
 } from './state.ts';
+import {
+  editsToRemember,
+  rememberedDocType,
+  withoutDocType,
+  withRememberedDates,
+} from './versionEdits.ts';
 import styles from './SearchTab.module.css';
 
 type FocusTarget = TabFocusTarget;
@@ -175,10 +193,14 @@ async function replayManualDateOverrides(
   for (const item of replayList) {
     if (signal.aborted) break;
     try {
-      const res = await updateProvisionDates(
-        { index_id: built.indexId, provision_id: item.provisionId, ...item.patch },
-        { signal },
-      );
+      const target = { index_id: built.indexId, provision_id: item.provisionId };
+      let res = await updateProvisionDates({ ...target, ...item.patch }, { signal });
+      if (item.label !== undefined && res.provision.label !== item.label) {
+        // The document is read into other provisions now, so this id names
+        // another one: it gets its own dates back and the edit is dropped.
+        retained.delete(item.provisionId);
+        res = await updateProvisionDates({ ...target, start_date: null, end_date: null }, { signal });
+      }
       latestToken = res.downloadToken;
     } catch (error) {
       if (isAbortedFailure(signal, error)) throw error;
@@ -454,7 +476,7 @@ export default function SearchTab({
   const [sectionContent, setSectionContent] = useState<DocSectionContent | null>(null);
   const [loadingSection, setLoadingSection] = useState(false);
   const [selectedTableUid, setSelectedTableUid] = useState<string | null>(null);
-  const [tableSql, setTableSql] = useState(DEFAULT_TABLE_SQL);
+  const [tableSql, setTableSql] = useState('');
   const [tableResult, setTableResult] = useState<DocTableQueryResult | null>(null);
   const [tableError, setTableError] = useState<AppError | null>(null);
   const [loadingTable, setLoadingTable] = useState(false);
@@ -615,7 +637,7 @@ export default function SearchTab({
     setSectionContent(null);
     setLoadingSection(false);
     setSelectedTableUid(null);
-    setTableSql(DEFAULT_TABLE_SQL);
+    setTableSql('');
     setTableResult(null);
     setTableError(null);
     setLoadingTable(false);
@@ -631,6 +653,24 @@ export default function SearchTab({
   const pushProvisionDateFeedback = (text: string, tone: ProvisionDateFeedback['tone']) => {
     provisionFeedbackSeq.current += 1;
     setProvisionDateFeedback({ text, tone, seq: provisionFeedbackSeq.current });
+  };
+
+  /**
+   * Remembers the document type and the provision dates of the versions the
+   * index holds, so they come back with those versions after a reload.
+   */
+  const rememberEdits = (index: DocIndexBuildResult | null, docType: DocumentTypeSelection) => {
+    if (!index) return;
+    const cur = stateRef.current;
+    saveSearchVersionEdits(
+      editsToRemember({
+        baseline: baselineSearchFiles(cur.files, cur.history),
+        documents: index.documents,
+        overrides: manualDateOverridesRef.current,
+        docType,
+        remembered: loadSearchVersionEdits(),
+      }),
+    );
   };
 
   /**
@@ -729,6 +769,11 @@ export default function SearchTab({
         });
         return null;
       }
+      manualDateOverridesRef.current = withRememberedDates(
+        manualDateOverridesRef.current,
+        baseline,
+        loadSearchVersionEdits(),
+      );
       const indexForState = await applyReplayOverridesIfNeeded(
         built,
         manualDateOverridesRef,
@@ -744,6 +789,7 @@ export default function SearchTab({
         docType: effectiveDocType,
         now: Date.now(),
       });
+      rememberEdits(indexForState, effectiveDocType);
       const filterChangedDuringBuild = docFilterSeq.current !== buildStartFilterSeq;
       const candidateFilter = filterChangedDuringBuild
         ? stateRef.current.docFilterId
@@ -883,7 +929,15 @@ export default function SearchTab({
       if (seq > askedAt) answeredSince.add(name);
     }
     const history = historyAfterListing(listing, before.history, answeredSince);
-    const next = dispatchSynced({ type: 'restoreHistory', items, history });
+    let next = dispatchSynced({ type: 'restoreHistory', items, history });
+    if (before.files.length === 0 && before.docType === 'auto') {
+      // The tab opens with stored versions: the type picked for them comes back.
+      const docType = rememberedDocType(
+        baselineSearchFiles(next.files, next.history),
+        loadSearchVersionEdits(),
+      );
+      next = dispatchSynced({ type: 'setDocType', docType });
+    }
     if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
   };
 
@@ -893,7 +947,10 @@ export default function SearchTab({
    * PC's history only and are named once.
    */
   const restoreFromListing = (own: HistoryListing, askedAt: number) => {
-    const listing = historySync.forScreen(own, storedVersionIds(stateRef.current.files));
+    const onScreen = storedVersionIds(stateRef.current.files);
+    const listed = storedVersionIds(restoredSearchFiles(own));
+    keepSearchVersionEdits((id) => listed.has(id) || onScreen.has(id));
+    const listing = historySync.forScreen(own, onScreen);
     const stored = restoredSearchFiles(listing);
     const { items, skippedNames } = restorableSearchFiles(
       stateRef.current.files,
@@ -949,6 +1006,7 @@ export default function SearchTab({
         const before = stateRef.current;
         const next = dispatchSynced({ type: 'historySaved', id: stored.id, versionId: stored.versionId });
         if (next.fileRevision !== before.fileRevision) rebuildForBaseline(next);
+        else if (!isIndexStale(next)) rememberEdits(next.index, next.docType);
       },
       unavailable: (status) => {
         if (historyUnavailableRef.current) return;
@@ -1563,6 +1621,7 @@ export default function SearchTab({
         activeDocId,
         edited.provision,
       );
+      rememberEdits(stateRef.current.index, stateRef.current.docType);
 
       if (provisionDocIdRef.current !== activeDocId) return;
       setProvisionData((prev) => patchDocProvisionsIfMatching(prev, activeDocId, edited.provision));
@@ -1612,7 +1671,7 @@ export default function SearchTab({
         resetExisting,
       );
       if (targetTableUid) {
-        setTableSql(DEFAULT_TABLE_SQL);
+        setTableSql('');
         void runTableSql(targetTableUid, DEFAULT_TABLE_SQL);
       }
     } else if (tab === 'provisions') {
@@ -1694,6 +1753,11 @@ export default function SearchTab({
   const handleDocTypeChange = (docType: DocumentTypeSelection) => {
     const cur = stateRef.current;
     if (docType === cur.docType) return;
+    if (docType === 'auto') {
+      saveSearchVersionEdits(
+        withoutDocType(baselineSearchFiles(cur.files, cur.history), loadSearchVersionEdits()),
+      );
+    }
     const action: SearchAction = { type: 'setDocType', docType };
     stateRef.current = searchReducer(cur, action);
     dispatch(action);
@@ -1750,7 +1814,7 @@ export default function SearchTab({
       dispatch({ type: 'setDocFilter', docId: target.docId });
       resetSubViews();
       setActiveTab('tables');
-      setTableSql(DEFAULT_TABLE_SQL);
+      setTableSql('');
       void runTableSql(tableUid, DEFAULT_TABLE_SQL);
       if (shouldRerun) {
         void executeSearch(rerunQuery, target.docId, { preserveTab: true });
@@ -1759,7 +1823,7 @@ export default function SearchTab({
     }
     setActiveTab('tables');
     setTableError(null);
-    setTableSql(DEFAULT_TABLE_SQL);
+    setTableSql('');
     void runTableSql(tableUid, DEFAULT_TABLE_SQL);
   };
 
@@ -1780,7 +1844,7 @@ export default function SearchTab({
 
   const handleSelectTable = (tableUid: string) => {
     setTableError(null);
-    setTableSql(DEFAULT_TABLE_SQL);
+    setTableSql('');
     void runTableSql(tableUid, DEFAULT_TABLE_SQL);
   };
 
@@ -1791,7 +1855,7 @@ export default function SearchTab({
 
   const handleResetTable = () => {
     const targetUid = view.selectedTable?.tableUid;
-    setTableSql(DEFAULT_TABLE_SQL);
+    setTableSql('');
     if (targetUid) void runTableSql(targetUid, DEFAULT_TABLE_SQL);
   };
 
@@ -1822,12 +1886,13 @@ export default function SearchTab({
         lastFocused.current = event.target;
       }}
     >
-      <StepIndicator current={stepFor(state, view.effectiveSubTab)} />
+      <StepIndicator current={stepFor(state)} />
 
       {view.showWorkspace ? (
         <Workspace
           evidenceOpen={evidenceOpen}
           onEvidenceOpenChange={setEvidenceOpen}
+          evidenceToggleLabel={view.hasEvidencePrimaryAction ? evidenceCopy.showWithCopy : undefined}
           list={
             <DocumentList
               fileList={

@@ -279,6 +279,7 @@ def _opening_start(lines: Sequence[str]) -> tuple[date | None, bool, str | None]
 def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> DocumentStart:
     """Read a document-wide commencement clause or the general document's opening date."""
     lines = document_lines(document, include_code=False)
+    value, review, evidence = None, False, None
     if doc_type == "provision":
         lines = _unquoted_lines(lines)
         body, supplement = _body_and_supplement(lines)
@@ -301,7 +302,8 @@ def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> Do
                 ),
                 promulgation,
             )
-    else:
+    if evidence is None:
+        # Without a commencement clause, the opening date line dates either type of document.
         value, review, evidence = _opening_start(lines)
     return DocumentStart(start_date=_iso(value), needs_review=review, evidence=evidence)
 

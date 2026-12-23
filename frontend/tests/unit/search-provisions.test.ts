@@ -313,7 +313,7 @@ test('fetchDocProvisions, updateProvisionDates, and buildDocIndex map 400, 404, 
 
 test('searchReducer updateDownloadToken updates current revision only and stepFor handles provisions', () => {
   const ready = sampleState();
-  assert.equal(stepFor(ready, 'provisions'), 2);
+  assert.equal(stepFor(ready), 2);
   assert.equal(ready.index?.downloadToken, 'tok-initial');
 
   const updated = searchReducer(ready, {

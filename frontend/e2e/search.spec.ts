@@ -138,9 +138,10 @@ test('auto-prepares multiple docs, highlights matches cleanly, folds low relevan
   const searchInput = panel.getByRole('searchbox', { name: resultCopy.searchForm.label });
   await expect(searchInput).toBeVisible({ timeout: 20_000 });
   await expect(panel.getByRole('button', { name: /검색 준비하기/ })).toHaveCount(0);
-  await expect(panel.locator('[aria-current="step"]')).toContainText('넣기');
+  // The documents are ready to search, so putting them in is over.
+  await expect(panel.locator('[aria-current="step"]')).toContainText('확인·다듬기');
 
-  // Search "보관 기간" -> Step 2, exact regulation hits are primary, weak "보관" hit is folded.
+  // Search "보관 기간": exact regulation hits are primary, weak "보관" hit is folded.
   await searchInput.fill('보관 기간');
   await panel.getByRole('button', { name: resultCopy.searchForm.submitButton }).click();
 
@@ -187,11 +188,17 @@ test('auto-prepares multiple docs, highlights matches cleanly, folds low relevan
   await result.getByRole('tab', { name: /문서 속 표/ }).click();
   await expect(result.getByRole('cell', { name: '정보보호팀' })).toBeVisible({ timeout: 10_000 });
   await result.getByRole('button', { name: resultCopy.tables.sqlSummary }).click();
-  await result.getByRole('textbox', { name: resultCopy.tables.sqlLabel }).fill(
-    'SELECT 항목, "책임 부서" FROM tbl WHERE 항목 = \'승인 이력\'',
-  );
+  const condition = result.getByRole('textbox', { name: resultCopy.tables.sqlLabel });
+  await expect(condition).toHaveValue('');
+  await condition.fill('SELECT 항목, "책임 부서" FROM tbl WHERE 항목 = \'승인 이력\'');
   await result.getByRole('button', { name: resultCopy.tables.runSql }).click();
   await expect(result.getByRole('cell', { name: '감사팀' })).toBeVisible({ timeout: 10_000 });
+  await expect(result.getByRole('cell', { name: '정보보호팀' })).toHaveCount(0);
+
+  // An empty condition shows the whole table again.
+  await condition.fill('');
+  await result.getByRole('button', { name: resultCopy.tables.runSql }).click();
+  await expect(result.getByRole('cell', { name: '정보보호팀' })).toBeVisible({ timeout: 10_000 });
 });
 
 test('supports synonyms and document filter, blocks stale search on failed rebuild, and recovers expired index', async ({
@@ -271,6 +278,26 @@ test('rejects legacy .xls locally with actionable guidance and keeps axe clean o
     pageLog.requests.slice(beforeRequests).filter((u) => u.includes('/api/docindex/build')),
   ).toEqual([]);
   await expectNoAxeViolations(page);
+});
+
+test('an .xls added to a list with documents offers another file right there', async ({ page }) => {
+  const panel = await openSearchTab(page);
+  await pickSearchFiles(panel, page, [EDUCATION_DOC]);
+  const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
+  await expect(result.getByRole('searchbox', { name: resultCopy.searchForm.label })).toBeEnabled({ timeout: 20_000 });
+
+  await addMoreSearchFiles(panel, page, [
+    { name: '예전규정.xls', mimeType: 'application/vnd.ms-excel', buffer: Buffer.from('xls') },
+  ]);
+  const alert = result.getByRole('alert');
+  await expect(alert).toContainText(errorCopy.unsupportedFile.what);
+
+  const chooser = page.waitForEvent('filechooser');
+  await alert.getByRole('button', { name: resultCopy.pickOtherFiles }).click();
+  await (await chooser).setFiles([SECURITY_DOC]);
+  await expect(alert).toHaveCount(0);
+  const list = panel.getByRole('region', { name: workspaceCopy.list, exact: true });
+  await expect(list.locator('[data-file-history-row]')).toHaveCount(2);
 });
 
 test.describe('search tab at 320px wide', () => {
@@ -609,8 +636,11 @@ test('deduplicates document scope/outline labels, prompts re-search on settings 
 
   const evidenceToggle = panel.getByRole('button', { name: workspaceCopy.showEvidence });
   await expect(evidenceToggle).toHaveAttribute('aria-expanded', 'false');
+  // The folded panel says that the copy button is in it.
+  await expect(evidenceToggle).toHaveText(evidenceCopy.showWithCopy);
   await result.getByRole('button', { name: /제9조 접속 기록의 보관 기간/ }).click();
   await expect(evidenceToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel.getByRole('button', { name: evidenceCopy.copyPassage })).toBeVisible();
 
   // Outline tab groups by document once rather than repeating the filename inside each section button.
   await result.getByRole('tab', { name: /목차/ }).click();
@@ -629,7 +659,7 @@ test('deduplicates document scope/outline labels, prompts re-search on settings 
   await expect(panel.getByText(settingsCopy.changedNotice)).toHaveCount(0);
 });
 
-test('selects document type, displays detection evidence and effective dates, rebuilds on override, and does not persist docType', async ({
+test('selects document type, displays detection evidence and effective dates, rebuilds on override, and keeps the picked docType after a reload', async ({
   page,
 }) => {
   const datedProvisionDoc = buildLinesDocxPayload('사내_도서대여_내규.docx', [
@@ -700,13 +730,32 @@ test('selects document type, displays detection evidence and effective dates, re
   expect(seenDocTypes).toEqual(['auto', 'general']);
   await expectNoAxeViolations(page);
 
-  // docType is not persisted in tab memory across reloads.
-  await page.reload();
-  const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
-  await tabList.getByRole('tab', { name: tabLabels.search }).click();
-  const reloadedPanel = page.getByRole('tabpanel', { name: tabLabels.search, exact: true });
-  await reloadedPanel.getByRole('button', { name: settingsCopy.heading }).click();
-  await expect(reloadedPanel.getByLabel(settingsCopy.docType.label)).toHaveValue('auto');
+  // The picked type comes back with the stored documents it was picked for.
+  const reopen = async () => {
+    const rebuilt = page.waitForResponse(
+      (res) => res.url().includes('/api/docindex/build') && res.request().method() === 'POST',
+    );
+    await page.reload();
+    const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
+    await tabList.getByRole('tab', { name: tabLabels.search }).click();
+    await rebuilt;
+    const reopened = page.getByRole('tabpanel', { name: tabLabels.search, exact: true });
+    await reopened.getByRole('button', { name: settingsCopy.heading }).click();
+    return reopened.getByLabel(settingsCopy.docType.label);
+  };
+  const reopenedSelect = await reopen();
+  await expect(reopenedSelect).toHaveValue('general');
+  await expect(datedOption).toContainText('일반 문서 (직접 선택)');
+  expect(seenDocTypes).toEqual(['auto', 'general', 'general']);
+
+  // Going back to automatic is kept too.
+  const autoAgain = page.waitForResponse(
+    (res) => res.url().includes('/api/docindex/build') && res.request().method() === 'POST',
+  );
+  await reopenedSelect.selectOption('auto');
+  await autoAgain;
+  await expect(await reopen()).toHaveValue('auto');
+  expect(seenDocTypes.slice(3)).toEqual(['auto', 'auto']);
 });
 
 test('opens provision tree, navigates with keyboard and references, edits dates, and resets to auto', async ({
