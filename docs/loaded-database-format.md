@@ -2,7 +2,7 @@
 
 AutomaticETL로 만든 DB와 JSON을 다른 프로그램이 읽을 때 보는 문서입니다. 표와 열의 이름, 값의 뜻, 형식이 바뀔 때 알리는 방법을 적었습니다.
 
-지금 형식 버전은 `0.2.0`입니다. 문서의 표와 예시는 자동 테스트(`tests/test_loaded_database_format_doc.py`)가 실제로 만든 DB와 코드에 맞춰 봅니다. 하나라도 다르면 테스트가 실패합니다.
+지금 형식 버전은 `0.3.0`입니다. 문서의 표와 예시는 자동 테스트(`tests/test_loaded_database_format_doc.py`)가 실제로 만든 DB와 코드에 맞춰 봅니다. 하나라도 다르면 테스트가 실패합니다.
 
 | 결과물 | 얻는 방법 | 보는 곳 |
 | --- | --- | --- |
@@ -786,6 +786,6 @@ WHERE o."주문번호" = 1001;
 | 형식 버전 | 프로그램 버전 | 바뀐 것 |
 | --- | --- | --- |
 | `0.2.0` | 0.2.0b4 | 이 문서의 기준 |
-| 다음 버전 | 아직 내지 않음 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted` |
+| `0.3.0` | 0.3.0b1 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted` |
 
 이름을 만드는 방법이 바뀌었으니, 앞선 버전으로 만든 DB에는 이어서 저장하지 말고 새 DB에 저장해 주세요. 원본의 이름이 모두 영어여서 이름이 그대로인 DB에 이어서 저장하면, 먼저 `_etl_datasets`에 새 열 세 개가 더해집니다.
