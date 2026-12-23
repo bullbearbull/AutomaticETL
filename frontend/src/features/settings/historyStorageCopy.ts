@@ -1,4 +1,6 @@
+import { errorCopy } from '../../copy/common.ts';
 import { fileStorageHeading, fileTabNames } from '../../copy/fileHistory.ts';
+import { withParticle } from '../../lib/korean.ts';
 
 /** What a delete also takes away, said before every delete. */
 const OPEN_TABS_NOTE = '열어 둔 탭에서도 사라지고, 그 파일로 하던 저장하지 않은 작업도 함께 없어져요.';
@@ -22,6 +24,9 @@ export const historyStorageCopy = {
   copiedPath: '저장 위치를 복사했어요.',
   copyPathFailed: '저장 위치를 복사하지 못했어요. 경로를 직접 골라 복사해 주세요.',
   empty: '남긴 파일 기록이 없어요.',
+  /** The list file could not be read: what it listed is on this PC but not shown. */
+  listBroken:
+    '기록 목록 파일이 깨진 적이 있어서, 그 전에 남긴 파일은 여기에 보이지 않아요. [모두 지우기]를 누르면 보이지 않는 파일과 깨진 목록까지 함께 지워요.',
   versionMeta: (dateText: string, sizeText: string) => `${dateText} · ${sizeText}`,
   pinnedTag: '기준으로 고정함(Set)',
   deleteVersionButton: '지우기',
@@ -37,7 +42,9 @@ export const historyStorageCopy = {
   deleteAll: {
     title: '이 PC의 파일 기록을 모두 지울까요?',
     body: (versionCount: number, nameCount: number, sizeText: string) =>
-      `남긴 기록 ${versionCount}개(이름 ${nameCount}개), 모두 ${sizeText}를 지워요. 지우면 되돌릴 수 없어요. ${OPEN_TABS_NOTE}`,
+      `남긴 기록 ${versionCount}개(이름 ${nameCount}개), 모두 ${withParticle(sizeText, '을/를')} 지워요. 지우면 되돌릴 수 없어요. ${OPEN_TABS_NOTE}`,
+    brokenListBody: (versionCount: number, sizeText: string) =>
+      `목록에 보이는 기록 ${versionCount}개와 목록이 깨져 보이지 않는 파일을 모두 지워요(지금 쓰는 공간 ${sizeText}). 지우면 되돌릴 수 없어요. ${OPEN_TABS_NOTE}`,
     pinnedNote: (count: number) => `기준으로 고정한 버전 ${count}개도 함께 풀려요.`,
     confirm: '모두 지우기',
   },
@@ -58,6 +65,7 @@ export const historyStorageCopy = {
     },
   },
   failure: {
+    restarted: errorCopy.restarted,
     network: {
       what: 'AutoETL과 연결이 끊겼어요',
       why: '이 화면과 AutoETL 사이의 연결이 닫혔어요.',

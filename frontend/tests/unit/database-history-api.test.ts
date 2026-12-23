@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   addHistoryFile,
+  brokenListNotice,
   fetchHistoryFile,
   fetchHistoryListing,
   filesGoneFromListing,
@@ -50,6 +51,17 @@ test('normalizeHistoryListing keeps names, versions, pins and policy', () => {
     ['v2', 'v1'],
   );
   assert.equal(listing.names[0]?.versions[1]?.effectiveStartDate, '2026-01-01');
+});
+
+test('a list set aside as broken is told only while nothing has been kept since', () => {
+  const lost = normalizeHistoryListing({ policy: 'latest', names: [], broken_index_copies: 1 });
+  assert.equal(lost.listBroken, true);
+  assert.match(brokenListNotice(lost)?.what ?? '', /불러오지 못했어요/);
+
+  const names = [{ name: 'a.csv', pinned: null, versions: [] }];
+  const goneOn = normalizeHistoryListing({ policy: 'latest', names, broken_index_copies: 1 });
+  assert.equal(brokenListNotice(goneOn), null);
+  assert.equal(brokenListNotice(normalizeHistoryListing({ policy: 'latest', names: [] })), null);
 });
 
 test('fetchHistoryListing reads GET /api/history', async () => {

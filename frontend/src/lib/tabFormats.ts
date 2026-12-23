@@ -19,6 +19,11 @@ export const TAB_EXTENSIONS: Readonly<Record<FileTabId, readonly string[]>> = {
   search: ['.doc', '.docx', '.hwp', '.hwpx', '.pdf', '.ppt', '.pptx', '.xlsx'],
 };
 
+/** Every extension the app reads: those the document reader reports and the DB tab's own table files. */
+export function readableExtensions(reported: readonly string[]): string[] {
+  return [...new Set([...reported, ...TAB_EXTENSIONS.database])].sort((a, b) => (a < b ? -1 : 1));
+}
+
 const TAB_EXTENSION_SETS: Readonly<Record<FileTabId, ReadonlySet<string>>> = {
   extract: new Set(TAB_EXTENSIONS.extract),
   database: new Set(TAB_EXTENSIONS.database),

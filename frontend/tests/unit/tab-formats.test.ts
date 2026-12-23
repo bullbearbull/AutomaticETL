@@ -24,6 +24,7 @@ import {
   resolveActiveHandoff,
   suggestTabForExtension,
   TAB_EXTENSIONS,
+  readableExtensions,
   type RejectedFileWithSource,
   type TabHandoff,
 } from '../../src/lib/tabFormats.ts';
@@ -44,6 +45,11 @@ test('central extension table matches each tab and suggests cross-tab destinatio
   assert.equal(suggestTabForExtension('.xlsx', 'database'), null);
   assert.equal(suggestTabForExtension('.xls', 'database'), null);
   assert.equal(suggestTabForExtension('.xyz', 'extract'), null);
+});
+
+test('the formats the settings tab lists include the DB tab\'s own table files, once each', () => {
+  const shown = readableExtensions(['.pdf', '.xlsx', '.docx']);
+  assert.deepEqual(shown, ['.csv', '.docx', '.pdf', '.tsv', '.xlsx']);
 });
 
 test('unsupportedFileError explains cross-tab guidance when suggestedTab is provided', () => {

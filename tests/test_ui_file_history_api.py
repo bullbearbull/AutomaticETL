@@ -228,7 +228,7 @@ def test_pin_policy_delete_and_usage(
     assert st == 200
     assert emptied == {}
     st, listing, _ = _get_json(port, "/api/history")
-    assert listing == {"names": [], "policy": "oldest"}
+    assert listing == {"names": [], "policy": "oldest", "broken_index_copies": 0}
     assert _stored_files(history_dir) == []
     st, usage, _ = _get_json(port, "/api/history/usage")
     assert usage["file_count"] == 0
@@ -284,7 +284,7 @@ def test_starting_server_does_not_create_history_folder(
 
         st, listing, _ = _get_json(srv.port, "/api/history")
         assert st == 200
-        assert listing == {"names": [], "policy": "latest"}
+        assert listing == {"names": [], "policy": "latest", "broken_index_copies": 0}
     assert history_dir.is_dir()
 
 
@@ -386,6 +386,26 @@ def test_history_get_reports_corrupt_index_without_exposing_path(
     st, found, _ = _post_json(srv.port, "/api/history/get", {"name": "x.csv"})
     assert st == 200
     assert found["version"]["version_id"] == version["version_id"]
+
+
+def test_history_listing_reports_a_set_aside_index_until_delete_all(
+    isolated_ui_server: tuple[LocalParserUiServer, Path, Path],
+) -> None:
+    """읽지 못해 옮겨 둔 색인이 있으면 목록 응답이 그 수를 알리고, 모두 지우면 0으로 돌아간다."""
+    srv, history_dir, _ = isolated_ui_server
+    (history_dir / "files").mkdir(parents=True)
+    (history_dir / "index.json").write_bytes(b"{not json")
+
+    st, listing, raw = _get_json(srv.port, "/api/history")
+    assert st == 200
+    assert listing == {"names": [], "policy": "latest", "broken_index_copies": 1}
+    assert str(history_dir) not in raw.decode("utf-8")
+
+    st, _, _ = _post_json(srv.port, "/api/history/delete-all", {})
+    assert st == 200
+    st, listing, _ = _get_json(srv.port, "/api/history")
+    assert listing["broken_index_copies"] == 0
+    assert list(history_dir.glob("index.json.broken-*")) == []
 
 
 def test_history_api_enforces_host_and_origin(

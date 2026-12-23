@@ -1,7 +1,8 @@
 /**
  * API client and defensive normalizers for the stored file history's storage
  * endpoints: `GET /api/history/usage` (`{path, file_count, total_bytes}`),
- * `GET /api/history` (`{names: [{name, versions: [{version_id, ...}]}], policy}`),
+ * `GET /api/history` (`{names: [{name, versions: [{version_id, ...}]}], policy,
+ * broken_index_copies}`),
  * `POST /api/history/delete` (`{version_id}` → `{deleted}`), and
  * `POST /api/history/delete-all` (`{}` → `{}`). The screen works from the
  * responses as the server sends them; nothing here adds or renames fields.
@@ -38,6 +39,8 @@ export interface HistoryNameGroup {
 export interface HistoryListing {
   names: HistoryNameGroup[];
   policy: string;
+  /** How many list files the server set aside because it could not read them. */
+  broken_index_copies: number;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -111,7 +114,11 @@ export function normalizeHistoryListing(payload: unknown): HistoryListing {
   const names = rawNames
     .map(normalizeGroup)
     .filter((group): group is HistoryNameGroup => group !== null);
-  return { names, policy: asString(raw.policy) || 'latest' };
+  return {
+    names,
+    policy: asString(raw.policy) || 'latest',
+    broken_index_copies: asNonNegativeNumber(raw.broken_index_copies),
+  };
 }
 
 /** Reads the storage folder, file count and total size. */

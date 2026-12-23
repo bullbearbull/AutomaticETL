@@ -53,10 +53,27 @@ export function keyColumnsByTable(analysis: AnalyzeResult | null): Map<string, M
   for (const fk of analysis.relations.foreignKeys) {
     // A link found inside a split string column is a separate derived column;
     // the source column itself stays an ordinary column.
-    if (fk.childSlotName !== null) continue;
+    if (fk.childSlotName !== null || !pointsAtSavedKey(analysis, fk)) continue;
     for (const column of fk.childColumns) add(fk.childTable, column, 'link');
   }
   return keys;
+}
+
+/**
+ * Whether the saved DB can hold this link: it points at the one column that is
+ * another table's key. The server saves no other link, so the child column of
+ * one stays an ordinary column it can mask.
+ */
+function pointsAtSavedKey(analysis: AnalyzeResult, fk: ForeignKeyInfo): boolean {
+  const parentKey = analysis.relations.primaryKeys[fk.parentTable];
+  return (
+    parentKey !== undefined &&
+    !parentKey.recommendSurrogate &&
+    fk.childTable !== fk.parentTable &&
+    fk.parentColumns.length === 1 &&
+    parentKey.columns.length === 1 &&
+    parentKey.columns[0] === fk.parentColumns[0]
+  );
 }
 
 /** The policy the server really applies: `mask` on a key column leaves it unchanged. */

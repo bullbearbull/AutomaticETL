@@ -101,6 +101,17 @@ _ACCESS_DENIED_HTML = (
     "</body></html>"
 )
 
+# 화면이 없는 주소를 열었을 때 보여 주는 안내. 요청한 주소는 본문에 넣지 않는다.
+_PAGE_NOT_FOUND_HTML = (
+    '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    "<title>화면을 찾을 수 없어요 · AutoETL</title></head><body>"
+    "<h1>이 주소에는 화면이 없어요</h1>"
+    "<p>주소를 잘못 적었거나 화면의 주소가 바뀌었을 수 있어요.</p>"
+    '<p><a href="/">AutoETL 첫 화면으로 가기</a></p>'
+    "</body></html>"
+)
+
 # JSON 객체를 받는 POST 경로와 처리 메서드 이름.
 _JSON_POST_HANDLERS = {
     "/api/parse": "_handle_parse",
@@ -1025,7 +1036,18 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             self._handle_download(token)
             return
 
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": "알 수 없는 경로다."})
+        self._send_unknown_path(path_only)
+
+    def _send_unknown_path(self, path_only: str) -> None:
+        """없는 주소에 404로 답한다. API 호출에는 JSON, 브라우저 주소에는 안내 쪽을 보낸다."""
+        if path_only.startswith("/api/"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "알 수 없는 경로다."})
+            return
+        self._send_bytes(
+            HTTPStatus.NOT_FOUND,
+            _PAGE_NOT_FOUND_HTML.encode("utf-8"),
+            content_type=_HTML_CONTENT_TYPE,
+        )
 
     def _handle_download(self, token: str) -> None:
         snapshot = self.server.docindex_store.provision_snapshots.read(token)
@@ -1801,6 +1823,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
                     for group in listing["names"]
                 ],
                 "policy": listing["policy"],
+                "broken_index_copies": listing["broken_index_copies"],
             },
         )
 

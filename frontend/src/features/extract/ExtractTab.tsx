@@ -16,6 +16,7 @@ import { AppError, errorFromResponse, isAppError, networkError, toAppError } fro
 import { nameKey } from '../../lib/fileHistory.ts';
 import {
   addHistoryFile,
+  brokenListNotice,
   fetchHistoryFile,
   filesGoneFromListing,
   isHistoryUnavailable,
@@ -192,6 +193,8 @@ export default function ExtractTab({
   const setBusyNameRef = useRef<string | null>(null);
   /** The listing's versions, for the applied period the rows show. */
   const [historyListing, setHistoryListing] = useState<readonly ListingHistoryVersion[]>([]);
+  /** Said on the start screen when the stored list itself could not be read. */
+  const [brokenList, setBrokenList] = useState<AppError | null>(null);
   /** Names whose versions are open in the list. */
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
   /** The last list change, read out by screen readers. */
@@ -268,6 +271,12 @@ export default function ExtractTab({
     isBusy: () => false,
   });
 
+  /** Puts the stored list's versions, or the news that it could not be read, on screen. */
+  const showListing = (listing: HistoryListing) => {
+    setHistoryListing(flattenListing(listing));
+    setBrokenList(brokenListNotice(listing));
+  };
+
   /**
    * Records that the server cannot keep history here (403/409) and shows the
    * short notice once; the tab keeps working with the files on screen.
@@ -288,7 +297,7 @@ export default function ExtractTab({
     void fetchExtractHistoryListing()
       .then((listing) => {
         if (closedRef.current || seq !== historyPeriodsSeq.current) return;
-        setHistoryListing(flattenListing(listing));
+        showListing(listing);
       })
       .catch(() => {
         // The rows keep the periods they had; a later save or reopen retries.
@@ -354,7 +363,7 @@ export default function ExtractTab({
     historyRef.current = next;
     pinAnswerSeq.current += 1;
     pinAnswers.current.set(name, pinAnswerSeq.current);
-    setHistoryListing(flattenListing(listing));
+    showListing(listing);
     setPinsRevision((value) => value + 1);
     syncBaselines({ preferName: name });
     historySync.pinsRead(listing);
@@ -377,7 +386,7 @@ export default function ExtractTab({
       pins: pinsAfterListing(pinsFromListing(listing), historyBefore, answeredSince),
       policy: listing.policy,
     };
-    setHistoryListing(flattenListing(listing));
+    showListing(listing);
     setPinsRevision((value) => value + 1);
     const prevSelected = stateRef.current.selectedId;
     const added = newRestoredEntries(stateRef.current.entries, listing);
@@ -888,6 +897,7 @@ export default function ExtractTab({
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
           copy={startCopy}
+          problem={brokenList}
           settings={settingsPanel}
         />
       )}

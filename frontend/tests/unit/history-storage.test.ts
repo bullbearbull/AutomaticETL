@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { tabLabels } from '../../src/copy/common.ts';
+import { errorCopy, tabLabels } from '../../src/copy/common.ts';
 import { AppError } from '../../src/lib/errors.ts';
 import { formatInsertDate } from '../../src/lib/fileHistory.ts';
 import {
@@ -60,8 +60,8 @@ function makeGroup(overrides: Partial<HistoryNameGroup> = {}): HistoryNameGroup 
   };
 }
 
-function makeListing(names: HistoryNameGroup[]): HistoryListing {
-  return { names, policy: 'latest' };
+function makeListing(names: HistoryNameGroup[], brokenCopies = 0): HistoryListing {
+  return { names, policy: 'latest', broken_index_copies: brokenCopies };
 }
 
 const sampleUsage: HistoryUsage = {
@@ -196,6 +196,26 @@ test('delete all stays available while stored files remain without a listed vers
   assert.equal(canClearAll(makeListing([makeGroup({ versions: [makeVersion()] })]), noFiles), true);
 });
 
+test('a list file that could not be read can be cleared, and its dialog says what goes', () => {
+  const noFiles: HistoryUsage = { ...sampleUsage, file_count: 0, total_bytes: 0 };
+  const onlyBroken = makeListing([], 1);
+  assert.equal(canClearAll(onlyBroken, noFiles), true);
+  const shown = makeListing([makeGroup()], 1);
+  assert.equal(
+    deleteAllDialog(shown, sampleUsage).content.body,
+    historyStorageCopy.deleteAll.brokenListBody(1, '2.5MB'),
+  );
+  assert.match(deleteAllDialog(onlyBroken, noFiles).content.body, /보이지 않는 파일/);
+});
+
+test('the size in the delete dialog takes the particle that fits it', () => {
+  const listing = makeListing([makeGroup()]);
+  const bodyFor = (bytes: number) =>
+    deleteAllDialog(listing, { ...sampleUsage, total_bytes: bytes }).content.body;
+  assert.match(bodyFor(1024), /모두 0\.1MB 미만을 지워요/);
+  assert.match(bodyFor(3 * MB), /모두 3MB를 지워요/);
+});
+
 test('confirm produces the delete request and cancel deletes nothing', () => {
   const version = makeVersion();
   const group = makeGroup({ versions: [version] });
@@ -222,6 +242,11 @@ test('403 and 409 stop the buttons; other failures leave them usable', () => {
     kind: 'request',
     unavailable: false,
   });
+  assert.deepEqual(historyStorageFailure(appError(401, 'restarted')), {
+    kind: 'restarted',
+    unavailable: false,
+  });
+  assert.equal(failureNotice('restarted').how, errorCopy.restarted.how);
   const network = new AppError({ kind: 'network', what: 'a', why: 'b', how: 'c' });
   assert.deepEqual(historyStorageFailure(network), { kind: 'network', unavailable: false });
   assert.deepEqual(historyStorageFailure(new TypeError('failed')), {

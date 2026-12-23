@@ -101,6 +101,11 @@ export const markdownCopy = {
   tableRegion: '본문 표, 옆으로 밀어 볼 수 있어요',
 } as const;
 
+/** "1.2초", or "0.1초 미만" for a time that would read as nothing. */
+export function secondsText(elapsedMs: number): string {
+  return elapsedMs < 100 ? '0.1초 미만' : `${(elapsedMs / 1000).toFixed(1)}초`;
+}
+
 /** Labels for the 무슨 일 · 왜 · 어떻게 error template. */
 export const errorTemplateCopy = {
   why: '왜',
@@ -122,6 +127,11 @@ export const errorCopy = {
     what: 'AutoETL이 이 요청을 막았어요',
     why: '이 화면을 AutoETL이 연 주소와 다른 주소로 열면, 안전을 위해 요청을 받지 않아요.',
     how: 'AutoETL을 실행한 창에 나온 주소(예: http://127.0.0.1:8765)로 이 화면을 다시 열어 주세요.',
+  },
+  restarted: {
+    what: '이 화면은 지금 켜진 AutoETL과 이어져 있지 않아요',
+    why: 'AutoETL을 껐다 다시 켜면, 안전을 위해 그 전에 열어 둔 화면의 요청을 받지 않아요.',
+    how: '새로 열린 AutoETL 화면에서 이어서 해 주세요. 새 화면이 없다면 AutoETL을 실행한 창에 나온 주소를 열어 주세요.',
   },
   tooLarge: {
     what: '파일이 너무 커서 읽을 수 없어요',
@@ -180,3 +190,11 @@ export const errorCopy = {
     how: '필요한 부분(쪽·슬라이드·시트)만 따로 저장해 나눠 넣어 주세요.',
   },
 } as const;
+
+/**
+ * The one line for a download that failed. When the server refused it because
+ * it was started again (401), pressing again cannot help, so it says where to go on.
+ */
+export function downloadFailedText(status: number | null, fallback: string): string {
+  return status === 401 ? `${errorCopy.restarted.what}. ${errorCopy.restarted.how}` : fallback;
+}

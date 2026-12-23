@@ -71,10 +71,15 @@ class NameGroup(TypedDict):
 
 
 class HistoryListing(TypedDict):
-    """The whole history in first-inserted order with the active policy."""
+    """The whole history in first-inserted order with the active policy.
+
+    `broken_index_copies` counts the index files set aside because they could not be
+    read. The versions they listed are missing from `names`.
+    """
 
     names: list[NameGroup]
     policy: HistoryPolicy
+    broken_index_copies: int
 
 
 class HistoryUsage(TypedDict):
@@ -485,6 +490,14 @@ class FileHistoryStore:
             # Overwriting the only copy with an empty state would lose the history.
             raise OSError(f"cannot move the corrupt history index aside: {self._index}") from error
 
+    def _broken_index_copies(self) -> list[Path]:
+        """Index files `_quarantine_index` set aside; `delete_all` removes exactly these."""
+        return [
+            path
+            for path in self._root.glob(f"{_INDEX_FILE}.broken-*")
+            if path.is_symlink() or not path.is_dir()
+        ]
+
     @contextmanager
     def _atomic_path(self, destination: Path) -> Iterator[Path]:
         """Yield a temp path in the destination folder, swapping it in on success."""
@@ -701,7 +714,11 @@ class FileHistoryStore:
                 for key, versions in self._names.items()
                 if versions
             ]
-            return {"names": names, "policy": self._policy}
+            return {
+                "names": names,
+                "policy": self._policy,
+                "broken_index_copies": len(self._broken_index_copies()),
+            }
 
     def get(
         self,
@@ -904,10 +921,9 @@ class FileHistoryStore:
                         shutil.rmtree(entry, ignore_errors=True)
                     else:
                         entry.unlink(missing_ok=True)
-            for broken in self._root.glob(f"{_INDEX_FILE}.broken-*"):
+            for broken in self._broken_index_copies():
                 with suppress(OSError):
-                    if broken.is_symlink() or not broken.is_dir():
-                        broken.unlink(missing_ok=True)
+                    broken.unlink(missing_ok=True)
 
     def usage(self) -> HistoryUsage:
         """Report the storage folder, stored file count, and total size in bytes."""
