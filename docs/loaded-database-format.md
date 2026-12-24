@@ -338,6 +338,8 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | `name` | 홍길동 | 홍\*동 |
 | `phone_number` | 010-0000-0001 | 010-\*\*\*\*-0001 |
 | `email` | hong@example.com | ho\*\*\*@example.com |
+| `ip_address` | 192.0.2.8 | 192.0.2.\*\*\* |
+| `ip_address` | 2001:db8::8 | 2001:db8:0:\*\*\* |
 
 **`hash`인 열**에는 `h_`와 스물네 자리로 된 코드가 있습니다.
 
@@ -721,8 +723,8 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | 값 | 뜻 |
 | --- | --- |
 | `L0` | 개인정보로 보이지 않음 |
-| `L1` | 낮음. 사업자등록번호, IP 주소 |
-| `L2` | 중간. 이름, 전화번호, 이메일, 주소, 생년월일, 계좌번호 |
+| `L1` | 낮음. 사업자등록번호 |
+| `L2` | 중간. 이름, 전화번호, 이메일, 주소, 생년월일, 계좌번호, IP 주소 |
 | `L3` | 높음. 주민등록번호, 외국인등록번호, 카드번호 |
 
 ### `SensitiveType`: 개인정보의 종류
@@ -789,6 +791,6 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | 형식 버전 | 프로그램 버전 | 바뀐 것 |
 | --- | --- | --- |
 | `0.2.0` | 0.2.0b4 | 이 문서의 기준 |
-| 다음 버전 | 아직 내지 않음 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted`, `error_category`의 `misaligned_row` |
+| 다음 버전 | 아직 내지 않음 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. IP 주소의 등급이 `L1`에서 `L2`로 바뀌어, 가리고 저장하면 이름이나 전화번호처럼 가려짐. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted`, `error_category`의 `misaligned_row` |
 
 이름을 만드는 방법이 바뀌었으니, 앞선 버전으로 만든 DB에는 이어서 저장하지 말고 새 DB에 저장해 주세요. 원본의 이름이 모두 영어여서 이름이 그대로인 DB에 이어서 저장하면, 먼저 `_etl_datasets`에 새 열 세 개가 더해집니다.

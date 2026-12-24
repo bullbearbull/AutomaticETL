@@ -86,6 +86,7 @@ from autoetl.core.csv_rows import (
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
 from autoetl.core.embedded_values import EMBEDDED_DETECTOR
 from autoetl.core.errors import InputError
+from autoetl.core.ip_addresses import mask_ip_address
 from autoetl.core.load_planner import (
     build_multi_table_load_plan,
     canonical_key_value,
@@ -355,9 +356,9 @@ def mask_value(
         return s[:half] + "***"
 
     if stype is SensitiveType.IP_ADDRESS:
-        parts = s.split(".")
-        if len(parts) == 4:
-            return f"{parts[0]}.{parts[1]}.{parts[2]}.***"
+        masked_address = mask_ip_address(s)
+        if masked_address is not None:
+            return masked_address
 
     if stype is SensitiveType.BUSINESS_REGISTRATION_NUMBER:
         m_brn = _BRN_SPLIT_RE.fullmatch(s)

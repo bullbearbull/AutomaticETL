@@ -168,13 +168,13 @@ Add `--mask-pii` to `autoetl load`, or press **가리고 저장하기** (mask an
 
 | Column | What is saved |
 | --- | --- |
-| A column that looks like personal information | Only some of the letters are kept (for example `홍길동` → `홍*동`). |
+| A column that looks like personal information | Only some of the letters are kept (for example `홍길동` → `홍*동`, `192.0.2.8` → `192.0.2.***`). |
 | One of those that is a primary key or links to another table | A code that starts with `h_`. The same value always gets the same code, so the links between tables stay. |
 | A text column that contains values of the columns above, such as a file name | The whole text becomes a code. |
 
 The codes are made with the secret key on this computer. To get the same codes on another computer, back up the key as described in **Back up and move the ETL masking key** below.
 
-Only the columns that were found are changed. A name written in free text, such as a memo, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
+Only the columns that were found are changed. A name or an IP address written in free text, such as a memo or a log message, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
 
 #### DB table and column naming rules
 

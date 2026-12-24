@@ -24,6 +24,7 @@ from autoetl.contracts import (
     TypeAssignment,
 )
 from autoetl.core.context import RAW_TABLE, AnalysisContext, quote_identifier
+from autoetl.core.ip_addresses import is_ip_address
 from autoetl.core.stages.s00_ingest import deduplicate_source_names
 
 SAMPLE_LIMIT = 500
@@ -40,7 +41,6 @@ _PHONE_KR_RE = re.compile(r"^(?:01[016789]|02|0[3-6][1-5]|070)[- ]?\d{3,4}[- ]?\
 _PHONE_INTL_RE = re.compile(r"^(?:\+\d{1,3}[-.\s]?)?\(?\d{2,4}\)?[-.\s]\d{3,4}[-.\s]\d{4}$")
 # The domain alternatives separate a dot in position two from later dots, avoiding overlap.
 _EMAIL_RE = re.compile(r"^[^@\s]+@(?:[^@\s]\.[^@\s]+|[^@\s][^@\s.]+\.[^@\s]+)$")
-_IPV4_RE = re.compile(r"^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$")
 _BANK_ACCT_VALUE_RE = re.compile(r"^\d{2,4}-\d{2,6}-\d{2,7}(?:-\d{1,3})?$")
 _CAMEL_WORD_BOUNDARY_RE = re.compile(
     r"(?<=[a-z0-9])(?=[A-Z])"
@@ -338,6 +338,22 @@ _NETWORK_ADDRESS_HINTS = (
     "웹주소",
     "지갑주소",
 )
+# `2.0.1.5`처럼 점으로 나눈 번호를 담는 제목. 값의 모양은 IP 주소와 같다.
+_DOTTED_NUMBER_HINTS = (
+    "version",
+    "ver",
+    "release",
+    "firmware",
+    "section",
+    "clause",
+    "wbs",
+    "버전",
+    "릴리스",
+    "펌웨어",
+    "조항",
+    "절번호",
+    "목차",
+)
 
 _BANK_ACCOUNT_HINTS = (
     "계좌번호",
@@ -375,7 +391,7 @@ _LEVEL_BY_TYPE: dict[SensitiveType, SensitivityLevel] = {
     SensitiveType.DATE_OF_BIRTH: SensitivityLevel.L2,
     SensitiveType.ADDRESS: SensitivityLevel.L2,
     SensitiveType.BUSINESS_REGISTRATION_NUMBER: SensitivityLevel.L1,
-    SensitiveType.IP_ADDRESS: SensitivityLevel.L1,
+    SensitiveType.IP_ADDRESS: SensitivityLevel.L2,
 }
 
 _LEVEL_RANK = {
@@ -406,7 +422,9 @@ _MASKING_POLICY: dict[SensitiveType, str] = {
     SensitiveType.BUSINESS_REGISTRATION_NUMBER: (
         "사업자 식별정보(L1): 외부 공유 시 마스킹 여부 정책 확인"
     ),
-    SensitiveType.IP_ADDRESS: "접속 IP(L1): 마지막 옥텟 마스킹 또는 익명화 해시 적용",
+    SensitiveType.IP_ADDRESS: (
+        "접속 IP(L2): IPv4는 마지막 숫자, IPv6은 앞의 세 묶음 뒤를 마스킹(예: 192.0.2.***)"
+    ),
 }
 
 
@@ -507,6 +525,16 @@ def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
     if _strip_required_field_mark(low).endswith(_PERSON_NAME_NON_NAME_SUFFIXES):
         return False
     return not name_matches(tokenized_name, _PERSON_NAME_NON_NAME_TOKENS)
+
+
+def _ip_address_share(col_name: str, samples: Sequence[str]) -> float:
+    """IP 주소인 값의 비율. 제목이 버전이나 조항 번호라고 알려 주면 주소로 보지 않는다."""
+    title = _CAMEL_WORD_BOUNDARY_RE.sub("_", col_name)
+    if name_matches(title, _DOTTED_NUMBER_HINTS) and not name_matches(
+        title, _NETWORK_ADDRESS_HINTS
+    ):
+        return 0.0
+    return sum(map(is_ip_address, samples)) / len(samples)
 
 
 def _fetch_column_sample(ctx: AnalysisContext, column_id: str) -> list[str]:
@@ -621,9 +649,9 @@ def _classify_column(
         if email_hits / n >= VALUE_MATCH_THRESHOLD:
             _add(SensitiveType.EMAIL, "pattern", 0.97, email_hits / n)
 
-        ip_hits = sum(1 for s in samples if _IPV4_RE.fullmatch(s))
-        if ip_hits / n >= VALUE_MATCH_THRESHOLD:
-            _add(SensitiveType.IP_ADDRESS, "pattern", 0.92, ip_hits / n)
+        ip_share = _ip_address_share(col_name, samples)
+        if ip_share >= VALUE_MATCH_THRESHOLD:
+            _add(SensitiveType.IP_ADDRESS, "pattern", 0.92, ip_share)
 
         if _contains_hint(col_name, _BANK_ACCOUNT_HINTS):
             acct_hits = sum(1 for s in samples if _BANK_ACCT_VALUE_RE.fullmatch(s))
