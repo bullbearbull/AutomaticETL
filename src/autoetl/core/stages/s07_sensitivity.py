@@ -909,6 +909,13 @@ def _classify_column(
     )
 
 
+def _upper_titles(slot: AnalysisContext | None, index: int) -> Sequence[str]:
+    """열 이름으로 쓰지 않은 윗줄 제목. `생년월일` 아래에 `BRDT`나 단위를 적은 표에서 쓴다."""
+    if slot is None or index >= len(slot.spec.upper_titles):
+        return ()
+    return slot.spec.upper_titles[index]
+
+
 def _detect_columns(
     columns: Sequence[SourceColumn],
     types: Sequence[TypeAssignment],
@@ -925,10 +932,13 @@ def _detect_columns(
             col_id = col_id_by_position.get(col.index)
             if col_id is not None:
                 samples = _fetch_column_sample(slot, col_id)
-        assignment, col_notes = _classify_column(col.name, type_by_col.get(col.name), samples)
+        col_notes: list[str] = []
+        for title in (col.name, *_upper_titles(slot, col.index)):
+            assignment, col_notes = _classify_column(title, type_by_col.get(col.name), samples)
+            if assignment is not None:
+                assignments.append(assignment.model_copy(update={"column": col.name}))
+                break
         notes.extend(col_notes)
-        if assignment is not None:
-            assignments.append(assignment)
 
     return SensitivityMap(assignments=assignments, notes=notes)
 

@@ -162,6 +162,8 @@ Loading via `autoetl load` or the Web UI **Save to DB** tab automatically create
 
 In a CSV file, cells that contain a comma or a line break must be in double quotes. A row whose number of cells differs from the header row is not saved, because its values could land in the wrong columns; the result tells you which line of the file it is. Fix that line in a text editor. If you open the file in a spreadsheet and save it again, every line gets the same number of cells: the values stay in the wrong columns, and the bad line can no longer be found. If you have the original Excel file (`.xlsx`), you can load that instead of the CSV.
 
+The first line of a CSV file or an Excel table is read as the column titles. If the first line is a document name, a date, or a heading over several columns, the title line is looked for below it. The result says so if two or more lines were read as titles, if the table seems to have no title line, or if at least half of the columns have no title: please check that the table was read correctly. Columns without a title are named by their position, such as `col_1` and `col_2`. Titles are also used to find the columns that hold personal information, so put a title line at the top and give every column a title if you can.
+
 #### Mask personal information while saving
 
 Add `--mask-pii` to `autoetl load`, or press **가리고 저장하기** (mask and save) on the new screen, and the columns that look like personal information are found and changed before they are saved:
