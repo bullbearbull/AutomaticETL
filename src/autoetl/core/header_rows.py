@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping, Sequence
+from itertools import pairwise
 
 _UNDECIDED_WORDS = frozenset(
     {
@@ -339,13 +340,19 @@ def first_title_line(above: Sequence[Sequence[str]], cells: Mapping[int, str]) -
     """`above` 아래의 `cells`가 열 제목일 때 제목이 시작하는 줄의 번호.
 
     세로로 합친 제목은 묶음 제목 줄에 있으므로 그 줄부터 센다. 바로 윗줄이 다른 말로 적은 열
-    제목이면 그 줄도 넣고, 문서 이름이나 작성일은 넣지 않는다.
+    제목이면 그 줄도 넣고, 문서 이름이나 작성일은 넣지 않는다. 제목이 빈 열 위의 글은 '작성자' 옆에
+    적은 이름일 수 있으므로, 제목에 쓰는 말이 아니면 그 줄을 넣지 않는다.
     """
     lines = [number for number, line in enumerate(above) if len(_filled(line)) > 1]
     if lines and _divides_groups(above, cells):
         return lines[0]
-    texts = {index: text for index in cells if (text := _cell(above[-1], index))}
-    if 2 * len(texts) > len(cells) and not any(map(_is_value, texts.values())):
+    texts = {index: text for index, cell in enumerate(above[-1]) if (text := cell.strip())}
+    untitled = [text for index, text in texts.items() if index not in cells]
+    if (
+        2 * (len(texts) - len(untitled)) > len(cells)
+        and not any(map(_is_value, texts.values()))
+        and all(_names_measure(text) or _names_personal_data(text) for text in untitled)
+    ):
         return len(above) - 1
     return len(above)
 
@@ -357,7 +364,7 @@ def column_titles(rows: Sequence[Sequence[str]]) -> list[list[str]]:
     titled = {index for index, found in enumerate(titles) if found}
     for row in reversed(upper):
         filled = [index for index in _filled(row) if index < len(last)]
-        for index, following in zip(filled, [*filled[1:], len(last)], strict=True):
+        for index, following in pairwise([*filled, len(last)]):
             if titled.isdisjoint(range(index + 1, following)):
                 titles[index].append(row[index].strip())
         titled.update(filled)

@@ -13,6 +13,7 @@ from xml.sax.saxutils import escape
 import pytest
 
 from autoetl.contracts import DbLoadResult
+from autoetl.core.header_rows import column_titles
 from autoetl.core.multi_analyze import analyze_tables
 from autoetl.core.stages.s00_ingest import SourceSpec, probe_source
 from tests._append_db import ENGINES, AppendDb, open_append_db
@@ -221,6 +222,14 @@ def test_several_rows_with_words_all_stay_rows(tmp_path: Path) -> None:
             ["지점,2025년,,2026년,", ",상반기,하반기,상반기,하반기", ",(원),(원),(원),(원)"],
             id="three-lines",
         ),
+        pytest.param(
+            "점수수", ["시도,인구,면적", "시도,(명),(㎢)", "시도,POP,AREA"], id="three-ways-to-name"
+        ),
+        pytest.param(
+            "점큰큰큰큰", ["지점,2025,,2026,", ",상반기,하반기,상반기,하반기"], id="years-on-top"
+        ),
+        pytest.param("점큰큰큰", ["지점,매출,비용,이익", "지점,2025,합계,평균"], id="years-below"),
+        pytest.param("점수수", ["지점,미정,협의", "지점,(건),(건)"], id="undecided-above-units"),
     ],
 )
 def test_lines_that_name_the_columns_stay_titles(
@@ -264,7 +273,9 @@ _GROUPS = "고객정보,,,,,실적,"
             "이름,번호1,생년월일,번호2,주소,1월,2월",
             id="numbered-titles-beside-the-document-name",
         ),
-        pytest.param([_DOCUMENT], "성명*,연락처1*,생일*,계좌*,주소*,1월,2월", id="required-marks"),
+        pytest.param(
+            ["A,B,C,D,E,F,G"], "성명*,연락처1*,생일*,계좌*,주소*,1월,2월", id="required-marks"
+        ),
         pytest.param([_DOCUMENT], "이름,전화번호,생년월일,계좌번호,주소,1,2", id="days"),
         pytest.param([_DOCUMENT], "이름,전화번호,생년월일,계좌번호,주소,2025,2026", id="years"),
         pytest.param(
@@ -309,9 +320,30 @@ def test_titles_below_other_lines_name_the_columns(
             "점수수", ["3월 보고,,", "작성일,2026-03-31,", "지점,매출,비용"], id="amounts"
         ),
         pytest.param("점수수", ["3월 보고,,", "지점,신규,해지"], id="words"),
+        pytest.param("점수수", ["3월 보고,,", ",,2026-03-31", "지점,신규,해지"], id="date-alone"),
         pytest.param("점수수", ["3월 보고,,", "지점,1주,2주"], id="weeks"),
+        pytest.param("점큰큰", ["3월 보고,,", "지점,2025,2026"], id="years"),
+        pytest.param("차수", ["3월 결과,", "상태,점수"], id="column-that-rarely-holds-digits"),
+        pytest.param("이섞", ["회원 명단,", "이름,연락처"], id="column-that-mostly-holds-digits"),
+        pytest.param("e@부", ["회원 명단,,", "이름,이메일,부서"], id="email"),
+        pytest.param("이수", [",", "이름,신규"], id="two-columns-below-commas"),
         pytest.param("생부", ["직원 명부,", "생일,부서"], id="one-numbered-column"),
         pytest.param("이생", ["직원 명부,", "이름,생년월일"], id="two-columns"),
+        pytest.param(
+            "점수수수수",
+            ["인구 현황,,,,", "시도별,2025년,,2026년,", "시도별,남자,여자,남자,여자"],
+            id="title-repeated-below-a-document-name",
+        ),
+        pytest.param(
+            "점수수수수",
+            ["3월 보고,,,,", ",상반기,,하반기,", "지점,예정,완료,예정,완료"],
+            id="groups-beside-an-empty-cell",
+        ),
+        pytest.param(
+            "이생부수일",
+            ["직원 명부,,,,", "문의,help@example.com,담당,오나래,총무", "이름,생일,부서,직급,비고"],
+            id="email-to-ask",
+        ),
         pytest.param(
             "이생부수일",
             ["직원 명부,,,,", "작성자,오나래,작성일,,2026. 1. 5.", "이름,생일,부서,직급,비고"],
@@ -328,38 +360,143 @@ def test_other_titles_below_a_document_name_are_found(
     assert spec.row_count == _COUNT
 
 
-@pytest.mark.parametrize("above", [[], [_DOCUMENT]], ids=["on-top", "below-a-document-name"])
-def test_title_merged_down_names_its_column(tmp_path: Path, above: list[str]) -> None:
-    lines = [*above, "이름,전화번호,생년월일,계좌번호,주소,실적,", ",,,,,1월,2월"]
-    spec = _probe(tmp_path, _MEMBER_KINDS, lines)
-
-    assert (spec.header, spec.header_row_count) == (_MEMBER_TITLES.split(","), len(lines))
+_MERGED_DOWN = ["이름,전화번호,생년월일,계좌번호,주소,실적,", ",,,,,1월,2월"]
 
 
-def test_group_above_an_empty_title_does_not_name_a_column(tmp_path: Path) -> None:
-    spec = _probe(tmp_path, "점수수수", ["지점,실적,,", ",매출,,비용"])
+@pytest.mark.parametrize(
+    ("kinds", "lines", "names"),
+    [
+        pytest.param(_MEMBER_KINDS, _MERGED_DOWN, _MEMBER_TITLES, id="on-top"),
+        pytest.param(
+            _MEMBER_KINDS, [_DOCUMENT, *_MERGED_DOWN], _MEMBER_TITLES, id="below-a-document-name"
+        ),
+        pytest.param(
+            "점이전생",
+            ["지점,회원 정보,,", ",,,", ",이름,전화번호,생일"],
+            "지점,이름,전화번호,생일",
+            id="above-a-line-of-commas",
+        ),
+        pytest.param(
+            "이생계전",
+            ["이름,생일,계좌번호,연락처", "NAME,BIRTH,ACCOUNT,"],
+            "NAME,BIRTH,ACCOUNT,연락처",
+            id="beside-other-titles",
+        ),
+        pytest.param(
+            "이전생수",
+            ["이름,전화번호,생일,점수", "NAME,TEL,BIRTH,"],
+            "NAME,TEL,BIRTH,점수",
+            id="numbers-beside-other-titles",
+        ),
+    ],
+)
+def test_title_merged_down_names_its_column(
+    tmp_path: Path, kinds: str, lines: list[str], names: str
+) -> None:
+    spec = _probe(tmp_path, kinds, lines)
 
-    assert spec.header == ["지점", "매출", "col_3", "비용"]
+    assert (spec.header, spec.header_row_count) == (names.split(","), len(lines))
+
+
+@pytest.mark.parametrize(
+    ("lines", "names"),
+    [
+        pytest.param(["지점,실적,,", ",매출,,비용"], "지점,매출,col_3,비용", id="beside"),
+        pytest.param(["지점,실적,,", ",,매출,비용"], "지점,col_2,매출,비용", id="above"),
+        pytest.param(
+            ["실적표,실적표,실적표,실적표", "지점,매출,비용,"],
+            "지점,매출,비용,col_4",
+            id="repeated-document-name",
+        ),
+    ],
+)
+def test_title_over_several_columns_does_not_name_an_untitled_one(
+    tmp_path: Path, lines: list[str], names: str
+) -> None:
+    assert _probe(tmp_path, "점수수수", lines).header == names.split(",")
+
+
+@pytest.mark.parametrize(
+    ("kinds", "line", "titles"),
+    [
+        pytest.param("이전생수", ",,담당,작성일", "이름,전화번호,생일,", id="nearly-empty"),
+        pytest.param(
+            "이전수생",
+            "작성자,오나래,연락처,02-555-1234",
+            "이름,전화번호,,생일",
+            id="beside-a-value",
+        ),
+    ],
+)
+def test_label_above_an_untitled_column_does_not_name_it(
+    tmp_path: Path, kinds: str, line: str, titles: str
+) -> None:
+    spec = _probe(tmp_path, kinds, ["직원 명부" + "," * line.count(","), line, titles])
+
+    assert spec.header == _column_names(titles)
+
+
+def test_titles_of_a_column_are_listed_from_the_lowest() -> None:
+    rows = [
+        ["", "실적", "", "", "수수료"],
+        ["", "", "매출", "비용", "FEE"],
+        ["지점", "", "", "", "(원)"],
+    ]
+
+    assert column_titles(rows) == [["지점"], [], ["매출"], ["비용"], ["(원)", "FEE", "수수료"]]
 
 
 @pytest.mark.parametrize(
     ("kinds", "titles", "first"),
     [
-        pytest.param("이일일일", "고객명,방문일,,", "이름,방문 전,부재중,취소", id="merged-title"),
-        pytest.param("코주", "코드,", "C-1000,부산시 해운대구 센텀로 200", id="code-and-address"),
-        pytest.param("이전", "이름,연락처", "김하늘,이메일", id="another-way-to-call"),
         pytest.param(
-            "이전일수", "이름,연락처,2025,비고", "김하늘,이메일,보류,협의", id="year-title"
+            "이일일일", "고객명,방문일,,", ["이름,방문 전,부재중,취소"], id="merged-title"
         ),
-        pytest.param("점수수수", "지점,,,", "본점,1200,휴무,보류", id="number"),
+        pytest.param("코주", "코드,", ["C-1000,부산시 해운대구 센텀로 200"], id="code-and-address"),
+        pytest.param("전주", "연락처,", ["번호 변경,주소 불명"], id="two-columns"),
+        pytest.param("이전", "이름,연락처", ["김하늘,이메일"], id="another-way-to-call"),
+        pytest.param("이전", "이름,", [f"오나래,{_PHONE}", "김하늘,이메일"], id="below-a-full-row"),
+        pytest.param(
+            "이전일수", "이름,연락처,2025,비고", ["김하늘,이메일,보류,협의"], id="year-title"
+        ),
+        pytest.param("점수수수", "지점,,,", ["본점,1200,휴무,보류"], id="number"),
+        pytest.param("점수수수", "지점,,,", ["본점,2025,휴무,보류"], id="number-like-a-year"),
+        pytest.param("점수부", "지점,,", ["본점,휴무,정상"], id="one-word"),
+        pytest.param(
+            "점수수부", "지점,,,", ["본점,3층 이전,휴무 2일,정상"], id="words-with-digits"
+        ),
+        pytest.param("점수수", "지점,,", ["본점,휴업,휴업"], id="same-word"),
+        pytest.param("점수수", "지점,,", ["본점,미정,협의"], id="undecided"),
+        pytest.param("점수수", "지점,,", ["본점,N/A,-"], id="missing"),
+        pytest.param("점수수", "지점,,", ["강남점,휴업,보류"], id="name-that-comes-again"),
+        pytest.param("점수수수수수", "지점,,,,,", ["본점,휴무,,,,보류"], id="mostly-blank"),
+        pytest.param(
+            "점수수수", "지점,,,", ["본점,,1200,", "수원점,휴무,보류,정상"], id="below-blank-cells"
+        ),
     ],
 )
-def test_first_row_below_few_titles_stays_a_row(
-    tmp_path: Path, kinds: str, titles: str, first: str
+def test_first_rows_below_few_titles_stay_rows(
+    tmp_path: Path, kinds: str, titles: str, first: list[str]
 ) -> None:
-    spec = _probe(tmp_path, kinds, [titles], *first.split(","))
+    rows = [line.split(",") for line in (titles, *first)] + _rows(kinds)[len(first) :]
+    spec = probe_source(_write(tmp_path, rows))
 
     assert (spec.header, spec.row_count) == (_column_names(titles), _COUNT)
+
+
+def test_titles_of_a_second_table_stay_a_row(tmp_path: Path) -> None:
+    kinds, titles = "이전생", ["이름", "전화", "생일"]
+    rows = [titles, *_rows(kinds, count=2), ["성명", "전화번호", "생년월일"], *_rows(kinds)]
+    spec = probe_source(_write(tmp_path, rows))
+
+    assert (spec.header, spec.row_count) == (titles, _COUNT + 3)
+
+
+def test_person_in_a_line_above_the_rows_does_not_name_a_column(tmp_path: Path) -> None:
+    line = "성명,오나래,이메일,전화번호,02-555-1234,,"
+    spec = _probe(tmp_path, _MEMBER_KINDS, [_DOCUMENT, line])
+
+    assert spec.header == _column_names(_DOCUMENT)
 
 
 def test_titles_repeated_on_every_page_do_not_count_as_rows_below(tmp_path: Path) -> None:
@@ -383,15 +520,17 @@ def test_row_between_repeated_titles_stays_a_row(tmp_path: Path, first: str) -> 
 
 
 @pytest.mark.parametrize(
-    ("lines", "untitled"),
+    ("kinds", "titles", "untitled"),
     [
-        pytest.param([_DOCUMENT], True, id="only-a-document-name"),
-        pytest.param(["이름,전화번호,생년월일,,,,"], True, id="more-than-half"),
-        pytest.param(["이름,전화번호,생년월일,계좌번호,,,"], False, id="less-than-half"),
+        pytest.param("이전생", "2026년 회원 실적,,", True, id="only-a-document-name"),
+        pytest.param("이전생계", "이름,전화번호,,", True, id="half"),
+        pytest.param("이전생계주", "이름,전화번호,생년월일,,", False, id="less-than-half"),
     ],
 )
-def test_file_with_few_titles_is_told(tmp_path: Path, lines: list[str], untitled: bool) -> None:
-    spec = _probe(tmp_path, _MEMBER_KINDS, lines)
+def test_file_with_few_titles_is_told(
+    tmp_path: Path, kinds: str, titles: str, untitled: bool
+) -> None:
+    spec = _probe(tmp_path, kinds, [titles])
 
     assert spec.header_row_count == 1
     assert spec.untitled is untitled
@@ -714,6 +853,26 @@ def test_personal_data_is_masked_wherever_its_titles_are(
     stored = _stored(db, "명단")
     for value in (_NAME, *(_value(kind, 0) for kind in "전생계주"), "오나래", "02-555-1234"):
         assert value not in stored
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "작성일,2026-01-05,작성자,오나래",
+        "작성자,오나래,연락처,02-555-1234",
+        "담당,오나래,부서,총무",
+    ],
+    ids=["date", "phone", "words"],
+)
+def test_line_above_the_titles_does_not_name_an_untitled_column(
+    tmp_path: Path, extension: str, line: str
+) -> None:
+    lines = ["직원 명부,,,", line, "이름,,전화번호,생일"]
+    rows = [*(line.split(",") for line in lines), *_rows("이수전생")]
+    path = _write_as(extension, tmp_path, rows)
+
+    assert _names_and_rows(path) == (["이름", "col_2", "전화번호", "생일"], _COUNT)
 
 
 @pytest.mark.parametrize("extension", ["csv", "xlsx"])
