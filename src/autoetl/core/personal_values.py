@@ -99,8 +99,8 @@ _PROVINCES = frozenset(
         "제주",
     }
 )
-_LOT_NUMBER_RE = re.compile("산?[0-9]+(?:-[0-9]+)?(?:번지)?")
-_ROOM_RE = re.compile("[0-9](?:호|층|번지)(?![가-힣])")
+_LOT_NUMBER_RE = re.compile(r"산?\d+(?:-\d+)?(?:번지)?")
+_ROOM_RE = re.compile(r"\d(?:호|층|번지)(?![가-힣])")
 
 
 def _is_name(word: str) -> bool:
@@ -203,7 +203,8 @@ def name_share(values: Iterable[str], *, about_people: bool) -> float:
         return share
     ((_, same_ending),) = Counter(map(_ending, names)).most_common(1)
     several = len(names) >= SEVERAL and (same_ending < SEVERAL or same_ending * 2 <= len(names))
-    return share if several and share >= (PARTLY if about_people else MOSTLY) else 0.0
+    least = PARTLY if about_people else MOSTLY
+    return share if several and share >= least else 0.0
 
 
 def address_share(values: Iterable[str], *, about_places: bool) -> float:
