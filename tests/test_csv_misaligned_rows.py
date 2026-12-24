@@ -83,6 +83,14 @@ def test_files_with_matching_rows_are_read_as_before(tmp_path: Path, line: str) 
     assert not probe_source(_write(tmp_path, _lines(line))).uneven
 
 
+def test_upper_header_line_with_fewer_cells_is_not_a_misaligned_row(tmp_path: Path) -> None:
+    lines = [f"지점{number},품목{number},{number},{number * 3},메모" for number in range(1, 13)]
+    header = "구분,,수량 합계,금액 합계\n지점,품목,수량,금액,비고"
+    spec = probe_source(_write(tmp_path, lines, header=header))
+
+    assert (spec.header_row_count, spec.header[0], spec.uneven) == (2, "지점", False)
+
+
 @pytest.mark.parametrize(
     ("line", "cell_count"),
     [
@@ -108,6 +116,17 @@ def test_row_with_another_cell_count_is_set_aside(
     assert rows == _others(_AT)
 
 
+@pytest.mark.parametrize("delimiter", ["\t", ";", "|"], ids=["tab", "semicolon", "bar"])
+def test_cells_are_counted_with_the_delimiter_of_the_file(tmp_path: Path, delimiter: str) -> None:
+    lines = [line.replace(",", delimiter) for line in _lines(_SHIFTED)]
+    lines[7] = delimiter.join(["108", "이서준", _phone(8), "급함, 연락", "비고8"])
+    _, misaligned, rows = _checked(_write(tmp_path, lines, header=_HEADER.replace(",", delimiter)))
+
+    assert misaligned == (MisalignedRow(_AT, first_line=6, last_line=6, cell_count=6),)
+    assert rows[6] == ["108", "이서준", _phone(8), "급함, 연락", "비고8"]
+    assert len(rows) == 11
+
+
 def test_unquoted_line_break_sets_both_halves_aside(tmp_path: Path) -> None:
     path = _write(tmp_path, _lines("105,강라온,010-5505-7005,급함", "연락,비고5"))
     spec, misaligned, rows = _checked(path)
@@ -121,6 +140,14 @@ def test_unquoted_line_break_sets_both_halves_aside(tmp_path: Path) -> None:
     assert misaligned_reason(misaligned[1], spec) == (
         "파일의 7번째 줄은 칸이 2개(제목 줄은 5개), 6번째 줄에서 끊긴 글일 수 있음"
     )
+
+
+def test_short_first_row_does_not_point_at_the_header(tmp_path: Path) -> None:
+    spec, misaligned, _ = _checked(_write(tmp_path, _lines("101,박하린", at=1)))
+
+    assert [misaligned_reason(row, spec) for row in misaligned] == [
+        "파일의 2번째 줄은 칸이 2개(제목 줄은 5개)"
+    ]
 
 
 def test_places_are_the_line_numbers_an_editor_shows(tmp_path: Path) -> None:
@@ -177,6 +204,10 @@ def test_file_without_a_header_is_compared_with_its_other_rows(tmp_path: Path) -
             ],
             id="quote-closed-by-a-later-row",
         ),
+        pytest.param(
+            [*_lines()[:4], '105,강라온,010-5505-7005,메모5,"급함', "이상 5건"],
+            id="quote-open-above-a-closing-remark",
+        ),
     ],
 )
 def test_quote_that_swallows_rows_stops_the_load(tmp_path: Path, lines: list[str]) -> None:
@@ -185,6 +216,15 @@ def test_quote_that_swallows_rows_stops_the_load(tmp_path: Path, lines: list[str
     with pytest.raises(InputError, match="파일의 6번째 줄에서 연 따옴표") as raised:
         _checked(path)
     assert "강라온" not in str(raised.value)
+
+
+def test_quoted_text_that_looks_like_rows_is_one_cell(tmp_path: Path) -> None:
+    lines = _lines(_SHIFTED)
+    lines[7] = '108,이서준,010-5508-7008,"1,2,3,4,5\n6,7,8,9,10",비고8'
+    _, misaligned, rows = _checked(_write(tmp_path, lines))
+
+    assert [row.row_number for row in misaligned] == [_AT]
+    assert rows[6] == ["108", "이서준", _phone(8), "1,2,3,4,5\n6,7,8,9,10", "비고8"]
 
 
 @pytest.mark.parametrize(
@@ -220,6 +260,16 @@ def test_file_whose_rows_mostly_disagree_is_not_saved(
     assert hint in str(raised.value)
 
 
+def test_file_is_saved_only_when_at_least_half_of_its_rows_fit(tmp_path: Path) -> None:
+    lines = [f"{line}, 덤" if number < 6 else line for number, line in enumerate(_lines())]
+    _, misaligned, rows = _checked(_write(tmp_path, lines))
+    assert (len(misaligned), len(rows)) == (6, 6)
+
+    lines[6] += ", 덤"
+    with pytest.raises(InputError, match="자료는 대부분 6칸"):
+        _checked(_write(tmp_path, lines))
+
+
 def test_rows_with_nothing_in_them_are_not_reported(tmp_path: Path) -> None:
     lines = [*_lines(_SHIFTED), ",,,,,,", ", ,"]
     _, misaligned, rows = _checked(_write(tmp_path, lines))
@@ -253,6 +303,14 @@ def test_trailing_blanks_left_out_by_excel_are_blank_cells(tmp_path: Path) -> No
     assert misaligned == ()
     assert [row[0] for row in rows] == [str(100 + number) for number in range(1, 45)]
     assert [row[4] for row in rows if row[4]] == ["확인", "확인"]
+
+
+def test_a_few_short_rows_at_the_end_are_not_taken_for_an_excel_block(tmp_path: Path) -> None:
+    _, misaligned, _ = _checked(_write(tmp_path, _saved_by_excel(18, noted=(3,))))
+    assert [row.row_number for row in misaligned] == [16, 17, 18]
+
+    _, misaligned, rows = _checked(_write(tmp_path, _saved_by_excel(19, noted=(3,))))
+    assert (misaligned, len(rows)) == ((), 19)
 
 
 def test_short_rows_are_not_padded_unless_the_whole_block_is_short(tmp_path: Path) -> None:
@@ -315,8 +373,15 @@ def test_text_with_line_breaks_is_loaded_unchanged(tmp_path: Path, line_break: s
     assert loaded[6] == ("108", "이서준", "010-5508-7008", text, None)
 
 
-def test_table_reports_the_rows_it_left_out(tmp_path: Path) -> None:
-    path = _write(tmp_path, _lines(_SHIFTED))
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(_SHIFTED, id="comma-in-the-middle"),
+        pytest.param('105,강라온,010-5505-7005,"급함, 연락"', id="quoted-comma-and-missing"),
+    ],
+)
+def test_table_reports_the_rows_it_left_out(tmp_path: Path, line: str) -> None:
+    path = _write(tmp_path, _lines(line))
     with MultiTableContext([path]) as mctx:
         slot = mctx.get_by_name("주문")
         warnings = list(mctx.warnings)
