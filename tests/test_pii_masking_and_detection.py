@@ -81,10 +81,78 @@ def test_patterns_classify_contacts_and_ignore_below_threshold_columns() -> None
     assert detected == [
         ("local_contact", [SensitiveType.PHONE_NUMBER], SensitivityLevel.L2, 1.0),
         ("other_contact", [SensitiveType.PHONE_NUMBER], SensitivityLevel.L2, 1.0),
-        ("web_client", [SensitiveType.IP_ADDRESS], SensitivityLevel.L1, 1.0),
+        ("web_client", [SensitiveType.IP_ADDRESS], SensitivityLevel.L2, 1.0),
         ("contact_values", [SensitiveType.EMAIL], SensitivityLevel.L2, 0.60),
     ]
     assert all(item.detector == "pattern" for item in result.assignments)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "10.0.1.11",
+        "010.000.001.011",
+        "192.0.2.8:443",
+        "192.0.2.0/24",
+        "2001:db8::8",
+        "2001:0DB8:85a3:0000:0000:8a2e:0370:7334",
+        "fe80::1%eth0",
+        "2001:db8::/32",
+        "[2001:db8::8]:443",
+        "[fe80::1%eth0]",
+        "::ffff:192.0.2.8",
+    ],
+)
+def test_every_way_of_writing_an_ip_address_is_found(value: str) -> None:
+    (found,) = _detect({"client": [value] * 5}).assignments
+    assert (found.types, found.level) == ([SensitiveType.IP_ADDRESS], SensitivityLevel.L2)
+    assert "(L2)" in s07_sensitivity.masking_recommendation(SensitiveType.IP_ADDRESS)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "192.0.2",
+        "192.0.2.8.1",
+        "192.0.2.8 ok",
+        "12:30:45",
+        "00:1a:2b:3c:4d:5e",
+        "50:06:01:60:3b:20:18:5d",
+        "2001:db8:8",
+        "2001:db8::8::1",
+        "[2001:db8::8",
+        "2001:db8::8]:443",
+        "[192.0.2.8]:443",
+        "std::map",
+    ],
+)
+def test_text_that_only_resembles_an_ip_address_is_left_alone(value: str) -> None:
+    assert _detect({"client": [value] * 5}).assignments == []
+
+
+@pytest.mark.parametrize(
+    ("title", "is_address"),
+    [
+        ("app_version", False),
+        ("appVersion", False),
+        ("Driver Ver.", False),
+        ("앱 버전", False),
+        ("펌웨어", False),
+        ("조항번호", False),
+        ("WBS", False),
+        ("server", True),
+        ("driver", True),
+        ("접속지", True),
+        ("ip_version_4", True),
+    ],
+)
+def test_titles_tell_version_and_section_numbers_from_addresses(
+    title: str, is_address: bool
+) -> None:
+    result = _detect({title: ["2.0.1.5", "2.0.1.6", "2.1.0.1"]})
+    assert [item.types for item in result.assignments] == (
+        [[SensitiveType.IP_ADDRESS]] if is_address else []
+    )
 
 
 def _fake_rrns() -> tuple[str, str]:

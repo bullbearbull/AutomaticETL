@@ -144,7 +144,7 @@ test('extractPiiColumns matches backend mask_value previews and builds factual r
           notes: [
             '민감(PII) 컬럼 `rrn` [L3 / resident_registration_number]: 주민등록번호 뒷자리 마스킹',
             '민감(PII) 컬럼 `acct` [L2 / bank_account]: 계좌 마스킹',
-            '민감(PII) 컬럼 `client_ip` [L1 / ip_address]: IP 마지막 옥텟 마스킹',
+            '민감(PII) 컬럼 `client_ip` [L2 / ip_address]: IP 마지막 옥텟 마스킹',
             '민감(PII) 컬럼 `biz_no` [L1 / business_registration_number]: 사업자번호 뒷자리 마스킹',
           ],
         },

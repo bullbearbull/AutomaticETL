@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from autoetl.contracts import (
@@ -52,10 +52,16 @@ _IDENTIFYING_TYPES = frozenset(
         SensitiveType.FOREIGNER_REGISTRATION_NUMBER,
         SensitiveType.CARD_NUMBER,
         SensitiveType.BANK_ACCOUNT,
+        SensitiveType.IP_ADDRESS,
     }
 )
 
 _NOT_WORD = r"[^\p{L}\p{N}]+"
+
+# IP 주소에서 앞의 `[`와 IPv4를 뜻하는 `::ffff:`, 뒤의 포트·장치 이름·네트워크 길이
+_AROUND_ADDRESS = r"^\[?(?:::ffff:)?|[\]%/].*$"
+_IPV4_WITH_PORT = r"^([0-9.]+):[0-9]+$"
+_ADDRESS_SHAPE = "[0-9a-f]+[.:]+[0-9a-f][0-9a-f.:]*"
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,7 @@ class _Column:
     key: ColumnKey
     name: str
     view: str
+    is_address: bool = False
 
 
 def find_embedded_values(
@@ -121,7 +128,8 @@ def _columns_to_search(
         item = personal.get(cls.column)
         if item is not None:
             if not _IDENTIFYING_TYPES.isdisjoint(item.types):
-                sources.append(column)
+                is_address = SensitiveType.IP_ADDRESS in item.types
+                sources.append(replace(column, is_address=is_address))
         elif cls.string_pattern is not None:
             texts.append(column)
     return texts, sources
@@ -165,6 +173,32 @@ def _joined(expr: str) -> str:
     return f"regexp_replace(lower(CAST({expr} AS VARCHAR)), '{_NOT_WORD}', '', 'g')"
 
 
+def _grouped(expr: str) -> str:
+    """소문자로 바꾸고 숫자 묶음과 영문 묶음을 `.`으로 나눈 비교용 글.
+
+    구분 기호를 모두 빼면 `10.0.1.11`이 날짜나 번호와 섞이므로, IP 주소는 묶음끼리 견준다.
+    `10-0-1-11`로 적거나 앞뒤에 글자가 붙어도 같은 묶음이 된다.
+    """
+    text = f"regexp_replace(lower(CAST({expr} AS VARCHAR)), '[^0-9a-z]', '.', 'g')"
+    text = f"regexp_replace({text}, '([a-z])([0-9])', '\\1.\\2', 'g')"
+    text = f"regexp_replace({text}, '([0-9])([a-z])', '\\1.\\2', 'g')"
+    return f"'.' || {text} || '.'"
+
+
+def _values_of(col: _Column) -> str:
+    """값 열 하나에서 비교할 값을 고르는 질의. IP 주소는 앞뒤에 붙은 것을 떼고 고른다."""
+    if not col.is_address:
+        return f"SELECT false AS grouped, {_joined(col.name)} AS value FROM {col.view}"
+    bare = f"lower(trim(CAST({col.name} AS VARCHAR)))"
+    bare = f"regexp_replace({bare}, '{_AROUND_ADDRESS}', '', 'g')"
+    bare = f"regexp_replace({bare}, '{_IPV4_WITH_PORT}', '\\1')"
+    return (
+        f"SELECT true AS grouped, {_grouped('address')} AS value "
+        f"FROM (SELECT {bare} AS address FROM {col.view}) "
+        f"WHERE regexp_full_match(address, '{_ADDRESS_SHAPE}')"
+    )
+
+
 def _search(
     mctx: MultiTableContext,
     texts: Sequence[_Column],
@@ -181,28 +215,33 @@ def _search(
         for index, col in enumerate(texts)
     )
     value_rows = " UNION ALL ".join(
-        f"SELECT {index} AS source, {_joined(col.name)} AS value FROM {col.view}"
-        for index, col in enumerate(sources)
+        f"SELECT {index} AS source, * FROM ({_values_of(col)})" for index, col in enumerate(sources)
     )
     # `홍길동신청서`처럼 붙여 쓴 글에서도 찾는다(anywhere). 짧은 영문·숫자는 `annual` 안의
     # `ann`처럼 다른 낱말에 묻히기 쉬워 낱말 전체가 같을 때만 센다(whole_word).
+    # IP 주소(grouped)는 글도 같은 묶음으로 나눠 견준다.
     rows = mctx.connection.execute(
         f"""
         WITH texts AS ({text_rows}),
         source_values AS (
-            SELECT DISTINCT source, value FROM ({value_rows})
+            SELECT DISTINCT source, grouped, value FROM ({value_rows})
             WHERE length(value) >= 3 AND NOT regexp_full_match(value, '[0-9]{{1,6}}')
         ),
         anywhere AS (
-            SELECT source, value, length(value) AS size FROM source_values
+            SELECT source, grouped, value, length(value) AS size FROM source_values
             WHERE length(value) >= 7 OR NOT regexp_full_match(value, '[a-z0-9]+')
         ),
         whole_word AS (SELECT * FROM source_values ANTI JOIN anywhere USING (source, value)),
         pieces AS (
-            SELECT id, text, joined, size, unnest(range(1, length(joined) - size + 2)) AS start
-            FROM (SELECT id, text, {_joined("text")} AS joined FROM texts)
-            CROSS JOIN (SELECT DISTINCT size FROM anywhere)
-            WHERE length(joined) >= size
+            SELECT id, text, grouped, reading, size,
+                unnest(range(1, length(reading) - size + 2)) AS start
+            FROM (
+                SELECT id, text, false AS grouped, {_joined("text")} AS reading FROM texts
+                UNION ALL
+                SELECT id, text, true, {_grouped("text")} FROM texts
+            )
+            JOIN (SELECT DISTINCT grouped, size FROM anywhere) USING (grouped)
+            WHERE length(reading) >= size
         ),
         words AS (
             SELECT id, text, unnest(string_split_regex(lower(text), '{_NOT_WORD}')) AS word
@@ -210,7 +249,8 @@ def _search(
         ),
         hits AS (
             SELECT p.id, p.text, v.source, v.value FROM pieces p
-            JOIN anywhere v ON v.size = p.size AND v.value = substr(p.joined, p.start, p.size)
+            JOIN anywhere v ON v.grouped = p.grouped AND v.size = p.size
+                AND v.value = substr(p.reading, p.start, p.size)
             UNION
             SELECT w.id, w.text, v.source, v.value FROM words w
             JOIN whole_word v ON v.value = w.word
