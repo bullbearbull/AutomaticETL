@@ -208,7 +208,7 @@ def test_headerless_data_retains_first_row_with_shorter_serial(tmp_path: Path) -
     assert spec.skip_lines == 0
     assert spec.header == ["col_1", "col_2", "col_3"]
     assert spec.row_count == 6
-    assert any("헤더 행이 없다고" in warning for warning in spec.warnings)
+    assert any("제목 줄이 없는 표로 보고" in warning for warning in spec.warnings)
 
     with AnalysisContext(source, spec=spec, threads=1) as context:
         assert context.connection.execute("SELECT * FROM raw WHERE c0 = '1'").fetchone() == (

@@ -30,9 +30,12 @@
   충분한 근거가 필요하다 — 데이터 표본의 강형 컬럼(정수·소수·날짜 다수)이
   2개 이상이고, 그 칸에 값이 있는(빈 칸과 흔한 결측 표기는 헤더 근거로
   세지 않는다) 위쪽 연속 행의 값이 텍스트 형태일 때만 헤더로 센다(비율
-  0.5 이상, 최대 5행). 다중 행 헤더면 컬럼 이름은 마지막 헤더 행(필드
-  행)이고 applied_normalizations에 남긴다. 첫 행이 데이터 형태면 헤더
-  없음(0행)은 강형 칸 전부가 데이터의 세부 형태(정수·소수·날짜)와 같고
+  0.5 이상, 최대 5행). 첫 데이터 행의 날짜·숫자 칸에 글이 든 파일도 모양이
+  같으므로, 둘째 행부터는 제목이라는 근거(header_rows)가 더 있어야 한다.
+  다중 행 헤더면 컬럼 이름은 마지막 헤더 행(필드 행)이고
+  applied_normalizations와 경고에 남긴다. 첫 행에 데이터와 모양이 같은
+  번호·이메일이 있으면 헤더 없음(0행)이다. 첫 행이 데이터 형태면 헤더
+  없음은 강형 칸 전부가 데이터의 세부 형태(정수·소수·날짜)와 같고
   값 자릿수까지 데이터 범위 안일 때만 인정한다 — 자릿수 범위는 표본에서
   첫 행을 뺀 나머지 전체로 잡고(앞쪽 작은 값이 빠지면 커지는 순서
   데이터를 헤더로 잘못 본다) 숫자 강형 컬럼 **과반**에서 벗어나야 헤더
@@ -69,6 +72,7 @@ from charset_normalizer import from_bytes
 
 from autoetl.contracts import IngestFormat, IngestManifest, SourceColumn, SourceFile
 from autoetl.core.errors import InputError
+from autoetl.core.header_rows import continues_titles, holds_codes, is_undecided
 from autoetl.core.naming import original_ident
 
 if TYPE_CHECKING:
@@ -109,6 +113,7 @@ MISSING_MARKERS = frozenset(
 누출 경로를 막는다(리드 재검토 #119).
 """
 
+_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
 _DATE_RE = re.compile(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}([ T]\d{1,2}:\d{2}(:\d{2})?)?$")
 _BOM_ENCODINGS: tuple[tuple[bytes, str], ...] = (
     (b"\xef\xbb\xbf", "utf-8-sig"),
@@ -510,19 +515,57 @@ def _column_profiles(rows: list[list[str]]) -> dict[int, str]:
     return strong
 
 
-def _digit_range_contains(sample_rows: list[list[str]], index: int, digits: int) -> bool:
-    """첫 행 자릿수가 데이터 자릿수 범위 안인가.
-
-    범위는 표본에서 첫 행을 뺀 나머지 전체(앞쪽 작은 값 포함)로 잰다 —
-    프로파일 행(검사 구간 뒤)만 쓰면 값이 커지는 순서(일련번호)의 앞쪽
-    작은 값이 빠져 첫 행이 범위 밖이 되어버린다(재검토 #122).
-    """
+def _digit_range_contains(data_rows: list[list[str]], index: int, digits: int) -> bool:
+    """셀 자릿수가 `data_rows`의 같은 열 자릿수 범위 안인가."""
     data_digits = [
         _digit_count(row[index])
-        for row in sample_rows[1:]
+        for row in data_rows
         if index < len(row) and row[index].strip() and not _is_missing_marker(row[index])
     ]
     return bool(data_digits) and min(data_digits) <= digits <= max(data_digits)
+
+
+def _rows_below(sample_rows: list[list[str]], count: int) -> list[list[str]]:
+    """위쪽 `count`행이 헤더일 때 데이터가 확실한 행. 쪽마다 되풀이한 헤더는 뺀다."""
+    top = sample_rows[:count]
+    below = sample_rows[HEADER_SCAN_LIMIT:] or sample_rows[count:]
+    return [row for row in below if row not in top]
+
+
+def _holds_measures(cells: dict[int, str], indexes: list[int], data_rows: list[list[str]]) -> bool:
+    """강형 칸에 날짜나 숫자가 있는가. 네 자리 값이 없는 컬럼의 연도는 제목일 수 있어 뺀다."""
+    return any(
+        _profile_kind(cells[index]) != "text"
+        and not (_YEAR_RE.match(cells[index]) and not _digit_range_contains(data_rows, index, 4))
+        for index in indexes
+        if index in cells
+    )
+
+
+def _is_title_row(
+    row: list[str], above: list[list[str]], indexes: list[int], data_rows: list[list[str]]
+) -> bool:
+    """위쪽 행 `row`를 헤더로 셀 것인가. `above`는 이미 헤더로 센 행, `indexes`는 강형 컬럼이다.
+
+    첫 행은 강형 칸의 텍스트 비율만 본다. 둘째 행부터는 데이터 행을 헤더로 잘못 보면 그 행이
+    사라지므로, 텍스트가 과반이고 강형 칸에 데이터 값이 없으며 제목이라는 근거가 있어야 한다.
+    """
+    cells = {index: cell.strip() for index, cell in enumerate(row) if cell.strip()}
+    evidence = [
+        cells[index]
+        for index in indexes
+        if index in cells
+        and not _is_missing_marker(cells[index])
+        and not (above and is_undecided(cells[index]))
+    ]
+    if len(evidence) < MIN_HEADER_EVIDENCE:
+        return False  # 빈 칸·결측 표기는 헤더 근거가 아니다 — 근거 부족은 데이터로 본다.
+    ratio = sum(1 for cell in evidence if _profile_kind(cell) == "text") / len(evidence)
+    if not above:
+        return ratio >= HEADER_TEXT_RATIO
+    if ratio <= HEADER_TEXT_RATIO or _holds_measures(cells, indexes, data_rows):
+        return False
+    return continues_titles(above, cells, indexes, data_rows)
 
 
 def _header_row_count(
@@ -534,34 +577,29 @@ def _header_row_count(
     사라지고 셀 값이 컬럼 이름(로그·LLM 메타데이터로 나가는 값)이 되므로
     판정을 바꾸려면 (1) 강형 컬럼 2개 이상, (2) 값 있는 강형 칸 2개 이상
     (빈 칸과 흔한 결측 표기는 근거로 세지 않는다), (3) 그 값의 텍스트 비율
-    0.5 이상이 연속해야 한다. 첫 행이 데이터 형태면 헤더 없음(0행)은 강형
-    칸 전부가 데이터의 세부 형태(정수·소수·날짜)와 같고 값 자릿수까지
-    데이터 범위(표본에서 첫 행을 뺀 나머지) 안일 때만 인정한다. 자릿수가
-    범위 밖인 숫자 강형 컬럼이 **과반**일 때만 헤더 근거로 삼는다 — 한
-    컬럼만 어긋나는 것은 일련번호처럼 값이 커지는 순서 데이터다. 연도형
+    0.5 이상이 연속해야 한다. 둘째 행부터는 조건이 더 있다(`_is_title_row`).
+
+    첫 행에 데이터와 모양이 같은 번호·이메일이 있으면 헤더 없음(0행)이다.
+    그런 값이 없어도 첫 행이 데이터 형태면 헤더 없음은 강형 칸 전부가
+    데이터의 세부 형태(정수·소수·날짜)와 같고 값 자릿수까지 데이터
+    범위(표본에서 첫 행을 뺀 나머지) 안일 때만 인정한다. 자릿수가 범위
+    밖인 숫자 강형 컬럼이 **과반**일 때만 헤더 근거로 삼는다 — 한 컬럼만
+    어긋나는 것은 일련번호처럼 값이 커지는 순서 데이터다. 연도형
     숫자 헤더('2020')는 소수 데이터와 세부 형태로, 인구 같은 큰 정수
     데이터와는 자릿수로 구분된다.
 
     Returns:
         (헤더 행 수, 자릿수 근거만으로 1행으로 판정했는가 — 경고용).
     """
+    if holds_codes(dict(enumerate(rows[0])), _rows_below(sample_rows, 1)):
+        return 0, False  # 첫 행에 데이터와 모양이 같은 번호·이메일이 있다 — 헤더가 없다.
     if len(strong) < MIN_STRONG_COLUMNS:
         return 1, False  # 근거가 될 강형 컬럼이 부족하다 — 관례대로 1행 헤더.
     indexes = sorted(strong)
     count = 0
-    for row in rows:
-        evidence = [
-            row[index]
-            for index in indexes
-            if index < len(row) and row[index].strip() and not _is_missing_marker(row[index])
-        ]
-        if len(evidence) < MIN_HEADER_EVIDENCE:
-            break  # 빈 칸·결측 표기는 헤더 근거가 아니다 — 근거 부족은 데이터로 본다.
-        ratio = sum(1 for cell in evidence if _profile_kind(cell) == "text") / len(evidence)
-        # 2행 이상 다중 헤더로 판정하면 실제 데이터 행이 사라지고 셀 값이 컬럼명이 되므로,
-        # 첫 헤더 이후(count >= 1)에는 엄격 과반(> 0.5)일 때만 추가 헤더 행으로 인정한다.
-        if (count >= 1 and ratio <= HEADER_TEXT_RATIO) or ratio < HEADER_TEXT_RATIO:
-            break  # 데이터 형태다.
+    while count < len(rows) and _is_title_row(
+        rows[count], rows[:count], indexes, _rows_below(sample_rows, count + 1)
+    ):
         count += 1
     if count:
         return count, False
@@ -576,11 +614,26 @@ def _header_row_count(
     outside = sum(
         1
         for index in numeric
-        if not _digit_range_contains(sample_rows, index, _digit_count(first[index]))
+        if not _digit_range_contains(sample_rows[1:], index, _digit_count(first[index]))
     )
     if numeric and outside * 2 > len(numeric):
         return 1, True  # 자릿수 근거만으로 1행 — 확인 요청 경고를 남긴다.
     return 0, False  # 첫 행까지 데이터와 세부 형태·자릿수가 같다 — 헤더가 없다.
+
+
+def title_row_warnings(name: str, header_rows: int) -> list[str]:
+    """`name` 표의 헤더가 한 행이 아니라고 보았으면 알리는 글. 그 행의 글자는 적지 않는다."""
+    if header_rows == 0:
+        return [
+            f"{name}: 제목 줄이 없는 표로 보고 첫 줄부터 자료로 읽는다. 열 이름은 `col_1`처럼 "
+            "차례대로 짓는다."
+        ]
+    if header_rows == 1:
+        return []
+    return [
+        f"{name}: 표의 위쪽 {header_rows}줄을 열 제목으로 읽는다. 그 가운데 자료가 있으면 "
+        "저장되지 않으니 파일을 열어 확인해야 한다."
+    ]
 
 
 def _normalized_names(header_row: list[str]) -> list[str]:
@@ -654,7 +707,6 @@ def probe_source(path: Path) -> SourceSpec:
         applied: list[str] = []
         if header_rows == 0:
             names = [f"col_{index + 1}" for index in range(width)]
-            warnings.append("헤더 행이 없다고 판정해 col_N 규칙으로 이름 지었다")
             skip_lines = 0
         else:
             names = _normalized_names(sample_rows[header_rows - 1])
@@ -662,6 +714,7 @@ def probe_source(path: Path) -> SourceSpec:
             skip_lines = sample_lines[header_rows - 1]
             if header_rows >= 2:
                 applied.append(f"다중 행 헤더 {header_rows}행, 마지막 행 사용")
+        warnings.extend(title_row_warnings(path.name, header_rows))
         data_widths = widths - Counter(len(row) for row in sample_rows[:header_rows])
     except BaseException:
         if converted:

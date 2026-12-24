@@ -22,8 +22,9 @@ import shutil
 import tempfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import takewhile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import duckdb
 
@@ -53,6 +54,7 @@ from autoetl.core.csv_rows import (
     write_aligned_rows,
 )
 from autoetl.core.errors import InputError
+from autoetl.core.header_rows import holds_codes
 from autoetl.core.naming import original_ident
 from autoetl.core.naming_english import english_ident
 from autoetl.core.stages import (
@@ -66,7 +68,11 @@ from autoetl.core.stages.s00_ingest import (
     SourceSpec,
     deduplicate_source_names,
     probe_source,
+    title_row_warnings,
 )
+
+if TYPE_CHECKING:
+    from autoetl.parser.contracts import ExtractedTable
 
 SUPPORTED_TABLE_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx"})
 _INTERNAL_SCHEMA_RE = re.compile(r"^t\d+$")
@@ -272,6 +278,21 @@ def _write_rows_to_temp_csv(
     return out_path, out_path.stat().st_size
 
 
+def _titles_and_rows(table: ExtractedTable) -> tuple[list[str], list[list[str]], int]:
+    """엑셀 표의 열 제목과 자료 행. 제목 줄이 없는 표면 첫 행도 자료로 돌려준다.
+
+    Returns:
+        (열 제목, 자료 행, 제목 줄 수).
+    """
+    names = [f"col_{i + 1}" for i in range(table.col_count)]
+    top = {cell.col: cell.text for cell in takewhile(lambda cell: cell.row == 0, table.cells)}
+    if table.header_row_count == 1 and holds_codes(top, table.rows):
+        first = [top.get(i, "") for i in range(table.col_count)]
+        return names, [first, *table.rows], 0
+    titles = table.headers[: table.col_count]
+    return [*titles, *names[len(titles) :]], table.rows, table.header_row_count
+
+
 def _stage_xlsx_tables(
     xlsx_path: Path,
     *,
@@ -307,10 +328,7 @@ def _stage_xlsx_tables(
             continue
 
         for t_idx, tbl in enumerate(non_empty_tables):
-            n_cols = tbl.col_count
-            headers = list(tbl.headers[:n_cols])
-            if len(headers) < n_cols:
-                headers.extend(f"col_{i + 1}" for i in range(len(headers), n_cols))
+            headers, rows, title_rows = _titles_and_rows(tbl)
             suffix_label = f"_{t_idx + 1}" if len(non_empty_tables) > 1 else ""
             raw_table_name = (
                 f"{sheet_title}{suffix_label}"
@@ -322,7 +340,7 @@ def _stage_xlsx_tables(
                 temp_dir,
                 f"staged_xlsx_{idx}.csv",
                 headers,
-                tbl.rows,
+                rows,
             )
             idx += 1
             spec = SourceSpec(
@@ -331,16 +349,16 @@ def _stage_xlsx_tables(
                 converted=True,
                 encoding="utf-8",
                 delimiter=",",
-                header_row_count=1,
+                header_row_count=title_rows,
                 skip_lines=1,
                 header=[
                     h.replace("\r", " ").replace("\n", " ").strip() or f"col_{i + 1}"
                     for i, h in enumerate(headers)
                 ],
-                row_count=len(tbl.rows),
+                row_count=len(rows),
                 size_bytes=size_bytes,
                 applied_normalizations=["xlsx_sheet_extracted"],
-                warnings=[],
+                warnings=title_row_warnings(display, title_rows),
             )
             staged.append(
                 _StagedTable(

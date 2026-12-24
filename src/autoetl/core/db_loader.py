@@ -2248,6 +2248,24 @@ def _misaligned_entries(
     ]
 
 
+def _title_row_notices(slot: TableSlotContext, target: str) -> list[str]:
+    """제목 줄이 하나가 아니라고 보았으면 알리는 글. 자료일 수 있는 줄의 글자는 적지 않는다."""
+    source = f"`{target}` ({slot.table_info.display_name})"
+    count = slot.spec.header_row_count
+    if count == 0:
+        return [
+            f"{source}: 제목 줄이 없는 표로 보고 첫 줄부터 자료로 저장했습니다. 열 이름은 "
+            "`col_1`처럼 차례대로 지었습니다. 맨 위에 제목 줄을 넣고 저장하면 그 제목을 열 "
+            "이름으로 쓰고, 가려야 할 열도 더 잘 찾습니다."
+        ]
+    if count == 1:
+        return []
+    return [
+        f"{source}: 표의 위쪽 {count}줄을 열 제목으로 읽었습니다. 그 가운데 자료가 있으면 저장되지 "
+        "않았으니 파일을 열어 확인해 주세요."
+    ]
+
+
 def _cell_count_notices(slot: TableSlotContext, target: str, *, recorded: bool) -> list[str]:
     """제목 줄과 칸 수가 달라 빈 칸으로 채우거나 저장하지 않은 줄이 있으면 어느 줄인지 알리는 글."""
     source = f"`{target}` ({slot.table_info.display_name})"
@@ -3952,6 +3970,7 @@ def load_tables(
                 q_entries = sorted([*q_entries, *misaligned], key=itemgetter(3))
                 rows_read += len(misaligned)
                 total_misaligned += len(misaligned)
+                load_warnings.extend(_title_row_notices(source_slot, t_name))
                 load_warnings.extend(
                     _cell_count_notices(
                         source_slot, t_name, recorded=spec.include_management_tables
