@@ -284,8 +284,9 @@ def test_file_is_saved_only_when_at_least_half_of_its_rows_fit(tmp_path: Path) -
     assert (len(misaligned), len(rows)) == (6, 6)
 
     lines[6] += ", 덤"
+    path = _write(tmp_path, lines)
     with pytest.raises(InputError, match="자료는 대부분 6칸"):
-        _checked(_write(tmp_path, lines))
+        _checked(path)
 
 
 def test_rows_with_nothing_in_them_are_not_reported(tmp_path: Path) -> None:
@@ -295,8 +296,9 @@ def test_rows_with_nothing_in_them_are_not_reported(tmp_path: Path) -> None:
     assert [row.row_number for row in misaligned] == [_AT]
     assert rows == _others(_AT)
 
+    path = _write(tmp_path, [",,,,,,", ",,"])
     with pytest.raises(InputError, match="저장할 행이 없다"):
-        _checked(_write(tmp_path, [",,,,,,", ",,"]))
+        _checked(path)
 
 
 @pytest.mark.parametrize(

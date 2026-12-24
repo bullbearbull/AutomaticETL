@@ -137,12 +137,10 @@ def _records(spec: SourceSpec, reading: _Reading) -> Generator[_Record, None, No
     with open(spec.load_path, encoding="utf-8-sig", newline="") as source:
 
         def lines() -> Iterator[str]:
-            for line in itertools.chain(source, ("",)):
+            for line in itertools.chain(itertools.islice(source, spec.skip_lines, None), ("",)):
                 taken.append(line)
                 yield line
 
-        for _ in itertools.islice(source, spec.skip_lines):
-            pass
         for cells in reading.rows(lines(), spec.delimiter):
             closed = taken[-1] != ""
             own_lines = [line for line in taken if line]
