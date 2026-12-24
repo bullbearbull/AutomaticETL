@@ -14,6 +14,7 @@ from autoetl.contracts import (
 from autoetl.core.multi_context import MultiTableContext, NamedTableInput
 from autoetl.core.stages import s00_ingest, s01_sampling, s07_sensitivity
 from autoetl.security.levels import (
+    SENSITIVE_TYPE_DEFAULT_LEVEL,
     LogLevel,
     SecureMode,
     TrustZone,
@@ -524,6 +525,145 @@ def test_person_hint_headers_for_affiliates_contacts_and_flags_are_not_person_na
         "신청자생년월일": [SensitiveType.DATE_OF_BIRTH],
         "수령인계좌번호": [SensitiveType.BANK_ACCOUNT],
     }
+
+
+_KOREAN_NAMES = ["홍길동", "김가온", "이나래", "박보람 과장", "최서연"]
+_ADDRESSES = [f"서울시 강남구 가상로 {number}, 101호" for number in range(1, 6)]
+_PASSPORTS = [f"M0000000{digit}" for digit in range(5)]
+_NEW_PASSPORTS = [f"m000A000{digit}" for digit in range(5)]
+_LICENSES = [f"11-00-00000{digit}-00" for digit in range(5)]
+_OLD_LICENSES = [f"서울 00-00000{digit}-00" for digit in range(5)]
+_CUSTOMS_CODES = [f"P00000000000{digit}" for digit in range(5)]
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["고객", "구매 고객", "영업담당", "팀장명", "대표이사 (필수)", "직원2", "비고", "EMP_NM"],
+)
+def test_columns_that_hold_korean_names_are_names_under_any_header(header: str) -> None:
+    (assignment,) = _detect({header: _KOREAN_NAMES}).assignments
+
+    assert assignment.types == [SensitiveType.NAME]
+    assert assignment.level is SensitivityLevel.L2
+    assert (assignment.detector, assignment.matched_rate) == ("value_shape", 1.0)
+
+
+@pytest.mark.parametrize(
+    "header", ["고객", "담당", "직원", "대표", "팀장명", "customer", "accountManager", "contact_2"]
+)
+def test_one_name_is_enough_when_the_header_is_about_people(header: str) -> None:
+    (assignment,) = _detect({header: ["홍길동", "홍길동", "미정"]}).assignments
+
+    assert assignment.types == [SensitiveType.NAME]
+
+
+def test_headers_about_people_that_hold_something_else_are_not_names() -> None:
+    result = _detect(
+        {
+            "고객": ["한빛상사", "가람물산", "이마트"],
+            "신규 고객": ["Y", "N", "Y"],
+            "담당": ["영업1팀", "인사팀", "구매팀"],
+            "직원": ["12", "30", "8"],
+            "회원": ["정회원", "준회원", "비회원"],
+            "대표": ["본점", "지점", "창고"],
+            "기사": ["비 소식이 이어짐", "새 도로가 열림", "축제가 열림"],
+            "customer": ["C-0001", "C-0002", "C-0003"],
+            "고객 메모": ["이용자 전화 요망", "소유자 방문 예정", "구매자 환불함"],
+            "customer_memo": ["이용자 전화 요망", "소유자 방문 예정", "구매자 환불함"],
+            "비고": ["소나무", "이용자", "소나무"],
+            "상품명": ["고구마", "오이지", "도라지"],
+        }
+    )
+
+    assert result.assignments == []
+
+
+@pytest.mark.parametrize("header", ["배송지", "기본 배송지", "매장 위치", "등록기준지", "비고"])
+def test_columns_that_hold_addresses_are_addresses_under_any_header(header: str) -> None:
+    (assignment,) = _detect({header: _ADDRESSES}).assignments
+
+    assert assignment.types == [SensitiveType.ADDRESS]
+    assert assignment.level is SensitivityLevel.L2
+    assert (assignment.detector, assignment.matched_rate) == ("value_shape", 1.0)
+
+
+def test_columns_known_from_their_header_are_not_judged_by_their_values_again() -> None:
+    result = _detect({"성명": _KOREAN_NAMES, "주소": _ADDRESSES})
+
+    assert [(item.column, item.detector) for item in result.assignments] == [
+        ("성명", "name_hint"),
+        ("주소", "name_hint"),
+    ]
+
+
+def test_delivery_headers_find_addresses_without_a_region() -> None:
+    parts = ["가상로 12", "가상아파트 101동 1203호", "예시동 123-4"]
+    result = _detect(
+        {
+            "상세배송지": parts,
+            "설치 위치": ["로비 1층", "옥상 5층", "창고 3호"],
+            "배송지": ["집", "회사", "서울"],
+            "배송지구분": ["기본", "추가", "기본"],
+        }
+    )
+
+    assert [(item.column, item.types) for item in result.assignments] == [
+        ("상세배송지", [SensitiveType.ADDRESS])
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "values"),
+    [
+        ("여권번호", _PASSPORTS),
+        ("여권", _NEW_PASSPORTS),
+        ("passport_no", _PASSPORTS),
+        ("Passport", _PASSPORTS),
+        ("담당자 여권번호", _PASSPORTS),
+        ("운전면허번호", _LICENSES),
+        ("면허번호", _OLD_LICENSES),
+        ("driver_license", _LICENSES),
+        ("driver's license number", _LICENSES),
+        ("개인통관고유부호", _CUSTOMS_CODES),
+        ("통관부호", _CUSTOMS_CODES),
+        # 값을 채우지 않았거나 다른 나라의 번호여도 제목이 분명하면 가린다.
+        ("여권번호 (필수)", ["", "000000000", ""]),
+    ],
+)
+def test_passport_license_and_customs_numbers_are_identity_numbers(
+    header: str, values: list[str]
+) -> None:
+    (assignment,) = _detect({header: values}).assignments
+
+    assert assignment.types == [SensitiveType.IDENTITY_NUMBER]
+    assert assignment.level is SensitivityLevel.L3
+    assert "(L3)" in s07_sensitivity.masking_recommendation(SensitiveType.IDENTITY_NUMBER)
+
+
+def test_every_type_has_the_same_level_in_detection_and_in_the_security_policy() -> None:
+    assert set(SENSITIVE_TYPE_DEFAULT_LEVEL) == set(SensitiveType)
+    assert dict(SENSITIVE_TYPE_DEFAULT_LEVEL) == s07_sensitivity._LEVEL_BY_TYPE
+
+
+def test_other_columns_about_passports_and_licenses_are_not_identity_numbers() -> None:
+    result = _detect(
+        {
+            "여권종류": ["일반", "관용", "일반"],
+            "여권만료일": ["2031-01-01", "2031-01-02", "2031-01-03"],
+            "passport_yn": ["Y", "N", "Y"],
+            "운전면허": ["1종보통", "2종보통", "없음"],
+            "사업면허번호": ["제2031-0001호", "제2031-0002호", "제2031-0003호"],
+            "사업면허 관리번호": ["31-01-000001-01", "제2031-0002호", "제2031-0003호"],
+            "software_license": ["MIT", "Apache-2.0", "MIT"],
+            "통관번호": ["00000-31-000001", "00000-31-000002", "00000-31-000003"],
+            # 제목이 신분 번호라고 알려 주지 않으면 모양이 같아도 다른 번호다.
+            "주문번호": ["31-01-000001-01", "31-01-000002-01", "31-01-000003-01"],
+            "모델번호": _PASSPORTS[:3],
+            "결제번호": _CUSTOMS_CODES[:3],
+        }
+    )
+
+    assert result.assignments == []
 
 
 def test_s7_uses_manifest_positions_and_upstream_semantic_types() -> None:

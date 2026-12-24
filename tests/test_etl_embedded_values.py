@@ -76,6 +76,24 @@ _MIXED_SHAPES = NamedTableInput(
         for index, name in enumerate(_NAMES * 5)
     ),
 )
+# 제목만으로는 무엇을 적었는지 알 수 없어 값을 보고 찾는 열
+_BUYERS = ("강가온", "이나래", "박다솜", "최라온", "정마루", "윤보람")
+_PASSPORTS = tuple(f"M{10_000_000 + index * 137}" for index in range(len(_BUYERS)))
+_ORDERS = NamedTableInput(
+    "orders",
+    ("order_no", "고객", "배송지", "여권번호", "attachment", "scan_file"),
+    tuple(
+        (
+            f"O-{index + 1:03d}",
+            _BUYERS[index % 6],
+            f"서울시 강남구 가상로 {index + 1}, {index + 101}호",
+            _PASSPORTS[index % 6],
+            f"신청서_{_BUYERS[index % 6]}_{index % 3 + 1}.pdf",
+            f"scan_{_PASSPORTS[index % 6]}.png",
+        )
+        for index in range(18)
+    ),
+)
 # 내부 대역과, 문서와 예시에 쓰라고 떼어 둔 대역의 주소
 _IPV4 = tuple(f"10.0.{index % 3}.{index + 1}" for index in range(12))
 _IPV6 = tuple(f"2001:db8:{index % 3}::{index + 8:x}" for index in range(12))
@@ -178,6 +196,23 @@ def test_auto_masking_leaves_no_original_value_in_any_table(
             query = f'SELECT "{column}" FROM "{table.target_table}"'
             before, after = _rows(raw_path, query), _rows(masked_path, query)
             assert set(before).isdisjoint(after), (table.target_table, column)
+
+
+@ENGINES
+def test_auto_masking_hides_columns_that_only_their_values_give_away(
+    tmp_path: Path, engine: str
+) -> None:
+    raw_path, masked_path = tmp_path / f"raw.{engine}", tmp_path / f"masked.{engine}"
+    load_tables(extra_tables=[_ORDERS], db_path=raw_path, engine=engine)
+    _, masked = load_tables(
+        extra_tables=[_ORDERS], db_path=masked_path, engine=engine, auto_mask_pii=True
+    )
+
+    personal = (*_BUYERS, "가상로", *_PASSPORTS)
+    assert {column for _, column in _cells_with(raw_path, personal)} >= set(_ORDERS.headers[1:])
+    assert _cells_with(masked_path, personal) == set()
+    assert (masked.status, masked.total_rows_quarantined) == ("succeeded", 0)
+    assert set(masked.tables[0].masked_columns) == set(_ORDERS.headers[1:])
 
 
 @ENGINES
