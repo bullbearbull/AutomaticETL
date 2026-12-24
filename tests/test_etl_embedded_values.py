@@ -60,6 +60,22 @@ _ONE_TABLE = NamedTableInput(
         (f"E-{index + 1:03d}", name, f"{name}_신청서.pdf") for index, name in enumerate(_NAMES * 2)
     ),
 )
+# 여러 사람이 저마다 지은 파일 이름이라 모양에 규칙이 없다.
+_FILE_SHAPES = (
+    "신청서({name}).pdf",
+    "{name}-통장사본.jpg",
+    "203103{index:02d}_{name}_이력서.hwp",
+    "{name} 이력서 최종.docx (235KB)",
+    "이력서 {name}.pdf 외 2건",
+)
+_MIXED_SHAPES = NamedTableInput(
+    "entries",
+    ("entry_no", "이름", "file_name"),
+    tuple(
+        (f"E-{index + 1:03d}", name, _FILE_SHAPES[index % 5].format(name=name, index=index + 1))
+        for index, name in enumerate(_NAMES * 5)
+    ),
+)
 # 내부 대역과, 문서와 예시에 쓰라고 떼어 둔 대역의 주소
 _IPV4 = tuple(f"10.0.{index % 3}.{index + 1}" for index in range(12))
 _IPV6 = tuple(f"2001:db8:{index % 3}::{index + 8:x}" for index in range(12))
@@ -129,8 +145,14 @@ def _code(tmp_path: Path, value: str) -> str:
 @ENGINES
 @pytest.mark.parametrize(
     "tables",
-    [(_APPLICANTS,), (_APPLICANTS, _FILES), (_ONE_TABLE,), (_APPLICANTS, _TEXT_KEY)],
-    ids=["one-list", "linked-text", "text-beside-the-name", "text-as-key"],
+    [
+        (_APPLICANTS,),
+        (_APPLICANTS, _FILES),
+        (_ONE_TABLE,),
+        (_MIXED_SHAPES,),
+        (_APPLICANTS, _TEXT_KEY),
+    ],
+    ids=["one-list", "linked-text", "text-beside-the-name", "text-of-many-shapes", "text-as-key"],
 )
 def test_auto_masking_leaves_no_original_value_in_any_table(
     tmp_path: Path, engine: str, tables: tuple[NamedTableInput, ...]
@@ -456,6 +478,65 @@ def test_names_are_found_however_the_file_name_is_written(pattern: str) -> None:
     assert _found(_entries(names, texts)) == {
         ("entries", "file_name"): {("entries", "이름")},
     }
+
+
+def _irregular(
+    values: Sequence[str], patterns: Sequence[str], header: str = "이름"
+) -> NamedTableInput:
+    """값마다 다른 모양을 돌아가며 써서, 규칙이 보이지 않는 글 열이 든 표를 만든다."""
+    texts = [
+        patterns[index % len(patterns)].format(name=value.replace(":", "-"), index=index + 1)
+        for index, value in enumerate(values)
+    ]
+    table = _entries(values, texts, header)
+    with MultiTableContext(extra_tables=[table]) as mctx:
+        (bundle,) = profile_all_tables(mctx)
+    assert bundle.classifications[-1].string_pattern is None
+    return table
+
+
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        _FILE_SHAPES,
+        ("{name}.PDF ({index}KB)", "이력서 {name}.hwp 외 {index}건", "{index}_{name}_사본.JPG(2)"),
+        ("access_{name}.log.{index}", "203103{index:02d}-{name}.log.gz", "{name}.log-{index}"),
+        (
+            "https://example.com/{name}/신청 서류",
+            "http://files.example.org/down?name={name}&no={index}",
+            "https://example.com/{index}/{name} 자료",
+        ),
+        ("C:\\내 문서\\{name}", "d:/신청/{index}/{name} 서류", "E:\\{index} 서류\\{name}"),
+        ("/home/files/{index}/{name}", "~/{name}/신청 서류", "\\\\files\\{name} 자료"),
+        ("인사/203103{index:02d}/{name}", "{name}\\신청\\{index}", "자료/{name}/서류/{index}/"),
+    ],
+    ids=["files", "with-notes", "old-logs", "web-addresses", "drives", "from-the-top", "folders"],
+)
+def test_names_are_found_in_file_names_of_many_shapes(patterns: tuple[str, ...]) -> None:
+    assert _found(_irregular(_NAMES * 5, patterns)) == {
+        ("entries", "file_name"): {("entries", "이름")},
+    }
+
+
+@pytest.mark.parametrize("addresses", [_IPV4, _IPV6], ids=["v4", "v6"])
+def test_addresses_are_found_in_file_names_of_many_shapes(addresses: tuple[str, ...]) -> None:
+    patterns = ("access_{name}.log.{index}", "{index} {name} 접속 기록.txt", "{name}.gz")
+
+    assert _found(_irregular(addresses * 2, patterns, "client_ip")) == {
+        ("entries", "file_name"): {("entries", "client_ip")},
+    }
+
+
+@pytest.mark.parametrize(("memos", "expected"), [(2, True), (3, False)])
+def test_texts_that_are_mostly_memos_are_left_readable(memos: int, expected: bool) -> None:
+    files = ("{index}번 {name}.pdf", "{name}-{index}.jpg")
+    writings = (
+        "{index}번 {name}님 방문",
+        "담당 확인 {name} {index}",
+        "{name}님 신청서.pdf {index}쪽",
+    )
+
+    assert bool(_found(_irregular(_NAMES * 4, files + writings[:memos]))) is expected
 
 
 @pytest.mark.parametrize(

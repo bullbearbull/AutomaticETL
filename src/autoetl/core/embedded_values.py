@@ -1,4 +1,4 @@
-"""규칙이 보이는 글(파일 이름 같은 열) 속에 든 다른 열의 값을 찾는다.
+"""규칙이 보이는 글과 파일 이름·경로·웹 주소 속에 든 다른 열의 값을 찾는다.
 
 이름 열을 가려도 파일 이름에 그 이름이 남으면 가린 뜻이 없다. 그래서 어느 글 열에 어느
 열의 값이 들어 있는지 미리 찾고, 적재 계획이 그 글 열도 함께 가리게 한다.
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from autoetl.contracts import (
     MultiTableRelationAnalysis,
+    PhysicalType,
     SensitiveType,
     SensitivityAssignment,
     SensitivityLevel,
@@ -39,6 +40,9 @@ MIN_TEXT_SHARE = 0.3
 MIN_MATCHED_VALUES = 2
 """서로 다른 값이 이만큼은 보여야 한다. 모든 글에 같은 낱말이 있는 경우를 거른다."""
 
+MIN_FILE_SHARE = 0.5
+"""규칙이 보이지 않는 글 열은 파일 이름·경로·웹 주소가 이만큼은 되어야 살펴본다."""
+
 _PROTECTED_LEVELS = frozenset({SensitivityLevel.L2, SensitivityLevel.L3})
 
 # 값만 보고 사람을 알 수 있는 유형. 주소(`서울시 강남구`)와 생년월일은 지점 이름이나 주문
@@ -58,6 +62,11 @@ _IDENTIFYING_TYPES = frozenset(
 
 _NOT_WORD = r"[^\p{L}\p{N}]+"
 
+# `신청서.pdf`, `신청서.pdf (235KB)`, `신청서.pdf 외 2건`, `access.log.1`
+_FILE_NAME = r"\.(7z|[a-z][a-z0-9]{1,9})([.-][0-9]+)*(\s*\([^()]*\)|\s*외\s*[0-9]+\s*[건개])?$"
+# `https://…`, `C:\…`, `\\서버\…`, `/…`, `~/…`, 띄어쓰기 없이 세 단계 이상인 `자료/신청/…`
+_PATH = r"^([a-z][a-z0-9+.-]*://|[a-z]:[\\/]|[~.]{0,2}[\\/]|[^\s\\/]+[\\/][^\s\\/]+[\\/]\S*$)"
+
 # IP 주소에서 앞의 `[`와 `::`(IPv4를 뜻하는 `::ffff:`까지), 뒤의 포트·장치 이름·네트워크 길이.
 # `::1`처럼 `::` 뒤에 한 묶음뿐인 주소는 너무 짧아, 떼고 나면 아래 모양에 맞지 않는다.
 _AROUND_ADDRESS = r"^\[?(?:::(?:ffff:)?)?|[\]%/].*$"
@@ -71,6 +80,7 @@ class _Column:
     name: str
     view: str
     is_address: bool = False
+    has_pattern: bool = False
 
 
 def find_embedded_values(
@@ -132,6 +142,8 @@ def _columns_to_search(
                 is_address = SensitiveType.IP_ADDRESS in item.types
                 sources.append(replace(column, is_address=is_address))
         elif cls.string_pattern is not None:
+            texts.append(replace(column, has_pattern=True))
+        elif cls.physical_type is PhysicalType.STRING:
             texts.append(column)
     return texts, sources
 
@@ -186,6 +198,25 @@ def _grouped(expr: str) -> str:
     return f"'.' || {text} || '.'"
 
 
+def _texts_of(col: _Column) -> str:
+    """글 열 하나에서 살펴볼 글을 고르는 질의.
+
+    규칙이 보이지 않는 열은 파일 이름이나 경로가 많을 때만 고른다. 메모처럼 자유롭게 쓴
+    글까지 통째로 바꾸면 읽을 내용이 남지 않는다.
+    """
+    sample = (
+        f"SELECT DISTINCT CAST({col.name} AS VARCHAR) AS text FROM {col.view} "
+        f"WHERE {col.name} IS NOT NULL ORDER BY hash(text), text LIMIT {TEXT_SAMPLE_LIMIT}"
+    )
+    if col.has_pattern:
+        return sample
+    is_file = f"regexp_matches(lower(trim(text)), '{_FILE_NAME}|{_PATH}')"
+    return (
+        f"SELECT text FROM ({sample}) "
+        f"QUALIFY avg(CAST({is_file} AS INTEGER)) OVER () >= {MIN_FILE_SHARE}"
+    )
+
+
 def _values_of(col: _Column) -> str:
     """값 열 하나에서 비교할 값을 고르는 질의. IP 주소는 앞뒤에 붙은 것을 떼고 고른다."""
     if not col.is_address:
@@ -210,10 +241,7 @@ def _search(
         return []
     assert mctx.connection is not None
     text_rows = " UNION ALL ".join(
-        f"SELECT {index} AS id, text FROM ("
-        f"SELECT DISTINCT CAST({col.name} AS VARCHAR) AS text FROM {col.view} "
-        f"WHERE {col.name} IS NOT NULL ORDER BY hash(text), text LIMIT {TEXT_SAMPLE_LIMIT})"
-        for index, col in enumerate(texts)
+        f"SELECT {index} AS id, text FROM ({_texts_of(col)})" for index, col in enumerate(texts)
     )
     value_rows = " UNION ALL ".join(
         f"SELECT {index} AS source, * FROM ({_values_of(col)})" for index, col in enumerate(sources)
