@@ -160,6 +160,8 @@ etl_plan/
 
 `autoetl load` 또는 웹 UI의 **DB로 저장하기**로 적재하면 업무 테이블(행마다 `_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at` 이력 포함)과 함께 디폴트 관리 테이블 4종(`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`)이 자동으로 생성되어 저장 시점·고유 ID·데이터 종류·컬럼 사전·오류 격리함을 추적할 수 있습니다. 표와 열의 뜻, 다른 프로그램에서 읽는 예시는 [적재한 DB와 적재 계획의 형식](docs/loaded-database-format.md)에 있습니다.
 
+CSV에서 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 합니다. 묶지 않아 제목 줄과 칸 수가 달라진 행은 값이 옆 열로 밀릴 수 있으므로 저장하지 않고, 파일의 몇 번째 줄인지 알려 줍니다.
+
 #### 개인정보를 가리고 저장하기
 
 `autoetl load`에 `--mask-pii`를 붙이거나 새 화면에서 **가리고 저장하기**를 누르면, 개인정보로 보이는 열을 찾아 아래처럼 바꿔 저장합니다.

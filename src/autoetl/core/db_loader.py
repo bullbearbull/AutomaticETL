@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
@@ -76,6 +77,7 @@ from autoetl.core.append_plan import (
 )
 from autoetl.core.append_types import REFUSED, Fit, fit_notices, follow_stored_types
 from autoetl.core.context import RAW_TABLE, quote_identifier
+from autoetl.core.csv_rows import misaligned_reason, misaligned_summary
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
 from autoetl.core.embedded_values import EMBEDDED_DETECTOR
 from autoetl.core.errors import InputError
@@ -2209,6 +2211,54 @@ def _safe_quarantine_row_json(
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _misaligned_refusal(slot: TableSlotContext, target: str, policy: OrphanPolicy) -> str | None:
+    """오류가 한 건이라도 있으면 저장하지 않는 설정에서 멈춘 까닭."""
+    if policy is not OrphanPolicy.REJECT_ALL or not slot.misaligned_rows:
+        return None
+    return f"`{target}` {misaligned_reason(slot.misaligned_rows[0], slot.spec)}"
+
+
+def _misaligned_entries(
+    slot: TableSlotContext, target: str, *, batch_id: str, dataset_id: str, loaded_at: str
+) -> list[tuple[Any, ...]]:
+    """제목 줄과 칸 수가 달라 저장하지 않은 행의 격리 기록.
+
+    값이 어느 열의 것인지 알 수 없으므로 가릴 수도 없다. 그래서 행의 글자는 적지 않는다.
+    """
+    err_cat = "misaligned_row"
+    return [
+        (
+            batch_id,
+            dataset_id,
+            target,
+            row.row_number,
+            err_cat,
+            "",
+            misaligned_reason(row, slot.spec),
+            "{}",
+            loaded_at,
+        )
+        for row in slot.misaligned_rows
+    ]
+
+
+def _misaligned_notices(slot: TableSlotContext, target: str, *, recorded: bool) -> list[str]:
+    """제목 줄과 칸 수가 달라 저장하지 않은 행이 있으면 어느 줄인지 알리는 글."""
+    if not slot.misaligned_rows:
+        return []
+    notice = (
+        f"`{target}` ({slot.table_info.display_name}): "
+        f"{misaligned_summary(slot.misaligned_rows, slot.spec)}은 값이 옆 열로 밀렸을 수 있어 "
+        "저장하지 않았습니다."
+    )
+    if recorded:
+        notice += " `_etl_quarantine_rows` 격리함에는 줄 번호와 칸 수만 남겼습니다."
+    notice += " 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 합니다."
+    if any(row.cell_count < len(slot.spec.header) for row in slot.misaligned_rows):
+        notice += " 칸이 모자란 줄은 앞줄에서 끊긴 글일 수 있으니 앞줄도 함께 확인해 주세요."
+    return [notice]
+
+
 def _normalize_key_for_lookup(val: Any) -> Any:
     if isinstance(val, (date, datetime, dt_time)):
         return val.isoformat()
@@ -3038,7 +3088,7 @@ def _load_single_table(
     }.difference(db_not_null_cols)
     blank_counts: Counter[tuple[str, str]] = Counter()
 
-    for row_idx, raw_row in enumerate(raw_rows, start=1):
+    for row_idx, raw_row in zip(slot.source_row_numbers(), raw_rows, strict=False):
         converted: dict[str, Any] = {}
         fit_notes: list[tuple[str, str]] = []
         blank_notes: list[tuple[str, str]] = []
@@ -3699,6 +3749,7 @@ def load_tables(
             total_read = 0
             total_loaded = 0
             total_quarantined = 0
+            total_misaligned = 0
             all_quarantine_rows: list[tuple[Any, ...]] = []
             reject_reason: str | None = None
 
@@ -3872,9 +3923,27 @@ def load_tables(
                     ),
                 )
 
+                source_slot = mctx.get_by_name(tp.source_table)
+                err_msg = err_msg or _misaligned_refusal(source_slot, t_name, spec.orphan_policy)
                 if err_msg is not None:
                     reject_reason = err_msg
                     break
+
+                misaligned = _misaligned_entries(
+                    source_slot,
+                    t_name,
+                    batch_id=batch_id,
+                    dataset_id=dataset_id,
+                    loaded_at=loaded_at,
+                )
+                q_entries = sorted([*q_entries, *misaligned], key=itemgetter(3))
+                rows_read += len(misaligned)
+                total_misaligned += len(misaligned)
+                load_warnings.extend(
+                    _misaligned_notices(
+                        source_slot, t_name, recorded=spec.include_management_tables
+                    )
+                )
 
                 load_warnings.extend(table_warnings)
                 total_read += rows_read
@@ -4078,13 +4147,14 @@ def load_tables(
                 final_status = "skipped_duplicate"
             elif total_quarantined > 0:
                 final_status = "partial"
-                load_warnings.append(
-                    f"변환·제약 오류 행 {total_quarantined}건을 `_etl_quarantine_rows` 격리함에 "
-                    "분리 저장했습니다."
-                    if spec.include_management_tables
-                    else f"변환·제약 오류 행 {total_quarantined}건은 저장하지 않았습니다. "
-                    "관리 표를 만들지 않는 설정이라 격리함에도 남지 않습니다."
-                )
+                if refused := total_quarantined - total_misaligned:
+                    load_warnings.append(
+                        f"변환·제약 오류 행 {refused}건을 `_etl_quarantine_rows` 격리함에 "
+                        "분리 저장했습니다."
+                        if spec.include_management_tables
+                        else f"변환·제약 오류 행 {refused}건은 저장하지 않았습니다. "
+                        "관리 표를 만들지 않는 설정이라 격리함에도 남지 않습니다."
+                    )
             else:
                 final_status = "succeeded"
 
