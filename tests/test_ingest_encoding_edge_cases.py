@@ -183,7 +183,7 @@ def test_multirow_header_uses_last_row_and_physical_skip(tmp_path: Path) -> None
     assert spec.delimiter == ";"
     assert spec.header_row_count == 2
     assert spec.skip_lines == 4
-    assert spec.header == ["SKU", "Quantity", "col_3"]
+    assert spec.header == ["SKU", "Quantity", "Labels"]
     assert spec.row_count == 5
     assert any("다중 행 헤더" in item for item in spec.applied_normalizations)
 

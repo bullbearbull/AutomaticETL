@@ -276,9 +276,7 @@ def test_one_more_cell_beside_text_of_two_lines_sets_only_that_row_aside(
         pytest.param(
             _HEADER.removesuffix(",비고"), _lines(), "제목 줄에 빠진 이름", id="name-missing"
         ),
-        pytest.param(
-            f"주문 목록\n{_HEADER}", _lines(), "제목 줄 위에 다른 글", id="title-above-the-header"
-        ),
+        pytest.param("주문 목록", _lines(), "제목 줄 위에 다른 글", id="only-a-document-name"),
         pytest.param(
             _HEADER,
             [f"{line}," for line in _lines()],
@@ -304,6 +302,15 @@ def test_file_whose_rows_mostly_disagree_is_not_saved(
     assert "칸이라 값이 어느 열의 것인지 알 수 없다(주문.csv). 제목 줄에 빠진 이름이" in message
     assert hint in message
     assert message.endswith(f"메모장 같은 글 편집기에서 확인해야 한다. {_CAUTION}")
+
+
+def test_line_numbers_count_the_lines_above_the_titles(tmp_path: Path) -> None:
+    path = _write(tmp_path, _lines(_SHIFTED), header=f"주문 목록\n{_HEADER}")
+    spec, misaligned, rows = _checked(path)
+
+    assert spec.header == _HEADER.split(",")
+    assert misaligned == (MisalignedRow(_AT, first_line=7, last_line=7, cell_count=6),)
+    assert rows == _others(_AT)
 
 
 def test_file_is_saved_only_when_at_least_half_of_its_rows_fit(tmp_path: Path) -> None:

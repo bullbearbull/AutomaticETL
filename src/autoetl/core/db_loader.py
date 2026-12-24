@@ -2249,7 +2249,7 @@ def _misaligned_entries(
 
 
 def _title_row_notices(slot: TableSlotContext, target: str) -> list[str]:
-    """제목 줄이 하나가 아니라고 보았으면 알리는 글. 자료일 수 있는 줄의 글자는 적지 않는다."""
+    """제목 줄이 하나가 아니거나 제목이 없는 열이 많으면 알리는 글. 그 줄의 글자는 적지 않는다."""
     source = f"`{target}` ({slot.table_info.display_name})"
     count = slot.spec.header_row_count
     if count == 0:
@@ -2258,12 +2258,19 @@ def _title_row_notices(slot: TableSlotContext, target: str) -> list[str]:
             "`col_1`처럼 차례대로 지었습니다. 맨 위에 제목 줄을 넣고 저장하면 그 제목을 열 "
             "이름으로 쓰고, 가려야 할 열도 더 잘 찾습니다."
         ]
-    if count == 1:
-        return []
-    return [
-        f"{source}: 표의 위쪽 {count}줄을 열 제목으로 읽었습니다. 그 가운데 자료가 있으면 저장되지 "
-        "않았으니 파일을 열어 확인해 주세요."
-    ]
+    notices: list[str] = []
+    if count > 1:
+        notices.append(
+            f"{source}: 표의 위쪽 {count}줄을 열 제목으로 읽었습니다. 그 가운데 자료가 있으면 "
+            "저장되지 않았으니 파일을 열어 확인해 주세요."
+        )
+    if slot.spec.untitled:
+        notices.append(
+            f"{source}: 열의 절반 이상에 제목이 없어 `col_2`처럼 이름을 지었습니다. 진짜 제목이 "
+            "더 아래에 있으면 그 위의 줄을 지우고 다시 저장해 주세요. 생년월일이나 계좌번호는 "
+            "제목을 보고 찾으므로 제목이 없으면 가리지 못합니다."
+        )
+    return notices
 
 
 def _cell_count_notices(slot: TableSlotContext, target: str, *, recorded: bool) -> list[str]:

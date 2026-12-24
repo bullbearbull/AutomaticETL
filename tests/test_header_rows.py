@@ -1,4 +1,4 @@
-"""A first data row is never taken for column titles, and real titles still are."""
+"""A data row is never taken for column titles, and real titles are found where they are."""
 
 from __future__ import annotations
 
@@ -39,6 +39,10 @@ def _value(kind: str, number: int) -> str:
         "점": _BRANCHES[number % len(_BRANCHES)],
         "차": "2차" if number % 4 == 1 else "완료",
         "코": f"A-{1000 + number}",
+        "생": str(date(1970, 1, 1) + timedelta(days=400 * number)),
+        "계": f"110-{230 + number}-{456_700 + number}",
+        "주": f"서울시 강남구 테헤란로 {number + 1}",
+        "출": "O" if number % 3 else "X",
         "일": str(date(2026, 1, 1) + timedelta(days=number)),
         "수": str(1000 + number * 7),
         "소": f"{number / 4:.2f}",
@@ -59,8 +63,10 @@ def _write(folder: Path, rows: Sequence[Sequence[str]], *, name: str = "명단")
     return path
 
 
-def _column_names(titles: str) -> list[str]:
-    return [title or f"col_{index}" for index, title in enumerate(titles.split(","), start=1)]
+def _column_names(*titles: str) -> list[str]:
+    """열마다 맨 아래에 적은 제목. 제목이 없으면 `col_1`처럼 짓는다."""
+    columns = zip(*(line.split(",") for line in reversed(titles)), strict=True)
+    return [next(filter(None, cells), f"col_{index}") for index, cells in enumerate(columns, 1)]
 
 
 def _probe(
@@ -154,7 +160,7 @@ def test_first_row_under_two_title_lines_stays_a_row(tmp_path: Path) -> None:
     spec = _probe(tmp_path, "점수수수수", titles, "본점", "휴업", "휴업", "정상", "정상")
 
     assert (spec.header_row_count, spec.row_count) == (2, _COUNT)
-    assert spec.header == _column_names(titles[-1])
+    assert spec.header == _column_names(*titles)
 
 
 def test_several_rows_with_words_all_stay_rows(tmp_path: Path) -> None:
@@ -223,11 +229,137 @@ def test_lines_that_name_the_columns_stay_titles(
     spec = _probe(tmp_path, kinds, titles)
 
     assert (spec.header_row_count, spec.row_count) == (len(titles), _COUNT)
-    assert spec.header == _column_names(titles[-1])
+    assert spec.header == _column_names(*titles)
     assert spec.warnings == [
         f"명단.csv: 표의 위쪽 {len(titles)}줄을 열 제목으로 읽는다. 그 가운데 자료가 있으면 "
         "저장되지 않으니 파일을 열어 확인해야 한다."
     ]
+
+
+_MEMBER_KINDS = "이전생계주수수"
+_MEMBER_TITLES = "이름,전화번호,생년월일,계좌번호,주소,1월,2월"
+_DOCUMENT = "2026년 회원 실적,,,,,,"
+_GROUPS = "고객정보,,,,,실적,"
+
+
+@pytest.mark.parametrize(
+    ("above", "titles"),
+    [
+        pytest.param([_DOCUMENT], _MEMBER_TITLES, id="document-name"),
+        pytest.param(["2026년 회원 실적"], _MEMBER_TITLES, id="document-name-alone"),
+        pytest.param([_DOCUMENT, ",,,,,,"], _MEMBER_TITLES, id="line-of-commas"),
+        pytest.param([",,,,,,"], _MEMBER_TITLES, id="only-commas"),
+        pytest.param([_DOCUMENT, "작성일,2026-01-05,,,,,"], _MEMBER_TITLES, id="written-on"),
+        pytest.param([_DOCUMENT, ",,,,,,(단위: 원)"], _MEMBER_TITLES, id="unit-on-the-right"),
+        pytest.param(["담당자,오나래,연락처,02-555-1234,,,"], _MEMBER_TITLES, id="who-to-call"),
+        pytest.param([_DOCUMENT, "합계,,,,,28932,28932"], _MEMBER_TITLES, id="sums-on-top"),
+        pytest.param([_GROUPS], _MEMBER_TITLES, id="groups"),
+        pytest.param([_DOCUMENT, _GROUPS], _MEMBER_TITLES, id="document-name-and-groups"),
+        pytest.param(["필수,필수,필수,필수,선택,선택,선택"], _MEMBER_TITLES, id="repeated-groups"),
+        pytest.param(["A,B,C,D,E,F,G"], _MEMBER_TITLES, id="letters"),
+        pytest.param(["1,2,3,4,5,6,7"], _MEMBER_TITLES, id="numbers"),
+        pytest.param(["열1,열2,열3,열4,열5,열6,열7"], _MEMBER_TITLES, id="numbered-titles"),
+        pytest.param(
+            ["회원 실적,Unnamed: 1,Unnamed: 2,Unnamed: 3,Unnamed: 4,Unnamed: 5,Unnamed: 6"],
+            "이름,번호1,생년월일,번호2,주소,1월,2월",
+            id="numbered-titles-beside-the-document-name",
+        ),
+        pytest.param([_DOCUMENT], "성명*,연락처1*,생일*,계좌*,주소*,1월,2월", id="required-marks"),
+        pytest.param([_DOCUMENT], "이름,전화번호,생년월일,계좌번호,주소,1,2", id="days"),
+        pytest.param([_DOCUMENT], "이름,전화번호,생년월일,계좌번호,주소,2025,2026", id="years"),
+        pytest.param(
+            [_DOCUMENT], "이름,전화번호,생년월일,계좌번호,주소,2025-01,2025-02", id="months"
+        ),
+        pytest.param(
+            ["Member report 2026,,,,,,"],
+            "name,phone,birthDate,account_no,address,jan,feb",
+            id="english",
+        ),
+    ],
+)
+@pytest.mark.parametrize("count", [3, _COUNT], ids=["short", "long"])
+def test_titles_below_other_lines_name_the_columns(
+    tmp_path: Path, above: list[str], titles: str, count: int
+) -> None:
+    lines = [*above, titles]
+    spec = _probe(tmp_path, _MEMBER_KINDS, lines, count=count)
+
+    assert (spec.header, spec.header_row_count) == (titles.split(","), len(lines))
+    assert spec.row_count == count
+    assert spec.warnings[-1] == (
+        f"명단.csv: 표의 위쪽 {len(lines)}줄을 열 제목으로 읽는다. 그 가운데 자료가 있으면 "
+        "저장되지 않으니 파일을 열어 확인해야 한다."
+    )
+
+
+@pytest.mark.parametrize(
+    ("kinds", "lines"),
+    [
+        pytest.param(
+            "일이큰수",
+            [
+                "거래내역조회,,,",
+                "계좌번호,123-456-789012,예금주,오나래",
+                "조회기간,2026-01-01 ~ 2026-01-31,,",
+                "거래일시,적요,입금액,잔액",
+            ],
+            id="account",
+        ),
+        pytest.param(
+            "점수수", ["3월 보고,,", "작성일,2026-03-31,", "지점,매출,비용"], id="amounts"
+        ),
+        pytest.param("점수수", ["3월 보고,,", "지점,신규,해지"], id="words"),
+        pytest.param("점수수", ["3월 보고,,", "지점,1주,2주"], id="weeks"),
+        pytest.param("생부", ["직원 명부,", "생일,부서"], id="one-numbered-column"),
+        pytest.param("이생", ["직원 명부,", "이름,생년월일"], id="two-columns"),
+        pytest.param(
+            "이생부수일",
+            ["직원 명부,,,,", "작성자,오나래,작성일,,2026. 1. 5.", "이름,생일,부서,직급,비고"],
+            id="short-date",
+        ),
+    ],
+)
+def test_other_titles_below_a_document_name_are_found(
+    tmp_path: Path, kinds: str, lines: list[str]
+) -> None:
+    spec = _probe(tmp_path, kinds, lines)
+
+    assert (spec.header, spec.header_row_count) == (lines[-1].split(","), len(lines))
+    assert spec.row_count == _COUNT
+
+
+@pytest.mark.parametrize("above", [[], [_DOCUMENT]], ids=["on-top", "below-a-document-name"])
+def test_title_merged_down_names_its_column(tmp_path: Path, above: list[str]) -> None:
+    lines = [*above, "이름,전화번호,생년월일,계좌번호,주소,실적,", ",,,,,1월,2월"]
+    spec = _probe(tmp_path, _MEMBER_KINDS, lines)
+
+    assert (spec.header, spec.header_row_count) == (_MEMBER_TITLES.split(","), len(lines))
+
+
+def test_group_above_an_empty_title_does_not_name_a_column(tmp_path: Path) -> None:
+    spec = _probe(tmp_path, "점수수수", ["지점,실적,,", ",매출,,비용"])
+
+    assert spec.header == ["지점", "매출", "col_3", "비용"]
+
+
+@pytest.mark.parametrize(
+    ("kinds", "titles", "first"),
+    [
+        pytest.param("이일일일", "고객명,방문일,,", "이름,방문 전,부재중,취소", id="merged-title"),
+        pytest.param("코주", "코드,", "C-1000,부산시 해운대구 센텀로 200", id="code-and-address"),
+        pytest.param("이전", "이름,연락처", "김하늘,이메일", id="another-way-to-call"),
+        pytest.param(
+            "이전일수", "이름,연락처,2025,비고", "김하늘,이메일,보류,협의", id="year-title"
+        ),
+        pytest.param("점수수수", "지점,,,", "본점,1200,휴무,보류", id="number"),
+    ],
+)
+def test_first_row_below_few_titles_stays_a_row(
+    tmp_path: Path, kinds: str, titles: str, first: str
+) -> None:
+    spec = _probe(tmp_path, kinds, [titles], *first.split(","))
+
+    assert (spec.header, spec.row_count) == (_column_names(titles), _COUNT)
 
 
 def test_titles_repeated_on_every_page_do_not_count_as_rows_below(tmp_path: Path) -> None:
@@ -236,6 +368,43 @@ def test_titles_repeated_on_every_page_do_not_count_as_rows_below(tmp_path: Path
     spec = probe_source(_write(tmp_path, [*titles, *rows, *titles, *rows]))
 
     assert (spec.header_row_count, spec.header[1]) == (2, "매출")
+
+
+@pytest.mark.parametrize(
+    "first", ["강남점,1007,1014", "강남점,휴업,보류"], ids=["numbers", "words"]
+)
+def test_row_between_repeated_titles_stays_a_row(tmp_path: Path, first: str) -> None:
+    titles = ["지점", "입고일", "금액"]
+    rows = _rows("점수수")
+    spec = probe_source(_write(tmp_path, [titles, first.split(","), titles, *rows, titles, *rows]))
+
+    assert (spec.header, spec.header_row_count) == (titles, 1)
+    assert spec.row_count == 2 * _COUNT + 3
+
+
+@pytest.mark.parametrize(
+    ("lines", "untitled"),
+    [
+        pytest.param([_DOCUMENT], True, id="only-a-document-name"),
+        pytest.param(["이름,전화번호,생년월일,,,,"], True, id="more-than-half"),
+        pytest.param(["이름,전화번호,생년월일,계좌번호,,,"], False, id="less-than-half"),
+    ],
+)
+def test_file_with_few_titles_is_told(tmp_path: Path, lines: list[str], untitled: bool) -> None:
+    spec = _probe(tmp_path, _MEMBER_KINDS, lines)
+
+    assert spec.header_row_count == 1
+    assert spec.untitled is untitled
+    assert spec.warnings == untitled * [
+        "명단.csv: 열의 절반 이상에 제목이 없어 `col_2`처럼 이름을 짓는다. 진짜 제목이 더 아래에 "
+        "있으면 그 위의 줄을 지우고 다시 넣어야 한다."
+    ]
+
+
+def test_empty_columns_need_no_titles(tmp_path: Path) -> None:
+    spec = _probe(tmp_path, "이수빈빈빈", ["이름,점수,,,"])
+
+    assert (spec.untitled, spec.warnings) == (False, [])
 
 
 @pytest.mark.parametrize(
@@ -477,6 +646,90 @@ def test_result_tells_how_many_lines_were_read_as_titles(db: AppendDb, extension
     assert notice.endswith(
         "): 표의 위쪽 2줄을 열 제목으로 읽었습니다. 그 가운데 자료가 있으면 저장되지 않았으니 "
         "파일을 열어 확인해 주세요."
+    )
+
+
+@pytest.mark.parametrize(
+    ("lines", "merged"),
+    [
+        pytest.param([_DOCUMENT, _MEMBER_TITLES], [], id="document-name"),
+        pytest.param([_GROUPS, _MEMBER_TITLES], [], id="groups"),
+        pytest.param(
+            [_DOCUMENT, ",,,,,,(단위: 원)", _MEMBER_TITLES], ["A1:G1"], id="unit-on-the-right"
+        ),
+        pytest.param(
+            [_DOCUMENT, "작성일,2026-01-05,,,,,", _GROUPS, _MEMBER_TITLES], [], id="written-on"
+        ),
+    ],
+)
+def test_titles_below_other_rows_of_a_sheet_name_the_columns(
+    tmp_path: Path, lines: list[str], merged: list[str]
+) -> None:
+    rows = [*(line.split(",") for line in lines), *_rows(_MEMBER_KINDS)]
+    path = _write_xlsx(tmp_path, rows, *merged)
+
+    assert _names_and_rows(path) == (_MEMBER_TITLES.split(","), _COUNT)
+    assert analyze_tables([path]).tables[0].ingest.header_row_count == len(lines)
+
+
+def test_first_row_below_the_titles_of_a_sheet_stays_a_row(tmp_path: Path) -> None:
+    rows = _rows("이전일수")
+    rows[0] = ["김하늘", "이메일", "방문 전", "보류"]
+    path = _write_xlsx(tmp_path, [["이름", "연락처", "방문일", ""], *rows])
+
+    assert _names_and_rows(path) == (["이름", "연락처", "방문일", "col_4"], _COUNT)
+
+
+def _write_as(extension: str, folder: Path, rows: Sequence[Sequence[str]]) -> Path:
+    return (_write if extension == "csv" else _write_xlsx)(folder, rows)
+
+
+_BELOW_OTHER_LINES = [
+    _DOCUMENT,
+    "담당자,오나래,연락처,02-555-1234,,,",
+    _GROUPS,
+    _MEMBER_TITLES,
+]
+_ABOVE_OTHER_TITLES = [_MEMBER_TITLES, "EMP_NM,TEL_NO,BRTH_YMD,ACCT_NO,HOME,JAN_AMT,FEB_AMT"]
+_ABOVE_UNITS = [_MEMBER_TITLES, ",,(YYYY-MM-DD),,,(원),(원)"]
+
+
+@pytest.mark.parametrize(
+    ("extension", "lines"),
+    [
+        pytest.param("csv", _BELOW_OTHER_LINES, id="csv-below-other-lines"),
+        pytest.param("xlsx", _BELOW_OTHER_LINES, id="xlsx-below-other-lines"),
+        pytest.param("csv", _ABOVE_OTHER_TITLES, id="csv-above-other-titles"),
+        pytest.param("xlsx", _ABOVE_OTHER_TITLES, id="xlsx-above-other-titles"),
+        pytest.param("csv", _ABOVE_UNITS, id="csv-above-units"),
+    ],
+)
+def test_personal_data_is_masked_wherever_its_titles_are(
+    db: AppendDb, extension: str, lines: list[str]
+) -> None:
+    rows = [*(line.split(",") for line in lines), *_rows(_MEMBER_KINDS)]
+    result = db.load(_write_as(extension, db.folder, rows), auto_mask_pii=True)
+
+    assert result.total_rows_loaded == _COUNT
+    stored = _stored(db, "명단")
+    for value in (_NAME, *(_value(kind, 0) for kind in "전생계주"), "오나래", "02-555-1234"):
+        assert value not in stored
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_result_tells_that_few_columns_have_titles(db: AppendDb, extension: str) -> None:
+    titles = ["이름", "전화번호", "", "", "", "", ""]
+    path = _write_as(extension, db.folder, [titles, *_rows(_MEMBER_KINDS)])
+    bundle = analyze_tables([path])
+    result = db.load(path)
+
+    assert "열의 절반 이상에 제목이 없어 `col_2`처럼 이름을 짓는다" in "\n".join(bundle.warnings)
+    (notice,) = _title_notices(result)
+    assert notice.startswith(f"`명단` (명단.{extension}")
+    assert notice.endswith(
+        "): 열의 절반 이상에 제목이 없어 `col_2`처럼 이름을 지었습니다. 진짜 제목이 더 아래에 "
+        "있으면 그 위의 줄을 지우고 다시 저장해 주세요. 생년월일이나 계좌번호는 제목을 보고 "
+        "찾으므로 제목이 없으면 가리지 못합니다."
     )
 
 
