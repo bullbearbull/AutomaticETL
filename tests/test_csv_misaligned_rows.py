@@ -12,6 +12,8 @@ import pytest
 from autoetl.contracts import DbLoadResult, OrphanPolicy, SchemaOverrideSpec
 from autoetl.core.context import RAW_TABLE
 from autoetl.core.csv_rows import (
+    CheckedRows,
+    LineSpan,
     MisalignedRow,
     aligned_row_numbers,
     misaligned_reason,
@@ -55,13 +57,18 @@ def _write(
     return path
 
 
-def _checked(path: Path) -> tuple[SourceSpec, tuple[MisalignedRow, ...], list[list[str]]]:
+def _aligned(path: Path) -> tuple[SourceSpec, CheckedRows, list[list[str]]]:
     spec = probe_source(path)
     target = path.with_name("aligned.csv")
     checked = write_aligned_rows(spec, target, name=path.name)
     with target.open(encoding="utf-8", newline="") as source:
         rows = list(csv.reader(source))
     assert checked.kept == len(rows)
+    return spec, checked, rows
+
+
+def _checked(path: Path) -> tuple[SourceSpec, tuple[MisalignedRow, ...], list[list[str]]]:
+    spec, checked, rows = _aligned(path)
     return spec, checked.misaligned, rows
 
 
@@ -179,6 +186,18 @@ def test_summary_lists_the_first_places(tmp_path: Path) -> None:
     )
 
 
+def test_summary_joins_neighbouring_lines(tmp_path: Path) -> None:
+    lines = _lines("105,강라온,010-5505-7005,급함", "연락,비고5")
+    lines[2] += ",덤"
+    lines[6] = '106,윤새봄,010-5506-7006,"메모\n6",비고6,덤'
+    spec, misaligned, _ = _checked(_write(tmp_path, lines))
+
+    assert [row.place for row in misaligned] == ["4", "6", "7", "8~9"]
+    assert misaligned_summary(misaligned, spec) == (
+        "제목 줄과 칸 수가 맞지 않는 4행(파일의 4, 6~9번째 줄)"
+    )
+
+
 def test_file_without_a_header_is_compared_with_its_other_rows(tmp_path: Path) -> None:
     lines = [f"{number},2031-04-{number:02d},품목{number},{number * 3}" for number in range(1, 13)]
     lines[4] = "5,2031-04-05,나사, 볼트,15"
@@ -189,6 +208,9 @@ def test_file_without_a_header_is_compared_with_its_other_rows(tmp_path: Path) -
         "파일의 5번째 줄은 칸이 5개(다른 줄은 4개)"
     ]
     assert len(rows) == 11
+
+
+_CAUTION = "엑셀 같은 프로그램에서 열어 그대로 다시 저장하면 어긋난 자리를 찾을 수 없게 된다."
 
 
 @pytest.mark.parametrize(
@@ -214,9 +236,12 @@ def test_file_without_a_header_is_compared_with_its_other_rows(tmp_path: Path) -
 def test_quote_that_swallows_rows_stops_the_load(tmp_path: Path, lines: list[str]) -> None:
     path = _write(tmp_path, lines)
 
-    with pytest.raises(InputError, match="파일의 6번째 줄에서 연 따옴표") as raised:
+    with pytest.raises(InputError) as raised:
         _checked(path)
-    assert "강라온" not in str(raised.value)
+    assert str(raised.value) == (
+        "파일의 6번째 줄에서 연 따옴표가 제자리에서 닫히지 않아 뒤의 줄까지 한 칸으로 읽힌다"
+        f"(주문.csv). 메모장 같은 글 편집기에서 그 줄의 따옴표를 고쳐야 한다. {_CAUTION}"
+    )
 
 
 def test_quoted_text_that_looks_like_rows_is_one_cell(tmp_path: Path) -> None:
@@ -273,9 +298,12 @@ def test_file_whose_rows_mostly_disagree_is_not_saved(
 ) -> None:
     path = _write(tmp_path, lines, header=header)
 
-    with pytest.raises(InputError, match="값이 어느 열의 것인지 알 수 없다") as raised:
+    with pytest.raises(InputError) as raised:
         _checked(path)
-    assert hint in str(raised.value)
+    message = str(raised.value)
+    assert "칸이라 값이 어느 열의 것인지 알 수 없다(주문.csv). 제목 줄에 빠진 이름이" in message
+    assert hint in message
+    assert message.endswith(f"메모장 같은 글 편집기에서 확인해야 한다. {_CAUTION}")
 
 
 def test_file_is_saved_only_when_at_least_half_of_its_rows_fit(tmp_path: Path) -> None:
@@ -332,13 +360,18 @@ def _saved_by_excel(count: int, *, noted: Sequence[int]) -> list[str]:
     return lines[1:]
 
 
-def test_trailing_blanks_left_out_by_excel_are_blank_cells(tmp_path: Path) -> None:
-    lines = _saved_by_excel(44, noted=(3, 35))
-    assert {line.count(",") for line in lines} == {3, 4}
-    _, misaligned, rows = _checked(_write(tmp_path, lines))
+def _numbers(rows: list[list[str]]) -> list[int]:
+    return [int(row[0]) - 100 for row in rows]
 
-    assert misaligned == ()
-    assert [row[0] for row in rows] == [str(100 + number) for number in range(1, 45)]
+
+def test_trailing_blanks_left_out_by_excel_are_blank_cells(tmp_path: Path) -> None:
+    lines = _saved_by_excel(60, noted=(3, 35))
+    assert [line.count(",") for line in lines] == [4] * 15 + [3] * 16 + [4] * 16 + [3] * 13
+    _, checked, rows = _aligned(_write(tmp_path, lines))
+
+    assert checked.misaligned == ()
+    assert checked.padded == (LineSpan(17, 32), LineSpan(49, 61))
+    assert _numbers(rows) == [*range(1, 61)]
     assert [row[4] for row in rows if row[4]] == ["확인", "확인"]
 
 
@@ -350,13 +383,88 @@ def test_a_few_short_rows_at_the_end_are_not_taken_for_an_excel_block(tmp_path: 
     assert (misaligned, len(rows)) == ((), 19)
 
 
-def test_short_rows_are_not_padded_unless_the_whole_block_is_short(tmp_path: Path) -> None:
-    lines = _saved_by_excel(44, noted=(3, 35))
-    lines[19] = "120,강라온,010-5520-7020,급함, 연락"
-    _, misaligned, rows = _checked(_write(tmp_path, lines))
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("120,강라온,010-5520-7020,급함, 연락", id="as-long-as-the-header"),
+        pytest.param("120,강라온,010-5520-7020,급함, 연락, 바람", id="longer"),
+        pytest.param("120,강라온,010-5520-7020", id="shorter"),
+        pytest.param("", id="blank-line"),
+    ],
+)
+def test_no_short_row_is_padded_when_one_breaks_the_rule_of_excel(
+    tmp_path: Path, line: str
+) -> None:
+    lines = _saved_by_excel(60, noted=(3, 35))
+    lines[19] = line
+    _, checked, rows = _aligned(_write(tmp_path, lines))
 
-    assert [row.row_number for row in misaligned] == [*range(16, 20), *range(21, 32)]
-    assert len(rows) == 29
+    assert checked.padded == ()
+    assert [number for number in _numbers(rows) if number != 20] == [*range(1, 16), *range(32, 48)]
+
+
+def test_a_longer_row_in_a_full_block_is_set_aside_alone(tmp_path: Path) -> None:
+    lines = _saved_by_excel(60, noted=(3, 35))
+    lines[39] += "급함, 연락"
+    _, checked, rows = _aligned(_write(tmp_path, lines))
+
+    assert [row.row_number for row in checked.misaligned] == [40]
+    assert checked.padded == (LineSpan(17, 32), LineSpan(49, 61))
+    assert len(rows) == 59
+
+
+def test_a_blank_line_in_a_full_block_leaves_the_short_blocks_padded(tmp_path: Path) -> None:
+    lines = _saved_by_excel(47, noted=(3, 35))
+    lines[43] = ""
+    _, checked, rows = _aligned(_write(tmp_path, lines))
+
+    assert (checked.misaligned, checked.padded) == ((), (LineSpan(17, 32),))
+    assert _numbers(rows) == [number for number in range(1, 48) if number != 44]
+
+
+def test_blank_lines_at_the_end_do_not_break_the_rule_of_excel(tmp_path: Path) -> None:
+    lines = [*_saved_by_excel(60, noted=(3, 35)), "", ""]
+    _, checked, rows = _aligned(_write(tmp_path, lines))
+
+    assert (checked.misaligned, len(rows)) == ((), 60)
+
+
+def test_blank_rows_among_rows_of_one_cell_follow_the_rule_of_excel(tmp_path: Path) -> None:
+    """한 칸만 쓴 묶음에서는 엑셀이 빈 행을 쉼표 없는 빈 줄로 적는다."""
+    lines = _saved_by_excel(47, noted=(3, 35))
+    remarks = ["", "117", "118", "", "119", "120"]
+    _, checked, rows = _aligned(_write(tmp_path, [*lines, *remarks]))
+
+    assert checked.misaligned == ()
+    assert checked.padded == (LineSpan(17, 32), LineSpan(50, 51), LineSpan(53, 54))
+    assert rows[-1] == ["120", "", "", "", ""]
+
+
+def test_a_block_of_blank_lines_is_no_sign_of_excel(tmp_path: Path) -> None:
+    lines = [*_lines(count=15), *[""] * 16, "116,강라온,010-5516-7016,메모16"]
+    _, checked, _ = _aligned(_write(tmp_path, lines))
+
+    assert checked.padded == ()
+    assert [row.first_line for row in checked.misaligned] == [33]
+
+
+def _joined(count: int, *, more: int) -> list[str]:
+    """`count`행 뒤에 메모 열이 없는 표 `more`행을 이어 붙인다."""
+    short = [_cells(number) for number in range(count + 1, count + more + 1)]
+    return [*_lines(count=count), *(",".join([*row[:3], row[4]]) for row in short)]
+
+
+@pytest.mark.parametrize("count", [20, 40, 46, 48])
+def test_rows_of_a_joined_table_with_fewer_columns_are_all_set_aside(
+    tmp_path: Path, count: int
+) -> None:
+    spec, checked, rows = _aligned(_write(tmp_path, _joined(count, more=20)))
+
+    assert checked.padded == ()
+    assert rows == _others(count=count)
+    assert misaligned_summary(checked.misaligned, spec) == (
+        f"제목 줄과 칸 수가 맞지 않는 20행(파일의 {count + 2}~{count + 21}번째 줄)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -443,6 +551,7 @@ def test_table_reports_the_rows_it_left_out(tmp_path: Path, line: str) -> None:
     assert list(islice(slot.source_row_numbers(), 6)) == [1, 2, 3, 4, 6, 7]
     assert warnings[-1] == slot.spec.warnings[-1]
     assert "제목 줄과 칸 수가 맞지 않는 1행(파일의 6번째 줄)" in warnings[-1]
+    assert warnings[-1].endswith(_CAUTION)
     assert not any("강라온" in warning or "급함" in warning for warning in warnings)
 
 
@@ -514,8 +623,9 @@ def test_notice_names_the_lines_and_what_to_do(db: AppendDb) -> None:
     assert _notices(result) == [
         "`주문` (주문.csv): 제목 줄과 칸 수가 맞지 않는 2행(파일의 6, 10번째 줄)은 값이 옆 열로 "
         "밀렸을 수 있어 저장하지 않았습니다. `_etl_quarantine_rows` 격리함에는 줄 번호와 칸 수만 "
-        "남겼습니다. 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 합니다. 칸이 모자란 줄은 앞줄에서 "
-        "끊긴 글일 수 있으니 앞줄도 함께 확인해 주세요."
+        "남겼습니다. 쉼표나 줄바꿈이 든 칸은 메모장 같은 글 편집기에서 큰따옴표로 묶어 주세요. "
+        "칸이 모자란 줄은 앞줄에서 끊긴 글일 수 있으니 앞줄도 함께 확인해 주세요. 엑셀 같은 "
+        "프로그램에서 열어 그대로 다시 저장하면 어긋난 자리를 찾을 수 없게 됩니다."
     ]
     ((notes,),) = db.rows('SELECT "notes" FROM "_etl_load_batches"')
     assert _notices(result)[0] in notes
@@ -547,8 +657,43 @@ def test_notice_without_management_tables(db: AppendDb) -> None:
     assert (result.status, result.total_rows_quarantined) == ("partial", 1)
     assert _notices(result) == [
         "`주문` (주문.csv): 제목 줄과 칸 수가 맞지 않는 1행(파일의 6번째 줄)은 값이 옆 열로 "
-        "밀렸을 수 있어 저장하지 않았습니다. 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 합니다."
+        "밀렸을 수 있어 저장하지 않았습니다. 쉼표나 줄바꿈이 든 칸은 메모장 같은 글 편집기에서 "
+        "큰따옴표로 묶어 주세요. 엑셀 같은 프로그램에서 열어 그대로 다시 저장하면 어긋난 자리를 "
+        "찾을 수 없게 됩니다."
     ]
+
+
+def test_notice_names_the_lines_that_were_padded(db: AppendDb) -> None:
+    lines = _saved_by_excel(60, noted=(3, 35))
+    with MultiTableContext([_write(db.folder, lines)]) as mctx:
+        planned = list(mctx.warnings)
+    result = db.load(db.write(lines, header=_HEADER))
+
+    assert (result.status, result.total_rows_loaded) == ("succeeded", 60)
+    assert planned == [
+        "주문.csv: 파일의 17~32, 49~61번째 줄은 끝 칸이 모자라 빈 칸으로 채운다. 엑셀은 끝 열이 빈 "
+        "곳의 쉼표를 빼고 저장하므로 보통은 맞다. 열이 다른 표를 이어 붙인 파일이면 값이 옆 열로 "
+        "밀렸을 수 있으니 그 줄을 확인해야 한다."
+    ]
+    assert [warning for warning in result.warnings if "빈 칸으로" in warning] == [
+        "`주문` (주문.csv): 파일의 17~32, 49~61번째 줄은 끝 칸이 모자라 빈 칸으로 채워 "
+        "저장했습니다. 엑셀은 끝 열이 빈 곳의 쉼표를 빼고 저장하므로 보통은 맞습니다. 열이 다른 "
+        "표를 이어 붙인 파일이면 값이 옆 열로 밀렸을 수 있으니 그 줄을 확인해 주세요."
+    ]
+
+
+def test_padded_and_misaligned_lines_are_told_apart(db: AppendDb) -> None:
+    lines = _saved_by_excel(60, noted=(3, 35))
+    lines[39] += "급함, 연락"
+    path = db.write(lines, header=_HEADER)
+    with MultiTableContext([path]) as mctx:
+        planned = list(mctx.warnings)
+    result = db.load(path)
+
+    assert (result.status, result.total_rows_loaded) == ("partial", 59)
+    for warnings in (planned, result.warnings):
+        assert ["17~32, 49~61번째 줄" in warning for warning in warnings] == [True, False]
+        assert ["1행(파일의 41번째 줄)" in warning for warning in warnings] == [False, True]
 
 
 def test_all_or_nothing_load_stops_at_a_misaligned_row(db: AppendDb) -> None:

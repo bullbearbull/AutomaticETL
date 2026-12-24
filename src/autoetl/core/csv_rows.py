@@ -32,7 +32,25 @@ MIN_TRIMMED_ROWS = 4
 """엑셀이 끝 쉼표를 뺀 묶음으로 볼 때 필요한 가장 적은 줄 수."""
 
 LISTED_PLACES = 5
-"""알림에 줄 번호를 적는 행의 수. 나머지는 격리함에서 볼 수 있다."""
+"""알림에 줄 번호를 적는 곳의 수. 저장하지 않은 행의 나머지 번호는 격리함에서 볼 수 있다."""
+
+# 멈출 때의 글은 새 화면이 줄 번호와 칸 수를 읽어 쉬운 말로 바꿔 보여 준다. 글을 고치면
+# frontend/src/features/database/api.ts의 `unevenCsvCopy`도 함께 고친다.
+RESAVE_CAUTION = "엑셀 같은 프로그램에서 열어 그대로 다시 저장하면 어긋난 자리를 찾을 수 없게"
+"""뒤에 `된다.`나 `됩니다.`를 붙여 쓴다. 표 계산 프로그램은 줄마다 칸 수를 맞춰 다시 적으므로,
+밀린 값은 그대로 남고 칸 수가 다르다는 표시만 사라진다."""
+
+
+class LineSpan(NamedTuple):
+    """원본 파일의 잇닿은 줄. 번호는 편집기에 보이는 것과 같다."""
+
+    first: int
+    last: int
+
+    @property
+    def place(self) -> str:
+        """`6` 또는 `6~8`처럼 적은 줄 번호."""
+        return str(self.first) if self.first == self.last else f"{self.first}~{self.last}"
 
 
 @dataclass(frozen=True)
@@ -53,9 +71,7 @@ class MisalignedRow:
     @property
     def place(self) -> str:
         """`6` 또는 `6~8`처럼 적은 줄 번호."""
-        if self.first_line == self.last_line:
-            return str(self.first_line)
-        return f"{self.first_line}~{self.last_line}"
+        return LineSpan(self.first_line, self.last_line).place
 
 
 @dataclass(frozen=True)
@@ -66,6 +82,9 @@ class CheckedRows:
     misaligned: tuple[MisalignedRow, ...]
     skipped: frozenset[int]
     """저장하지 않는 데이터 행의 번호. 따로 둔 행과, 칸 수가 다르고 빈칸만 든 행이다."""
+
+    padded: tuple[LineSpan, ...]
+    """엑셀이 끝 쉼표를 뺀 것으로 보고 모자란 끝 칸을 빈 칸으로 채운 줄."""
 
 
 _QUOTE_IN_CELL_RE = re.compile(r'\\"|""|"')
@@ -124,6 +143,10 @@ class _Record(NamedTuple):
     lines: list[str]
     closed: bool
     """따옴표가 닫히지 않은 채 파일이 끝났으면 False."""
+
+    @property
+    def span(self) -> LineSpan:
+        return LineSpan(self.first_line, self.first_line + len(self.lines) - 1)
 
 
 def _records(spec: SourceSpec, reading: _Reading) -> Generator[_Record, None, None]:
@@ -190,26 +213,30 @@ def _rows_before_data(spec: SourceSpec) -> int:
 
 
 def _trimmed_blocks(counts: Sequence[int], *, width: int, rows_before: int) -> frozenset[int]:
-    """엑셀이 끝 쉼표를 빼고 적은 묶음의 번호.
+    """엑셀이 끝 쉼표를 빼고 적은 묶음의 번호. 엑셀이 적은 모양이 아니면 비어 있다.
 
     엑셀은 시트를 16줄씩 끊어 적으면서, 끝 열이 모두 빈 묶음에서는 끝 열의 쉼표를 적지 않는다
-    (Microsoft KB 77295). 그래서 제목이 든 첫 묶음은 칸 수가 모두 맞고, 짧은 묶음은 묶음 전체가
-    똑같이 짧다. 값이 밀린 줄은 이렇게 모이지 않으므로 이 모양일 때만 모자란 끝 칸을 빈 칸으로 본다.
+    (Microsoft KB 77295). 그래서 제목이 든 첫 묶음은 칸 수가 모두 맞고, 한 묶음의 줄은 쉼표 수가
+    모두 같다. 짧은 줄이 이 규칙에 하나라도 어긋나면 엑셀이 적은 그대로의 파일이 아니다. 그때는
+    짧은 까닭을 알 수 없으므로 어느 묶음도 채우지 않는다.
     """
-    blocks: dict[int, set[int]] = {}
-    sizes: Counter[int] = Counter()
-    for sheet_row, count in enumerate(counts, start=rows_before):
-        block = sheet_row // EXCEL_BLOCK_ROWS
-        blocks.setdefault(block, set()).add(count)
-        sizes[block] += 1
-    if blocks.get(0) != {width}:
+    end = len(counts)
+    while end and not counts[end - 1]:  # 파일 끝의 빈 줄은 묶음에 넣지 않는다.
+        end -= 1
+    blocks: dict[int, list[int]] = {}
+    for sheet_row, count in enumerate(counts[:end], start=rows_before):
+        blocks.setdefault(sheet_row // EXCEL_BLOCK_ROWS, []).append(count)
+    if set(blocks.get(0, ())) != {width}:
         return frozenset()
-    trimmed = {
-        block for block, found in blocks.items() if len(found) == 1 and 0 < min(found) < width
+    short = {
+        block: found for block, found in blocks.items() if any(0 < count < width for count in found)
     }
-    if max((sizes[block] for block in trimmed), default=0) < MIN_TRIMMED_ROWS:
+    # 빈 줄과 한 칸짜리 줄은 둘 다 쉼표가 없다.
+    if any(len({max(count, 1) for count in found}) > 1 for found in short.values()):
         return frozenset()
-    return frozenset(trimmed)
+    if max(map(len, short.values()), default=0) < MIN_TRIMMED_ROWS:
+        return frozenset()
+    return frozenset(short)
 
 
 def _swallows_rows(record: _Record, reading: _Reading, *, delimiter: str, width: int) -> bool:
@@ -248,8 +275,16 @@ def _mismatch_error(spec: SourceSpec, misaligned: Sequence[MisalignedRow], name:
     )
     return InputError(
         f"{_basis(spec)}은 {width}칸인데 자료는 대부분 {common}칸이라 값이 어느 열의 것인지 알 수 "
-        f"없다({name}). {', '.join(checks)} 확인해야 한다."
+        f"없다({name}). {', '.join(checks)} 메모장 같은 글 편집기에서 확인해야 한다. "
+        f"{RESAVE_CAUTION} 된다."
     )
+
+
+def _add_lines(spans: list[LineSpan], added: LineSpan) -> None:
+    """줄을 차례로 더한다. 앞 구간과 잇닿으면 그 구간을 늘린다."""
+    if spans and spans[-1].last + 1 == added.first:
+        added = LineSpan(spans.pop().first, added.last)
+    spans.append(added)
 
 
 def write_aligned_rows(spec: SourceSpec, target: Path, *, name: str) -> CheckedRows:
@@ -265,6 +300,7 @@ def write_aligned_rows(spec: SourceSpec, target: Path, *, name: str) -> CheckedR
     kept = 0
     misaligned: list[MisalignedRow] = []
     skipped: set[int] = set()
+    padded: list[LineSpan] = []
     row_numbers = itertools.count(1)
     with (
         closing(_records(spec, reading)) as records,
@@ -279,10 +315,14 @@ def write_aligned_rows(spec: SourceSpec, target: Path, *, name: str) -> CheckedR
             if _swallows_rows(record, reading, delimiter=spec.delimiter, width=width):
                 raise InputError(
                     f"파일의 {record.first_line}번째 줄에서 연 따옴표가 제자리에서 닫히지 않아 "
-                    f"뒤의 줄까지 한 칸으로 읽힌다({name}). 그 줄의 따옴표를 고쳐야 한다."
+                    f"뒤의 줄까지 한 칸으로 읽힌다({name}). 메모장 같은 글 편집기에서 그 줄의 "
+                    f"따옴표를 고쳐야 한다. {RESAVE_CAUTION} 된다."
                 )
-            if len(cells) == width or sheet_row // EXCEL_BLOCK_ROWS in trimmed:
-                writer.writerow([*cells, *[""] * (width - len(cells))])
+            if len(cells) != width and sheet_row // EXCEL_BLOCK_ROWS in trimmed:
+                cells = [*cells, *[""] * (width - len(cells))]
+                _add_lines(padded, record.span)
+            if len(cells) == width:
+                writer.writerow(cells)
                 kept += 1
                 continue
             skipped.add(row_number)
@@ -290,8 +330,8 @@ def write_aligned_rows(spec: SourceSpec, target: Path, *, name: str) -> CheckedR
                 misaligned.append(
                     MisalignedRow(
                         row_number=row_number,
-                        first_line=record.first_line,
-                        last_line=record.first_line + len(record.lines) - 1,
+                        first_line=record.span.first,
+                        last_line=record.span.last,
                         cell_count=len(cells),
                     )
                 )
@@ -299,7 +339,12 @@ def write_aligned_rows(spec: SourceSpec, target: Path, *, name: str) -> CheckedR
         raise _mismatch_error(spec, misaligned, name)
     if kept == 0:
         raise InputError(f"빈칸만 든 줄뿐이라 저장할 행이 없다({name}).")
-    return CheckedRows(kept=kept, misaligned=tuple(misaligned), skipped=frozenset(skipped))
+    return CheckedRows(
+        kept=kept,
+        misaligned=tuple(misaligned),
+        skipped=frozenset(skipped),
+        padded=tuple(padded),
+    )
 
 
 def aligned_row_numbers(skipped: Collection[int]) -> Iterator[int]:
@@ -316,17 +361,28 @@ def misaligned_reason(row: MisalignedRow, spec: SourceSpec) -> str:
     return reason
 
 
+def listed_lines(spans: Sequence[LineSpan]) -> str:
+    """`파일의 6, 9~11번째 줄`처럼 적은 말. 많으면 앞의 몇 곳만 적는다."""
+    places = ", ".join(span.place for span in spans[:LISTED_PLACES])
+    more = " 등" if len(spans) > LISTED_PLACES else ""
+    return f"파일의 {places}번째 줄{more}"
+
+
 def misaligned_summary(misaligned: Sequence[MisalignedRow], spec: SourceSpec) -> str:
     """`제목 줄과 칸 수가 맞지 않는 2행(파일의 6, 9번째 줄)`처럼 묶어 적은 말."""
-    places = ", ".join(row.place for row in misaligned[:LISTED_PLACES])
-    more = " 등" if len(misaligned) > LISTED_PLACES else ""
-    return f"{_basis(spec)}과 칸 수가 맞지 않는 {len(misaligned):,}행(파일의 {places}번째 줄{more})"
+    spans: list[LineSpan] = []
+    for row in misaligned:
+        _add_lines(spans, LineSpan(row.first_line, row.last_line))
+    return f"{_basis(spec)}과 칸 수가 맞지 않는 {len(misaligned):,}행({listed_lines(spans)})"
 
 
 __all__ = [
+    "RESAVE_CAUTION",
     "CheckedRows",
+    "LineSpan",
     "MisalignedRow",
     "aligned_row_numbers",
+    "listed_lines",
     "misaligned_reason",
     "misaligned_summary",
     "write_aligned_rows",

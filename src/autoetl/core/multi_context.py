@@ -44,8 +44,11 @@ from autoetl.core.context import (
     ContextColumn,
 )
 from autoetl.core.csv_rows import (
+    RESAVE_CAUTION,
+    LineSpan,
     MisalignedRow,
     aligned_row_numbers,
+    listed_lines,
     misaligned_summary,
     write_aligned_rows,
 )
@@ -220,6 +223,7 @@ class TableSlotContext(AnalysisContext):
         self.connection = connection
         self._temp_dir = Path()
         self.misaligned_rows: tuple[MisalignedRow, ...] = ()
+        self.padded_lines: tuple[LineSpan, ...] = ()
         self.skipped_rows: frozenset[int] = frozenset()
 
     def source_row_numbers(self) -> Iterator[int]:
@@ -576,25 +580,34 @@ class MultiTableContext:
             ) from exc
         self._check_loaded_rows(slot, checked.kept)
 
-        if checked.misaligned:
-            warning = (
-                f"{name}: {misaligned_summary(checked.misaligned, slot.spec)}은 값이 옆 열로 "
-                "밀렸을 수 있어 저장하지 않는다. 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 한다."
+        warnings: list[str] = []
+        if checked.padded:
+            warnings.append(
+                f"{name}: {listed_lines(checked.padded)}은 끝 칸이 모자라 빈 칸으로 채운다. "
+                "엑셀은 끝 열이 빈 곳의 쉼표를 빼고 저장하므로 보통은 맞다. 열이 다른 표를 이어 "
+                "붙인 파일이면 값이 옆 열로 밀렸을 수 있으니 그 줄을 확인해야 한다."
             )
-        else:
-            warning = (
+        if checked.misaligned:
+            warnings.append(
+                f"{name}: {misaligned_summary(checked.misaligned, slot.spec)}은 값이 옆 열로 "
+                "밀렸을 수 있어 저장하지 않는다. 쉼표나 줄바꿈이 든 칸은 메모장 같은 글 편집기에서 "
+                f"큰따옴표로 묶어야 한다. {RESAVE_CAUTION} 된다."
+            )
+        if not warnings:
+            warnings.append(
                 f"{name}: 칸 수나 따옴표가 고르지 않아 행마다 확인하며 {checked.kept:,}행을 읽었다."
             )
         slot.misaligned_rows = checked.misaligned
+        slot.padded_lines = checked.padded
         slot.skipped_rows = checked.skipped
         slot.row_count = checked.kept
         slot.spec = replace(
             slot.spec,
             row_count=checked.kept,
-            warnings=[*slot.spec.warnings, warning],
+            warnings=[*slot.spec.warnings, *warnings],
         )
         slot.table_info = slot.table_info.model_copy(update={"row_count": checked.kept})
-        self.warnings.append(warning)
+        self.warnings.extend(warnings)
 
     def activate(self, table_id: str) -> TableSlotContext:
         """지정한 내부 스키마(`t0`, `t1`, ...)를 현재 DuckDB 기본 스키마로 전환한다."""

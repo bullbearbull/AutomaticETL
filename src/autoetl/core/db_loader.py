@@ -77,7 +77,12 @@ from autoetl.core.append_plan import (
 )
 from autoetl.core.append_types import REFUSED, Fit, fit_notices, follow_stored_types
 from autoetl.core.context import RAW_TABLE, quote_identifier
-from autoetl.core.csv_rows import misaligned_reason, misaligned_summary
+from autoetl.core.csv_rows import (
+    RESAVE_CAUTION,
+    listed_lines,
+    misaligned_reason,
+    misaligned_summary,
+)
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
 from autoetl.core.embedded_values import EMBEDDED_DETECTOR
 from autoetl.core.errors import InputError
@@ -2242,21 +2247,28 @@ def _misaligned_entries(
     ]
 
 
-def _misaligned_notices(slot: TableSlotContext, target: str, *, recorded: bool) -> list[str]:
-    """제목 줄과 칸 수가 달라 저장하지 않은 행이 있으면 어느 줄인지 알리는 글."""
+def _cell_count_notices(slot: TableSlotContext, target: str, *, recorded: bool) -> list[str]:
+    """제목 줄과 칸 수가 달라 빈 칸으로 채우거나 저장하지 않은 줄이 있으면 어느 줄인지 알리는 글."""
+    source = f"`{target}` ({slot.table_info.display_name})"
+    notices: list[str] = []
+    if slot.padded_lines:
+        notices.append(
+            f"{source}: {listed_lines(slot.padded_lines)}은 끝 칸이 모자라 빈 칸으로 채워 "
+            "저장했습니다. 엑셀은 끝 열이 빈 곳의 쉼표를 빼고 저장하므로 보통은 맞습니다. 열이 "
+            "다른 표를 이어 붙인 파일이면 값이 옆 열로 밀렸을 수 있으니 그 줄을 확인해 주세요."
+        )
     if not slot.misaligned_rows:
-        return []
+        return notices
     notice = (
-        f"`{target}` ({slot.table_info.display_name}): "
-        f"{misaligned_summary(slot.misaligned_rows, slot.spec)}은 값이 옆 열로 밀렸을 수 있어 "
-        "저장하지 않았습니다."
+        f"{source}: {misaligned_summary(slot.misaligned_rows, slot.spec)}은 값이 옆 열로 밀렸을 "
+        "수 있어 저장하지 않았습니다."
     )
     if recorded:
         notice += " `_etl_quarantine_rows` 격리함에는 줄 번호와 칸 수만 남겼습니다."
-    notice += " 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 합니다."
+    notice += " 쉼표나 줄바꿈이 든 칸은 메모장 같은 글 편집기에서 큰따옴표로 묶어 주세요."
     if any(row.cell_count < len(slot.spec.header) for row in slot.misaligned_rows):
         notice += " 칸이 모자란 줄은 앞줄에서 끊긴 글일 수 있으니 앞줄도 함께 확인해 주세요."
-    return [notice]
+    return [*notices, f"{notice} {RESAVE_CAUTION} 됩니다."]
 
 
 def _normalize_key_for_lookup(val: Any) -> Any:
@@ -3940,7 +3952,7 @@ def load_tables(
                 rows_read += len(misaligned)
                 total_misaligned += len(misaligned)
                 load_warnings.extend(
-                    _misaligned_notices(
+                    _cell_count_notices(
                         source_slot, t_name, recorded=spec.include_management_tables
                     )
                 )
