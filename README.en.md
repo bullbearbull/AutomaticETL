@@ -160,6 +160,8 @@ None of these 6 files, nor the `--format json` / `report` output, contains indiv
 
 Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback. For programs that read the result, [the format document](docs/loaded-database-format.md) (in Korean) explains every table and column, with example queries.
 
+In a CSV file, cells that contain a comma or a line break must be in double quotes. A row whose number of cells differs from the header row is not saved, because its values could land in the wrong columns; the result tells you which line of the file it is. Fix that line in a text editor. If you open the file in a spreadsheet and save it again, every line gets the same number of cells: the values stay in the wrong columns, and the bad line can no longer be found. If you have the original Excel file (`.xlsx`), you can load that instead of the CSV.
+
 #### Mask personal information while saving
 
 Add `--mask-pii` to `autoetl load`, or press **가리고 저장하기** (mask and save) on the new screen, and the columns that look like personal information are found and changed before they are saved:

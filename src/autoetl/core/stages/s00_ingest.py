@@ -135,6 +135,7 @@ class SourceSpec:
     applied_normalizations: list[str]
     warnings: list[str]
     converted: bool  # load_path가 임시 파일이면 True(컨텍스트가 삭제)
+    uneven: bool = False  # 제목 줄과 칸 수가 다른 데이터 행이 있으면 True
 
 
 def deduplicate_source_names(header: list[str]) -> list[str]:
@@ -661,6 +662,7 @@ def probe_source(path: Path) -> SourceSpec:
             skip_lines = sample_lines[header_rows - 1]
             if header_rows >= 2:
                 applied.append(f"다중 행 헤더 {header_rows}행, 마지막 행 사용")
+        data_widths = widths - Counter(len(row) for row in sample_rows[:header_rows])
     except BaseException:
         if converted:
             load_path.unlink(missing_ok=True)
@@ -678,6 +680,7 @@ def probe_source(path: Path) -> SourceSpec:
         applied_normalizations=applied,
         warnings=warnings,
         converted=converted,
+        uneven=any(count != len(names) for count in data_widths),
     )
 
 

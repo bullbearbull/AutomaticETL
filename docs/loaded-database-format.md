@@ -298,12 +298,14 @@ WHERE o."주문번호" = 1001;
 | `target_table` | 글자 | 없음 | | 들어가려던 업무 표 |
 | `source_row_number` | 정수 | 없음 | | 원본의 몇 번째 행인지. 제목 줄을 빼고 1부터 |
 | `error_category` | 글자 | 없음 | | 저장하지 못한 까닭(`error_category`) |
-| `error_column` | 글자 | 없음 | | 문제가 된 DB 열. 여러 개면 쉼표로 이음 |
+| `error_column` | 글자 | 없음 | | 문제가 된 DB 열. 여러 개면 쉼표로 이음. 어느 열인지 알 수 없으면 빈 글자 |
 | `error_detail` | 글자 | 없음 | | 사람이 읽는 설명. 글은 바뀔 수 있음 |
 | `raw_row_json` | 글자 | 없음 | | 원본 행. 원본의 열 제목과 값으로 만든 JSON이고, 값은 글자이거나 `null` |
 | `quarantined_at` | 글자 | 없음 | | 배치의 `loaded_at`과 같은 시각 |
 
 `raw_row_json`에서는 개인정보로 보이는 열을 언제나 가립니다. 가리지 않고 저장하기를 골랐어도 그렇습니다. 코드로 바꿔 저장하는 키 열은 여기서도 코드이고, 원본 열 하나가 키 열 여러 개가 되었으면 `{"DB 열": "코드"}` 모양입니다.
+
+CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이 어느 열의 것인지 알 수 없어 가릴 수도 없습니다. 그래서 `raw_row_json`은 언제나 `{}`이고, 파일의 몇 번째 줄인지와 칸이 몇 개인지만 `error_detail`에 적습니다.
 
 ### `_etl_masking_keys`: 비밀 키의 이름
 
@@ -745,6 +747,7 @@ WHERE o."주문번호" = 1001;
 
 | 값 | 뜻 |
 | --- | --- |
+| `misaligned_row` | CSV 행의 칸 수가 제목 줄과 다름 |
 | `cast_error` | 값을 열의 형식으로 바꾸지 못함 |
 | `not_null_violation` | 비어 있으면 안 되는 칸이 비어 있음 |
 | `pk_duplicate` | 한 파일 안에서 대표 키가 겹침 |
@@ -788,6 +791,6 @@ WHERE o."주문번호" = 1001;
 | 형식 버전 | 프로그램 버전 | 바뀐 것 |
 | --- | --- | --- |
 | `0.2.0` | 0.2.0b4 | 이 문서의 기준 |
-| 다음 버전 | 아직 내지 않음 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. IP 주소의 등급이 `L1`에서 `L2`로 바뀌어, 가리고 저장하면 이름이나 전화번호처럼 가려짐. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted` |
+| 다음 버전 | 아직 내지 않음 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. IP 주소의 등급이 `L1`에서 `L2`로 바뀌어, 가리고 저장하면 이름이나 전화번호처럼 가려짐. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted`, `error_category`의 `misaligned_row` |
 
 이름을 만드는 방법이 바뀌었으니, 앞선 버전으로 만든 DB에는 이어서 저장하지 말고 새 DB에 저장해 주세요. 원본의 이름이 모두 영어여서 이름이 그대로인 DB에 이어서 저장하면, 먼저 `_etl_datasets`에 새 열 세 개가 더해집니다.
