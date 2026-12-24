@@ -1,7 +1,7 @@
 import type { Locator, Page, Request } from '@playwright/test';
 import { appCopy, buttonCopy, tabLabels } from '../src/copy/common.ts';
 import { fileHistoryCopy } from '../src/copy/fileHistory.ts';
-import { startCopy } from '../src/features/search/copy.ts';
+import { resultCopy, startCopy } from '../src/features/search/copy.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { linesDocxFile } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
@@ -61,6 +61,12 @@ function nameRow(panel: Locator): Locator {
   return panel.locator('[data-file-history-row]');
 }
 
+/** The buttons change color when the index arrives; axe must look after that. */
+async function waitForIndex(panel: Locator): Promise<void> {
+  const search = panel.getByRole('searchbox', { name: resultCopy.searchForm.label });
+  await expect(search).toBeEnabled({ timeout: 20_000 });
+}
+
 async function addTwoVersions(page: Page): Promise<Locator> {
   const panel = await openSearchTab(page);
   await expect(panel.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
@@ -84,6 +90,7 @@ test('a second document with the same name keeps both versions and indexes the n
   await expect.poll(() => lastBuild(builds).length, { timeout: 20_000 }).toBe(1);
   expect(lastBuild(builds)[0]?.text).toContain(LATER_LINE);
   expect(lastBuild(builds)[0]?.text).not.toContain(EARLIER_LINE);
+  await waitForIndex(panel);
   await expectNoAxeViolations(page);
 });
 
@@ -122,6 +129,7 @@ test('Set on the earlier version rebuilds the index with it, and both stay after
   await expect(restoredVersions).toHaveCount(2);
   await expect(restoredVersions.nth(1).getByRole('checkbox')).toBeChecked();
   await expect(restoredVersions.nth(0).getByRole('checkbox')).not.toBeChecked();
+  await waitForIndex(reopened);
   await expectNoAxeViolations(page);
 });
 

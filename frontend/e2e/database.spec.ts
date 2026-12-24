@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { Locator, Page } from '@playwright/test';
 import { appCopy, buttonCopy, errorCopy, tabLabels, workspaceCopy } from '../src/copy/common.ts';
 import {
+  databaseErrorCopy,
   exportCopy,
   maskingKeyCopy,
   piiDialogCopy,
@@ -409,6 +410,44 @@ test('rejects legacy .xls locally with actionable guidance and keeps axe clean o
   ).toEqual([]);
   await expectNoAxeViolations(page);
 });
+
+const VISIT_ROWS = Array.from({ length: 24 }, (_, index) => `V${100 + index},홍길동,010-0000-${1000 + index}`);
+
+const STOPPED_CSVS = [
+  {
+    title: 'a quote that is never closed',
+    // The quote opens on line 4 and swallows every line after it.
+    file: csvPayload(
+      '방문 (1). 최종.csv',
+      ['번호,이름,전화', ...VISIT_ROWS.slice(0, 2), 'V900,"홍길동,010-0000-2000', ...VISIT_ROWS.slice(2)].join('\n'),
+    ),
+    copy: databaseErrorCopy.csvQuoteOpen('방문 (1). 최종.csv', '4'),
+  },
+  {
+    title: 'rows with more cells than the header row',
+    file: csvPayload('방문.csv', ['번호,이름', ...VISIT_ROWS].join('\n')),
+    copy: databaseErrorCopy.csvCellsDiffer(
+      '방문.csv',
+      '제목 줄은 2칸인데 자료는 대부분 3칸이라',
+      '제목 줄에 빠진 이름이 없는지, 제목 줄 위에 다른 글이 없는지, 쉼표나 줄바꿈이 든 칸을 큰따옴표로 묶었는지, ' +
+        '줄 끝에 쉼표가 하나씩 더 있지 않은지',
+    ),
+  },
+];
+
+for (const { title, file, copy } of STOPPED_CSVS) {
+  test(`says what to fix in a CSV with ${title}, not to save it again`, async ({ page }) => {
+    const panel = await openDatabaseTab(page);
+    await pickDatabaseFiles(panel, page, [file]);
+
+    const alert = panel.getByRole('region', { name: workspaceCopy.result, exact: true }).getByRole('alert');
+    await expect(alert).toContainText(copy.what, { timeout: 20_000 });
+    await expect(alert).toContainText(copy.why);
+    await expect(alert).toContainText(copy.how);
+    await expect(alert).not.toContainText(errorCopy.unreadable.how);
+    await expectNoAxeViolations(page);
+  });
+}
 
 test.describe('database tab at 320px wide', () => {
   test.use({ viewport: { width: 320, height: 640 } });
