@@ -136,7 +136,8 @@ def test_unquoted_line_break_sets_both_halves_aside(tmp_path: Path) -> None:
         (6, "7", 2),
     ]
     assert rows == _others(_AT)
-    assert list(islice(aligned_row_numbers(misaligned), 6)) == [1, 2, 3, 4, 7, 8]
+    numbers = aligned_row_numbers([row.row_number for row in misaligned])
+    assert list(islice(numbers, 6)) == [1, 2, 3, 4, 7, 8]
     assert misaligned_reason(misaligned[1], spec) == (
         "파일의 7번째 줄은 칸이 2개(제목 줄은 5개), 6번째 줄에서 끊긴 글일 수 있음"
     )
@@ -228,6 +229,23 @@ def test_quoted_text_that_looks_like_rows_is_one_cell(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param('"1,2,3,4,5\n6,7,8,9,10"', id="text-that-looks-like-rows"),
+        pytest.param('"급함\n연락" 바람', id="text-after-the-quote"),
+    ],
+)
+def test_one_more_cell_beside_text_of_two_lines_sets_only_that_row_aside(
+    tmp_path: Path, text: str
+) -> None:
+    line = f"105,강라온,010-5505-7005,{text},비고5,덤"
+    _, misaligned, rows = _checked(_write(tmp_path, _lines(line)))
+
+    assert misaligned == (MisalignedRow(_AT, first_line=6, last_line=7, cell_count=6),)
+    assert rows == _others(_AT)
+
+
+@pytest.mark.parametrize(
     ("header", "lines", "hint"),
     [
         pytest.param(
@@ -279,6 +297,23 @@ def test_rows_with_nothing_in_them_are_not_reported(tmp_path: Path) -> None:
 
     with pytest.raises(InputError, match="저장할 행이 없다"):
         _checked(_write(tmp_path, [",,,,,,", ",,"]))
+
+
+@pytest.mark.parametrize(
+    ("line", "row_number", "loaded"),
+    [
+        pytest.param(",,,,,,", 6, [1, 2, 3, 4, 7, 8], id="only-commas"),
+        pytest.param("", 5, [1, 2, 3, 4, 6, 7], id="blank-line"),
+    ],
+)
+def test_row_numbers_count_a_row_of_commas_but_not_a_blank_line(
+    tmp_path: Path, line: str, row_number: int, loaded: list[int]
+) -> None:
+    with MultiTableContext([_write(tmp_path, _lines(line, _SHIFTED))]) as mctx:
+        slot = mctx.get_by_name("주문")
+
+    assert [(row.row_number, row.place) for row in slot.misaligned_rows] == [(row_number, "7")]
+    assert list(islice(slot.source_row_numbers(), 6)) == loaded
 
 
 def _saved_by_excel(count: int, *, noted: Sequence[int]) -> list[str]:
@@ -347,6 +382,21 @@ def test_other_ways_to_quote_a_cell_are_understood(
     ]
 
 
+def test_backslash_before_a_quote_is_dropped_only_inside_a_quoted_cell(tmp_path: Path) -> None:
+    lines = _lines(r'105,강라온,010-5505-7005,"3\" 나사, 볼트",비고5')
+    lines[7] = r"108,이서준,010-5508-7008,C:\"자료,비고8"
+    lines[8] = '"109",박하린,010-5509-7009,"첫 줄\n\\"둘째\\", ""줄""",""'
+    spec, misaligned, rows = _checked(_write(tmp_path, lines))
+
+    assert (spec.uneven, misaligned) == (True, ())
+    assert [rows[index][3] for index in (4, 7, 8)] == [
+        '3" 나사, 볼트',
+        r"C:\"자료",
+        '첫 줄\n"둘째", "줄"',
+    ]
+    assert (rows[8][0], rows[8][4]) == ("109", "")
+
+
 def test_double_quoted_file_is_never_read_as_single_quoted(tmp_path: Path) -> None:
     """큰따옴표를 보통 글자로 읽으면 쉼표가 든 칸이 나뉘어, 모자란 줄의 칸 수가 맞아 보인다."""
     lines = [",".join(f'"{cell}"' for cell in _cells(number)) for number in range(1, 13)]
@@ -394,8 +444,9 @@ def test_table_reports_the_rows_it_left_out(tmp_path: Path, line: str) -> None:
     assert not any("강라온" in warning or "급함" in warning for warning in warnings)
 
 
-def test_matching_rows_that_duckdb_cannot_read_are_still_loaded(tmp_path: Path) -> None:
-    path = _write(tmp_path, _lines('105,강라온,010-5505-7005,"급함\n연락" 바람,비고5'))
+@pytest.mark.parametrize("text", ["급함\n연락", "1,2,3,4,5\n6,7,8,9,10"], ids=["words", "commas"])
+def test_matching_rows_that_duckdb_cannot_read_are_still_loaded(tmp_path: Path, text: str) -> None:
+    path = _write(tmp_path, _lines(f'105,강라온,010-5505-7005,"{text}" 바람,비고5'))
     with MultiTableContext([path]) as mctx:
         slot = mctx.get_by_name("주문")
 

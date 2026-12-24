@@ -220,10 +220,11 @@ class TableSlotContext(AnalysisContext):
         self.connection = connection
         self._temp_dir = Path()
         self.misaligned_rows: tuple[MisalignedRow, ...] = ()
+        self.skipped_rows: frozenset[int] = frozenset()
 
     def source_row_numbers(self) -> Iterator[int]:
         """적재한 행이 원본 파일에서 몇 번째 데이터 행인지 차례로 돌려준다."""
-        return aligned_row_numbers(self.misaligned_rows)
+        return aligned_row_numbers(self.skipped_rows)
 
     def close(self) -> None:
         """연결 수명은 부모 `MultiTableContext`가 관리하므로 닫지 않는다."""
@@ -585,6 +586,7 @@ class MultiTableContext:
                 f"{name}: 칸 수나 따옴표가 고르지 않아 행마다 확인하며 {checked.kept:,}행을 읽었다."
             )
         slot.misaligned_rows = checked.misaligned
+        slot.skipped_rows = checked.skipped
         slot.row_count = checked.kept
         slot.spec = replace(
             slot.spec,
