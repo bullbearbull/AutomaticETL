@@ -176,6 +176,8 @@ Add `--mask-pii` to `autoetl load`, or press **가리고 저장하기** (mask an
 
 The codes are made with the secret key on this computer. To get the same codes on another computer, back up the key as described in **Back up and move the ETL masking key** below.
 
+The columns are found by their title and by the shape of their values. Even when the title is only `고객` (customer) or `배송지` (delivery place), a column is masked if its values look like Korean personal names or like addresses with a building number. If a column that was found should stay as it is, choose the columns to mask yourself: on the new screen, choose only those columns in the table structure and press **그대로 저장하기** (save as is); on the command line, use an `--overrides` file instead of `--mask-pii`.
+
 Only the columns that were found are changed. A name or an IP address written in free text, such as a memo or a log message, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
 
 #### DB table and column naming rules

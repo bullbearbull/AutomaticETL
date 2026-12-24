@@ -25,6 +25,7 @@ from autoetl.contracts import (
 )
 from autoetl.core.context import RAW_TABLE, AnalysisContext, quote_identifier
 from autoetl.core.ip_addresses import is_ip_address
+from autoetl.core.personal_values import address_share, name_share
 from autoetl.core.stages.s00_ingest import deduplicate_source_names
 
 SAMPLE_LIMIT = 500
@@ -235,6 +236,99 @@ _PERSON_ROLE_TOKENS = frozenset(
         "registrant",
     }
 )
+# 사람을 가리키지만 회사 이름, 등급, 사람 수를 적는 일도 많은 제목. 값도 이름으로 보일 때만
+# 성명 열로 본다.
+_PEOPLE_TITLES = (
+    "고객",
+    "회원",
+    "담당",
+    "직원",
+    "사원",
+    "대표",
+    "대표이사",
+    "관리자",
+    "책임자",
+    "판매자",
+    "판매원",
+    "사용자",
+    "이용자",
+    "팀장",
+    "팀원",
+    "기사",
+    "운전자",
+    "소유자",
+    "소유주",
+    "차주",
+    "세대주",
+    "입주자",
+    "명의자",
+    "처리자",
+    "확인자",
+    "검토자",
+    "기안자",
+    "입력자",
+    "수정자",
+    "추천인",
+    "추천자",
+    "인수자",
+    "인계자",
+    "학부모",
+    "부모",
+    "아버지",
+    "어머니",
+    "배우자",
+    "자녀",
+    "의사",
+    "주치의",
+    "간호사",
+    "원장",
+    "선생님",
+    "교수",
+    "선수",
+    "저자",
+    "발표자",
+    "연락인",
+    "연락자",
+    "이수자",
+    "합격자",
+    "근무자",
+    "당직자",
+    "인솔자",
+    "멤버",
+    "스태프",
+    "매니저",
+)
+_PEOPLE_TOKENS = frozenset(
+    {
+        "customer",
+        "client",
+        "member",
+        "user",
+        "employee",
+        "staff",
+        "manager",
+        "owner",
+        "author",
+        "seller",
+        "driver",
+        "contact",
+        "agent",
+        "person",
+    }
+)
+# 지역 이름 없이 `가상로 12`나 `101동 1203호`만 적기도 하는 제목. `집`·`회사`나 지역만 적는 일도
+# 많아, 값도 주소로 보일 때만 주소 열로 본다.
+_PLACE_TITLES = (
+    "배송지",
+    "배달지",
+    "수령지",
+    "자택",
+    "주거지",
+    "본적",
+    "등록기준지",
+    "도로명",
+    "지번",
+)
 # `성 명`처럼 글자 사이를 띄운 제목
 _SPACED_NAME_TITLES = frozenset({"성명", "이름", "성함"})
 _TITLE_SEPARATOR_RE = re.compile(r"[\W_]+")
@@ -379,10 +473,34 @@ _RRN_TOKENS = (
     "residentnumber",
 )
 _CARD_HINTS = ("카드번호", "card_no", "card_number", "credit_card")
+# 여권번호·운전면허번호·개인통관고유부호를 적는 제목. 띄어쓰기와 밑줄을 빼고 견준다.
+_IDENTITY_NUMBER_TITLES = (
+    "여권번호",
+    "운전면허번호",
+    "통관고유부호",
+    "개인통관번호",
+    "passportno",
+    "passportnum",
+    "passportnumber",
+    "driverlicenseno",
+    "driverlicensenumber",
+    "driverslicenseno",
+    "driverslicensenumber",
+)
+# `여권`·`면허번호`처럼 짧은 제목은 값의 모양까지 맞아야 한다.
+_IDENTITY_NUMBER_SHAPES = (
+    (("여권", "passport"), re.compile(r"[A-Z]{1,2}\d{7,8}|[A-Z]\d{3}[A-Z]\d{4}")),
+    (
+        ("면허", "license", "licence"),
+        re.compile(r"(?:\d{2}|[가-힣]{2})[- ]?\d{2}[- ]?\d{6}[- ]?\d{2}"),
+    ),
+    (("통관", "customs"), re.compile(r"P\d{12}")),
+)
 
 _LEVEL_BY_TYPE: dict[SensitiveType, SensitivityLevel] = {
     SensitiveType.RESIDENT_REGISTRATION_NUMBER: SensitivityLevel.L3,
     SensitiveType.FOREIGNER_REGISTRATION_NUMBER: SensitivityLevel.L3,
+    SensitiveType.IDENTITY_NUMBER: SensitivityLevel.L3,
     SensitiveType.CARD_NUMBER: SensitivityLevel.L3,
     SensitiveType.BANK_ACCOUNT: SensitivityLevel.L2,
     SensitiveType.PHONE_NUMBER: SensitivityLevel.L2,
@@ -407,6 +525,9 @@ _MASKING_POLICY: dict[SensitiveType, str] = {
     ),
     SensitiveType.FOREIGNER_REGISTRATION_NUMBER: (
         "법정 고유식별정보(L3): 저장 암호화 필수, 조회 시 뒤 7자리 마스킹 및 접근 통제"
+    ),
+    SensitiveType.IDENTITY_NUMBER: (
+        "여권·면허 등 신분 번호(L3): 저장 암호화 필수, 조회 시 가운데 글자 마스킹 및 접근 통제"
     ),
     SensitiveType.CARD_NUMBER: (
         "결제 민감정보(L3): 토큰화 또는 암호화 저장, 중간 8자리 마스킹(PCI-DSS)"
@@ -495,14 +616,19 @@ def _strip_required_field_mark(value: str) -> str:
     return value[:end]
 
 
-def _ends_with_person_role(tokenized_name: str) -> bool:
-    """제목이 `구매자`·`받는 사람`·`buyer_name`처럼 사람을 가리키는 말로 끝나는지 본다."""
+def _title_words(tokenized_name: str) -> tuple[list[str], str]:
+    """제목의 낱말들과, 그 낱말을 이어 붙인 제목. 입력 조건 표시와 끝 번호는 뺀다."""
     title = _strip_required_field_mark(tokenized_name.lower())
     words = [word for word in _TITLE_SEPARATOR_RE.split(title) if word]
     # `참석자1`·`attendee_2`처럼 같은 열이 여러 개일 때 붙는 번호
     while words and words[-1].isdecimal():
         words.pop()
-    joined = "".join(words).rstrip("0123456789")
+    return words, "".join(words).rstrip("0123456789")
+
+
+def _ends_with_person_role(tokenized_name: str) -> bool:
+    """제목이 `구매자`·`받는 사람`·`buyer_name`처럼 사람을 가리키는 말로 끝나는지 본다."""
+    words, joined = _title_words(tokenized_name)
     if joined in _SPACED_NAME_TITLES or joined.endswith(_PERSON_ROLE_TITLES):
         return True
     if words and words[-1] == "name":
@@ -525,6 +651,35 @@ def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
     if _strip_required_field_mark(low).endswith(_PERSON_NAME_NON_NAME_SUFFIXES):
         return False
     return not name_matches(tokenized_name, _PERSON_NAME_NON_NAME_TOKENS)
+
+
+def _identity_number_share(tokenized_name: str, samples: Sequence[str]) -> float:
+    """여권번호·운전면허번호·개인통관고유부호 열이면 그렇게 보이는 값의 비율, 아니면 0."""
+    _, title = _title_words(tokenized_name)
+    share = 0.0
+    for hints, shape in _IDENTITY_NUMBER_SHAPES:
+        if samples and any(hint in title for hint in hints):
+            hits = sum(shape.fullmatch(value.upper()) is not None for value in samples)
+            share = max(share, hits / len(samples))
+    if title.endswith(_IDENTITY_NUMBER_TITLES):
+        return max(share, 0.80)
+    return share if share >= VALUE_MATCH_THRESHOLD else 0.0
+
+
+def _type_by_values(
+    tokenized_name: str, samples: Sequence[str]
+) -> tuple[SensitiveType, float] | None:
+    """제목만으로는 알 수 없는 열에 사람 이름이나 주소가 들었는지 값을 보고 판정한다."""
+    words, title = _title_words(tokenized_name)
+    people = title.removesuffix("명").endswith(_PEOPLE_TITLES) or (
+        bool(words) and words[-1] in _PEOPLE_TOKENS
+    )
+    if people or not any(word in title for word in _ENTITY_NAME_EXCLUSIONS):
+        share = name_share(samples, about_people=people)
+        if share:
+            return SensitiveType.NAME, share
+    share = address_share(samples, about_places=title.endswith(_PLACE_TITLES))
+    return (SensitiveType.ADDRESS, share) if share else None
 
 
 def _ip_address_share(col_name: str, samples: Sequence[str]) -> float:
@@ -685,8 +840,11 @@ def _classify_column(
     phone_hint = _contains_hint(col_name, _PHONE_HINTS)
     dob_hint = _contains_hint(col_name, _DOB_HINTS)
     address_hint = _contains_hint(col_name, _ADDRESS_HINTS) and not email_hint
+    identity_share = _identity_number_share(tokenized_name, samples)
     if rrn_hint:
         _add(SensitiveType.RESIDENT_REGISTRATION_NUMBER, "name_hint", 0.92, max(best_rate, 0.80))
+    if identity_share:
+        _add(SensitiveType.IDENTITY_NUMBER, "name_hint", 0.90, identity_share)
     if card_hint:
         _add(SensitiveType.CARD_NUMBER, "name_hint", 0.88, max(best_rate, 0.80))
     if bank_hint:
@@ -706,7 +864,16 @@ def _classify_column(
     # `담당자연락처`·`신청자생년월일`처럼 다른 개인정보 유형 힌트가 있으면
     # 그 유형의 열이지 성명이 아니다.
     has_other_type_hint = any(
-        (rrn_hint, card_hint, bank_hint, phone_hint, email_hint, dob_hint, address_hint)
+        (
+            rrn_hint,
+            card_hint,
+            bank_hint,
+            phone_hint,
+            email_hint,
+            dob_hint,
+            address_hint,
+            identity_share,
+        )
     )
     if (
         not has_other_type_hint
@@ -714,6 +881,12 @@ def _classify_column(
         and phys in {None, PhysicalType.STRING}
     ):
         _add(SensitiveType.NAME, "name_hint", 0.86, max(best_rate, 0.80))
+
+    # 4. 제목으로도 값의 형식으로도 알 수 없던 열은 값이 사람 이름이나 주소로 보이는지 살핀다.
+    if not detected and phys in {None, PhysicalType.STRING}:
+        found = _type_by_values(tokenized_name, samples)
+        if found is not None:
+            _add(found[0], "value_shape", 0.75, found[1])
 
     if not detected:
         return None, notes
