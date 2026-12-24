@@ -58,8 +58,9 @@ _IDENTIFYING_TYPES = frozenset(
 
 _NOT_WORD = r"[^\p{L}\p{N}]+"
 
-# IP 주소에서 앞의 `[`와 IPv4를 뜻하는 `::ffff:`, 뒤의 포트·장치 이름·네트워크 길이
-_AROUND_ADDRESS = r"^\[?(?:::ffff:)?|[\]%/].*$"
+# IP 주소에서 앞의 `[`와 `::`(IPv4를 뜻하는 `::ffff:`까지), 뒤의 포트·장치 이름·네트워크 길이.
+# `::1`처럼 `::` 뒤에 한 묶음뿐인 주소는 너무 짧아, 떼고 나면 아래 모양에 맞지 않는다.
+_AROUND_ADDRESS = r"^\[?(?:::(?:ffff:)?)?|[\]%/].*$"
 _IPV4_WITH_PORT = r"^([0-9.]+):[0-9]+$"
 _ADDRESS_SHAPE = "[0-9a-f]+[.:]+[0-9a-f][0-9a-f.:]*"
 

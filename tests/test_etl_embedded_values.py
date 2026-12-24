@@ -64,6 +64,7 @@ _ONE_TABLE = NamedTableInput(
 _IPV4 = tuple(f"10.0.{index % 3}.{index + 1}" for index in range(12))
 _IPV6 = tuple(f"2001:db8:{index % 3}::{index + 8:x}" for index in range(12))
 _LOCAL_IPV6 = tuple(f"fe80::{index + 1:x}" for index in range(12))
+_ZERO_START_IPV6 = tuple(f"::abcd:{index % 3}:{index + 8:x}" for index in range(12))
 _TEXT_KEY = NamedTableInput(
     "files",
     ("file_name", "pages"),
@@ -467,7 +468,11 @@ def test_names_are_found_however_the_file_name_is_written(pattern: str) -> None:
         "[{address}] login",
     ],
 )
-@pytest.mark.parametrize("addresses", [_IPV4, _IPV6, _LOCAL_IPV6], ids=["v4", "v6", "v6-local"])
+@pytest.mark.parametrize(
+    "addresses",
+    [_IPV4, _IPV6, _LOCAL_IPV6, _ZERO_START_IPV6],
+    ids=["v4", "v6", "v6-local", "v6-zero-start"],
+)
 @pytest.mark.parametrize("rewritten", [False, True], ids=["as-is", "with-hyphens-in-capitals"])
 def test_addresses_are_found_however_the_text_is_written(
     pattern: str, addresses: tuple[str, ...], rewritten: bool
