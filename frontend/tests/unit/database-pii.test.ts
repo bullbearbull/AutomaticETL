@@ -138,11 +138,12 @@ test('extractPiiColumns matches backend mask_value previews and builds factual r
           target_table: 'kyc',
           load_order_index: 0,
           column_mappings: [],
-          sensitive_columns: ['rrn', 'acct', 'client_ip', 'biz_no', 'secret_note'],
+          sensitive_columns: ['rrn', 'passport', 'acct', 'client_ip', 'biz_no', 'secret_note'],
           column_masking: {},
           expected_row_count: 1,
           notes: [
             '민감(PII) 컬럼 `rrn` [L3 / resident_registration_number]: 주민등록번호 뒷자리 마스킹',
+            '민감(PII) 컬럼 `passport` [L3 / identity_number]: 가운데 글자 마스킹',
             '민감(PII) 컬럼 `acct` [L2 / bank_account]: 계좌 마스킹',
             '민감(PII) 컬럼 `client_ip` [L2 / ip_address]: IP 마지막 옥텟 마스킹',
             '민감(PII) 컬럼 `biz_no` [L1 / business_registration_number]: 사업자번호 뒷자리 마스킹',
@@ -154,6 +155,8 @@ test('extractPiiColumns matches backend mask_value previews and builds factual r
 
   const byCol = new Map(extractPiiColumns(analysis, {}).map((item) => [item.sourceColumn, item]));
   assert.equal(byCol.get('rrn')?.maskExample, '900101-1******');
+  assert.equal(byCol.get('passport')?.maskExample, 'M1*****78');
+  assert.deepEqual(byCol.get('passport')?.typeLabels, ['여권·면허번호']);
   assert.equal(byCol.get('acct')?.maskExample, '110-***-***789');
   assert.equal(byCol.get('client_ip')?.maskExample, '192.168.1.***');
   assert.equal(byCol.get('biz_no')?.maskExample, '123-**-***90');

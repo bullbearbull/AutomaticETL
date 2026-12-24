@@ -351,7 +351,9 @@ def mask_value(
     if stype is SensitiveType.ADDRESS:
         tokens = s.split()
         if len(tokens) >= 3:
-            return f"{tokens[0]} {tokens[1]} ***"
+            # `가상로 12 101호`처럼 지역 이름 없이 적은 주소는 번지가 앞에 온다.
+            region = [token for token in tokens[:2] if not any(ch.isdigit() for ch in token)]
+            return " ".join([*region, "***"])
         half = max(1, len(s) // 2)
         return s[:half] + "***"
 

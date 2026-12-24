@@ -54,6 +54,7 @@ _IDENTIFYING_TYPES = frozenset(
         SensitiveType.EMAIL,
         SensitiveType.RESIDENT_REGISTRATION_NUMBER,
         SensitiveType.FOREIGNER_REGISTRATION_NUMBER,
+        SensitiveType.IDENTITY_NUMBER,
         SensitiveType.CARD_NUMBER,
         SensitiveType.BANK_ACCOUNT,
         SensitiveType.IP_ADDRESS,
