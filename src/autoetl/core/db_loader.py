@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
+from itertools import takewhile
 from operator import itemgetter
 from pathlib import Path
 from typing import Any, TypeVar, cast
@@ -354,8 +355,9 @@ def mask_value(
             # `가상로 12 101호`처럼 지역 이름 없이 적은 주소는 번지가 앞에 온다.
             region = [token for token in tokens[:2] if not any(ch.isdigit() for ch in token)]
             return " ".join([*region, "***"])
-        half = max(1, len(s) // 2)
-        return s[:half] + "***"
+        half = s[: max(1, len(s) // 2)]
+        # `가상로12 101호`처럼 붙여 적은 번지도 남기지 않는다.
+        return "".join(takewhile(lambda ch: not ch.isdigit(), half)) + "***"
 
     if stype is SensitiveType.IP_ADDRESS:
         masked_address = mask_ip_address(s)

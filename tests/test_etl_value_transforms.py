@@ -59,6 +59,8 @@ from autoetl.core.multi_context import NamedTableInput
         (SensitiveType.ADDRESS, "가상로 12 101호", "가상로 ***"),
         (SensitiveType.ADDRESS, "가상아파트 101동 1203호", "가상아파트 ***"),
         (SensitiveType.ADDRESS, "가상로12길 3 2층", "***"),
+        (SensitiveType.ADDRESS, "가상로12 101호", "가상로***"),
+        (SensitiveType.ADDRESS, "예시동 123-4", "예시동 ***"),
         (SensitiveType.IDENTITY_NUMBER, "M00000000", "M0*****00"),
         (SensitiveType.IDENTITY_NUMBER, "11-00-000000-00", "11******00"),
         (SensitiveType.IP_ADDRESS, "203.0.113.7", "203.0.113.***"),
