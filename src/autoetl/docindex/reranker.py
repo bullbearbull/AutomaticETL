@@ -64,6 +64,16 @@ def _sigmoid(x: float) -> float:
     return z / (1.0 + z)
 
 
+def _pick_pad_token(token_to_id: Any) -> tuple[int, str]:
+    """패딩 ID와 토큰을 찾는다. 없으면 0과 `<pad>`를 쓴다."""
+    # XLM-RoBERTa/Jina/BGE-M3(<pad>=1)와 BERT/MiniLM([PAD]=0)의 패딩 ID를 정확히 맞춘다.
+    for candidate_tok in ("<pad>", "[PAD]", "<|pad|>"):
+        resolved = token_to_id(candidate_tok)
+        if resolved is not None:
+            return int(resolved), candidate_tok
+    return 0, "<pad>"
+
+
 def _slice_windows(
     text: str,
     *,
@@ -193,20 +203,18 @@ class OnnxCrossEncoderReranker:
                     f"리랭커 `tokenizer.json` 파일이 없다: {self._tokenizer_path}"
                 )
             tok = self._tok_mod.Tokenizer.from_file(str(self._tokenizer_path))
-            tok.enable_truncation(max_length=self._max_length)
-            # XLM-RoBERTa/Jina/BGE-M3(<pad>=1)와 BERT/MiniLM([PAD]=0)의 패딩 ID를 정확히 맞춘다.
-            pad_id: int | None = None
-            pad_token = "<pad>"
-            for candidate_tok in ("<pad>", "[PAD]", "<|pad|>"):
-                resolved = tok.token_to_id(candidate_tok)
-                if resolved is not None:
-                    pad_id = int(resolved)
-                    pad_token = candidate_tok
-                    break
-            if pad_id is None:
-                pad_id = 0
-            tok.enable_padding(pad_id=pad_id, pad_token=pad_token)
-            self._tokenizer = tok
+            if hasattr(tok, "enable_truncation"):
+                tok.enable_truncation(max_length=self._max_length)
+                pad_id, pad_token = _pick_pad_token(tok.token_to_id)
+                tok.enable_padding(pad_id=pad_id, pad_token=pad_token)
+                self._tokenizer = tok
+            else:
+                # tokenizers 1.x는 설정 객체를 compile()한 결과로만 인코딩한다.
+                tok.truncation = self._tok_mod.Truncation(max_length=self._max_length)
+                compiled = tok.compile()
+                pad_id, pad_token = _pick_pad_token(compiled.token_to_id)
+                tok.padding = self._tok_mod.Padding(pad_id=pad_id, pad_token=pad_token)
+                self._tokenizer = tok.compile()
         return self._session, self._tokenizer
 
     def _run_batch(self, pairs: list[tuple[str, str]]) -> list[float]:
