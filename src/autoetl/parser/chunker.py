@@ -57,6 +57,24 @@ def _split_long_prose(text: str, max_chars: int, overlap_chars: int) -> list[str
     """단일 초대형 문단을 줄바꿈·문장·공백 경계 우선으로 오버랩 분할한다."""
     if len(text) <= max_chars:
         return [text]
+
+    import re
+    from bisect import bisect_left
+
+    # Preserve complete numeric tokens that can fit within a single chunk.
+    numbers = [
+        (match.start(), match.end())
+        for match in re.finditer(r"\d+(?:,\d+)*(?:\.\d+)?", text)
+        if len(match.group()) <= max_chars
+    ]
+    number_starts = [left for left, _ in numbers]
+
+    def containing_number(boundary: int) -> tuple[int, int] | None:
+        index = bisect_left(number_starts, boundary) - 1
+        if index >= 0 and boundary < numbers[index][1]:
+            return numbers[index]
+        return None
+
     chunks: list[str] = []
     start = 0
     n = len(text)
@@ -73,12 +91,19 @@ def _split_long_prose(text: str, max_chars: int, overlap_chars: int) -> list[str
                     break
             if cut > start:
                 end = cut
+            number = containing_number(end)
+            if number is not None and number[0] > start:
+                end = number[0]
         piece = text[start:end].strip()
         if piece:
             chunks.append(piece)
         if end >= n:
             break
         next_start = max(start + 1, end - safe_overlap)
+        # Do not introduce a partial number at the start of an overlap.
+        number = containing_number(next_start)
+        if number is not None:
+            next_start = number[1]
         start = next_start
     return chunks
 

@@ -304,6 +304,23 @@ autoetl ui
 
 Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only and rejects processing requests (POST) sent from other sites.
 
+When you start the server, the browser opens an address containing the access token for this run (`/?token=…`). After you log in, the token is stored in a browser session cookie, so as long as you keep the browser open, you can also open addresses without a token (`http://127.0.0.1:8765/`, `…/classic`). If you restart the browser or restart the server with a new token, you will see an access instructions page instead of the web screen. Open the `?token=…` address printed in the terminal again.
+
+When you use the frontend development server (`npm run dev`) to call the API, use the same token in both terminals. The access token must be at least 16 characters long and may contain only uppercase and lowercase English letters, digits, `-` and `_`.
+
+```bash
+# Terminal 1: start the server (keep this terminal open)
+autoetl ui
+```
+
+```bash
+# Terminal 2: copy the value after `?token=` in the address printed in Terminal 1, then start the development server
+export AUTOETL_UI_TOKEN="<token-printed-in-the-terminal>"
+cd frontend && npm run dev
+```
+
+If you want to choose the token in advance, run `export AUTOETL_UI_TOKEN=…` with the same value in both terminals before starting the respective servers.
+
 Every tab follows the same **Add → Review & adjust → Export** steps. Each tab has its own address (`http://127.0.0.1:8765/#extract`, `#database`, `#search`, `#settings`), and the browser asks before a reload or close while files or results are on screen. The preview address `/next/` opens the same screen. The screen text is in Korean.
 
 Files you add on the screen are kept on this PC in `autoetl/history/` under your user configuration folder: `~/.config/autoetl/history/` on Linux, `~/Library/Application Support/autoetl/history/` on macOS and `%APPDATA%\autoetl\history\` on Windows. Set `AUTOETL_HISTORY_DIR` to use another folder. Adding a file with the same name again keeps both, listed by the time you added them, and you can pin the version to use. Delete one or all of them in the settings tab.

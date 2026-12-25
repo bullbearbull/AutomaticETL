@@ -606,3 +606,49 @@ def test_open_stream_delegates_with_extended_cap(tmp_path: Path) -> None:
         assert pkg.open_stream("xl/sharedStrings.xml") == b"<sst/>"
         with pytest.raises(ParserInputError, match="허용 상한"):
             pkg.open_stream("xl/sharedStrings.xml", max_bytes=2)
+
+
+@pytest.mark.parametrize(
+    ("num_fmt_id", "fmt_code", "expected"),
+    [
+        (46, "", "duration"),
+        (164, "[h]:mm", "duration"),
+        (164, "[h]:mm:ss", "duration"),
+        (164, "m/d", "date"),
+        (164, 'm"월" d"일"', "date"),
+        (164, "mmm-d", "date"),
+        (164, "mm:ss", "time"),
+        (164, '0"일"', "general"),
+        (164, '#,##0"원"', "comma"),
+    ],
+)
+def test_classify_duration_and_month_day_formats(
+    num_fmt_id: int, fmt_code: str, expected: str
+) -> None:
+    assert _classify_format_code(num_fmt_id, fmt_code) == expected
+
+
+def test_format_excel_number_durations_and_month_day_dates() -> None:
+    assert format_excel_number("1.5", XlsxCellStyle(num_fmt_id=164, fmt_code="[h]:mm")) == "36:00"
+    assert (
+        format_excel_number("1.5", XlsxCellStyle(num_fmt_id=164, fmt_code="[h]:mm:ss"))
+        == "36:00:00"
+    )
+    assert format_excel_number("1.5", XlsxCellStyle(num_fmt_id=46)) == "36:00:00"
+    assert (
+        format_excel_number("45000", XlsxCellStyle(num_fmt_id=164, fmt_code="m/d")) == "2023-03-15"
+    )
+    assert (
+        format_excel_number("45000", XlsxCellStyle(num_fmt_id=164, fmt_code='m"월" d"일"'))
+        == "2023-03-15"
+    )
+    assert (
+        format_excel_number("45000", XlsxCellStyle(num_fmt_id=164, fmt_code="mmm-d"))
+        == "2023-03-15"
+    )
+    assert format_excel_number("42", XlsxCellStyle(num_fmt_id=164, fmt_code='0"일"')) == "42"
+    assert (
+        format_excel_number("1234", XlsxCellStyle(num_fmt_id=164, fmt_code='#,##0"원"')) == "1,234"
+    )
+    assert format_excel_number("0.5", XlsxCellStyle(num_fmt_id=164, fmt_code="mm:ss")) == "12:00:00"
+    assert format_excel_number("-1.5", XlsxCellStyle(num_fmt_id=164, fmt_code="[h]:mm")) == "-1.5"

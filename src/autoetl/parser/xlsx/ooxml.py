@@ -89,12 +89,16 @@ _BUILTIN_DATE_FMT_IDS = frozenset(
         58,
     }
 )
-_BUILTIN_TIME_FMT_IDS = frozenset({18, 19, 20, 21, 45, 46, 47})
+_BUILTIN_TIME_FMT_IDS = frozenset({18, 19, 20, 21, 45, 47})
+_BUILTIN_DURATION_FMT_IDS = frozenset({46})
 _BUILTIN_DATETIME_FMT_IDS = frozenset({22})
 _BUILTIN_PERCENT_FMT_IDS = frozenset({9, 10})
 _BUILTIN_COMMA_FMT_IDS = frozenset({3, 4, 37, 38, 39, 40, 41, 42, 43, 44})
 
 _QUOTED_OR_BRACKET_RE = re.compile(r'"[^"]*"|\[[^\]]*\]|\\.')
+_QUOTED_OR_ESCAPE_RE = re.compile(r'"[^"]*"|\\.')
+_DURATION_TOKEN_RE = re.compile(r"\[(?:h+|m+|s+)\]", re.IGNORECASE)
+_MONTH_DAY_DATE_RE = re.compile(r"(?:m{1,4}[^a-z]*d{1,2}|d{1,2}[^a-z]*m{1,4})")
 
 
 def col_letters_to_index(letters: str) -> int:
@@ -177,11 +181,13 @@ class XlsxStyleCatalog:
 
 
 def _classify_format_code(num_fmt_id: int, fmt_code: str) -> str:
-    """Excel 숫자 서식에서 `datetime`/`date`/`time`/`percent`/`comma`/`general`을 판별한다."""
+    """Excel 숫자 서식의 종류(datetime·date·time·duration·percent·comma·general)를 판별한다."""
     if num_fmt_id in _BUILTIN_DATETIME_FMT_IDS:
         return "datetime"
     if num_fmt_id in _BUILTIN_DATE_FMT_IDS:
         return "date"
+    if num_fmt_id in _BUILTIN_DURATION_FMT_IDS:
+        return "duration"
     if num_fmt_id in _BUILTIN_TIME_FMT_IDS:
         return "time"
     if num_fmt_id in _BUILTIN_PERCENT_FMT_IDS:
@@ -193,10 +199,15 @@ def _classify_format_code(num_fmt_id: int, fmt_code: str) -> str:
 
     # 양수 섹션(첫 번째 `;` 이전)에서 리터럴/색상/로캘 태그 제거
     first_sec = fmt_code.split(";", 1)[0]
+    unquoted = _QUOTED_OR_ESCAPE_RE.sub("", first_sec)
     cleaned = _QUOTED_OR_BRACKET_RE.sub("", first_sec).lower()
     if "%" in cleaned:
         return "percent"
-    has_date = any(tok in cleaned for tok in ("yy", "dd", "년", "월", "일"))
+    if _DURATION_TOKEN_RE.search(unquoted):
+        return "duration"
+    has_date = any(tok in cleaned for tok in ("yy", "dd", "년", "월", "일")) or bool(
+        _MONTH_DAY_DATE_RE.search(cleaned)
+    )
     has_time = any(tok in cleaned for tok in ("h", "ss", "am/pm", "시", "분"))
     if has_date and has_time:
         return "datetime"
@@ -326,6 +337,17 @@ def format_excel_number(
     kind = (
         _classify_format_code(style.num_fmt_id, style.fmt_code) if style is not None else "general"
     )
+
+    if kind == "duration" and math.isfinite(num) and num >= 0 and style is not None:
+        total_sec = round(num * 86400)
+        hours, rem = divmod(total_sec, 3600)
+        minutes, seconds = divmod(rem, 60)
+        first_sec = style.fmt_code.split(";", 1)[0]
+        unquoted = _QUOTED_OR_ESCAPE_RE.sub("", first_sec).lower()
+        show_seconds = style.num_fmt_id in _BUILTIN_DURATION_FMT_IDS or "s" in unquoted
+        if show_seconds:
+            return f"{hours}:{minutes:02d}:{seconds:02d}"
+        return f"{hours}:{minutes:02d}"
 
     if kind in ("date", "datetime", "time") and math.isfinite(num):
         dt = _serial_to_datetime(num, date1904=date1904)

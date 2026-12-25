@@ -359,3 +359,42 @@ def test_chunk_document_emits_heading_only_sections_with_pages() -> None:
     assert "Conclusion" in mixed_chunks[2].section_path
     assert mixed_chunks[3].text == "Appendix Cover"
     assert mixed_chunks[3].page_start == 4
+
+
+@pytest.mark.parametrize(
+    "text,max_chars,numbers",
+    [
+        ("매출은 1,234,567원이며 이익은 3.14159265%이다.", 12, ("1,234,567", "3.14159265")),
+        ("금액은123456원입니다", 6, ("123456",)),
+        ("수량은123,456개입니다", 8, ("123,456",)),
+        ("비율은3.14159%입니다", 7, ("3.14159",)),
+    ],
+)
+def test_split_long_prose_preserves_fitting_numbers(
+    text: str, max_chars: int, numbers: tuple[str, ...]
+) -> None:
+    from autoetl.parser.chunker import _split_long_prose
+
+    parts = _split_long_prose(text, max_chars, 0)
+    assert all(0 < len(part) <= max_chars for part in parts)
+    assert "".join("".join(parts).split()) == "".join(text.split())
+    assert all(any(number in part for part in parts) for number in numbers)
+
+
+def test_split_long_prose_overlong_number_still_splits() -> None:
+    from autoetl.parser.chunker import _split_long_prose
+
+    assert _split_long_prose("12345678901234567890", 8, 0) == [
+        "12345678",
+        "90123456",
+        "7890",
+    ]
+
+
+def test_split_long_prose_overlap_does_not_start_inside_number() -> None:
+    from autoetl.parser.chunker import _split_long_prose
+
+    parts = _split_long_prose("금액은123456원입니다다음문장", 10, 3)
+    assert parts[0] == "금액은123456원"
+    assert parts[1].startswith("원")
+    assert all(len(part) <= 10 for part in parts)

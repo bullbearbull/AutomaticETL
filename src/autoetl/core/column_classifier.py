@@ -45,6 +45,9 @@ _ORDINAL_DICTS: tuple[tuple[str, ...], ...] = (
     ("매우 낮음", "낮음", "보통", "높음", "매우 높음"),
     ("최하", "하", "중", "상", "최상"),
     ("하", "중", "상"),
+    ("초급", "중급", "고급"),
+    ("미흡", "보통", "우수"),
+    ("매우 불만족", "불만족", "보통", "만족", "매우 만족"),
     ("xs", "s", "m", "l", "xl", "xxl"),
     ("very low", "low", "medium", "high", "very high"),
     ("low", "medium", "high"),
@@ -57,7 +60,8 @@ _ORDINAL_DICTS: tuple[tuple[str, ...], ...] = (
 
 # 숫자 접두/접미 서열 패턴 (예: 1단계/2단계/3단계, Lv1/Lv2, 1등급/2등급)
 _RANKED_PREFIX_RE = re.compile(r"^(lv\.?|level\s*|tier\s*|grade\s*|step\s*|p)(\d+)$", re.IGNORECASE)
-_RANKED_SUFFIX_RE = re.compile(r"^(\d+)\s*(단계|등급|차|분기|학년|급|순위|위)$")
+_RANKED_SUFFIX_RE = re.compile(r"^(\d+)\s*(단계|등급|차|분기|학년|학기|주차|일차|급|순위|위)$")
+_RANKED_JE_SUFFIX_RE = re.compile(r"^제\s*(\d+)\s*(차|분기)$")
 
 # 한국어 표기 날짜 (예: 2026년 11월 23일, 2026년 4월 1일)
 _KOREAN_DATE_RE = re.compile(r"^\d{4}년\s*\d{1,2}월\s*\d{1,2}일$")
@@ -107,6 +111,8 @@ def detect_ordinal_order(distinct_values: Sequence[str]) -> list[str]:
         m = _RANKED_SUFFIX_RE.fullmatch(v)
         if m:
             suffix_parsed.append((m.group(2), int(m.group(1)), v))
+        elif m := _RANKED_JE_SUFFIX_RE.fullmatch(v):
+            suffix_parsed.append(("제" + m.group(2), int(m.group(1)), v))
     if len(suffix_parsed) == len(cleaned) and len({p[0] for p in suffix_parsed}) == 1:
         return [v for _, _, v in sorted(suffix_parsed, key=lambda x: x[1])]
 

@@ -459,3 +459,31 @@ def test_phone_classification_keeps_optional_parts_and_requires_final_digits() -
     assert columns["accepted"].category is ColumnRoleCategory.CODE_IDENTIFIER
     assert any(reason.startswith("전화번호 형식") for reason in columns["accepted"].reasons)
     assert columns["rejected"].category is ColumnRoleCategory.FREE_TEXT
+
+
+@pytest.mark.parametrize(
+    "values,expected",
+    [
+        (["고급", "초급", "중급"], ["초급", "중급", "고급"]),
+        (["우수", "미흡", "보통"], ["미흡", "보통", "우수"]),
+        (
+            ["매우 만족", "보통", "매우 불만족", "만족", "불만족"],
+            ["매우 불만족", "불만족", "보통", "만족", "매우 만족"],
+        ),
+        (["2학기", "1학기"], ["1학기", "2학기"]),
+        (["10주차", "2주차", "1주차"], ["1주차", "2주차", "10주차"]),
+        (["2일차", "1일차", "10일차"], ["1일차", "2일차", "10일차"]),
+        (["제10차", "제2차", "제1차"], ["제1차", "제2차", "제10차"]),
+        (["제2분기", "제1분기"], ["제1분기", "제2분기"]),
+        (["제 2 차", "제 1 차"], ["제 1 차", "제 2 차"]),
+        (["서울", "부산", "대구"], []),
+        (["사원", "대리", "과장"], []),
+        (["제1차", "제2분기"], []),
+        (["1주차", "2일차"], []),
+        (["만족", "보통", "불만족"], ["불만족", "보통", "만족"]),
+    ],
+)
+def test_detect_ordinal_order_additional_korean_scales(
+    values: list[str], expected: list[str]
+) -> None:
+    assert detect_ordinal_order(values) == expected
