@@ -68,6 +68,7 @@ from autoetl.parser.pdf.tables import (
     extract_ruled_tables,
 )
 from autoetl.parser.pdf.visuals import (
+    LogoSignature,
     TextQualityStats,
     VisualDetectionResult,
     analyze_text_quality,
@@ -111,7 +112,7 @@ def _precheck_table_regions(
     *,
     certain_spans: dict[int, frozenset[int]],
     detect_borderless: bool,
-    repeating_logo_keys: set[tuple[int, int, int, int]],
+    repeating_logo_keys: set[LogoSignature],
 ) -> dict[int, _TableRegionPrecheck]:
     """머리글/바닥글 판정에서 표 행으로 보호할 페이지별 표 영역을 미리 탐지한다.
 

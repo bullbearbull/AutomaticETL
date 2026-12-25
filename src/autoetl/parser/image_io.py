@@ -152,9 +152,10 @@ def decode_pdf_image_stream(
         png = encode_png(rgb, width, height, channels=3)
         return EncodedImage(data=png, extension=".png", width=width, height=height)
 
-    # ColorSpace 이름이 복합 배열(ICCBased 등)일 때 픽셀 길이로 채널 추정
+    # 팔레트 그림의 바이트는 밝기가 아니라 색 번호라, 팔레트 없이 저장하면 다른 그림이 된다.
     if "INDEXED" in cs:
         return None
+    # ColorSpace 이름이 복합 배열(ICCBased 등)일 때 픽셀 길이로 채널 추정
     if len(pixels) == width * height * 3:
         png = encode_png(pixels, width, height, channels=3)
         return EncodedImage(data=png, extension=".png", width=width, height=height)
@@ -241,6 +242,29 @@ def _unfilter_scanlines(
     return bytes(out)
 
 
+def _palette_pixels(indices: bytes, palette: bytes, alphas: bytes) -> bytes:
+    """팔레트 번호를 RGB로 바꾼다. 투명도 목록이 있으면 RGBA로 바꾼다."""
+    last = len(palette) // 3 - 1
+    colors = [palette[i * 3 : i * 3 + 3] for i in range(last + 1)]
+    if alphas:
+        colors = [c + (alphas[i : i + 1] or b"\xff") for i, c in enumerate(colors)]
+    return b"".join([colors[min(index, last)] for index in indices])
+
+
+def _with_transparent_color(pixels: bytes | bytearray, key: bytes) -> bytes:
+    """`key`와 같은 색의 픽셀만 투명하게 한 알파 채널을 덧붙인다."""
+    channels = len(key)
+    count = len(pixels) // channels
+    out = bytearray(count * (channels + 1))
+    for channel in range(channels):
+        out[channel :: channels + 1] = pixels[channel::channels]
+    out[channels :: channels + 1] = bytes(
+        0 if pixels[start : start + channels] == key else 255
+        for start in range(0, count * channels, channels)
+    )
+    return bytes(out)
+
+
 def decode_png(data: bytes) -> DecodedImage | None:
     """표준 비인터레이스 PNG 바이트를 순수 Python으로 디코딩한다.
 
@@ -303,48 +327,13 @@ def decode_png(data: bytes) -> DecodedImage | None:
         if color_type == 3:
             if palette is None or len(palette) < 3:
                 return None
-            max_idx = (len(palette) // 3) - 1
-            if trns:
-                rgba = bytearray(width * height * 4)
-                for i, idx in enumerate(unfiltered):
-                    p_idx = min(idx, max_idx)
-                    p_off = p_idx * 3
-                    rgba[i * 4] = palette[p_off]
-                    rgba[i * 4 + 1] = palette[p_off + 1]
-                    rgba[i * 4 + 2] = palette[p_off + 2]
-                    rgba[i * 4 + 3] = trns[p_idx] if p_idx < len(trns) else 255
-                return DecodedImage(width=width, height=height, channels=4, pixels=bytes(rgba))
-            rgb = bytearray(width * height * 3)
-            for i, idx in enumerate(unfiltered):
-                p_off = min(idx, max_idx) * 3
-                rgb[i * 3] = palette[p_off]
-                rgb[i * 3 + 1] = palette[p_off + 1]
-                rgb[i * 3 + 2] = palette[p_off + 2]
-            return DecodedImage(width=width, height=height, channels=3, pixels=bytes(rgb))
-        if color_type == 0 and trns and len(trns) >= 2:
-            key = struct.unpack(">H", trns[:2])[0] & 0xFF
-            ga = bytearray(width * height * 2)
-            for i, value in enumerate(unfiltered):
-                ga[i * 2] = value
-                ga[i * 2 + 1] = 0 if value == key else 255
-            return DecodedImage(width=width, height=height, channels=2, pixels=bytes(ga))
-        if color_type == 2 and trns and len(trns) >= 6:
-            key_r, key_g, key_b = struct.unpack(">HHH", trns[:6])
-            key_r &= 0xFF
-            key_g &= 0xFF
-            key_b &= 0xFF
-            rgba = bytearray(width * height * 4)
-            for i in range(width * height):
-                src = i * 3
-                dst = i * 4
-                r = unfiltered[src]
-                g = unfiltered[src + 1]
-                b = unfiltered[src + 2]
-                rgba[dst] = r
-                rgba[dst + 1] = g
-                rgba[dst + 2] = b
-                rgba[dst + 3] = 0 if (r == key_r and g == key_g and b == key_b) else 255
-            return DecodedImage(width=width, height=height, channels=4, pixels=bytes(rgba))
+            channels = 4 if trns else 3
+            colors = _palette_pixels(unfiltered, palette, trns or b"")
+            return DecodedImage(width=width, height=height, channels=channels, pixels=colors)
+        if color_type in (0, 2) and trns and len(trns) >= ch * 2:
+            # 투명 색은 채널마다 두 바이트로 적히고, 8비트 그림은 아래 바이트만 쓴다.
+            keyed = _with_transparent_color(unfiltered, trns[1 : ch * 2 : 2])
+            return DecodedImage(width=width, height=height, channels=ch + 1, pixels=keyed)
         return DecodedImage(width=width, height=height, channels=ch, pixels=unfiltered)
 
     if bit_depth == 1 and color_type == 0:
@@ -361,13 +350,8 @@ def decode_png(data: bytes) -> DecodedImage | None:
                 bit = (byte >> (7 - (x & 7))) & 1
                 gray[out_off + x] = 255 if bit else 0
         if trns and len(trns) >= 2:
-            key = struct.unpack(">H", trns[:2])[0] & 1
-            key_value = 255 if key else 0
-            ga = bytearray(width * height * 2)
-            for i, value in enumerate(gray):
-                ga[i * 2] = value
-                ga[i * 2 + 1] = 0 if value == key_value else 255
-            return DecodedImage(width=width, height=height, channels=2, pixels=bytes(ga))
+            keyed = _with_transparent_color(gray, b"\xff" if trns[1] & 1 else b"\x00")
+            return DecodedImage(width=width, height=height, channels=2, pixels=keyed)
         return DecodedImage(width=width, height=height, channels=1, pixels=bytes(gray))
 
     return None

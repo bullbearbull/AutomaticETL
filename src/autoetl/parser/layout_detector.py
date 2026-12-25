@@ -436,6 +436,11 @@ def sort_layout_boxes_reading_order(
     ]
 
 
+def _is_outside_image(box: DetectedLayoutBox, width: int, height: int) -> bool:
+    x0, y0, x1, y1 = box.bbox_px
+    return x1 <= 0.0 or y1 <= 0.0 or x0 >= width or y0 >= height
+
+
 def boxes_to_visual_regions(
     boxes: Sequence[DetectedLayoutBox],
     *,
@@ -464,19 +469,12 @@ def boxes_to_visual_regions(
 
     results: list[tuple[VisualRegion, tuple[int, int, int, int]]] = []
     next_idx = start_index
-    for box in boxes:
+    # 이미지와 전혀 겹치지 않는 박스는 가장자리 1px로 만들지 않고 뺀다.
+    inside = [b for b in boxes if not _is_outside_image(b, image_width_px, image_height_px)]
+    for box in inside:
         if skip_header_footer and (
             box.element_kind == ElementKind.HEADER_FOOTER
             or box.recommended_strategy == ParseStrategy.SKIP_DECORATIVE
-        ):
-            continue
-
-        # 이미지와 전혀 겹치지 않는 박스는 가장자리 1px로 만들지 않는다.
-        if (
-            box.bbox_px[2] <= 0.0
-            or box.bbox_px[3] <= 0.0
-            or box.bbox_px[0] >= image_width_px
-            or box.bbox_px[1] >= image_height_px
         ):
             continue
 
@@ -1149,6 +1147,37 @@ def _resize_rgb_bilinear(rgb: Any, target_h: int, target_w: int, np_mod: Any) ->
     return ((1.0 - wy) * top + wy * bot).astype(np_mod.float32)
 
 
+def _boxes_batch(value: list[Any]) -> tuple[list[Any], int] | None:
+    """상자 목록이면 배치 껍데기를 벗겨, 상자 목록일 가능성(1~3)과 함께 돌려준다."""
+    if (
+        value
+        and isinstance(value[0], list)
+        and len(value[0]) == 4
+        and not isinstance(value[0][0], list)
+    ):
+        return value, 2 if len(value) > 1 else 1
+    if (
+        len(value) == 1
+        and isinstance(value[0], list)
+        and value[0]
+        and isinstance(value[0][0], list)
+        and len(value[0][0]) == 4
+    ):
+        return value[0], 3
+    return None
+
+
+def _vector_batch(value: list[Any]) -> list[Any]:
+    """점수나 번호 목록의 배치 껍데기를 벗긴다."""
+    if (
+        len(value) == 1
+        and isinstance(value[0], list)
+        and (not value[0] or not isinstance(value[0][0], list))
+    ):
+        return value[0]
+    return value
+
+
 class OnnxDocLayoutDetector:
     """ONNX Runtime 기반 오픈웨이트 문서 레이아웃 탐지기(Apache-2.0 PP-DocLayoutV2/V3 권장).
 
@@ -1324,34 +1353,6 @@ class OnnxDocLayoutDetector:
             a0 = self._to_list(outputs[0])
             a1 = self._to_list(outputs[1])
             a2 = self._to_list(outputs[2])
-
-            # 배치 래퍼는 박스인지 벡터인지 먼저 구분해 푼다.
-            def _boxes_batch(value: list[Any]) -> tuple[list[Any], int] | None:
-                if (
-                    value
-                    and isinstance(value[0], list)
-                    and len(value[0]) == 4
-                    and not isinstance(value[0][0], list)
-                ):
-                    return value, 2 if len(value) > 1 else 1
-                if (
-                    len(value) == 1
-                    and isinstance(value[0], list)
-                    and value[0]
-                    and isinstance(value[0][0], list)
-                    and len(value[0][0]) == 4
-                ):
-                    return value[0], 3
-                return None
-
-            def _vector_batch(value: list[Any]) -> list[Any]:
-                if (
-                    len(value) == 1
-                    and isinstance(value[0], list)
-                    and (not value[0] or not isinstance(value[0][0], list))
-                ):
-                    return value[0]
-                return value
 
             boxes_arr: list[Any] | None = None
             scores_arr: list[Any] | None = None

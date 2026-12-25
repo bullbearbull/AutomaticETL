@@ -500,7 +500,7 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
 
     root_resources = _resolve_obj(page.get("/Resources"))
     form_stack: list[_FormFrame] = []
-    do_form_stack: list[bool] = []
+    do_opened_form: list[bool] = []
     line_width_stack: list[float] = [1.0]
     char_spacing_stack: list[float] = [0.0]
     h_scale_stack: list[float] = [100.0]
@@ -763,47 +763,46 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
             return
 
         if op == b"Do":
-            opened_form = False
-            if args:
-                name = str(args[0])
-                xobj = _lookup_xobject(active_resources(), name)
-                if xobj is not None and hasattr(xobj, "get"):
-                    subtype = str(xobj.get("/Subtype", ""))
-                    eff_cm = effective_cm(cm)
-                    if subtype == "/Form":
-                        form_mat = to_matrix6(xobj.get("/Matrix", IDENTITY_MATRIX))
-                        nested_ctm = compose_matrix(form_mat, eff_cm)
-                        form_res = _resolve_obj(xobj.get("/Resources")) or active_resources()
-                        form_stack.append(
-                            _FormFrame(ctm=nested_ctm, resources=form_res, active=False)
-                        )
-                        opened_form = True
-                    elif subtype == "/Image":
-                        corners = [
-                            apply_matrix(eff_cm, 0.0, 0.0),
-                            apply_matrix(eff_cm, 1.0, 0.0),
-                            apply_matrix(eff_cm, 0.0, 1.0),
-                            apply_matrix(eff_cm, 1.0, 1.0),
-                        ]
-                        ix0, itop, ix1, ibot = coord.rect_from_points(corners)
-                        pw, ph, filters, cs, bpc, raw_d, dec_d = _extract_image_stream_info(xobj)
-                        images.append(
-                            RawImagePlacement(
-                                image_key=f"p{page_number}_{name.lstrip('/')}_{len(images) + 1}",
-                                x0=ix0,
-                                top=itop,
-                                x1=ix1,
-                                bottom=ibot,
-                                pixel_width=pw,
-                                pixel_height=ph,
-                                filters=filters,
-                                color_space=cs,
-                                bits_per_component=bpc,
-                                raw_data=raw_d,
-                                decoded_data=dec_d,
-                            )
-                        )
-            do_form_stack.append(opened_form)
+            do_opened_form.append(False)
+            if not args:
+                return
+            name = str(args[0])
+            xobj = _lookup_xobject(active_resources(), name)
+            if xobj is None or not hasattr(xobj, "get"):
+                return
+            subtype = str(xobj.get("/Subtype", ""))
+            eff_cm = effective_cm(cm)
+            if subtype == "/Form":
+                form_mat = to_matrix6(xobj.get("/Matrix", IDENTITY_MATRIX))
+                nested_ctm = compose_matrix(form_mat, eff_cm)
+                form_res = _resolve_obj(xobj.get("/Resources")) or active_resources()
+                form_stack.append(_FormFrame(ctm=nested_ctm, resources=form_res, active=False))
+                do_opened_form[-1] = True
+            elif subtype == "/Image":
+                corners = [
+                    apply_matrix(eff_cm, 0.0, 0.0),
+                    apply_matrix(eff_cm, 1.0, 0.0),
+                    apply_matrix(eff_cm, 0.0, 1.0),
+                    apply_matrix(eff_cm, 1.0, 1.0),
+                ]
+                ix0, itop, ix1, ibot = coord.rect_from_points(corners)
+                pw, ph, filters, cs, bpc, raw_d, dec_d = _extract_image_stream_info(xobj)
+                images.append(
+                    RawImagePlacement(
+                        image_key=f"p{page_number}_{name.lstrip('/')}_{len(images) + 1}",
+                        x0=ix0,
+                        top=itop,
+                        x1=ix1,
+                        bottom=ibot,
+                        pixel_width=pw,
+                        pixel_height=ph,
+                        filters=filters,
+                        color_space=cs,
+                        bits_per_component=bpc,
+                        raw_data=raw_d,
+                        decoded_data=dec_d,
+                    )
+                )
             return
 
         eff_cm = effective_cm(cm)
@@ -867,8 +866,9 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
     def on_op_after(op: Any, args: Any, cm: Any, tm: Any) -> None:
         nonlocal last_draw_tm, last_draw_cm, last_draw_h_scale
         nonlocal moved_since_draw, left_line_since_draw, flushed_after_move
-        if op == b"Do" and do_form_stack:
-            if do_form_stack.pop():
+        if op == b"Do" and do_opened_form:
+            # 그림의 Do까지 폼을 닫으면, 폼 안에서 그림 뒤에 나온 글자의 자리가 어긋난다.
+            if do_opened_form.pop():
                 form_stack.pop()
             return
         # pypdf는 줄을 옮긴 뒤 다음 글자를 그릴 때에야 앞줄을 visitor_text로 넘긴다. 새로 그린

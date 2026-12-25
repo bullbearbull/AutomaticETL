@@ -36,7 +36,10 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from itertools import combinations
+
+import duckdb
 
 from autoetl.contracts import (
     CandidateKey,
@@ -79,17 +82,18 @@ CATEGORY_CARDINALITY_LIMIT = 20
 
 NUMERIC_TYPES = frozenset({PhysicalType.INTEGER, PhysicalType.DECIMAL, PhysicalType.FLOAT})
 CATEGORY_TYPES = frozenset({PhysicalType.STRING, PhysicalType.BOOLEAN})
-_PEARSON_INTEGER_TYPES = (
-    "TINYINT",
-    "SMALLINT",
-    "INTEGER",
-    "BIGINT",
-    "HUGEINT",
-    "UTINYINT",
-    "USMALLINT",
-    "UINTEGER",
-    "UBIGINT",
-    "UHUGEINT",
+_INTEGER_TYPES = frozenset(
+    {
+        "TINYINT",
+        "SMALLINT",
+        "INTEGER",
+        "BIGINT",
+        "UTINYINT",
+        "USMALLINT",
+        "UINTEGER",
+        "UBIGINT",
+        "HUGEINT",
+    }
 )
 
 
@@ -176,22 +180,40 @@ def _finite(value: object) -> float | None:
     return None
 
 
+def _offset_from_lowest(column: str, type_name: str) -> str:
+    """가장 작은 값과의 차이를 DOUBLE로 구하는 식.
+
+    정수와 십진수는 빼고 나서 DOUBLE로 바꾼다. 먼저 바꾸면 큰 값의 아래 자리가 사라져,
+    `9000000000000000001`과 `9000000000000000002`가 같은 값이 된다. DOUBLE은 가장 큰
+    절댓값으로 나눠 제곱이 넘치지 않게 한다.
+    """
+    if type_name in _INTEGER_TYPES:
+        return f"({column}::HUGEINT - MIN({column}) OVER ())::DOUBLE"
+    if type_name.startswith("DECIMAL"):
+        return f"({column} - MIN({column}) OVER ())::DOUBLE"
+    return f"{column}::DOUBLE / NULLIF(MAX(ABS({column}::DOUBLE)) OVER (), 0)"
+
+
 def _pearson(ctx: AnalysisContext, view: str, a: str, b: str) -> float | None:
-    """큰 오프셿의 수치에서도 안정적으로 Pearson 상관을 잰다."""
-    integer_types = ", ".join(f"'{name}'" for name in _PEARSON_INTEGER_TYPES)
+    """값이 아주 크거나 서로 가까워도 맞는 Pearson 상관을 잰다."""
+    types = ctx.connection.execute(
+        f"SELECT typeof({a}), typeof({b}) FROM {view} LIMIT 1"
+    ).fetchone()
+    if types is None:
+        return None
+    try:
+        return _offset_correlation(ctx, view, a, b, types)
+    except duckdb.OutOfRangeException:
+        # 자릿수를 다 쓰는 큰 수끼리는 차이가 형의 범위를 넘을 수 있다.
+        return _offset_correlation(ctx, view, a, b, ("DOUBLE", "DOUBLE"))
+
+
+def _offset_correlation(
+    ctx: AnalysisContext, view: str, a: str, b: str, types: Sequence[str]
+) -> float | None:
     row = ctx.connection.execute(
-        f"WITH base AS ("
-        f"SELECT {a}, {b}, "
-        f"CASE WHEN typeof({a}) IN ({integer_types}) THEN {a}::DECIMAL(38, 0) "
-        f"ELSE {a}::DOUBLE / NULLIF(MAX(ABS({a}::DOUBLE)) OVER (), 0) END AS av, "
-        f"CASE WHEN typeof({b}) IN ({integer_types}) THEN {b}::DECIMAL(38, 0) "
-        f"ELSE {b}::DOUBLE / NULLIF(MAX(ABS({b}::DOUBLE)) OVER (), 0) END AS bv "
-        f"FROM {view} WHERE {a} IS NOT NULL AND {b} IS NOT NULL), "
-        f"bounds AS (SELECT MIN(av) AS amin, MAX(av) AS amax, "
-        f"MIN(bv) AS bmin, MAX(bv) AS bmax FROM base), "
-        f"scaled AS (SELECT (av - amin) / NULLIF((amax - amin)::DOUBLE, 0) AS x, "
-        f"(bv - bmin) / NULLIF((bmax - bmin)::DOUBLE, 0) AS y FROM base, bounds) "
-        f"SELECT corr(x, y) FROM scaled"
+        f"SELECT corr(x, y) FROM (SELECT {_offset_from_lowest(a, types[0])} AS x, "
+        f"{_offset_from_lowest(b, types[1])} AS y FROM {view})"
     ).fetchone()
     return _finite(row[0]) if row is not None else None
 

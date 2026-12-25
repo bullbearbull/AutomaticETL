@@ -84,6 +84,10 @@ def analyze_text_quality(page: RawPageData) -> TextQualityStats:
     )
 
 
+LogoSignature = tuple[int, int, int, int, bytes]
+"""쪽을 20칸으로 나눈 위치·크기와 그림 내용의 해시."""
+
+
 def _clip_to_page(
     rect: tuple[float, float, float, float], page_w: float, page_h: float
 ) -> tuple[float, float, float, float]:
@@ -95,21 +99,19 @@ def _clip_to_page(
     )
 
 
-def _repeating_logo_signature(
-    img: RawImagePlacement, page: RawPageData
-) -> tuple[int, int, int, int]:
+def _repeating_logo_signature(img: RawImagePlacement, page: RawPageData) -> LogoSignature:
     """같은 위치·크기와 같은 이미지 내용을 한 로고 후보로 본다."""
     clipped = _clip_to_page((img.x0, img.top, img.x1, img.bottom), page.width, page.height)
     w = clipped[2] - clipped[0]
     h = clipped[3] - clipped[1]
     data = img.decoded_data if img.decoded_data is not None else img.raw_data
     content = hashlib.sha256(data).digest() if data is not None else b""
-    x_bin = round((clipped[0] / page.width) * 20)
     return (
-        hash((x_bin, content)),
+        round((clipped[0] / page.width) * 20),
         round((clipped[1] / page.height) * 20),
         round((w / page.width) * 20),
         round((h / page.height) * 20),
+        content,
     )
 
 
@@ -117,7 +119,7 @@ def _is_decorative_image(
     img: RawImagePlacement,
     page: RawPageData,
     text_quality: TextQualityStats,
-    repeating_logo_keys: set[tuple[int, int, int, int]],
+    repeating_logo_keys: set[LogoSignature],
 ) -> tuple[bool, str]:
     """아이콘·불릿·배경 벽지·반복 로고 같은 장식 이미지를 구분한다."""
     clipped = _clip_to_page((img.x0, img.top, img.x1, img.bottom), page.width, page.height)
@@ -142,14 +144,14 @@ def _is_decorative_image(
     return False, ""
 
 
-def find_repeating_logo_signatures(pages: list[RawPageData]) -> set[tuple[int, int, int, int]]:
+def find_repeating_logo_signatures(pages: list[RawPageData]) -> set[LogoSignature]:
     """3페이지 이상 문서에서 60% 이상 페이지에 같은 위치·크기로 나오는 작은 로고를 찾는다."""
     if len(pages) < 3:
         return set()
-    counts: dict[tuple[int, int, int, int], int] = {}
+    counts: dict[LogoSignature, int] = {}
     for page in pages:
         page_area = max(1.0, page.width * page.height)
-        seen_in_page: set[tuple[int, int, int, int]] = set()
+        seen_in_page: set[LogoSignature] = set()
         for img in page.images:
             clipped = _clip_to_page((img.x0, img.top, img.x1, img.bottom), page.width, page.height)
             w = clipped[2] - clipped[0]
@@ -168,7 +170,7 @@ def find_repeating_logo_signatures(pages: list[RawPageData]) -> set[tuple[int, i
 def _collect_meaningful_images(
     page: RawPageData,
     text_quality: TextQualityStats,
-    repeating_logo_keys: set[tuple[int, int, int, int]],
+    repeating_logo_keys: set[LogoSignature],
 ) -> list[tuple[RawImagePlacement, tuple[float, float, float, float]]]:
     """장식(아이콘·배경·반복 로고)이 아닌 이미지와 페이지 범위로 클립한 박스를 모은다."""
     meaningful_images: list[tuple[RawImagePlacement, tuple[float, float, float, float]]] = []
@@ -184,7 +186,7 @@ def non_decorative_image_coverage(
     page: RawPageData,
     *,
     text_quality: TextQualityStats,
-    repeating_logo_keys: set[tuple[int, int, int, int]] | None = None,
+    repeating_logo_keys: set[LogoSignature] | None = None,
 ) -> float:
     """비장식 이미지가 페이지 면적에서 차지하는 비율(전체 스캔 판정의 이미지 조건)."""
     meaningful_images = _collect_meaningful_images(page, text_quality, repeating_logo_keys or set())
@@ -207,7 +209,7 @@ def looks_like_full_page_scan(
     page: RawPageData,
     *,
     text_quality: TextQualityStats,
-    repeating_logo_keys: set[tuple[int, int, int, int]] | None = None,
+    repeating_logo_keys: set[LogoSignature] | None = None,
     image_coverage: float | None = None,
 ) -> bool:
     """전체 페이지 스캔 판정(텍스트 조건 + 비장식 이미지 점유율 65% 이상).
@@ -342,7 +344,7 @@ def detect_page_visuals(
     text_quality: TextQualityStats,
     table_boxes: tuple[tuple[float, float, float, float], ...],
     excluded_span_indices: frozenset[int],
-    repeating_logo_keys: set[tuple[int, int, int, int]] | None = None,
+    repeating_logo_keys: set[LogoSignature] | None = None,
 ) -> VisualDetectionResult:
     """한 페이지의 스캔 여부, 그림 이미지, 벡터 도식/차트 영역을 탐지한다."""
     logo_keys = repeating_logo_keys or set()
