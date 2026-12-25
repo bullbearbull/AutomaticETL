@@ -92,31 +92,10 @@ _QUOTE_IN_CELL_RE = re.compile(r'\\"|""|"')
 
 def _starts_with_double_quoted_field(lines: Sequence[str], delimiter: str) -> bool:
     """작은따옴표 바깥에서 칸이 큰따옴표로 시작하는지 본다."""
-    at_field_start = True
-    in_single_quotes = False
-    for line in lines:
-        escaped = False
-        for index, char in enumerate(line):
-            if escaped:
-                escaped = False
-                continue
-            if in_single_quotes:
-                if char == "'":
-                    if index + 1 < len(line) and line[index + 1] == "'":
-                        escaped = True
-                    else:
-                        in_single_quotes = False
-                continue
-            if at_field_start and char in " \t":
-                continue
-            if at_field_start and char == "'":
-                in_single_quotes = True
-                at_field_start = False
-                continue
-            if at_field_start and char == '"':
-                return True
-            at_field_start = char == delimiter or char in "\r\n"
-    return False
+    field_start = rf"(?:^|(?<=[{re.escape(delimiter)}\r\n]))[ \t]*"
+    # 작은따옴표 칸은 통째로 건너뛰고(닫히지 않았으면 끝까지), 큰따옴표만 묶음으로 잡는다.
+    opening = re.compile(rf"""{field_start}(?:'(?:[^']|'')*'?|("))""")
+    return any(found.group(1) for found in opening.finditer("".join(lines)))
 
 
 def _with_doubled_quotes(lines: Iterator[str], delimiter: str) -> Iterator[str]:
