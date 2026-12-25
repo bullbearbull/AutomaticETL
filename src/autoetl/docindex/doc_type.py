@@ -23,7 +23,9 @@ _REFERENCE_SUFFIX = re.compile(
 )
 _SUPPLEMENT_WORD = re.compile(r"부\s*칙")
 _SUPPLEMENT_NOTE = re.compile(r"\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015)")
-_ENFORCEMENT_CUE = re.compile(r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;]|$))")
+_ENFORCEMENT_CUE = re.compile(
+    r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;](?!['\"\u2019\u201d\u300d\u300f])|$))"
+)
 _NON_HEADING_KINDS = frozenset(
     {
         ElementKind.HEADER_FOOTER,

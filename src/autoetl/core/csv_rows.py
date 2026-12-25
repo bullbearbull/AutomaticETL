@@ -90,6 +90,35 @@ class CheckedRows:
 _QUOTE_IN_CELL_RE = re.compile(r'\\"|""|"')
 
 
+def _starts_with_double_quoted_field(lines: Sequence[str], delimiter: str) -> bool:
+    """작은따옴표 바깥에서 칸이 큰따옴표로 시작하는지 본다."""
+    at_field_start = True
+    in_single_quotes = False
+    for line in lines:
+        escaped = False
+        for index, char in enumerate(line):
+            if escaped:
+                escaped = False
+                continue
+            if in_single_quotes:
+                if char == "'":
+                    if index + 1 < len(line) and line[index + 1] == "'":
+                        escaped = True
+                    else:
+                        in_single_quotes = False
+                continue
+            if at_field_start and char in " \t":
+                continue
+            if at_field_start and char == "'":
+                in_single_quotes = True
+                at_field_start = False
+                continue
+            if at_field_start and char == '"':
+                return True
+            at_field_start = char == delimiter or char in "\r\n"
+    return False
+
+
 def _with_doubled_quotes(lines: Iterator[str], delimiter: str) -> Iterator[str]:
     r"""큰따옴표로 묶은 칸 안의 `\"`를 표준 CSV의 `""`로 바꾼다. 묶지 않은 칸은 그대로 둔다."""
     opening = re.compile(f'(?:^|{re.escape(delimiter)})"')
@@ -177,16 +206,15 @@ def _cell_counts(spec: SourceSpec, reading: _Reading) -> list[int]:
     """행마다 칸이 몇 개인지 센다. 이 방법으로 읽을 파일이 아니면 빈 목록을 돌려준다.
 
     작은따옴표로 묶은 파일로 읽으면 큰따옴표는 보통 글자가 된다. 그러면 큰따옴표로 바르게 묶은
-    칸이 쉼표에서 나뉘고, 칸이 하나 모자란 줄은 그 때문에 칸 수가 맞아 보인다. 그래서 큰따옴표가
-    하나라도 있는 파일은 작은따옴표로 읽지 않는다.
+    칸이 쉼표에서 나뉘고, 칸이 하나 모자란 줄은 그 때문에 칸 수가 맞아 보인다. 그래서 큰따옴표로
+    시작하는 칸이 하나라도 있는 파일은 작은따옴표로 읽지 않는다.
     """
     counts: list[int] = []
-    double_quote_at_field_start = re.compile(rf"(?:^|{re.escape(spec.delimiter)})[ \t]*\"")
     try:
         with closing(_records(spec, reading)) as records:
             for record in records:
-                if reading.quotechar == "'" and any(
-                    double_quote_at_field_start.search(line) for line in record.lines
+                if reading.quotechar == "'" and _starts_with_double_quoted_field(
+                    record.lines, spec.delimiter
                 ):
                     return []
                 counts.append(len(record.cells))
