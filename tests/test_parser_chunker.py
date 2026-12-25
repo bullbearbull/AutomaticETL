@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import zipfile
 from pathlib import Path
 
@@ -188,6 +189,45 @@ def _make_sample_parsed_doc(*, table_rows: int = 12) -> ParsedDocument:
     )
 
 
+def _make_block_document(blocks: list[tuple[ElementKind, str]]) -> ParsedDocument:
+    meta = DocumentMetadata(
+        source_path="blocks.docx",
+        format=SourceFormat.DOCX,
+        file_size_bytes=1024,
+        sha256="c" * 64,
+        page_count=1,
+    )
+    route = PageRouteDecision(
+        page=1,
+        category=PageCategory.DIGITAL_TEXT,
+        primary_strategy=ParseStrategy.NATIVE_TEXT,
+        confidence=0.95,
+        metrics=PageMetrics(page=1, width_pt=595.0, height_pt=842.0, aspect_ratio=0.71),
+    )
+    page = ParsedPage(
+        page=1,
+        route=route,
+        blocks=[
+            DocumentBlock(
+                block_id=f"b{index}",
+                page=1,
+                reading_order=index,
+                kind=kind,
+                strategy=ParseStrategy.NATIVE_TEXT,
+                bbox=_bbox(),
+                text=text,
+            )
+            for index, (kind, text) in enumerate(blocks)
+        ],
+    )
+    plan = RoutingPlan(
+        document=meta,
+        summary=RoutingSummary(total_pages=1, analyzed_pages=1),
+        pages=[route],
+    )
+    return ParsedDocument(document=meta, routing_plan=plan, pages=[page])
+
+
 def test_chunk_document_preserves_hierarchy_table_rows_and_vision() -> None:
     """제목 계층 경로, 초대형 표의 헤더 반복 행 분할, VLM 시각 영역 보존을 검증한다."""
     doc = _make_sample_parsed_doc(table_rows=14)
@@ -227,6 +267,51 @@ def test_chunk_document_preserves_hierarchy_table_rows_and_vision() -> None:
     parsed_back = [DocumentChunk.model_validate_json(ln) for ln in jsonl.splitlines() if ln.strip()]
     assert len(parsed_back) == len(chunks)
     assert estimate_token_count("한국어 테스트 hello world") > 0
+
+
+def test_chunk_overlap_never_pushes_a_chunk_over_the_limit() -> None:
+    texts = [chr(ord("가") + index) * 450 for index in range(4)]
+    doc = _make_block_document([(ElementKind.PARAGRAPH, text) for text in texts])
+
+    chunks = chunk_document(doc, options=ChunkOptions(max_chars=500, overlap_chars=150))
+
+    assert len(chunks) == 4
+    assert all(len(chunk.text) <= 500 for chunk in chunks)
+    joined = "\n".join(chunk.text for chunk in chunks)
+    assert all(text in joined for text in texts)
+
+
+def test_chunk_list_item_keeps_existing_number_prefix() -> None:
+    doc = _make_block_document(
+        [
+            (ElementKind.LIST_ITEM, "1. 첫째 항목"),
+            (ElementKind.LIST_ITEM, "둘째 항목"),
+        ]
+    )
+
+    chunks = chunk_document(doc, options=ChunkOptions(max_chars=500, overlap_chars=0))
+
+    assert len(chunks) == 1
+    assert chunks[0].text == "1. 첫째 항목\n\n- 둘째 항목"
+
+
+def test_random_documents_keep_chunk_limit_and_all_text() -> None:
+    rng = random.Random(20261225)
+    alphabet = "abc 가나다 0123"
+    for _ in range(200):
+        texts = [
+            " ".join(
+                "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 30))) for _ in range(12)
+            ).strip()
+            for _ in range(rng.randint(1, 8))
+        ]
+        doc = _make_block_document([(ElementKind.PARAGRAPH, text) for text in texts])
+
+        chunks = chunk_document(doc, options=ChunkOptions(max_chars=500, overlap_chars=150))
+
+        assert all(len(chunk.text) <= 500 for chunk in chunks)
+        joined = "\n".join(chunk.text for chunk in chunks)
+        assert all(text in joined for text in texts)
 
 
 def test_parse_and_export_and_cli_chunks_output(

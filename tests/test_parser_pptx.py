@@ -37,6 +37,7 @@ from autoetl.parser import (
     supported_extensions,
 )
 from autoetl.parser.image_io import EncodedImage, decode_png, encode_png
+from autoetl.parser.pptx.elements import _format_chart_number
 from autoetl.parser.pptx.ooxml import EMU_PER_PT, OLE_MAGIC, probe_image_dimensions
 
 # ---------------------------------------------------------------------------
@@ -1191,6 +1192,29 @@ def _make_mini_xlsx_bytes() -> bytes:
             "</sheetData></worksheet>",
         )
     return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1234567.89", "1234567.89"),
+        ("12345.678", "12345.678"),
+        ("0.30000000000000004", "0.3"),
+        ("1.2345678901234567", "1.2345678901234567"),
+        ("1234567890123456.0", "1234567890123456"),
+        ("1e20", "100000000000000000000"),
+        ("1e-7", "0.0000001"),
+        ("120.0", "120"),
+        ("inf", "inf"),
+        ("-inf", "-inf"),
+        ("nan", "nan"),
+        ("NaN", "NaN"),
+        ("", ""),
+        ("not-a-number", "not-a-number"),
+    ],
+)
+def test_format_chart_number_keeps_full_finite_values(raw: str, expected: str) -> None:
+    assert _format_chart_number(raw) == expected
 
 
 def test_pptx_chartex_comments_embedded_xlsx_and_vml_preview(

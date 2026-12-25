@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import math
 import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
+from decimal import Decimal, DecimalException
 
 from autoetl.parser.contracts import ExtractedTable, ParseStrategy, TableCell
 from autoetl.parser.pptx.ooxml import (
@@ -309,11 +311,28 @@ def _format_chart_number(raw: str) -> str:
         val = float(cleaned)
     except ValueError:
         return cleaned
-    if val != val:  # NaN
-        return ""
-    if abs(val - round(val)) < 1e-9 and abs(val) < 1e15:
-        return str(round(val))
-    return f"{val:.6g}"
+    if not math.isfinite(val):
+        return cleaned
+    try:
+        number = Decimal(cleaned)
+    except DecimalException:
+        return cleaned
+    if val == 0:
+        return "0"
+
+    normalized = number.normalize()
+    significant_digits = len(normalized.as_tuple().digits)
+    # float로 변환됐다가 16~17자리 잔차가 붙은 값만 15자리 표현으로 정리한다.
+    if 16 <= significant_digits <= 17 and ("." in cleaned or "e" in cleaned.lower()):
+        candidate = Decimal(f"{val:.15g}").normalize()
+        candidate_digits = len(candidate.as_tuple().digits)
+        if (
+            candidate_digits <= 13
+            and significant_digits - candidate_digits >= 3
+            and math.isclose(float(candidate), val, rel_tol=1e-14, abs_tol=0.0)
+        ):
+            normalized = candidate
+    return format(normalized, "f")
 
 
 def _extract_math_text(elem: ET.Element) -> str:

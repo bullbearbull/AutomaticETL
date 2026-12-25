@@ -18,7 +18,11 @@ from autoetl.parser.contracts import (
     VisionStatus,
     VisualRegion,
 )
-from autoetl.parser.exporters import _escape_md_cell, render_table_markdown
+from autoetl.parser.exporters import (
+    _ORDERED_LIST_PREFIX_RE,
+    _escape_md_cell,
+    render_table_markdown,
+)
 
 
 @dataclass(frozen=True)
@@ -285,7 +289,7 @@ def chunk_document(
         for entry in surviving:
             entry.represented = True
 
-    def _flush_buffer(*, keep_overlap: bool = False) -> None:
+    def _flush_buffer(*, keep_overlap: bool = False, max_overlap: int | None = None) -> None:
         nonlocal buf_segments, buf_pages, buf_kinds, buf_table_ids, buf_vis_ids, buf_section
         if not buf_segments:
             return
@@ -300,9 +304,12 @@ def chunk_document(
             t_ids=list(buf_table_ids),
             v_ids=list(buf_vis_ids),
         )
+        overlap_limit = (
+            overlap_chars if max_overlap is None else min(overlap_chars, max(0, max_overlap))
+        )
         tail_overlap = ""
-        if keep_overlap and overlap_chars > 0 and len(joined) > overlap_chars:
-            tail_raw = joined[-overlap_chars:]
+        if keep_overlap and overlap_limit > 0 and len(joined) > overlap_limit:
+            tail_raw = joined[-overlap_limit:]
             sp = tail_raw.find(" ")
             tail_overlap = tail_raw[sp + 1 :].strip() if 0 <= sp < len(tail_raw) // 2 else tail_raw
         buf_segments = [tail_overlap] if tail_overlap else []
@@ -344,7 +351,8 @@ def chunk_document(
 
         cur_len = sum(len(s) for s in buf_segments) + max(0, len(buf_segments) - 1) * 2
         if buf_segments and cur_len + 2 + len(cleaned) > eff_max:
-            _flush_buffer(keep_overlap=True)
+            available_overlap = max(0, eff_max - len(cleaned) - 2)
+            _flush_buffer(keep_overlap=True, max_overlap=available_overlap)
 
         if not buf_segments:
             buf_section = sec_path
@@ -416,7 +424,9 @@ def chunk_document(
             text_val = blk.text.strip()
             if not text_val:
                 continue
-            if blk.kind == ElementKind.LIST_ITEM and not text_val.startswith(("-", "*", "•")):
+            if blk.kind == ElementKind.LIST_ITEM and not (
+                _ORDERED_LIST_PREFIX_RE.match(text_val) or text_val.startswith(("-", "*", "•"))
+            ):
                 text_val = f"- {text_val}"
             elif blk.kind == ElementKind.FORMULA_OR_CODE:
                 text_val = f"```\n{text_val}\n```"

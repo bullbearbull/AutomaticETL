@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
@@ -20,7 +21,11 @@ from autoetl.parser.adapters import (
     VisionParserAdapter,
 )
 from autoetl.parser.chunker import ChunkOptions
-from autoetl.parser.exporters import is_bundle_tables_workbook, render_routing_report_markdown
+from autoetl.parser.exporters import (
+    _escape_md_cell,
+    is_bundle_tables_workbook,
+    render_routing_report_markdown,
+)
 from autoetl.parser.pdf.extractor import skipped_page_warnings
 from autoetl.parser.pipeline import (
     inspect_document,
@@ -127,10 +132,12 @@ def discover_batch_files(
     return found
 
 
-def _doc_bundle_dir(out_dir: Path, rel_path: Path) -> Path:
+def _doc_bundle_dir(out_dir: Path, rel_path: Path, *, disambiguator: str = "") -> Path:
     """동일 폴더의 `a.pdf`와 `a.docx`가 충돌하지 않도록 확장자 접미사를 붙여 출력 경로를 만든다."""
     ext_tag = rel_path.suffix.lstrip(".").lower() or "doc"
     leaf = f"{rel_path.stem}__{ext_tag}"
+    if disambiguator:
+        leaf = f"{leaf}__{disambiguator}"
     return out_dir / "documents" / rel_path.parent / leaf
 
 
@@ -183,7 +190,7 @@ def _try_resume_cached_item(
         chunks_file = doc_out / "chunks.jsonl"
         if include_chunks and chunks_file.is_file():
             chunks_cnt = sum(
-                1 for ln in chunks_file.read_text(encoding="utf-8").splitlines() if ln.strip()
+                1 for ln in chunks_file.read_text(encoding="utf-8").split("\n") if ln.strip()
             )
         else:
             chunks_cnt = 0
@@ -238,10 +245,10 @@ def render_batch_summary_markdown(manifest: BatchManifest) -> str:
         ]
     )
     for it in manifest.items:
-        note = (it.error or it.out_subdir or "").replace("|", "\\|")
+        note = _escape_md_cell(it.error or it.out_subdir or "")
         lines.append(
-            f"| `{it.relative_path}` | `{it.format}` | `{it.status}` | {it.page_count} | "
-            f"{it.table_count} | {it.visual_region_count} | {it.chunk_count} | "
+            f"| `{_escape_md_cell(it.relative_path)}` | `{it.format}` | `{it.status}` | "
+            f"{it.page_count} | {it.table_count} | {it.visual_region_count} | {it.chunk_count} | "
             f"{it.elapsed_seconds:.2f} | {note} |"
         )
     return "\n".join(lines).rstrip() + "\n"
@@ -275,11 +282,23 @@ def parse_batch(
     dst_root.mkdir(parents=True, exist_ok=True)
     t_batch_start = time.perf_counter()
 
+    rel_paths = [path.relative_to(src_root) for path in files]
+    default_dirs = {rel.as_posix(): _doc_bundle_dir(dst_root, rel) for rel in rel_paths}
+    dir_counts = Counter(default_dirs.values())
+    bundle_dirs: dict[str, Path] = {}
+    for rel in rel_paths:
+        rel_posix = rel.as_posix()
+        doc_out = default_dirs[rel_posix]
+        if dir_counts[doc_out] > 1:
+            digest = hashlib.sha256(rel_posix.encode("utf-8")).hexdigest()[:12]
+            doc_out = _doc_bundle_dir(dst_root, rel, disambiguator=digest)
+        bundle_dirs[rel_posix] = doc_out
+
     def _process_one(path: Path) -> BatchItemResult:
         rel = path.relative_to(src_root)
         rel_posix = rel.as_posix()
         fmt = path.suffix.lstrip(".").lower()
-        doc_out = _doc_bundle_dir(dst_root, rel)
+        doc_out = bundle_dirs[rel_posix]
         t0 = time.perf_counter()
 
         try:
@@ -403,7 +422,7 @@ def parse_batch(
             if it.status in ("ok", "skipped_resume") and it.out_subdir:
                 cfile = dst_root / it.out_subdir / "chunks.jsonl"
                 if cfile.is_file():
-                    for ln in cfile.read_text(encoding="utf-8").splitlines():
+                    for ln in cfile.read_text(encoding="utf-8").split("\n"):
                         if ln.strip():
                             merged_lines.append(ln)
         all_chunks_path = dst_root / "all_chunks.jsonl"

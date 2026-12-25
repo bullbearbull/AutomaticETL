@@ -186,7 +186,12 @@ def render_doctor_markdown(report: DoctorReport) -> str:
         "| --- | :-: | --- |",
     ]
     for chk in report.checks:
-        badge = "OK" if chk.available else "OPTIONAL"
+        if chk.available:
+            badge = "OK"
+        elif chk.category == "core_parser":
+            badge = "MISSING"
+        else:
+            badge = "OPTIONAL"
         detail = chk.detail
         if not chk.available and chk.install_hint:
             detail = f"{detail} — {chk.install_hint}"

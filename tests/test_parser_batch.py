@@ -10,9 +10,11 @@ import pytest
 
 from autoetl.cli import main
 from autoetl.parser import (
+    BatchItemResult,
     BatchManifest,
     discover_batch_files,
     parse_batch,
+    render_batch_summary_markdown,
 )
 
 
@@ -146,6 +148,72 @@ def test_resume_reparses_bundle_with_skipped_page_warning(
     second = parse_batch(in_dir, out_dir, workers=1, resume=True)
     by_rel = {it.relative_path: it for it in second.items}
     assert by_rel["report.docx"].status == expected_status
+
+
+def _case_sensitive_directory(path: Path) -> bool:
+    probe = path / "case_probe"
+    probe.mkdir()
+    (probe / "a").write_text("a", encoding="utf-8")
+    return not (probe / "A").exists()
+
+
+def test_batch_merged_chunks_split_only_on_newline(tmp_path: Path) -> None:
+    in_dir = tmp_path / "corpus"
+    out_dir = tmp_path / "batch_out"
+    _write_mini_xlsx(in_dir / "separators.xlsx", "항목", "첫줄\u2028둘째\u0085셋째")
+
+    first = parse_batch(in_dir, out_dir, workers=1)
+
+    assert first.succeeded == 1
+    assert first.total_chunks == 1
+    merged_text = (out_dir / "all_chunks.jsonl").read_text(encoding="utf-8")
+    merged = [json.loads(line) for line in merged_text.split("\n") if line]
+    assert len(merged) == 1
+
+    second = parse_batch(in_dir, out_dir, workers=1, resume=True)
+
+    assert second.skipped_resume == 1
+    assert second.items[0].chunk_count == 1
+
+
+def test_batch_separates_case_only_extension_collisions(tmp_path: Path) -> None:
+    if not _case_sensitive_directory(tmp_path):
+        pytest.skip("case-insensitive file system")
+    in_dir = tmp_path / "corpus"
+    out_dir = tmp_path / "batch_out"
+    _write_mini_docx(in_dir / "a.docx", "소문자 확장자 문서")
+    _write_mini_docx(in_dir / "a.DOCX", "대문자 확장자 문서")
+    _write_mini_docx(in_dir / "b.docx", "충돌 없는 문서")
+
+    manifest = parse_batch(in_dir, out_dir, workers=1)
+
+    assert manifest.succeeded == 3
+    out_dirs = [out_dir / item.out_subdir for item in manifest.items if item.out_subdir]
+    assert len(set(out_dirs)) == 3
+    assert all((path / "parsed.json").is_file() for path in out_dirs)
+    assert (out_dir / "documents" / "b__docx" / "parsed.json").is_file()
+    assert len(list((out_dir / "documents").glob("a__docx*"))) == 2
+
+
+def test_batch_summary_escapes_pipe_in_file_name() -> None:
+    manifest = BatchManifest(
+        input_dir="in",
+        out_dir="out",
+        items=[
+            BatchItemResult(
+                relative_path="a|b.docx",
+                format="docx",
+                status="ok",
+                out_subdir="documents/a__docx",
+            )
+        ],
+    )
+
+    md = render_batch_summary_markdown(manifest)
+
+    row = next(line for line in md.splitlines() if line.startswith("| `a"))
+    assert "a\\|b.docx" in row
+    assert row.replace("\\|", "").count("|") == 10
 
 
 def test_cli_parse_folder_batch_and_plan_only(

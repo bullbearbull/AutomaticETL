@@ -12,7 +12,7 @@ import zipfile
 import pytest
 
 from autoetl.cli import main
-from autoetl.doctor import collect_doctor_report, render_doctor_markdown
+from autoetl.doctor import DoctorCheck, DoctorReport, collect_doctor_report, render_doctor_markdown
 from autoetl.parser import ParserInputError
 from autoetl.parser.ui import create_ui_server
 
@@ -51,6 +51,42 @@ def test_doctor_report_and_cli(capsys: pytest.CaptureFixture[str]) -> None:
     data = json.loads(capsys.readouterr().out)
     assert ".pdf" in data["supported_extensions"]
     assert len(data["checks"]) >= 5
+
+
+def test_doctor_markdown_marks_missing_core_parser() -> None:
+    report = DoctorReport(
+        version="test",
+        python_version="3.10",
+        platform="test",
+        checks=[
+            DoctorCheck(
+                name="PDF parser",
+                category="core_parser",
+                available=False,
+                detail="missing",
+            ),
+            DoctorCheck(
+                name="Optional renderer",
+                category="optional_renderer",
+                available=False,
+                detail="missing",
+            ),
+            DoctorCheck(
+                name="Ready parser",
+                category="core_parser",
+                available=True,
+                detail="ready",
+            ),
+        ],
+    )
+    before = report.model_dump(mode="json")
+
+    md = render_doctor_markdown(report)
+
+    assert "| PDF parser | MISSING | missing |" in md
+    assert "| Optional renderer | OPTIONAL | missing |" in md
+    assert "| Ready parser | OK | ready |" in md
+    assert report.model_dump(mode="json") == before
 
 
 def test_doctor_distinguishes_rhwp_load_vs_version_failure(

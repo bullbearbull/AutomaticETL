@@ -32,7 +32,7 @@ Everything runs on your own PC by default. When reading documents, only regions 
 
 ## At a Glance
 
-A local document parser and ETL tool that runs in a single Python process.  
+A document parser and ETL tool that runs locally on your own computer.  
 Deterministic code extracts digital text and native tables from PDF, Microsoft Office, and Korean Hancom (HWP/HWPX) documents first, and only routes cropped visual regions (scanned pages, charts, diagrams, formulas) to optional AI models (ONNX layout detection + OCR/VLM).
 
 | Feature | Input | Output |
@@ -149,16 +149,16 @@ Writing to `--out ./etl_plan` produces 6 files:
 ```text
 etl_plan/
 ├── ddl.sql              # sqlglot-verified PostgreSQL CREATE TABLE + INDEX statements
-├── load_plan.json       # topological load order, UPSERT/WATERMARK/APPEND policies & column transforms
+├── load_plan.json       # topological load order, UPSERT/WATERMARK/APPEND policies, column transforms & extraction expressions
 ├── relations.json       # internal FDs/correlations/derivations/hierarchies, cross-table FKs & PK scores
 ├── analysis_bundle.json # complete typed analysis contract JSON
 ├── erd.mmd              # Mermaid erDiagram
-└── analysis_report.md   # full analysis report in Markdown
+└── analysis_report.md   # Korean-language Markdown report on column classification, missing values, string-pattern decomposition and the load plan
 ```
 
 None of these 6 files, nor the `--format json` / `report` output, contains individual values from personal-information columns (columns detected by S7 or confirmed for masking/hashing): top values, min/max, date ranges and string-pattern literals are omitted. Column names, classifications, counts and rates are kept. Exception: `mask` is not applied to primary- or foreign-key columns (a warning tells you to use `hash` instead), so such a key column keeps its values in these files unless S7 also detected it. Use `hash` to hide a key.
 
-Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback. For programs that read the result, [the format document](docs/loaded-database-format.md) (in Korean) explains every table and column, with example queries.
+Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, column dictionary, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback. For programs that read the result, [the format document](docs/loaded-database-format.md) (in Korean) explains every table and column, with example queries.
 
 In a CSV file, cells that contain a comma or a line break must be in double quotes. A row whose number of cells differs from the header row is not saved, because its values could land in the wrong columns; the result tells you which line of the file it is. Fix that line in a text editor. If you open the file in a spreadsheet and save it again, every line gets the same number of cells: the values stay in the wrong columns, and the bad line can no longer be found. If you have the original Excel file (`.xlsx`), you can load that instead of the CSV.
 
@@ -329,7 +329,7 @@ Files you add on the screen are kept on this PC in `autoetl/history/` under your
 | --- | --- | --- |
 | **Extract text & tables** (문서 글·표 추출) | PDF · Hangul (HWP, HWPX) · Word (DOC, DOCX) · PowerPoint (PPT, PPTX) · Excel (XLSX) | See body text, tables and figures and how each page was read, copy a table for pasting into Excel, save the result as a ZIP (including table CSVs and the Excel workbook) |
 | **Build a DB from Excel/CSV** (엑셀·CSV로 DB 만들기) | Several CSV · TSV · Excel (XLSX) files | Pick a purpose (service, statistics/analysis, or archive), review column roles, table links and columns that look like personal data, then save a design ZIP or a SQLite (`.sqlite`) / DuckDB (`.duckdb`) file. Mask or hash personal columns, and save a backup of this PC's secret key here |
-| **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, list the articles of laws and rules with their effective dates, search with synonyms, and optionally use a local reranker model |
+| **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, list the articles of laws and rules with their periods of effectiveness (start and end dates), search with synonyms, and optionally use a local reranker model |
 | **Settings** (설정) | – | See which features work on this PC and which programs are worth installing, and delete files kept on this PC |
 
 **Earlier screen** (`http://127.0.0.1:8765/classic`)  
@@ -403,11 +403,11 @@ Aside from `pypdf` for PDFs and [`rhwp-python`](https://github.com/DanMeon/rhwp-
 | `.docx` | Pure-Python OOXML parser | Styles, multi-level lists, track changes, OMML math, tables, footnotes, comments |
 | `.pptx` | Pure-Python OOXML parser | Layouts, grouped shapes, tables, charts, embedded Excel, speaker notes |
 | `.xlsx` | Streaming OOXML parser | Sheets, merged cells, multi-row headers, date/number formats, comments, charts |
-| `.hwpx` | **`rhwp` (`rhwp-python`, MIT)** + layout/VLM adapters | Rust IR, merged tables, Hancom equations, footnotes/endnotes, native PNG rendering |
-| `.hwp` | **`rhwp` (`rhwp-python`, MIT)** + CFB security guards | HWP 5.0 text, merged tables, equations, footnotes, `BinData`, native PNG rendering (blocks encrypted/DRM) |
+| `.hwpx` | **`rhwp` (`rhwp-python`, MIT)** + layout/VLM adapters | Rust IR, merged tables, Hancom equations, footnotes/endnotes, headers and footers, native PNG rendering |
+| `.hwp` | **`rhwp` (`rhwp-python`, MIT)** + CFB security guards | HWP 5.0 text, merged tables, equations, footnotes, `BinData`, native PNG rendering (blocks encrypted, DRM-protected and distribution-restricted HWP files) |
 | `.doc`, `.ppt` | Pure-Python OLE2 parser (+ LibreOffice upgrade) | Uses `soffice` automatically when installed; falls back to built-in parser otherwise |
 
-Pass `--include-comments` to include review comments / hidden notes. Encrypted or DRM-protected files are rejected with a clear error rather than bypassed, and logs/errors never include raw document text or cell values.
+Pass `--include-comments` to include review comments / hidden notes. Encrypted, DRM-protected or distribution-restricted files are rejected with a clear error rather than bypassed, and logs/errors never include raw document text or cell values.
 
 ---
 
