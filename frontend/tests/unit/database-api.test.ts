@@ -15,6 +15,7 @@ import {
   databaseErrorCopy,
   formatPlainDatabaseNote,
 } from '../../src/features/database/copy.ts';
+import { errorCopy } from '../../src/copy/common.ts';
 import { AppError } from '../../src/lib/errors.ts';
 
 test('normalizeAnalyzeResponse parses valid analyze payload defensively', () => {
@@ -339,6 +340,69 @@ test('analyzeTables maps header-only CSV 422 errors to noDataRows and extracts f
       err.kind === 'unreadable' &&
       err.what === databaseErrorCopy.noDataRows('header_only.csv').what,
   );
+});
+
+/** What the screen says when the server refuses the picked file with `message`. */
+async function refusedWith(message: string): Promise<AppError> {
+  const fetchImpl: typeof fetch = async () =>
+    new Response(JSON.stringify({ error: message }), {
+      status: 422,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  const options = { purpose: 'oltp', decompose_strings: true } as const;
+  try {
+    await analyzeTables({ files: [{ filename: '주문.csv', content_base64: 'QQ==' }], options }, { fetchImpl });
+  } catch (error) {
+    if (error instanceof AppError) return error;
+    throw error;
+  }
+  throw new Error('the request was not refused');
+}
+
+const RESAVE_CAUTION = '엑셀에서 열어 그대로 다시 저장하면 어긋난 자리를 찾을 수 없게 돼요.';
+
+test('a CSV with a quote left open names the line and asks for a text editor', async () => {
+  const message =
+    '파일의 6번째 줄에서 연 따옴표가 제자리에서 닫히지 않아 뒤의 줄까지 한 칸으로 읽힌다(주문 (1). 최종.csv). ' +
+    '메모장 같은 글 편집기에서 그 줄의 따옴표를 고쳐야 한다. ' +
+    '엑셀 같은 프로그램에서 열어 그대로 다시 저장하면 어긋난 자리를 찾을 수 없게 된다.';
+  const error = await refusedWith(message);
+
+  assert.equal(error.kind, 'unreadable');
+  assert.equal(error.what, '주문 (1). 최종.csv 파일의 6번째 줄에서 연 따옴표가 제자리에서 닫히지 않았어요');
+  assert.equal(error.why, '그 뒤의 줄까지 한 칸으로 읽혀서, 어디까지가 한 행인지 알 수 없어요.');
+  assert.equal(
+    error.how,
+    `메모장 같은 글 편집기로 열어 그 줄의 따옴표를 고친 뒤 다시 넣어 주세요. ${RESAVE_CAUTION}`,
+  );
+  assert.equal(error.detail, `HTTP 422 · ${message}`);
+});
+
+test('a CSV whose rows do not fit its header row says both counts and what to look at', async () => {
+  const checks =
+    '제목 줄에 빠진 이름이 없는지, 제목 줄 위에 다른 글이 없는지, 쉼표나 줄바꿈이 든 칸을 큰따옴표로 묶었는지, ' +
+    '줄 끝에 쉼표가 하나씩 더 있지 않은지';
+  const error = await refusedWith(
+    `제목 줄은 5칸인데 자료는 대부분 6칸이라 값이 어느 열의 것인지 알 수 없다(주문 (1). 최종.csv). ${checks} ` +
+      '메모장 같은 글 편집기에서 확인해야 한다. ' +
+      '엑셀 같은 프로그램에서 열어 그대로 다시 저장하면 어긋난 자리를 찾을 수 없게 된다.',
+  );
+
+  assert.equal(error.what, '주문 (1). 최종.csv 파일은 줄의 칸 수가 서로 맞지 않아요');
+  assert.equal(
+    error.why,
+    '제목 줄은 5칸인데 자료는 대부분 6칸이라 값이 어느 열의 것인지 알 수 없어요.',
+  );
+  assert.equal(error.how, `메모장 같은 글 편집기로 열어 ${checks} 확인해 주세요. ${RESAVE_CAUTION}`);
+});
+
+test('other refusals keep the copy they had', async () => {
+  const blank = await refusedWith('빈칸만 든 줄뿐이라 저장할 행이 없다(주문.csv).');
+  assert.equal(blank.what, databaseErrorCopy.noDataRows('주문.csv').what);
+
+  const other = await refusedWith('테이블을 DuckDB에 적재하지 못했다(주문.csv): ConversionException');
+  assert.equal(other.what, errorCopy.unreadable.what);
+  assert.equal(other.how, errorCopy.unreadable.how);
 });
 
 function keyStatusResponse(status: number, body: unknown): Response {

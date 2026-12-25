@@ -33,6 +33,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation
+from itertools import takewhile
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
@@ -76,9 +78,16 @@ from autoetl.core.append_plan import (
 )
 from autoetl.core.append_types import REFUSED, Fit, fit_notices, follow_stored_types
 from autoetl.core.context import RAW_TABLE, quote_identifier
+from autoetl.core.csv_rows import (
+    RESAVE_CAUTION,
+    listed_lines,
+    misaligned_reason,
+    misaligned_summary,
+)
 from autoetl.core.ddl.postgres import INT4_MAX, INT4_MIN
 from autoetl.core.embedded_values import EMBEDDED_DETECTOR
 from autoetl.core.errors import InputError
+from autoetl.core.ip_addresses import mask_ip_address
 from autoetl.core.load_planner import (
     build_multi_table_load_plan,
     canonical_key_value,
@@ -343,14 +352,17 @@ def mask_value(
     if stype is SensitiveType.ADDRESS:
         tokens = s.split()
         if len(tokens) >= 3:
-            return f"{tokens[0]} {tokens[1]} ***"
-        half = max(1, len(s) // 2)
-        return s[:half] + "***"
+            # `가상로 12 101호`처럼 지역 이름 없이 적은 주소는 번지가 앞에 온다.
+            region = [token for token in tokens[:2] if not any(ch.isdigit() for ch in token)]
+            return " ".join([*region, "***"])
+        half = s[: max(1, len(s) // 2)]
+        # `가상로12 101호`처럼 붙여 적은 번지도 남기지 않는다.
+        return "".join(takewhile(lambda ch: not ch.isdigit(), half)) + "***"
 
     if stype is SensitiveType.IP_ADDRESS:
-        parts = s.split(".")
-        if len(parts) == 4:
-            return f"{parts[0]}.{parts[1]}.{parts[2]}.***"
+        masked_address = mask_ip_address(s)
+        if masked_address is not None:
+            return masked_address
 
     if stype is SensitiveType.BUSINESS_REGISTRATION_NUMBER:
         m_brn = _BRN_SPLIT_RE.fullmatch(s)
@@ -2209,6 +2221,86 @@ def _safe_quarantine_row_json(
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _misaligned_refusal(slot: TableSlotContext, target: str, policy: OrphanPolicy) -> str | None:
+    """오류가 한 건이라도 있으면 저장하지 않는 설정에서 멈춘 까닭."""
+    if policy is not OrphanPolicy.REJECT_ALL or not slot.misaligned_rows:
+        return None
+    return f"`{target}` {misaligned_reason(slot.misaligned_rows[0], slot.spec)}"
+
+
+def _misaligned_entries(
+    slot: TableSlotContext, target: str, *, batch_id: str, dataset_id: str, loaded_at: str
+) -> list[tuple[Any, ...]]:
+    """제목 줄과 칸 수가 달라 저장하지 않은 행의 격리 기록.
+
+    값이 어느 열의 것인지 알 수 없으므로 가릴 수도 없다. 그래서 행의 글자는 적지 않는다.
+    """
+    err_cat = "misaligned_row"
+    return [
+        (
+            batch_id,
+            dataset_id,
+            target,
+            row.row_number,
+            err_cat,
+            "",
+            misaligned_reason(row, slot.spec),
+            "{}",
+            loaded_at,
+        )
+        for row in slot.misaligned_rows
+    ]
+
+
+def _title_row_notices(slot: TableSlotContext, target: str) -> list[str]:
+    """제목 줄이 하나가 아니거나 제목이 없는 열이 많으면 알리는 글. 그 줄의 글자는 적지 않는다."""
+    source = f"`{target}` ({slot.table_info.display_name})"
+    count = slot.spec.header_row_count
+    if count == 0:
+        return [
+            f"{source}: 제목 줄이 없는 표로 보고 첫 줄부터 자료로 저장했습니다. 열 이름은 "
+            "`col_1`처럼 차례대로 지었습니다. 맨 위에 제목 줄을 넣고 저장하면 그 제목을 열 "
+            "이름으로 쓰고, 가려야 할 열도 더 잘 찾습니다."
+        ]
+    notices: list[str] = []
+    if count > 1:
+        notices.append(
+            f"{source}: 표의 위쪽 {count}줄을 열 제목으로 읽었습니다. 그 가운데 자료가 있으면 "
+            "저장되지 않았으니 파일을 열어 확인해 주세요."
+        )
+    if slot.spec.untitled:
+        notices.append(
+            f"{source}: 열의 절반 이상에 제목이 없어 `col_2`처럼 이름을 지었습니다. 진짜 제목이 "
+            "더 아래에 있으면 그 위의 줄을 지우고 다시 저장해 주세요. 생년월일이나 계좌번호는 "
+            "제목을 보고 찾으므로 제목이 없으면 가리지 못합니다."
+        )
+    return notices
+
+
+def _cell_count_notices(slot: TableSlotContext, target: str, *, recorded: bool) -> list[str]:
+    """제목 줄과 칸 수가 달라 빈 칸으로 채우거나 저장하지 않은 줄이 있으면 어느 줄인지 알리는 글."""
+    source = f"`{target}` ({slot.table_info.display_name})"
+    notices: list[str] = []
+    if slot.padded_lines:
+        notices.append(
+            f"{source}: {listed_lines(slot.padded_lines)}은 끝 칸이 모자라 빈 칸으로 채워 "
+            "저장했습니다. 엑셀은 끝 열이 빈 곳의 쉼표를 빼고 저장하므로 보통은 맞습니다. 열이 "
+            "다른 표를 이어 붙인 파일이면 값이 옆 열로 밀렸을 수 있으니 그 줄을 확인해 주세요."
+        )
+    if not slot.misaligned_rows:
+        return notices
+    notice = (
+        f"{source}: {misaligned_summary(slot.misaligned_rows, slot.spec)}은 값이 옆 열로 밀렸을 "
+        "수 있어 저장하지 않았습니다."
+    )
+    if recorded:
+        notice += " `_etl_quarantine_rows` 격리함에는 줄 번호와 칸 수만 남겼습니다."
+    notice += " 쉼표나 줄바꿈이 든 칸은 메모장 같은 글 편집기에서 큰따옴표로 묶어 주세요."
+    if any(row.cell_count < len(slot.spec.header) for row in slot.misaligned_rows):
+        notice += " 칸이 모자란 줄은 앞줄에서 끊긴 글일 수 있으니 앞줄도 함께 확인해 주세요."
+    return [*notices, f"{notice} {RESAVE_CAUTION} 됩니다."]
+
+
 def _normalize_key_for_lookup(val: Any) -> Any:
     if isinstance(val, (date, datetime, dt_time)):
         return val.isoformat()
@@ -3038,7 +3130,7 @@ def _load_single_table(
     }.difference(db_not_null_cols)
     blank_counts: Counter[tuple[str, str]] = Counter()
 
-    for row_idx, raw_row in enumerate(raw_rows, start=1):
+    for row_idx, raw_row in zip(slot.source_row_numbers(), raw_rows, strict=False):
         converted: dict[str, Any] = {}
         fit_notes: list[tuple[str, str]] = []
         blank_notes: list[tuple[str, str]] = []
@@ -3699,6 +3791,7 @@ def load_tables(
             total_read = 0
             total_loaded = 0
             total_quarantined = 0
+            total_misaligned = 0
             all_quarantine_rows: list[tuple[Any, ...]] = []
             reject_reason: str | None = None
 
@@ -3872,9 +3965,28 @@ def load_tables(
                     ),
                 )
 
+                source_slot = mctx.get_by_name(tp.source_table)
+                err_msg = err_msg or _misaligned_refusal(source_slot, t_name, spec.orphan_policy)
                 if err_msg is not None:
                     reject_reason = err_msg
                     break
+
+                misaligned = _misaligned_entries(
+                    source_slot,
+                    t_name,
+                    batch_id=batch_id,
+                    dataset_id=dataset_id,
+                    loaded_at=loaded_at,
+                )
+                q_entries = sorted([*q_entries, *misaligned], key=itemgetter(3))
+                rows_read += len(misaligned)
+                total_misaligned += len(misaligned)
+                load_warnings.extend(_title_row_notices(source_slot, t_name))
+                load_warnings.extend(
+                    _cell_count_notices(
+                        source_slot, t_name, recorded=spec.include_management_tables
+                    )
+                )
 
                 load_warnings.extend(table_warnings)
                 total_read += rows_read
@@ -4078,13 +4190,14 @@ def load_tables(
                 final_status = "skipped_duplicate"
             elif total_quarantined > 0:
                 final_status = "partial"
-                load_warnings.append(
-                    f"변환·제약 오류 행 {total_quarantined}건을 `_etl_quarantine_rows` 격리함에 "
-                    "분리 저장했습니다."
-                    if spec.include_management_tables
-                    else f"변환·제약 오류 행 {total_quarantined}건은 저장하지 않았습니다. "
-                    "관리 표를 만들지 않는 설정이라 격리함에도 남지 않습니다."
-                )
+                if refused := total_quarantined - total_misaligned:
+                    load_warnings.append(
+                        f"변환·제약 오류 행 {refused}건을 `_etl_quarantine_rows` 격리함에 "
+                        "분리 저장했습니다."
+                        if spec.include_management_tables
+                        else f"변환·제약 오류 행 {refused}건은 저장하지 않았습니다. "
+                        "관리 표를 만들지 않는 설정이라 격리함에도 남지 않습니다."
+                    )
             else:
                 final_status = "succeeded"
 

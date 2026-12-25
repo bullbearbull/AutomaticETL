@@ -20,10 +20,11 @@ import hashlib
 import re
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import takewhile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import duckdb
 
@@ -43,7 +44,17 @@ from autoetl.core.context import (
     AnalysisContext,
     ContextColumn,
 )
+from autoetl.core.csv_rows import (
+    RESAVE_CAUTION,
+    LineSpan,
+    MisalignedRow,
+    aligned_row_numbers,
+    listed_lines,
+    misaligned_summary,
+    write_aligned_rows,
+)
 from autoetl.core.errors import InputError
+from autoetl.core.header_rows import column_titles, holds_codes, mostly_untitled
 from autoetl.core.naming import original_ident
 from autoetl.core.naming_english import english_ident
 from autoetl.core.stages import (
@@ -54,10 +65,17 @@ from autoetl.core.stages import (
     s04_stats,
 )
 from autoetl.core.stages.s00_ingest import (
+    SAMPLE_RECORDS,
     SourceSpec,
+    column_names,
     deduplicate_source_names,
+    find_lower_titles,
     probe_source,
+    title_row_warnings,
 )
+
+if TYPE_CHECKING:
+    from autoetl.parser.contracts import ExtractedTable
 
 SUPPORTED_TABLE_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx"})
 _INTERNAL_SCHEMA_RE = re.compile(r"^t\d+$")
@@ -213,6 +231,13 @@ class TableSlotContext(AnalysisContext):
         self.stage_artifacts: dict[str, object] = {}
         self.connection = connection
         self._temp_dir = Path()
+        self.misaligned_rows: tuple[MisalignedRow, ...] = ()
+        self.padded_lines: tuple[LineSpan, ...] = ()
+        self.skipped_rows: frozenset[int] = frozenset()
+
+    def source_row_numbers(self) -> Iterator[int]:
+        """적재한 행이 원본 파일에서 몇 번째 데이터 행인지 차례로 돌려준다."""
+        return aligned_row_numbers(self.skipped_rows)
 
     def close(self) -> None:
         """연결 수명은 부모 `MultiTableContext`가 관리하므로 닫지 않는다."""
@@ -256,6 +281,32 @@ def _write_rows_to_temp_csv(
     return out_path, out_path.stat().st_size
 
 
+def _titles_and_rows(table: ExtractedTable) -> tuple[list[list[str]], list[list[str]], int]:
+    """엑셀 표의 열 제목과 자료 행. 제목 줄이 없는 표면 첫 행도 자료로 돌려준다.
+
+    Returns:
+        (열마다 아랫줄부터 모은 제목, 자료 행, 제목 줄 수).
+    """
+    count = table.header_row_count
+    top = [[""] * table.col_count for _ in range(count)]
+    for cell in takewhile(lambda cell: cell.row < count, table.cells):
+        top[cell.row][cell.col] = cell.text
+    lower = find_lower_titles([*top, *table.rows[:SAMPLE_RECORDS]])
+    if lower is not None and lower[1] > count:
+        first, last = lower
+        extra = last - count
+        titles = column_titles([*top, *table.rows[:extra]][first:])
+        return titles, table.rows[extra:], last
+    if count == 1 and holds_codes(dict(enumerate(top[0])), table.rows):
+        return [[] for _ in range(table.col_count)], [*top, *table.rows], 0
+    titles = [
+        [name] if name != f"col_{index}" else []
+        for index, name in enumerate(table.headers[: table.col_count], start=1)
+    ]
+    titles += [[] for _ in range(table.col_count - len(titles))]
+    return titles, table.rows, count
+
+
 def _stage_xlsx_tables(
     xlsx_path: Path,
     *,
@@ -291,10 +342,9 @@ def _stage_xlsx_tables(
             continue
 
         for t_idx, tbl in enumerate(non_empty_tables):
-            n_cols = tbl.col_count
-            headers = list(tbl.headers[:n_cols])
-            if len(headers) < n_cols:
-                headers.extend(f"col_{i + 1}" for i in range(len(headers), n_cols))
+            titles, rows, title_rows = _titles_and_rows(tbl)
+            headers = column_names(titles)
+            untitled = mostly_untitled(titles, rows)
             suffix_label = f"_{t_idx + 1}" if len(non_empty_tables) > 1 else ""
             raw_table_name = (
                 f"{sheet_title}{suffix_label}"
@@ -306,7 +356,7 @@ def _stage_xlsx_tables(
                 temp_dir,
                 f"staged_xlsx_{idx}.csv",
                 headers,
-                tbl.rows,
+                rows,
             )
             idx += 1
             spec = SourceSpec(
@@ -315,16 +365,18 @@ def _stage_xlsx_tables(
                 converted=True,
                 encoding="utf-8",
                 delimiter=",",
-                header_row_count=1,
+                header_row_count=title_rows,
                 skip_lines=1,
                 header=[
                     h.replace("\r", " ").replace("\n", " ").strip() or f"col_{i + 1}"
                     for i, h in enumerate(headers)
                 ],
-                row_count=len(tbl.rows),
+                row_count=len(rows),
                 size_bytes=size_bytes,
                 applied_normalizations=["xlsx_sheet_extracted"],
-                warnings=[],
+                warnings=title_row_warnings(display, title_rows, untitled),
+                upper_titles=[found[1:] for found in titles],
+                untitled=untitled,
             )
             staged.append(
                 _StagedTable(
@@ -518,60 +570,80 @@ class MultiTableContext:
     def _load_slot_into_current_schema(self, slot: TableSlotContext) -> None:
         assert self.connection is not None
         columns_spec = ", ".join(f"'{col.column_id}': 'VARCHAR'" for col in slot.columns)
-        try:
-            self.connection.execute(
-                f"CREATE TABLE {RAW_TABLE} AS SELECT * FROM read_csv(?, "
-                f"header=false, skip={slot.spec.skip_lines}, "
-                f"columns={{{columns_spec}}}, "
-                f"allow_quoted_nulls=false, delim='{slot.spec.delimiter}')",
-                [str(slot.spec.load_path)],
-            )
-            loaded = self.connection.execute(f"SELECT COUNT(*) FROM {RAW_TABLE}").fetchone()
-            if loaded is None or loaded[0] != slot.spec.row_count:
-                raise InputError(
-                    f"적재한 행 수가 감지한 행 수와 다르다({slot.table_info.display_name})."
-                )
-        except duckdb.Error as strict_exc:
-            # 비표준 따옴표/비인용 쉼표가 섞인 실무 CSV는 완화 모드로 1회 재시도(경고 기록)
+        if not slot.spec.uneven:
             try:
-                self.connection.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
                 self.connection.execute(
                     f"CREATE TABLE {RAW_TABLE} AS SELECT * FROM read_csv(?, "
                     f"header=false, skip={slot.spec.skip_lines}, "
                     f"columns={{{columns_spec}}}, "
-                    f"allow_quoted_nulls=false, delim='{slot.spec.delimiter}', "
-                    f"auto_detect=false, quote='\"', escape='\"', "
-                    f"strict_mode=false, null_padding=true, ignore_errors=true)",
+                    f"allow_quoted_nulls=false, delim='{slot.spec.delimiter}')",
                     [str(slot.spec.load_path)],
                 )
-                loaded = self.connection.execute(f"SELECT COUNT(*) FROM {RAW_TABLE}").fetchone()
-                loaded_cnt = int(loaded[0]) if (loaded is not None and loaded[0]) else 0
-                if loaded_cnt <= 0:
-                    raise strict_exc
-                dropped = max(0, slot.spec.row_count - loaded_cnt)
-                if dropped > 0:
-                    warn_msg = (
-                        f"{slot.table_info.display_name}: 비표준 CSV 형식 행 {dropped}건을 "
-                        f"제외하고 완화 파서로 {loaded_cnt}행을 적재했다."
-                    )
-                else:
-                    warn_msg = (
-                        f"{slot.table_info.display_name}: 비표준 CSV 구분/따옴표 형식을 "
-                        f"완화 파서로 보정해 {loaded_cnt}행 전체를 적재했다."
-                    )
-                slot.row_count = loaded_cnt
-                slot.spec = replace(
-                    slot.spec,
-                    row_count=loaded_cnt,
-                    warnings=[*slot.spec.warnings, warn_msg],
-                )
-                slot.table_info = slot.table_info.model_copy(update={"row_count": loaded_cnt})
-                self.warnings.append(warn_msg)
-            except duckdb.Error as exc:
-                raise InputError(
-                    f"테이블을 DuckDB에 적재하지 못했다({slot.table_info.display_name}): "
-                    f"{type(exc).__name__}"
-                ) from exc
+            except duckdb.Error:
+                # 칸 수는 고르지만 따옴표가 표준과 달라 DuckDB가 읽지 못한 파일이다.
+                self.connection.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
+            else:
+                self._check_loaded_rows(slot, slot.spec.row_count)
+                return
+        self._load_aligned_rows(slot, columns_spec)
+
+    def _check_loaded_rows(self, slot: TableSlotContext, expected: int) -> None:
+        assert self.connection is not None
+        loaded = self.connection.execute(f"SELECT COUNT(*) FROM {RAW_TABLE}").fetchone()
+        if loaded is None or loaded[0] != expected:
+            raise InputError(
+                f"적재한 행 수가 감지한 행 수와 다르다({slot.table_info.display_name})."
+            )
+
+    def _load_aligned_rows(self, slot: TableSlotContext, columns_spec: str) -> None:
+        """칸 수가 맞는 행만 적재하고, 나머지의 줄 번호를 `slot.misaligned_rows`에 남긴다."""
+        assert self.connection is not None
+        name = slot.table_info.display_name
+        aligned_path = self._temp_dir / f"aligned_{slot.table_info.table_id}.csv"
+        self._temp_files.append(aligned_path)
+        checked = write_aligned_rows(slot.spec, aligned_path, name=name)
+        try:
+            self.connection.execute(
+                f"CREATE TABLE {RAW_TABLE} AS SELECT * FROM read_csv(?, "
+                f"header=false, columns={{{columns_spec}}}, "
+                f"allow_quoted_nulls=false, auto_detect=false, "
+                f"delim=',', quote='\"', escape='\"')",
+                [str(aligned_path)],
+            )
+        except duckdb.Error as exc:
+            raise InputError(
+                f"테이블을 DuckDB에 적재하지 못했다({name}): {type(exc).__name__}"
+            ) from exc
+        self._check_loaded_rows(slot, checked.kept)
+
+        warnings: list[str] = []
+        if checked.padded:
+            warnings.append(
+                f"{name}: {listed_lines(checked.padded)}은 끝 칸이 모자라 빈 칸으로 채운다. "
+                "엑셀은 끝 열이 빈 곳의 쉼표를 빼고 저장하므로 보통은 맞다. 열이 다른 표를 이어 "
+                "붙인 파일이면 값이 옆 열로 밀렸을 수 있으니 그 줄을 확인해야 한다."
+            )
+        if checked.misaligned:
+            warnings.append(
+                f"{name}: {misaligned_summary(checked.misaligned, slot.spec)}은 값이 옆 열로 "
+                "밀렸을 수 있어 저장하지 않는다. 쉼표나 줄바꿈이 든 칸은 메모장 같은 글 편집기에서 "
+                f"큰따옴표로 묶어야 한다. {RESAVE_CAUTION} 된다."
+            )
+        if not warnings:
+            warnings.append(
+                f"{name}: 칸 수나 따옴표가 고르지 않아 행마다 확인하며 {checked.kept:,}행을 읽었다."
+            )
+        slot.misaligned_rows = checked.misaligned
+        slot.padded_lines = checked.padded
+        slot.skipped_rows = checked.skipped
+        slot.row_count = checked.kept
+        slot.spec = replace(
+            slot.spec,
+            row_count=checked.kept,
+            warnings=[*slot.spec.warnings, *warnings],
+        )
+        slot.table_info = slot.table_info.model_copy(update={"row_count": checked.kept})
+        self.warnings.extend(warnings)
 
     def activate(self, table_id: str) -> TableSlotContext:
         """지정한 내부 스키마(`t0`, `t1`, ...)를 현재 DuckDB 기본 스키마로 전환한다."""

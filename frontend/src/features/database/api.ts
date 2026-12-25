@@ -5,7 +5,7 @@
 import { getJson, postJson, type RequestOptions } from '../../api/http.ts';
 import { errorCopy } from '../../copy/common.ts';
 import { resolveDownloadFileName } from '../../lib/contentDisposition.ts';
-import { AppError, isAbortError } from '../../lib/errors.ts';
+import { AppError, isAbortError, type AppErrorInit } from '../../lib/errors.ts';
 import { displayText } from '../../lib/strings.ts';
 import { databaseErrorCopy } from './copy.ts';
 
@@ -294,7 +294,42 @@ export function extractEmptyDataFileName(error: AppError): string | null {
   if (emptyCsvMatch?.[1]) {
     return emptyCsvMatch[1].split(/[\\/]/).pop()?.trim() || null;
   }
-  return null;
+  return textBetween(error.detail, '빈칸만 든 줄뿐이라 저장할 행이 없다(', ').');
+}
+
+/** The text between the first `before` and the last `after` that follows it. */
+function textBetween(text: string, before: string, after: string): string | null {
+  const start = text.indexOf(before);
+  const end = text.lastIndexOf(after);
+  return start < 0 || end < start + before.length ? null : text.slice(start + before.length, end);
+}
+
+/**
+ * The copy for a CSV the server stopped at because it cannot tell which cell
+ * belongs to which row or column. The general advice (open the file in its
+ * program and save it again) would only hide the bad line, so this names the
+ * line or the counts and what to look at.
+ */
+function unevenCsvCopy(detail: string): Pick<AppErrorInit, 'what' | 'why' | 'how'> | null {
+  const line = textBetween(detail, '파일의 ', '번째 줄에서 연 따옴표가 ');
+  const quoteFile = textBetween(detail, '한 칸으로 읽힌다(', '). 메모장 ');
+  if (line && quoteFile) return databaseErrorCopy.csvQuoteOpen(quoteFile, line);
+
+  const counts = textBetween(detail, ' · ', ' 값이 어느 열의 것인지 ');
+  const fileAndChecks = textBetween(detail, '알 수 없다(', ' 메모장 ');
+  const nameEnd = fileAndChecks?.lastIndexOf('). ') ?? -1;
+  if (!counts || !fileAndChecks || nameEnd < 0) return null;
+  return databaseErrorCopy.csvCellsDiffer(
+    fileAndChecks.slice(0, nameEnd),
+    counts,
+    fileAndChecks.slice(nameEnd + 3),
+  );
+}
+
+function refusedFileCopy(error: AppError): Pick<AppErrorInit, 'what' | 'why' | 'how'> | null {
+  const emptyFile = extractEmptyDataFileName(error);
+  if (emptyFile) return databaseErrorCopy.noDataRows(emptyFile);
+  return error.kind === 'unreadable' && error.detail ? unevenCsvCopy(error.detail) : null;
 }
 
 export async function analyzeTables(request: AnalyzeTablesRequest, options: RequestOptions = {}): Promise<AnalyzeResult> {
@@ -302,16 +337,9 @@ export async function analyzeTables(request: AnalyzeTablesRequest, options: Requ
     const raw = await postJson<unknown>('/api/analyze-tables', request, options);
     return normalizeAnalyzeResponse(raw);
   } catch (error) {
-    if (error instanceof AppError) {
-      const emptyFile = extractEmptyDataFileName(error);
-      if (emptyFile) {
-        throw new AppError({
-          kind: 'unreadable',
-          ...databaseErrorCopy.noDataRows(emptyFile),
-          detail: error.detail,
-          status: error.status,
-        });
-      }
+    const copy = error instanceof AppError ? refusedFileCopy(error) : null;
+    if (error instanceof AppError && copy) {
+      throw new AppError({ kind: 'unreadable', ...copy, detail: error.detail, status: error.status });
     }
     throw error;
   }

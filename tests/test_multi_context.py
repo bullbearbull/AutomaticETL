@@ -127,7 +127,7 @@ def test_address_hint_distinguishes_network_and_postal_addresses(
     assert (assignment.types if assignment else []) == expected
     if expected == [SensitiveType.IP_ADDRESS]:
         assert assignment is not None
-        assert assignment.level is SensitivityLevel.L1
+        assert assignment.level is SensitivityLevel.L2
 
 
 def test_single_table_pipeline_samples_duplicate_headers_by_position(tmp_path: Path) -> None:
@@ -347,7 +347,7 @@ def test_multi_table_context_error_guards(tmp_path: Path) -> None:
 
 
 def test_resilient_csv_fallback_and_international_postcode_header(tmp_path: Path) -> None:
-    """비인용 쉼표가 섞인 비표준 CSV 복구와 영문 우편번호 첫 행의 헤더 오인 차단을 검증한다."""
+    """비인용 쉼표가 섞인 CSV의 나머지 행 적재와 영문 우편번호 첫 행의 헤더 오인 차단을 검증한다."""
     # 1. 비인용 쉼표로 DuckDB 기본 dialect 스니퍼가 실패하는 실무 CSV (Northwind 패턴)
     messy_csv = tmp_path / "customers.csv"
     messy_csv.write_text(
@@ -375,10 +375,10 @@ def test_resilient_csv_fallback_and_international_postcode_header(tmp_path: Path
         bundles = profile_all_tables(mctx)
         by_name = {b.source.table_name: b for b in bundles}
 
-        # customers.csv: 완화 파서로 복구 + 경고 기록
+        # customers.csv: 칸 수가 다른 행만 빼고 적재 + 경고 기록
         cust = by_name["customers"]
-        assert cust.source.row_count >= 3
-        assert any("완화 파서" in w for w in mctx.warnings)
+        assert cust.source.row_count == 3
+        assert any("칸 수가 맞지 않는 1행(파일의 3번째 줄)" in w for w in mctx.warnings)
 
         # suppliers.csv: 첫 데이터 행(1, Exotic Liquids, EC1 4SD)을 2번째 헤더로 오인하지 않음
         sup = by_name["suppliers"]

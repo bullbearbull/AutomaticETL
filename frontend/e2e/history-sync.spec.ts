@@ -218,6 +218,8 @@ test('the keyboard stays on the Set box after a pin is set and taken off', async
     const panel = await openTab(page, label);
     const versions = await openVersions(panel, NAME, 2);
     const set = versions.nth(1).getByRole('checkbox');
+    // The search tab builds its index when it opens; a press does nothing until then.
+    await expect(set).toBeEnabled({ timeout: 20_000 });
     await set.focus();
     await answered(page, '/api/history/pin', () => page.keyboard.press('Space'));
     await expect(set).toBeChecked();
