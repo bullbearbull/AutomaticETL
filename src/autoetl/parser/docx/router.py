@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from autoetl.parser.contracts import (
@@ -190,6 +190,7 @@ def analyze_docx_page(
     doc_body_font_size: float | None,
     repeating_logos: set[str],
     include_comments: bool = False,
+    prior_items: Sequence[RawDocxBodyItem] = (),
 ) -> AnalyzedDocxPage:
     """단일 DOCX 페이지의 구조 유형 분류, 파싱 전략 배정, 캡션 연결, 블록 조립을 수행한다."""
     pw = max(100.0, page.width_pt)
@@ -388,7 +389,13 @@ def analyze_docx_page(
             return [pos] if 0 <= pos < len(page.items) else []
 
         def _target_ordinal(idx: int, pred: Callable[[RawDocxBodyItem], bool]) -> int:
-            return 1 + sum(1 for pos in range(idx) if pred(page.items[pos]))
+            # 캡션 번호는 문서 전체에서 이어지므로 앞 쪽의 대상도 센다. 반복 로고는 뺀다.
+            return 1 + sum(
+                1
+                for item in (*prior_items, *page.items[:idx])
+                if pred(item)
+                and not (isinstance(item, RawPptxImage) and item.media_part in repeating_logos)
+            )
 
         for idx, it in enumerate(page.items):
             if not isinstance(it, RawDocxParagraph):

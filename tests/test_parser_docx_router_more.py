@@ -6,6 +6,7 @@ from autoetl.parser.contracts import ElementKind, ExtractedTable, ParseStrategy
 from autoetl.parser.docx.elements import RawDocxPage, RawDocxParagraph, RawDocxTableItem
 from autoetl.parser.docx.ooxml import make_bbox
 from autoetl.parser.docx.router import AnalyzedDocxPage, analyze_docx_page
+from autoetl.parser.pptx.elements import RawPptxImage
 
 
 def _page(items: list[object]) -> RawDocxPage:
@@ -84,3 +85,31 @@ def test_caption_followed_by_bracket_is_still_a_caption() -> None:
         result = _analyze([RawDocxParagraph(caption), _table()])
 
         assert result.tables[0].caption == caption
+
+
+def _image(name: str) -> RawPptxImage:
+    return RawPptxImage(
+        shape_id=name,
+        name=name,
+        alt_text="",
+        media_part=f"word/media/{name}.png",
+        extension=".png",
+        rect_pt=(50.0, 50.0, 300.0, 250.0),
+        raw_bytes=b"x",
+        pixel_width=100,
+        pixel_height=80,
+    )
+
+
+def test_caption_numbers_continue_from_earlier_pages() -> None:
+    items = [
+        _image("second"),
+        RawDocxParagraph("그림 2. 둘째"),
+        _image("third"),
+        RawDocxParagraph("그림 3. 셋째"),
+    ]
+    result = analyze_docx_page(
+        _page(items), doc_body_font_size=11.0, repeating_logos=set(), prior_items=[_image("first")]
+    )
+
+    assert [visual.caption for visual in result.visuals] == ["그림 2. 둘째", "그림 3. 셋째"]

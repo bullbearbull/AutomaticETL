@@ -240,6 +240,12 @@ class DocxDocumentAdapter:
                 doc_body_font_size=body_font,
                 repeating_logos=repeating_logos,
                 include_comments=options.include_comments,
+                prior_items=[
+                    item
+                    for page in raw_pages
+                    if page.page_number < raw_page.page_number
+                    for item in page.items
+                ],
             )
             if active_detector is not None:
                 item = _apply_layout_detection_to_docx_page(item, layout_detector=active_detector)

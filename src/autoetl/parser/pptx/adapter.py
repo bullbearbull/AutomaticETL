@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from autoetl.parser.adapters import (
@@ -393,6 +394,17 @@ def _run_vision_on_pptx_region(
     )
 
 
+def _drop_media_bytes(slide: RawSlideData) -> None:
+    """고르지 않은 슬라이드는 반복 판정에만 쓰므로 그림 바이트를 버린다."""
+    slide.images = [replace(image, raw_bytes=None) for image in slide.images]
+    slide.ole_objects = [
+        replace(ole, preview_image=replace(ole.preview_image, raw_bytes=None))
+        if ole.preview_image is not None
+        else ole
+        for ole in slide.ole_objects
+    ]
+
+
 class PptxDocumentAdapter:
     """OOXML `.pptx` 심층 결정론 파서·라우터 어댑터."""
 
@@ -426,8 +438,9 @@ class PptxDocumentAdapter:
             else:
                 selected_set = None
 
-            all_slides: list[RawSlideData] = [
-                extract_slide_data(
+            all_slides: list[RawSlideData] = []
+            for ref in slide_refs:
+                slide = extract_slide_data(
                     pkg,
                     slide_number=ref.slide_number,
                     slide_id=ref.slide_id,
@@ -436,8 +449,9 @@ class PptxDocumentAdapter:
                     height_pt=slide_h,
                     comment_authors=comment_authors,
                 )
-                for ref in slide_refs
-            ]
+                if selected_set is not None and ref.slide_number not in selected_set:
+                    _drop_media_bytes(slide)
+                all_slides.append(slide)
             raw_slides = [
                 slide
                 for slide in all_slides

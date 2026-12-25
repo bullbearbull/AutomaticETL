@@ -41,7 +41,8 @@ _PARTICLE_RE = re.compile(
 _DATE_RE = re.compile(_DATE_PATTERN)
 _AMOUNT_RE = re.compile(rf"[+-]?[0-9\uff10-\uff19][0-9\uff10-\uff19,.]*\s*(?:{_UNITS})")
 _NUMBER_RE = re.compile(r"[+-]?[0-9\uff10-\uff19][0-9\uff10-\uff19,.]*")
-_UNIT_RE = re.compile(rf"(?:{_UNITS})")
+# 낱말 속 글자(there의 t, 명확의 명)는 단위로 보지 않는다.
+_UNIT_RE = re.compile(rf"(?<![A-Za-z가-힣])[십백천만억조]*(?:{_UNITS})(?![A-Za-z가-힣])")
 _BOUND_RE = re.compile(r"이상|이하|초과|미만")
 _MODALITY_RE = re.compile(r"하여야\s*한다|해야\s*한다|할\s*수\s*있다|하여야|해야|할\s*수")
 _NEGATION_RE = re.compile(r"지\s*아니\s*한다|아니\s*한다|아니하다|않|없다|제외")
@@ -290,7 +291,8 @@ def important_changes(parts: tuple[TextPart, ...]) -> tuple[ImportantChange, ...
         if kinds:
             before = parts[index - 1].text if index > 0 else ""
             after = parts[end].text if end < len(parts) else ""
-            context = _short_context(before + (old_text or new_text) + after)
+            # 앞의 같은 글이 길어도 바뀐 말이 잘리지 않게 앞뒤를 먼저 줄인다.
+            context = _short_context(before[-30:] + (old_text or new_text) + after[:60])
             for kind in kinds:
                 changes.append(ImportantChange(kind, old_text, new_text, context))
         index = end

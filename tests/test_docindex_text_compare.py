@@ -278,3 +278,17 @@ def test_large_inputs_finish_under_ten_seconds() -> None:
 )
 def test_important_changes_reads_plain_korean_endings(old: str, new: str, kind: str) -> None:
     assert kind in {change.kind for change in important_changes(compare_text(old, new))}
+
+
+def test_units_inside_words_are_not_reported() -> None:
+    for old, new in [("hello world", "hello there"), ("계약은 유효하다.", "계약은 명확하다.")]:
+        assert not important_changes(compare_text(old, new))
+
+
+def test_context_of_a_late_change_holds_the_change() -> None:
+    lead = "가나다라마바사 " * 20
+    changes = important_changes(
+        compare_text(f"{lead}납부 기한은 30일이다.", f"{lead}납부 기한은 60일이다.")
+    )
+
+    assert changes and all("30일" in change.context for change in changes)

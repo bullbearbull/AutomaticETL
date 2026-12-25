@@ -5,8 +5,13 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from autoetl.parser import ParseOptions, parse_document
 from autoetl.parser.image_io import encode_png
+from autoetl.parser.pptx import adapter as pptx_adapter
+from autoetl.parser.pptx.elements import RawSlideData
+from autoetl.parser.pptx.router import find_repeating_pptx_logos
 
 _EMU_PER_PT = 12_700
 
@@ -116,3 +121,21 @@ def test_selected_pptx_slide_keeps_deck_wide_logo_filtering(tmp_path: Path) -> N
 
     assert [page.page for page in document.pages] == [2]
     assert document.pages[0].visual_regions == []
+
+
+def test_unselected_slides_do_not_keep_picture_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """고르지 않은 슬라이드는 반복 판정에만 쓰므로 그림 바이트를 들고 있지 않는다."""
+    deck = _build_deck_with_repeated_logo(tmp_path / "logo_deck.pptx")
+    seen: list[RawSlideData] = []
+
+    def _capture(slides: list[RawSlideData]) -> set[str]:
+        seen.extend(slides)
+        return find_repeating_pptx_logos(slides)
+
+    monkeypatch.setattr(pptx_adapter, "find_repeating_pptx_logos", _capture)
+    parse_document(deck, options=ParseOptions(pages=(2,), extract_crops=False))
+
+    kept = {s.slide_number for s in seen for image in s.images if image.raw_bytes is not None}
+    assert kept == {2}
