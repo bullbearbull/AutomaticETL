@@ -98,6 +98,8 @@ def convert_ppt_to_pptx(
         except BaseException:
             if previous.is_file():
                 previous.replace(expected)
+            else:
+                expected.unlink(missing_ok=True)
             raise
         return expected
 

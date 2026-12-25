@@ -454,7 +454,7 @@ def _parse_tesseract_tsv(
     """Tesseract TSV 출력을 문단·줄 단위 텍스트와 평균 신뢰도·단어 수로 복원한다."""
     # Tesseract TSV는 따옴표를 인용 부호로 해석하지 않고 텍스트의 탭은 마지막 열에 남긴다.
     reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t", quoting=csv.QUOTE_NONE)
-    lines_by_key: dict[tuple[int, int, int], list[tuple[int, str]]] = {}
+    lines_by_key: dict[tuple[int, int, int, int], list[tuple[int, str]]] = {}
     confs: list[float] = []
 
     for row in reader:
@@ -467,6 +467,7 @@ def _parse_tesseract_tsv(
             continue
         try:
             conf = float(row.get("conf") or "-1")
+            page = int(row.get("page_num") or "0")
             blk = int(row.get("block_num") or "0")
             par = int(row.get("par_num") or "0")
             ln = int(row.get("line_num") or "0")
@@ -475,22 +476,22 @@ def _parse_tesseract_tsv(
             continue
         if conf < 0.0 or conf < min_word_confidence:
             continue
-        lines_by_key.setdefault((blk, par, ln), []).append((word_num, text))
+        lines_by_key.setdefault((page, blk, par, ln), []).append((word_num, text))
         confs.append(conf)
 
     if not lines_by_key:
         return "", None, 0
 
     paragraphs: list[str] = []
-    cur_para_key: tuple[int, int] | None = None
+    cur_para_key: tuple[int, int, int] | None = None
     cur_lines: list[str] = []
 
-    for (blk, par, _ln), words in sorted(lines_by_key.items()):
+    for (page, blk, par, _ln), words in sorted(lines_by_key.items()):
         words.sort(key=lambda item: item[0])
         line_text = " ".join(text for _word_num, text in words).strip()
         if not line_text:
             continue
-        para_key = (blk, par)
+        para_key = (page, blk, par)
         if cur_para_key is not None and para_key != cur_para_key and cur_lines:
             paragraphs.append("\n".join(cur_lines))
             cur_lines = []
@@ -677,6 +678,25 @@ class TesseractOcrAdapter:
         )
 
 
+def _extract_text_content(value: Any) -> str | None:
+    """문자열 또는 텍스트 조각 목록·딕셔너리에서 본문 문자열을 추출한다."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        text = value.get("text")
+        return text.strip() if isinstance(text, str) else None
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        joined = "\n".join(p.strip() for p in parts if p.strip()).strip()
+        return joined or None
+    return None
+
+
 def _extract_chat_content(response_obj: dict[str, Any]) -> str | None:
     """OpenAI Chat Completions 응답 JSON에서 텍스트 본문을 안전하게 추출한다."""
     choices = response_obj.get("choices")
@@ -688,17 +708,7 @@ def _extract_chat_content(response_obj: dict[str, Any]) -> str | None:
     message = first.get("message")
     if not isinstance(message, dict):
         return None
-    content = message.get("content")
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and isinstance(item.get("text"), str):
-                parts.append(item["text"])
-        joined = "\n".join(p.strip() for p in parts if p.strip()).strip()
-        return joined or None
-    return None
+    return _extract_text_content(message.get("content"))
 
 
 class OpenAICompatibleVlmAdapter:
@@ -1028,8 +1038,9 @@ class OllamaVisionAdapter:
             )
 
         msg = resp.get("message")
-        raw_content = msg.get("content", "") if isinstance(msg, dict) else ""
-        content = _clean_vlm_output(str(raw_content), self._prompt_preset) if raw_content else ""
+        raw_content = msg.get("content") if isinstance(msg, dict) else None
+        extracted = _extract_text_content(raw_content)
+        content = _clean_vlm_output(extracted, self._prompt_preset) if extracted else ""
         if not content:
             return VisionResult(
                 adapter_name=self.name,

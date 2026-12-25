@@ -90,6 +90,8 @@ def convert_legacy_office_document(
         except BaseException:
             if previous.is_file():
                 previous.replace(expected)
+            else:
+                expected.unlink(missing_ok=True)
             raise
         return expected
 
