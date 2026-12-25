@@ -209,7 +209,7 @@ def test_omath_radical_nary_delimiter_matrix_eqarr_func() -> None:
     )
     assert _format_omath_node(_el(nary)) == "∫_{i}^{n} f"
     nary_default = "<m:nary><m:e><m:r><m:t>a</m:t></m:r></m:e></m:nary>"
-    assert _format_omath_node(_el(nary_default)) == "∑ a"
+    assert _format_omath_node(_el(nary_default)) == "∫ a"
 
     d = "<m:d><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:d>"
     assert _format_omath_node(_el(d)) == "(a, b)"
@@ -344,15 +344,15 @@ def test_int_to_roman_boundaries(num: int, expected: str) -> None:
         (1, "decimal", "1."),
         (0, "decimal", "0."),
         (1, "lowerLetter", "a."),
-        (27, "lowerLetter", "a."),
+        (27, "lowerLetter", "aa."),
         (2, "upperLetter", "B."),
         (4, "lowerRoman", "iv."),
         (0, "lowerRoman", "i."),
         (4, "upperRoman", "IV."),
         (1, "ganada", "가."),
         (2, "chosung", "ㄴ."),
-        (1, "koreanlegal", "가."),
-        (1, "koreandigital", "가."),
+        (1, "koreanlegal", "하나."),
+        (1, "koreandigital", "일."),
         (3, "unknownFmt", "3."),
     ],
 )
@@ -535,6 +535,37 @@ def test_paragraph_level_rpr_size_bold_italic_and_vanish(tmp_path: Path) -> None
     assert paras[0].is_bold
     assert paras[0].is_italic
     assert paras[0].is_code_or_formula
+
+
+@pytest.mark.parametrize(
+    ("value", "hidden"),
+    [
+        (None, True),
+        ("1", True),
+        ("true", True),
+        ("on", True),
+        ("0", False),
+        ("false", False),
+        ("off", False),
+    ],
+)
+def test_vanish_toggle_at_paragraph_and_run_level(
+    tmp_path: Path, value: str | None, hidden: bool
+) -> None:
+    attr = f' w:val="{value}"' if value is not None else ""
+    pkg = _make_pkg(
+        tmp_path,
+        f"<w:p><w:pPr><w:rPr><w:vanish{attr}/></w:rPr></w:pPr>"
+        "<w:r><w:t>paragraph</w:t></w:r></w:p>"
+        f"<w:p><w:r><w:rPr><w:vanish{attr}/></w:rPr><w:t>run</w:t></w:r></w:p>",
+    )
+
+    paras = _paras(_items(pkg))
+
+    if hidden:
+        assert paras == []
+    else:
+        assert [p.text for p in paras] == ["paragraph", "run"]
 
 
 def test_math_only_paragraph_preserves_false_emphasis_override(tmp_path: Path) -> None:

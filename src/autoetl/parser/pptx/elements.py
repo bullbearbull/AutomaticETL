@@ -147,6 +147,7 @@ class RawPptxParagraph:
     level: int = 0
     is_bullet: bool = False
     is_numbered: bool = False
+    number_marker: str = ""
     font_size: float | None = None
     is_bold: bool = False
     is_italic: bool = False
@@ -343,6 +344,58 @@ def _extract_math_text(elem: ET.Element) -> str:
     return "".join(parts).strip()
 
 
+def _format_alpha(num: int) -> str:
+    value = max(1, num)
+    out = ""
+    while value:
+        value, rem = divmod(value - 1, 26)
+        out = chr(ord("a") + rem) + out
+    return out
+
+
+def _format_roman(num: int) -> str:
+    pairs = (
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    )
+    value = max(1, num)
+    out: list[str] = []
+    for amount, glyph in pairs:
+        while value >= amount:
+            out.append(glyph)
+            value -= amount
+    return "".join(out)
+
+
+def _format_auto_number(num: int, number_type: str) -> str:
+    """PowerPoint 자동 번호 형식을 마커 문자열로 바꾼다."""
+    if number_type in ("circleNumDbPlain", "circleNumWdWhitePlain"):
+        return chr(0x2460 + num - 1) if 1 <= num <= 20 else str(num)
+    bases = {
+        "arabic": str(num),
+        "alphaLc": _format_alpha(num),
+        "alphaUc": _format_alpha(num).upper(),
+        "romanLc": _format_roman(num),
+        "romanUc": _format_roman(num).upper(),
+    }
+    for base, value in bases.items():
+        for suffix, ending in (("Period", "."), ("ParenR", ")"), ("ParenBoth", ")"), ("Plain", "")):
+            if number_type == base + suffix:
+                return f"({value}{ending}" if suffix == "ParenBoth" else f"{value}{ending}"
+    return "1."
+
+
 def _extract_paragraphs_from_txbody(
     tx_body: ET.Element | None,
     *,
@@ -364,11 +417,14 @@ def _extract_paragraphs_from_txbody(
                         lvl_fonts[lvl_idx - 1] = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
 
     paragraphs: list[RawPptxParagraph] = []
+    counters: dict[int, tuple[tuple[str, int], int]] = {}
     for p_el in tx_body.findall(qn(NS_A, "p")):
         ppr = p_el.find(qn(NS_A, "pPr"))
         level = 0
         is_bullet = False
         is_numbered = False
+        number_type = "arabicPeriod"
+        number_start = 1
         explicit_no_bullet = False
         p_def_font: float | None = None
 
@@ -380,8 +436,13 @@ def _extract_paragraphs_from_txbody(
             if ppr.find(qn(NS_A, "buNone")) is not None:
                 explicit_no_bullet = True
             elif ppr.find(qn(NS_A, "buAutoNum")) is not None:
+                auto = ppr.find(qn(NS_A, "buAutoNum"))
                 is_bullet = True
                 is_numbered = True
+                if auto is not None:
+                    number_type = auto.attrib.get("type", "arabicPeriod")
+                    with contextlib.suppress(ValueError):
+                        number_start = max(0, int(auto.attrib.get("startAt", "1")))
             elif (
                 ppr.find(qn(NS_A, "buChar")) is not None or ppr.find(qn(NS_A, "buBlip")) is not None
             ):
@@ -462,6 +523,19 @@ def _extract_paragraphs_from_txbody(
         else:
             eff_font = default_font_size
 
+        for active_level in list(counters):
+            if active_level > level:
+                del counters[active_level]
+        number_marker = ""
+        if is_numbered:
+            signature = (number_type, number_start)
+            previous = counters.get(level)
+            value = previous[1] + 1 if previous and previous[0] == signature else number_start
+            counters[level] = (signature, value)
+            number_marker = _format_auto_number(value, number_type)
+        else:
+            counters.pop(level, None)
+
         is_bold = total_chars > 0 and (bold_chars / total_chars) >= 0.65
         is_italic = total_chars > 0 and (italic_chars / total_chars) >= 0.65
         paragraphs.append(
@@ -470,6 +544,7 @@ def _extract_paragraphs_from_txbody(
                 level=level,
                 is_bullet=is_bullet,
                 is_numbered=is_numbered,
+                number_marker=number_marker,
                 font_size=eff_font,
                 is_bold=is_bold,
                 is_italic=is_italic,

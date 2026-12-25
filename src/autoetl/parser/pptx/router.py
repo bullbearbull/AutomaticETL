@@ -1065,7 +1065,11 @@ def analyze_slide(
             elif p.is_bullet:
                 kind = ElementKind.LIST_ITEM
                 heading_lvl = None
-                text_out = f"o {p.text}" if p.level >= 1 else p.text
+                if p.is_numbered and p.number_marker:
+                    body_txt = f"{p.number_marker} {p.text}"
+                    text_out = f"o {body_txt}" if p.level >= 1 else body_txt
+                else:
+                    text_out = f"o {p.text}" if p.level >= 1 else p.text
             elif (
                 len(p.text) <= 75
                 and p_idx == 0

@@ -456,6 +456,8 @@ class ListLevelFormat:
     num_fmt: str  # "bullet", "decimal", "lowerLetter", "upperRoman", "none", ...
     lvl_text: str = ""
     start: int = 1
+    is_lgl: bool = False
+    has_lvl_text: bool = False
 
     @property
     def is_ordered(self) -> bool:
@@ -535,6 +537,8 @@ class NumberingCatalog:
                                 num_fmt=base_fmt.num_fmt,
                                 lvl_text=base_fmt.lvl_text,
                                 start=so_val,
+                                is_lgl=base_fmt.is_lgl,
+                                has_lvl_text=base_fmt.has_lvl_text,
                             )
 
         return cls(num_map)
@@ -559,7 +563,7 @@ def _parse_lvl_format(lvl_el: ET.Element) -> tuple[int, ListLevelFormat] | None:
     )
     txt_el = lvl_el.find(qn(NS_W, "lvlText"))
     lvl_text = (
-        (txt_el.attrib.get(qn(NS_W, "val")) or txt_el.attrib.get("val") or "").strip()
+        (txt_el.attrib.get(qn(NS_W, "val")) or txt_el.attrib.get("val") or "")
         if txt_el is not None
         else ""
     )
@@ -570,7 +574,14 @@ def _parse_lvl_format(lvl_el: ET.Element) -> tuple[int, ListLevelFormat] | None:
         if raw_start is not None:
             with contextlib.suppress(ValueError):
                 start_val = int(raw_start)
-    return ilvl, ListLevelFormat(num_fmt=num_fmt, lvl_text=lvl_text, start=start_val)
+    is_lgl = lvl_el.find(qn(NS_W, "isLgl")) is not None
+    return ilvl, ListLevelFormat(
+        num_fmt=num_fmt,
+        lvl_text=lvl_text,
+        start=start_val,
+        is_lgl=is_lgl,
+        has_lvl_text=txt_el is not None,
+    )
 
 
 def _extract_rpr_font_size(rpr: ET.Element | None) -> float | None:

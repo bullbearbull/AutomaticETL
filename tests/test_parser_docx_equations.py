@@ -1,0 +1,164 @@
+"""DOCX Office Math 수식 변환의 의미 보존 회귀 테스트."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from autoetl.parser.docx.elements import _format_omath_node
+
+_MATH_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+
+def _math(xml: str) -> ET.Element:
+    return ET.fromstring(f'<m:oMath xmlns:m="{_MATH_NS}">{xml}</m:oMath>')
+
+
+def _run(text: str) -> str:
+    return f"<m:r><m:t>{text}</m:t></m:r>"
+
+
+def _frac(num: str, den: str) -> str:
+    return f"<m:f><m:num>{num}</m:num><m:den>{den}</m:den></m:f>"
+
+
+def test_nary_defaults_to_integral_and_keeps_explicit_signs() -> None:
+    integral = f"<m:nary><m:e>{_run('a')}</m:e></m:nary>"
+    assert _format_omath_node(_math(integral)) == "∫ a"
+
+    bounded = (
+        f"<m:nary><m:sub>{_run('0')}</m:sub><m:sup>{_run('1')}</m:sup>"
+        f"<m:e>{_run('x dx')}</m:e></m:nary>"
+    )
+    assert _format_omath_node(_math(bounded)) == "∫_{0}^{1} x dx"
+
+    summation = (
+        f"<m:nary><m:naryPr><m:chr m:val='∑'/></m:naryPr>"
+        f"<m:sub>{_run('i')}</m:sub><m:sup>{_run('n')}</m:sup>"
+        f"<m:e>{_run('a')}</m:e></m:nary>"
+    )
+    assert _format_omath_node(_math(summation)) == "∑_{i}^{n} a"
+
+
+def test_fraction_parentheses_preserve_nested_and_product_denominators() -> None:
+    nested = _frac(_run("a"), _frac(_run("b"), _run("c")))
+    assert _format_omath_node(_math(nested)) == "a/(b/c)"
+
+    product = _frac(_run("1"), _run("2x"))
+    assert _format_omath_node(_math(product)) == "1/(2x)"
+
+    nested_num = _frac(_frac(_run("a"), _run("b")), _run("c"))
+    assert _format_omath_node(_math(nested_num)) == "(a/b)/c"
+
+
+@pytest.mark.parametrize(
+    ("xml", "expected"),
+    [
+        (_frac(_run("1"), _run("2")), "1/2"),
+        (_frac(_run("a+b"), _run("2")), "(a+b)/2"),
+        (_frac(_run("1"), _run("10")), "1/10"),
+        (
+            _frac(
+                _run("1"),
+                f"<m:sSup><m:e>{_run('x')}</m:e><m:sup>{_run('2')}</m:sup></m:sSup>",
+            ),
+            "1/x^2",
+        ),
+    ],
+)
+def test_fraction_keeps_unambiguous_forms(xml: str, expected: str) -> None:
+    assert _format_omath_node(_math(xml)) == expected
+
+
+def test_scripts_parenthesize_a_fraction_base() -> None:
+    base = _frac(_run("a"), _run("b"))
+    sup = f"<m:sSup><m:e>{base}</m:e><m:sup>{_run('2')}</m:sup></m:sSup>"
+    sub = f"<m:sSub><m:e>{base}</m:e><m:sub>{_run('2')}</m:sub></m:sSub>"
+    both = (
+        f"<m:sSubSup><m:e>{base}</m:e><m:sub>{_run('2')}</m:sub>"
+        f"<m:sup>{_run('3')}</m:sup></m:sSubSup>"
+    )
+    assert _format_omath_node(_math(sup)) == "(a/b)^2"
+    assert _format_omath_node(_math(sub)) == "(a/b)_2"
+    assert _format_omath_node(_math(both)) == "(a/b)_2^3"
+
+
+@pytest.mark.parametrize(
+    ("xml", "expected"),
+    [
+        (
+            f"<m:limLow><m:e>{_run('lim')}</m:e><m:lim>{_run('n→∞')}</m:lim></m:limLow>"
+            f"<m:d><m:e>{_run('a')}</m:e></m:d>",
+            "lim_{n→∞}(a)",
+        ),
+        (
+            f"<m:limUpp><m:e>{_run('lim')}</m:e><m:lim>{_run('n→∞')}</m:lim></m:limUpp>"
+            f"<m:d><m:e>{_run('a')}</m:e></m:d>",
+            "lim^{n→∞}(a)",
+        ),
+    ],
+)
+def test_limit_operators_keep_their_script(xml: str, expected: str) -> None:
+    assert _format_omath_node(_math(xml)) == expected
+
+
+def test_no_bar_fraction_becomes_binomial() -> None:
+    no_bar = (
+        "<m:f><m:fPr><m:type m:val='noBar'/></m:fPr>"
+        f"<m:num>{_run('n')}</m:num><m:den>{_run('k')}</m:den></m:f>"
+    )
+    assert _format_omath_node(_math(no_bar)) == "binom(n, k)"
+
+
+def test_bar_position_selects_overline_or_underline() -> None:
+    top = f"<m:bar><m:e>{_run('x')}</m:e></m:bar>"
+    bottom = f"<m:bar><m:barPr><m:pos m:val='bot'/></m:barPr><m:e>{_run('x')}</m:e></m:bar>"
+    assert _format_omath_node(_math(top)) == "overline(x)"
+    assert _format_omath_node(_math(bottom)) == "underline(x)"
+
+
+def test_accents_use_combining_marks_and_readable_group_names() -> None:
+    default = f"<m:acc><m:e>{_run('x')}</m:e></m:acc>"
+    tilde = f"<m:acc><m:accPr><m:chr m:val='\u0303'/></m:accPr><m:e>{_run('x')}</m:e></m:acc>"
+    grouped = f"<m:acc><m:e>{_run('ab')}</m:e></m:acc>"
+    grouped_tilde = f"<m:acc><m:accPr><m:chr m:val='~'/></m:accPr><m:e>{_run('ab')}</m:e></m:acc>"
+    assert _format_omath_node(_math(default)) == "x\u0302"
+    assert _format_omath_node(_math(tilde)) == "x\u0303"
+    assert _format_omath_node(_math(grouped)) == "hat(ab)"
+    assert _format_omath_node(_math(grouped_tilde)) == "tilde(ab)"
+
+
+def test_prescript_places_subscript_before_superscript() -> None:
+    prescript = (
+        f"<m:sPre><m:sub>{_run('6')}</m:sub><m:sup>{_run('14')}</m:sup>"
+        f"<m:e>{_run('C')}</m:e></m:sPre>"
+    )
+    assert _format_omath_node(_math(prescript)) == "_6^{14}C"
+
+
+@pytest.mark.parametrize(
+    ("xml", "expected"),
+    [
+        (f"<m:sSup><m:e>{_run('x')}</m:e><m:sup>{_run('2')}</m:sup></m:sSup>", "x^2"),
+        (
+            f"<m:sSup><m:e>{_run('x')}</m:e><m:sup>{_run('10')}</m:sup></m:sSup>",
+            "x^{10}",
+        ),
+        (
+            f"<m:sSup><m:e>{_run('mc')}</m:e><m:sup>{_run('2')}</m:sup></m:sSup>",
+            "mc^2",
+        ),
+        (
+            _run("E=")
+            + _frac(
+                f"<m:sSup><m:e>{_run('mc')}</m:e><m:sup>{_run('2')}</m:sup></m:sSup>",
+                f"<m:rad><m:e>{_run('1-v')}</m:e></m:rad>",
+            ),
+            "E=mc^2/sqrt(1-v)",
+        ),
+        (_run("E=mc^2/sqrt(1-v)"), "E=mc^2/sqrt(1-v)"),
+    ],
+)
+def test_existing_equation_spellings_do_not_change(xml: str, expected: str) -> None:
+    assert _format_omath_node(_math(xml)) == expected

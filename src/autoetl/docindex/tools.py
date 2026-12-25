@@ -16,6 +16,59 @@ from autoetl.docindex.store import DocumentIndex
 from autoetl.parser.adapters import ParserInputError
 
 
+def _required_text(args: Mapping[str, Any], name: str) -> str:
+    """디스패처가 반드시 받아야 하는 인자를 이름과 함께 확인해 꺼낸다."""
+    if name not in args:
+        raise ParserInputError(f"문서 도구에 인자가 없습니다: '{name}'")
+    value = args[name]
+    if not isinstance(value, str):
+        raise ParserInputError(f"문서 도구 인자는 문자열이어야 합니다: '{name}'")
+    return value
+
+
+def _optional_text(args: Mapping[str, Any], name: str) -> str | None:
+    """있을 때만 쓰는 인자. 없는 것과 비운 것을 같은 것으로 본다."""
+    value = args.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ParserInputError(f"문서 도구 인자는 문자열이어야 합니다: '{name}'")
+    return value
+
+
+def _top_k(args: Mapping[str, Any]) -> int:
+    """반환할 섹션 개수. 없거나 비운 값은 기본 5개로 본다. 숫자가 아니면 이름을 적어 거부한다."""
+    value = args.get("top_k")
+    if value is None:
+        return 5
+    if isinstance(value, bool):
+        raise ParserInputError("문서 도구 인자는 정수여야 합니다: 'top_k'")
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ParserInputError("문서 도구 인자는 정수여야 합니다: 'top_k'") from None
+
+
+def _synonyms(args: Mapping[str, Any]) -> Mapping[str, Sequence[str]] | None:
+    """`synonyms`를 검색이 받는 사전 모양으로 바꾼다. 단어 하나를 글로 준 것도 한 개로 본다."""
+    value = args.get("synonyms")
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ParserInputError("문서 도구 인자는 사전이어야 합니다: 'synonyms'")
+    result: dict[str, list[str]] = {}
+    for key, words in value.items():
+        if not isinstance(key, str):
+            raise ParserInputError("문서 도구 인자의 항목 이름은 문자열이어야 합니다: 'synonyms'")
+        if isinstance(words, str):
+            result[key] = [words]
+        elif isinstance(words, list) and all(isinstance(word, str) for word in words):
+            result[key] = list(words)
+        else:
+            raise ParserInputError("문서 도구 인자의 값은 문자열 목록이어야 합니다: 'synonyms'")
+    return result
+
+
 class DocumentToolkit:
     """`DocumentIndex`를 감싸 에이전트·MCP용 표준 5종 도구와 JSON Schema를 제공한다."""
 
@@ -119,6 +172,17 @@ class DocumentToolkit:
                             "type": ["string", "null"],
                             "description": "특정 문서로 범위를 제한할 때 doc_id",
                         },
+                        "synonyms": {
+                            "type": ["object", "null"],
+                            "description": (
+                                "질의 어휘를 같은 말로 넓힐 때 쓴다"
+                                ' (예: {"출장비": ["여비", "교통비"]})'
+                            ),
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                        },
                     },
                     "required": ["query"],
                 },
@@ -200,20 +264,24 @@ class DocumentToolkit:
         args = arguments or {}
         if tool_name == "search_documents":
             return self.search_documents(
-                query=str(args["query"]),
-                top_k=int(args.get("top_k", 5)),
-                doc_id=args.get("doc_id"),
+                query=_required_text(args, "query"),
+                top_k=_top_k(args),
+                doc_id=_optional_text(args, "doc_id"),
+                synonyms=_synonyms(args),
             )
         if tool_name == "get_outline":
-            return self.get_outline(doc_id=args.get("doc_id"))
+            return self.get_outline(doc_id=_optional_text(args, "doc_id"))
         if tool_name == "read_section":
-            return self.read_section(section_id=str(args["section_id"]))
+            return self.read_section(section_id=_required_text(args, "section_id"))
         if tool_name == "list_tables":
-            return self.list_tables(doc_id=args.get("doc_id"))
+            return self.list_tables(doc_id=_optional_text(args, "doc_id"))
         if tool_name == "query_table":
+            sql = args.get("sql")
+            if sql is not None and not isinstance(sql, str):
+                raise ParserInputError("문서 도구 인자는 문자열이어야 합니다: 'sql'")
             return self.query_table(
-                table_uid=str(args["table_uid"]),
-                sql=str(args.get("sql", "SELECT * FROM tbl LIMIT 50")),
+                table_uid=_required_text(args, "table_uid"),
+                sql=sql or "SELECT * FROM tbl LIMIT 50",
             )
         raise ParserInputError(f"알 수 없는 문서 도구 이름이다: '{tool_name}'")
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import posixpath
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
@@ -37,6 +38,7 @@ from autoetl.parser.docx.ooxml import (
     REL_TYPE_HEADER,
     DocxCommentEntry,
     DocxPackage,
+    ListLevelFormat,
     NumberingCatalog,
     Relationship,
     ResolvedParagraphStyle,
@@ -192,6 +194,169 @@ def _format_math_script(marker: str, value: str) -> str:
     return f"{marker}{{{value}}}"
 
 
+def _omath_attribute(elem: ET.Element | None, name: str, default: str = "") -> str:
+    """OMML 속성의 이름공간 있는 값과 없는 값을 함께 읽는다."""
+    if elem is None:
+        return default
+    return elem.attrib.get(qn(NS_M, name)) or elem.attrib.get(name) or default
+
+
+def _omath_group_end(value: str, start: int) -> int | None:
+    """여는 괄호부터 짝이 닫힌 위치까지의 인덱스를 찾는다."""
+    if start >= len(value) or value[start] not in "([{":
+        return None
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    opening = value[start]
+    closing = pairs[opening]
+    depth = 0
+    for idx in range(start, len(value)):
+        char = value[idx]
+        if char == opening:
+            depth += 1
+        elif char == closing:
+            depth -= 1
+            if depth == 0:
+                return idx
+    return None
+
+
+def _omath_is_grouped(value: str) -> bool:
+    """문자열 전체가 하나의 괄호 묶음인지 확인한다."""
+    if not value or value[0] not in "([{":
+        return False
+    return _omath_group_end(value, 0) == len(value) - 1
+
+
+def _omath_is_implicit_product(value: str) -> bool:
+    """괄호·첨자·함수 호출을 하나로 보고 암시적 곱셈인지 확인한다."""
+    if not value:
+        return False
+    function_names = (
+        "overline",
+        "underline",
+        "binom",
+        "sqrt",
+        "hat",
+        "tilde",
+        "sin",
+        "cos",
+        "tan",
+        "log",
+        "ln",
+        "lim",
+        "max",
+        "min",
+    )
+    factors = 0
+    idx = 0
+    while idx < len(value):
+        char = value[idx]
+        if char.isspace():
+            idx += 1
+            continue
+        if char in "([{":
+            end = _omath_group_end(value, idx)
+            idx = len(value) if end is None else end + 1
+            factors += 1
+            continue
+        if char == "\\":
+            idx += 1
+            while idx < len(value) and value[idx].isalpha():
+                idx += 1
+            if idx < len(value) and value[idx] == "{":
+                end = _omath_group_end(value, idx)
+                if end is not None:
+                    idx = end + 1
+            factors += 1
+            continue
+        if char.isdigit():
+            idx += 1
+            while idx < len(value) and value[idx].isdigit():
+                idx += 1
+            factors += 1
+            continue
+        if char.isalpha():
+            matched_name = ""
+            for name in function_names:
+                if value.startswith(name, idx):
+                    after = idx + len(name)
+                    if after < len(value) and value[after] in "([{_^":
+                        matched_name = name
+                        break
+            if matched_name:
+                idx += len(matched_name)
+                if idx < len(value) and value[idx] in "([{":
+                    end = _omath_group_end(value, idx)
+                    idx = len(value) if end is None else end + 1
+                elif idx < len(value) and value[idx] in "_^":
+                    idx += 1
+                    if idx < len(value) and value[idx] in "([{":
+                        end = _omath_group_end(value, idx)
+                        if end is not None:
+                            idx = end + 1
+                    elif idx < len(value):
+                        idx += 1
+                factors += 1
+                continue
+            factors += 1
+            idx += 1
+            continue
+        if char in "_^":
+            idx += 1
+            if idx < len(value) and value[idx] in "([{":
+                end = _omath_group_end(value, idx)
+                if end is not None:
+                    idx = end + 1
+            elif idx < len(value):
+                idx += 1
+            continue
+        if char in "*/":
+            return True
+        if char in "+-":
+            idx += 1
+            continue
+        factors += 1
+        idx += 1
+    return factors > 1
+
+
+def _omath_needs_fraction_parens(value: str, *, denominator: bool) -> bool:
+    """분수의 분자·분모에서 연산 우선순위를 바꾸는 묶음이 필요한지 확인한다."""
+    if not value or _omath_is_grouped(value):
+        return False
+    depth = 0
+    for char in value:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and (char.isspace() or char in "+/-" or (denominator and char == "*")):
+            return True
+    return denominator and _omath_is_implicit_product(value)
+
+
+def _format_omath_script_base(base: str) -> str:
+    """첨자의 적용 대상이 분수·덧셈 묶음일 때 괄호를 유지한다."""
+    if (
+        base
+        and not _omath_is_grouped(base)
+        and _omath_needs_fraction_parens(base, denominator=False)
+    ):
+        return f"({base})"
+    return base
+
+
+def _format_omath_accent(body: str, accent: str) -> str:
+    """한 글자는 합칠 수 있게 붙이고 여러 글자는 읽기 쉬운 이름을 쓴다."""
+    if not body:
+        return ""
+    if len(body) == 1:
+        return body + accent
+    names = {"\u0302": "hat", "\u0303": "tilde", "~": "tilde", "\u0304": "bar"}
+    name = names.get(accent)
+    return f"{name}({body})" if name else f"{accent}({body})"
+
+
 def _format_omath_node(elem: ET.Element | None) -> str:
     """Office Math(`<m:oMath>`, `<m:oMathPara>`) 트리를 읽기 쉬운 수식 문자열로 변환한다."""
     if elem is None:
@@ -216,14 +381,18 @@ def _format_omath_node(elem: ET.Element | None) -> str:
     if tag == "f":  # 분수 <m:f><m:num>...</m:num><m:den>...</m:den></m:f>
         num = _format_omath_node(elem.find(qn(NS_M, "num")))
         den = _format_omath_node(elem.find(qn(NS_M, "den")))
-        num_s = f"({num})" if ("+" in num or "-" in num or " " in num) else num
-        den_s = f"({den})" if ("+" in den or "-" in den or " " in den) else den
+        fpr = elem.find(qn(NS_M, "fPr"))
+        ftype = _omath_attribute(fpr.find(qn(NS_M, "type")) if fpr is not None else None, "val")
+        if ftype == "noBar" and num and den:
+            return f"binom({num}, {den})"
+        num_s = f"({num})" if _omath_needs_fraction_parens(num, denominator=False) else num
+        den_s = f"({den})" if _omath_needs_fraction_parens(den, denominator=True) else den
         if num_s and den_s:
             return f"{num_s}/{den_s}"
         return num_s or den_s
 
     if tag == "sSup":  # 위첨자
-        base = _format_omath_node(elem.find(qn(NS_M, "e")))
+        base = _format_omath_script_base(_format_omath_node(elem.find(qn(NS_M, "e"))))
         sup = _format_omath_node(elem.find(qn(NS_M, "sup")))
         if not sup:
             return base
@@ -231,7 +400,7 @@ def _format_omath_node(elem: ET.Element | None) -> str:
         return f"{base}^{sup_s}"
 
     if tag == "sSub":  # 아래첨자
-        base = _format_omath_node(elem.find(qn(NS_M, "e")))
+        base = _format_omath_script_base(_format_omath_node(elem.find(qn(NS_M, "e"))))
         sub = _format_omath_node(elem.find(qn(NS_M, "sub")))
         if not sub:
             return base
@@ -239,12 +408,39 @@ def _format_omath_node(elem: ET.Element | None) -> str:
         return f"{base}_{sub_s}"
 
     if tag == "sSubSup":  # 위·아래첨자 동시
-        base = _format_omath_node(elem.find(qn(NS_M, "e")))
+        base = _format_omath_script_base(_format_omath_node(elem.find(qn(NS_M, "e"))))
         sub = _format_omath_node(elem.find(qn(NS_M, "sub")))
         sup = _format_omath_node(elem.find(qn(NS_M, "sup")))
         sub_s = _format_math_script("_", sub)
         sup_s = _format_math_script("^", sup)
         return f"{base}{sub_s}{sup_s}"
+
+    if tag in ("limLow", "limUpp"):
+        base = _format_omath_node(elem.find(qn(NS_M, "e")))
+        limit = _format_omath_node(elem.find(qn(NS_M, "lim")))
+        marker = "_" if tag == "limLow" else "^"
+        return f"{base}{_format_math_script(marker, limit)}"
+
+    if tag == "sPre":  # 앞첨자
+        sub = _format_omath_node(elem.find(qn(NS_M, "sub")))
+        sup = _format_omath_node(elem.find(qn(NS_M, "sup")))
+        body = _format_omath_node(elem.find(qn(NS_M, "e")))
+        return f"{_format_math_script('_', sub)}{_format_math_script('^', sup)}{body}"
+
+    if tag == "bar":
+        body = _format_omath_node(elem.find(qn(NS_M, "e")))
+        barpr = elem.find(qn(NS_M, "barPr"))
+        pos = _omath_attribute(barpr.find(qn(NS_M, "pos")) if barpr is not None else None, "val")
+        name = "underline" if pos == "bot" else "overline"
+        return f"{name}({body})" if body else ""
+
+    if tag == "acc":
+        body = _format_omath_node(elem.find(qn(NS_M, "e")))
+        accpr = elem.find(qn(NS_M, "accPr"))
+        accent = _omath_attribute(
+            accpr.find(qn(NS_M, "chr")) if accpr is not None else None, "val", "\u0302"
+        )
+        return _format_omath_accent(body, accent)
 
     if tag == "rad":  # 근호 sqrt
         deg = _format_omath_node(elem.find(qn(NS_M, "deg")))
@@ -254,7 +450,7 @@ def _format_omath_node(elem: ET.Element | None) -> str:
         return f"sqrt({body})"
 
     if tag == "nary":  # 시그마/적분 등
-        sym = "∑"
+        sym = "∫"
         nary_pr = elem.find(qn(NS_M, "naryPr"))
         if nary_pr is not None:
             chr_el = nary_pr.find(qn(NS_M, "chr"))
@@ -485,23 +681,105 @@ def _int_to_roman(num: int) -> str:
     return "".join(out)
 
 
+def _format_letters(num: int) -> str:
+    value = max(1, num)
+    out = ""
+    while value:
+        value, rem = divmod(value - 1, 26)
+        out = chr(ord("a") + rem) + out
+    return out
+
+
+def _format_sino_korean(num: int) -> str:
+    if num < 0:
+        return str(num)
+    if num < 10:
+        return "영일이삼사오육칠팔구"[num]
+    if num < 100:
+        tens, ones = divmod(num, 10)
+        return (
+            ("" if tens == 1 else "영일이삼사오육칠팔구"[tens])
+            + "십"
+            + ("" if ones == 0 else "영일이삼사오육칠팔구"[ones])
+        )
+    if num < 10000:
+        thousands, rest = divmod(num, 1000)
+        return (
+            "영일이삼사오육칠팔구"[thousands] + "천" + (_format_sino_korean(rest) if rest else "")
+        )
+    return str(num)
+
+
+def _format_korean_legal(num: int) -> str:
+    ones = ("", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉")
+    tens = ("", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔")
+    if 0 < num < 10:
+        return ones[num]
+    if 10 <= num < 100:
+        ten, one = divmod(num, 10)
+        return tens[ten] + ones[one]
+    return str(num)
+
+
+def _format_number(num: int, num_fmt: str) -> str:
+    fmt = num_fmt.strip().lower()
+    if fmt == "none":
+        return ""
+    if fmt == "decimalzero":
+        return f"{max(0, num):02d}"
+    if fmt == "decimalenclosedcircle":
+        return chr(0x2460 + num - 1) if 1 <= num <= 20 else str(num)
+    if fmt == "lowerletter":
+        return _format_letters(num)
+    if fmt == "upperletter":
+        return _format_letters(num).upper()
+    if fmt == "lowerroman":
+        return _int_to_roman(max(1, num))
+    if fmt == "upperroman":
+        return _int_to_roman(max(1, num)).upper()
+    if fmt == "ganada":
+        return _GANADA_CHARS[(max(1, num) - 1) % len(_GANADA_CHARS)]
+    if fmt == "chosung":
+        return _CHOSUNG_CHARS[(max(1, num) - 1) % len(_CHOSUNG_CHARS)]
+    if fmt in ("koreancounting", "koreandigital"):
+        return _format_sino_korean(num)
+    if fmt == "koreanlegal":
+        return _format_korean_legal(num)
+    return str(num)
+
+
 def _format_ordered_list_marker(num: int, num_fmt: str) -> str:
     """Word `w:numFmt` 값에 맞춰 번호 목록 마커(`1.`, `a.`, `i.`, `가.`)를 생성한다."""
-    fmt = num_fmt.strip().lower()
-    idx = max(1, num) - 1
-    if fmt == "lowerletter":
-        return f"{chr(ord('a') + (idx % 26))}."
-    if fmt == "upperletter":
-        return f"{chr(ord('A') + (idx % 26))}."
-    if fmt == "lowerroman":
-        return f"{_int_to_roman(max(1, num))}."
-    if fmt == "upperroman":
-        return f"{_int_to_roman(max(1, num)).upper()}."
-    if fmt in ("ganada", "koreanlegal", "koreandigital"):
-        return f"{_GANADA_CHARS[idx % len(_GANADA_CHARS)]}."
-    if fmt == "chosung":
-        return f"{_CHOSUNG_CHARS[idx % len(_CHOSUNG_CHARS)]}."
-    return f"{num}."
+    number = _format_number(num, num_fmt)
+    return f"{number}." if number else ""
+
+
+def _render_list_marker(
+    numbering: NumberingCatalog,
+    num_id: str,
+    ilvl: int,
+    counters: dict[tuple[str, int], int],
+    current: ListLevelFormat,
+) -> str:
+    """현재 레벨의 `lvlText`에 각 레벨 번호와 형식을 채운다."""
+    template = current.lvl_text if current.has_lvl_text else f"%{ilvl + 1}."
+    if not template:
+        return ""
+
+    def replace(match: re.Match[str]) -> str:
+        level = int(match.group(1)) - 1
+        level_fmt = numbering.resolve(num_id, level) or ListLevelFormat(
+            num_fmt="decimal", lvl_text=f"%{level + 1}.", start=1, has_lvl_text=True
+        )
+        value = counters.get((num_id, level), level_fmt.start)
+        return str(value) if current.is_lgl else _format_number(value, level_fmt.num_fmt)
+
+    return re.sub(r"%([1-9])", replace, template)
+
+
+def _toggle_is_on(element: ET.Element) -> bool:
+    raw = (element.attrib.get(qn(NS_W, "val")) or element.attrib.get("val") or "1").strip().lower()
+    return raw not in ("0", "false", "off")
 
 
 def _extract_ffdata_checkbox(fld_char_el: ET.Element) -> str | None:
@@ -1033,7 +1311,8 @@ def _extract_segmented_paragraph(
 
         p_rpr = ppr.find(qn(NS_W, "rPr"))
         if p_rpr is not None:
-            if p_rpr.find(qn(NS_W, "vanish")) is not None:
+            vanish_el = p_rpr.find(qn(NS_W, "vanish"))
+            if vanish_el is not None and _toggle_is_on(vanish_el):
                 return [], False, None
             sz_el = p_rpr.find(qn(NS_W, "sz"))
             p_font_size = (
@@ -1084,8 +1363,8 @@ def _extract_segmented_paragraph(
     is_list_item = False
     is_ordered_list = False
     list_marker = ""
-    if eff_num_id and eff_num_id != "0" and heading_lvl is None:
-        is_list_item = True
+    if eff_num_id and eff_num_id != "0":
+        is_list_item = heading_lvl is None
         lvl_fmt = numbering.resolve(eff_num_id, eff_ilvl)
         if lvl_fmt is not None and lvl_fmt.is_ordered:
             is_ordered_list = True
@@ -1096,7 +1375,9 @@ def _extract_segmented_paragraph(
             for k_nid, k_lvl in list(list_counters):
                 if k_nid == eff_num_id and k_lvl > eff_ilvl:
                     del list_counters[(k_nid, k_lvl)]
-            list_marker = _format_ordered_list_marker(cur, lvl_fmt.num_fmt)
+            list_marker = _render_list_marker(
+                numbering, eff_num_id, eff_ilvl, list_counters, lvl_fmt
+            )
     elif (
         eff_num_id != "0"
         and resolved_style is not None
@@ -1207,7 +1488,8 @@ def _extract_segmented_paragraph(
     def _walk_run(r_el: ET.Element) -> None:
         nonlocal bold_chars, italic_chars, mono_chars, prose_chars, field_depth, in_field_instr
         rpr = r_el.find(qn(NS_W, "rPr"))
-        if rpr is not None and rpr.find(qn(NS_W, "vanish")) is not None:
+        vanish_el = rpr.find(qn(NS_W, "vanish")) if rpr is not None else None
+        if vanish_el is not None and _toggle_is_on(vanish_el):
             return
 
         r_font: float | None = None

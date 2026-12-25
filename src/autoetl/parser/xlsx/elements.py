@@ -99,10 +99,143 @@ def _clean_excel_hf_text(raw: str) -> str:
     return cleaned if any(char.isalnum() for char in cleaned) else ""
 
 
+@dataclass
+class _ThreadedComment:
+    ref: str
+    date: str
+    person_id: str
+    comment_id: str
+    parent_id: str
+    text: str
+
+
+def _extract_xlsx_persons(pkg: XlsxPackage) -> dict[str, str]:
+    """워크북 관계의 persons 파트에서 사람 id별 표시 이름을 읽는다."""
+    persons: dict[str, str] = {}
+    for rel in pkg.read_rels("xl/workbook.xml").values():
+        if not rel.rel_type.endswith("/person"):
+            continue
+        root = pkg.read_xml(rel.target)
+        if root is None:
+            continue
+        for el in root.iter():
+            if local_name(el.tag) != "person":
+                continue
+            pid = el.attrib.get("id", "").strip()
+            name = el.attrib.get("displayName", "").strip()
+            if pid and name:
+                persons.setdefault(pid.casefold(), name)
+    return persons
+
+
+def _threaded_comment_text(el: ET.Element) -> str:
+    """`threadedComment`의 `text` 속성이나 자식 `text` 요소에서 본문을 읽는다."""
+    txt = el.attrib.get("text", "")
+    if not txt:
+        for sub in el:
+            if local_name(sub.tag) == "text":
+                txt = "".join(sub.itertext())
+                break
+    txt = _decode_x_text_escapes(txt)
+    return txt.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _read_threaded_comments(pkg: XlsxPackage, part_path: str) -> list[_ThreadedComment]:
+    """스레드 주석 파트에서 댓글·답글을 파일 순서대로(답글은 부모 뒤에) 읽는다."""
+    root = pkg.read_xml(part_path)
+    if root is None:
+        return []
+    nodes: list[_ThreadedComment] = []
+    for el in root.iter():
+        if local_name(el.tag) != "threadedComment":
+            continue
+        ref = el.attrib.get("ref", "").strip()
+        txt = _threaded_comment_text(el)
+        if not txt:
+            continue
+        nodes.append(
+            _ThreadedComment(
+                ref=ref,
+                date=el.attrib.get("dT", "").strip(),
+                person_id=el.attrib.get("personId", "").strip(),
+                comment_id=el.attrib.get("id", "").strip(),
+                parent_id=el.attrib.get("parentId", "").strip(),
+                text=txt,
+            )
+        )
+
+    ids = {node.comment_id for node in nodes if node.comment_id}
+    children: dict[str, list[_ThreadedComment]] = {}
+    roots: list[_ThreadedComment] = []
+    for node in nodes:
+        if node.parent_id and node.parent_id in ids:
+            children.setdefault(node.parent_id, []).append(node)
+        else:
+            roots.append(node)
+
+    ordered: list[_ThreadedComment] = []
+    seen: set[int] = set()
+
+    def _emit(start: list[_ThreadedComment]) -> None:
+        stack = list(reversed(start))
+        while stack:
+            node = stack.pop()
+            key = id(node)
+            if key in seen:
+                continue
+            seen.add(key)
+            ordered.append(node)
+            stack.extend(reversed(children.get(node.comment_id, [])))
+
+    _emit(roots)
+    # 부모 id가 순환하거나 끊긴 깨진 파일에서도 나머지 항목을 빠뜨리지 않는다.
+    for node in nodes:
+        if id(node) not in seen:
+            _emit([node])
+    return ordered
+
+
+_THREADED_NOTICE_START = "[Threaded comment]"
+
+
+def _strip_threaded_comment_notice(text: str) -> str:
+    """옛 엑셀 호환 사본에서 `[Threaded comment]` 안내문을 걷어내고 본문만 남긴다."""
+    if not text.startswith(_THREADED_NOTICE_START):
+        return text
+    marker = "Comment:"
+    idx = text.find(marker)
+    if idx < 0:
+        return text
+    return text[idx + len(marker) :].strip()
+
+
 def _extract_sheet_comments(pkg: XlsxPackage, sheet_part: str) -> list[DocxCommentEntry]:
-    """시트 관계에서 `xl/comments*.xml`을 찾아 셀 주석 목록을 추출한다."""
+    """시트 관계에서 `xl/comments*.xml`과 스레드 주석을 찾아 셀 주석 목록을 추출한다."""
     rels = pkg.read_rels(sheet_part)
     comments: list[DocxCommentEntry] = []
+    threaded_refs: set[str] = set()
+    persons = _extract_xlsx_persons(pkg)
+
+    for rel in rels.values():
+        if not rel.rel_type.endswith("/threadedComment"):
+            continue
+        for node in _read_threaded_comments(pkg, rel.target):
+            cid = str(len(comments) + 1)
+            prefix = f"[{node.ref}] " if node.ref else ""
+            if node.parent_id:
+                prefix = f"{prefix}(답글) "
+            comments.append(
+                DocxCommentEntry(
+                    comment_id=cid,
+                    author=persons.get(node.person_id.casefold()) or "Excel 주석",
+                    initials="",
+                    date=node.date,
+                    text=f"{prefix}{node.text}",
+                )
+            )
+            if node.ref:
+                threaded_refs.add(node.ref.upper())
+
     for rel in rels.values():
         if not rel.rel_type.endswith("/comments"):
             continue
@@ -122,6 +255,8 @@ def _extract_sheet_comments(pkg: XlsxPackage, sheet_part: str) -> list[DocxComme
                 if local_name(cm.tag) != "comment":
                     continue
                 ref = cm.attrib.get("ref", "").strip()
+                if ref.upper() in threaded_refs:
+                    continue
                 a_idx_str = cm.attrib.get("authorId", "0")
                 author = ""
                 if a_idx_str.isdigit():
@@ -133,6 +268,8 @@ def _extract_sheet_comments(pkg: XlsxPackage, sheet_part: str) -> list[DocxComme
                     if local_name(sub.tag) == "text":
                         txt = _extract_si_text(sub).strip()
                         break
+                if txt:
+                    txt = _strip_threaded_comment_notice(txt)
                 if txt:
                     cid = str(len(comments) + 1)
                     prefix = f"[{ref}] " if ref else ""

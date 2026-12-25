@@ -435,7 +435,8 @@ def analyze_docx_page(
 
                 block_seq += 1
                 if inferred_h_lvl is not None:
-                    norm_h = _normalize_heading_text(it.text)
+                    heading_text = f"{it.list_marker} {it.text}" if it.list_marker else it.text
+                    norm_h = _normalize_heading_text(heading_text)
                     headings.append((inferred_h_lvl, norm_h))
                     blocks.append(
                         DocumentBlock(
