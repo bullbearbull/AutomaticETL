@@ -294,3 +294,19 @@ def test_context_of_a_late_change_holds_the_change() -> None:
     )
 
     assert changes and all("30일" in change.context for change in changes)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("삼천만원을 낸다", "오천만원을 낸다"),
+        ("이백만원", "삼백만원"),
+        ("일억원 이내", "이억원 이내"),
+    ],
+)
+def test_amounts_in_korean_number_words_are_reported(old: str, new: str) -> None:
+    assert "unit" in {change.kind for change in important_changes(compare_text(old, new))}
+
+
+def test_words_starting_like_numbers_are_not_units() -> None:
+    assert important_changes(compare_text("그 사건을 본다", "그 안건을 본다")) == ()
