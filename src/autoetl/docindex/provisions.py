@@ -73,6 +73,7 @@ _REFERENCE_CONNECTOR = re.compile(
     r"\s*(?:(?:[,、·\u119e및와과]|또는|내지|같은\s*법|본문|단서|전단|후단)\s*)+"
 )
 _SAME_ARTICLE_PREFIX = re.compile(r"(?:같은|동)\s*조")
+_FROM_HERE = re.compile(r"(?:본|이|전)\s*조|전\s*항")
 _LAW_ALIAS_DEFINITION = re.compile(
     r"「(?P<law>[^」\n]+)」\s*\(\s*이하\s*[\"“']?"
     r"(?P<alias>[^\"”'\s)]+)[\"”']?\s*이라\s*한다\s*\)"
@@ -659,9 +660,16 @@ def _source_match(body: str, normalized: str, match: re.Match[str], group: str |
     return body[source_offset(body, normalized, start) : source_offset(body, normalized, end)]
 
 
-def _continues_previous(normalized: str, previous_end: int, match: re.Match[str]) -> bool:
-    """앞 참조에 이어진 참조인지. `같은 조`·`동조`는 떨어져 있어도 앞 참조를 가리킨다."""
+def _continues_previous(
+    normalized: str, previous: _ResolvedCitation, previous_end: int, match: re.Match[str]
+) -> bool:
+    """앞 참조에 이어진 참조인지. `같은 조`·`동조`는 떨어져 있어도 앞 참조를 가리킨다.
+
+    `본조`·`이 조`·`전조`·`전항`은 다른 법의 조 뒤에 나와도 지금 문서를 가리킨다.
+    """
     if match["law"] is not None or _EXPLICIT_SCOPE.match(match["first"]):
+        return False
+    if previous.law is not None and _FROM_HERE.match(match["first"]):
         return False
     bridge = normalized[previous_end : match.start()]
     return bool(
@@ -678,7 +686,9 @@ def _references_for_provision(
     previous_end = 0
     for match in _REFERENCE.finditer(normalized):
         bare_law, current_document = _bare_law_before(normalized, match.start(), law_aliases)
-        if current_document or not _continues_previous(normalized, previous_end, match):
+        if previous is not None and (
+            current_document or not _continues_previous(normalized, previous, previous_end, match)
+        ):
             previous = None
         inherited = previous.law if previous is not None else None
         named = _source_match(body, normalized, match, "law") if match["law"] else bare_law

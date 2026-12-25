@@ -954,3 +954,25 @@ def test_law_name_is_found_in_a_long_provision() -> None:
         (None, "법"),
         (2, None),
     ] * 200
+
+
+@pytest.mark.parametrize(
+    ("words", "label"),
+    [
+        ("본조 제1항", "제3조제1항"),
+        ("이 조 제1항", "제3조제1항"),
+        ("전조 제1항", "제2조제1항"),
+        ("전항", "제3조제1항"),
+    ],
+)
+def test_words_for_this_document_do_not_inherit_another_law(words: str, label: str) -> None:
+    provisions = parse_provisions(
+        "제1조(목적) 목적을 정한다.\n제2조(정의) ① 뜻을 정한다.\n"
+        f"제3조(적용) ① 모두에게 적용한다.\n② 「민법」 제1조 및 {words}을 따른다.\n"
+    )
+
+    outside, inside = find_provision_references(provisions)
+
+    assert (outside.target_label, outside.external_law) == ("제1조", "민법")
+    assert (inside.target_label, inside.external_law) == (label, None)
+    assert inside.target_seq is not None
