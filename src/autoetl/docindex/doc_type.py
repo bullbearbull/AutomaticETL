@@ -19,7 +19,7 @@ _ARTICLE_NUMBER = re.compile(r"^\s*제\s*([0-9]+)\s*조(?:\s*의\s*([0-9]+))?")
 _REFERENCE_NUMBER = re.compile(r"^제\s*[0-9]+\s*[조항호목]")
 _REFERENCE_SUFFIX = re.compile(
     r"^(?:에|에서|의|은|는|을|를|과|와|로|으로|까지|부터|및|또는|내지"
-    r"|(?:참조|참고)(?:한다|하다|했다)?)(?=\s|[.,!?。;]|$)"
+    r"|(?:참조|참고)(?:한다|하다|했다)?|라고)(?=\s|[.,!?。;]|$)"
 )
 _SUPPLEMENT_WORD = re.compile(r"부\s*칙")
 _SUPPLEMENT_NOTE = re.compile(r"\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015)")

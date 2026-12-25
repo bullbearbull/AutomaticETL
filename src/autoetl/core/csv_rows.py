@@ -181,10 +181,13 @@ def _cell_counts(spec: SourceSpec, reading: _Reading) -> list[int]:
     하나라도 있는 파일은 작은따옴표로 읽지 않는다.
     """
     counts: list[int] = []
+    double_quote_at_field_start = re.compile(rf"(?:^|{re.escape(spec.delimiter)})[ \t]*\"")
     try:
         with closing(_records(spec, reading)) as records:
             for record in records:
-                if reading.quotechar == "'" and any('"' in line for line in record.lines):
+                if reading.quotechar == "'" and any(
+                    double_quote_at_field_start.search(line) for line in record.lines
+                ):
                     return []
                 counts.append(len(record.cells))
     except csv.Error:

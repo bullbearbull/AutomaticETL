@@ -452,12 +452,17 @@ def _parse_tesseract_tsv(
     min_word_confidence: float,
 ) -> tuple[str, float | None, int]:
     """Tesseract TSV 출력을 문단·줄 단위 텍스트와 평균 신뢰도·단어 수로 복원한다."""
-    reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t")
-    lines_by_key: dict[tuple[int, int, int], list[str]] = {}
+    # Tesseract TSV는 따옴표를 인용 부호로 해석하지 않고 텍스트의 탭은 마지막 열에 남긴다.
+    reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t", quoting=csv.QUOTE_NONE)
+    lines_by_key: dict[tuple[int, int, int], list[tuple[int, str]]] = {}
     confs: list[float] = []
 
     for row in reader:
-        text = (row.get("text") or "").strip()
+        raw_text = row.get("text") or ""
+        extra = row.get(None)
+        if isinstance(extra, list):
+            raw_text = "\t".join([raw_text, *extra])
+        text = raw_text.strip()
         if not text:
             continue
         try:
@@ -465,11 +470,12 @@ def _parse_tesseract_tsv(
             blk = int(row.get("block_num") or "0")
             par = int(row.get("par_num") or "0")
             ln = int(row.get("line_num") or "0")
+            word_num = int(row.get("word_num") or "0")
         except ValueError:
             continue
         if conf < 0.0 or conf < min_word_confidence:
             continue
-        lines_by_key.setdefault((blk, par, ln), []).append(text)
+        lines_by_key.setdefault((blk, par, ln), []).append((word_num, text))
         confs.append(conf)
 
     if not lines_by_key:
@@ -480,7 +486,8 @@ def _parse_tesseract_tsv(
     cur_lines: list[str] = []
 
     for (blk, par, _ln), words in sorted(lines_by_key.items()):
-        line_text = " ".join(words).strip()
+        words.sort(key=lambda item: item[0])
+        line_text = " ".join(text for _word_num, text in words).strip()
         if not line_text:
             continue
         para_key = (blk, par)

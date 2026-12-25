@@ -422,12 +422,11 @@ class PptxDocumentAdapter:
                     raise ParserInputError(
                         f"선택한 슬라이드 번호가 문서 범위(1~{total_slides})를 벗어났다: {invalid}"
                     )
-                selected_set = set(options.pages)
-                target_refs = [ref for ref in slide_refs if ref.slide_number in selected_set]
+                selected_set: set[int] | None = set(options.pages)
             else:
-                target_refs = slide_refs
+                selected_set = None
 
-            raw_slides: list[RawSlideData] = [
+            all_slides: list[RawSlideData] = [
                 extract_slide_data(
                     pkg,
                     slide_number=ref.slide_number,
@@ -437,14 +436,20 @@ class PptxDocumentAdapter:
                     height_pt=slide_h,
                     comment_authors=comment_authors,
                 )
-                for ref in target_refs
+                for ref in slide_refs
+            ]
+            raw_slides = [
+                slide
+                for slide in all_slides
+                if selected_set is None or slide.slide_number in selected_set
             ]
 
-        body_font = estimate_deck_body_font_size(raw_slides)
-        repeating_logos = find_repeating_pptx_logos(raw_slides)
+        # 페이지를 일부만 골라도 반복 로고·머리글 판정은 전체 슬라이드를 기준으로 한다.
+        body_font = estimate_deck_body_font_size(all_slides)
+        repeating_logos = find_repeating_pptx_logos(all_slides)
         if options.detect_running_headers_footers:
             repeating_headers, repeating_footers = find_repeating_pptx_headers_footers(
-                raw_slides,
+                all_slides,
                 deck_body_font_size=body_font,
             )
         else:

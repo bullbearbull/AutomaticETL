@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import posixpath
 import re
 import struct
 import zipfile
@@ -19,6 +20,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 from autoetl.parser._zip import ZIP_MEMBER_ERRORS, open_zip
@@ -351,6 +353,7 @@ def _read_hwpx_container(
         raise ParserInputError(
             f"본문 섹션(Contents/section*.xml)이 없는 HWPX 문서다: {source_path.name}"
         )
+    section_infos = _ordered_hwpx_section_infos(zf, section_infos, lower_names)
     title, author, metadata_warnings = _extract_hwpx_opf_metadata(zf, lower_names)
     p2p, sec_start, p2s, p_sizes, p_cols, tot_pages = _scan_hwpx_sections(
         zf, section_infos, source_path
@@ -459,6 +462,53 @@ def _read_hwpx_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes | Non
         return zf.read(info)
     except ZIP_MEMBER_ERRORS:
         return None
+
+
+def _ordered_hwpx_section_infos(
+    zf: zipfile.ZipFile,
+    section_infos: list[zipfile.ZipInfo],
+    lower_names: dict[str, zipfile.ZipInfo],
+) -> list[zipfile.ZipInfo]:
+    """manifest spine 순서로 섹션을 정렬하고 빠진 섹션은 파일명 순으로 붙인다."""
+    hpf_info = lower_names.get("contents/content.hpf")
+    if hpf_info is None:
+        return section_infos
+    raw = _read_hwpx_member(zf, hpf_info)
+    if raw is None:
+        return section_infos
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return section_infos
+
+    item_hrefs: dict[str, str] = {}
+    itemrefs: list[str] = []
+    for elem in root.iter():
+        local = elem.tag.rsplit("}", 1)[-1]
+        if local == "item":
+            item_id = (elem.attrib.get("id") or "").strip()
+            href = (elem.attrib.get("href") or "").strip()
+            if item_id and href:
+                item_hrefs[item_id] = href
+        elif local == "itemref":
+            idref = (elem.attrib.get("idref") or "").strip()
+            if idref:
+                itemrefs.append(idref)
+
+    by_name = {info.filename.lower(): info for info in section_infos}
+    ordered: list[zipfile.ZipInfo] = []
+    seen: set[str] = set()
+    for idref in itemrefs:
+        item_href = item_hrefs.get(idref)
+        if not item_href:
+            continue
+        name = posixpath.normpath(unquote(item_href)).lstrip("/").lower()
+        info = by_name.get(name) or by_name.get(posixpath.normpath(f"contents/{name}"))
+        if info is not None and info.filename not in seen:
+            ordered.append(info)
+            seen.add(info.filename)
+    ordered.extend(info for info in section_infos if info.filename not in seen)
+    return ordered
 
 
 def _extract_hwpx_opf_metadata(

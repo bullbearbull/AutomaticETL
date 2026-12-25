@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from autoetl.parser.contracts import (
@@ -55,6 +56,25 @@ _FIGURE_CAPTION_RE = re.compile(
     r"^(?:<\s*|\[)?(?:그림|차트|도식|사진|Figure|Fig\.|Chart|Diagram)\s*[0-9IVX\-]+",
     re.IGNORECASE,
 )
+_CAPTION_NUMBER_RE = re.compile(r"[0-9]+", re.ASCII)
+
+
+def _caption_match(text: str) -> re.Match[str] | None:
+    """캡션 번호 뒤에 한글이 붙어 이어지면 일반 문장으로 본다."""
+    match = _CAPTION_RE.match(text)
+    if match is None:
+        return None
+    rest = text[match.end() :]
+    if rest and "가" <= rest[0] <= "힣":
+        return None
+    return match
+
+
+def _caption_number(text: str) -> int | None:
+    """캡션의 첫 아라비아 숫자를 읽는다."""
+    match = _CAPTION_NUMBER_RE.search(text)
+    return int(match.group()) if match is not None else None
+
 
 _SUPPORTED_RASTER_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 
@@ -357,26 +377,47 @@ def analyze_docx_page(
         def _is_any_target(it: RawDocxBodyItem) -> bool:
             return _is_table_target(it) or _is_figure_target(it)
 
+        def _adjacent_indices(idx: int, step: int) -> list[int]:
+            """빈 문단을 건너뛴 바로 옆 문항 위치를 돌려준다."""
+            pos = idx + step
+            while 0 <= pos < len(page.items):
+                item = page.items[pos]
+                if not (isinstance(item, RawDocxParagraph) and not item.text.strip()):
+                    break
+                pos += step
+            return [pos] if 0 <= pos < len(page.items) else []
+
+        def _target_ordinal(idx: int, pred: Callable[[RawDocxBodyItem], bool]) -> int:
+            return 1 + sum(1 for pos in range(idx) if pred(page.items[pos]))
+
         for idx, it in enumerate(page.items):
             if not isinstance(it, RawDocxParagraph):
                 continue
             if it.heading_level is not None or len(it.text) > 140 or "\n" in it.text:
                 continue
             s_txt = it.text.strip()
-            if not _CAPTION_RE.match(s_txt):
+            if _caption_match(s_txt) is None:
                 continue
 
             if _TABLE_CAPTION_RE.match(s_txt):
-                # 표 캡션은 표 상단(idx+1) 우선, 없으면 직전 표(idx-1)
-                cands = [idx + 1, idx - 1]
+                # 표 캡션은 표 상단을 우선하지만, 두 표 사이에서는 번호로 방향을 정한다.
+                cands = _adjacent_indices(idx, 1) + _adjacent_indices(idx, -1)
                 pred = _is_table_target
             elif _FIGURE_CAPTION_RE.match(s_txt):
-                # 그림·도식 캡션은 그림 하단(idx-1) 우선, 없으면 직후 그림(idx+1)
-                cands = [idx - 1, idx + 1]
+                # 그림·도식 캡션은 그림 하단을 우선하되, 두 그림 사이에서는 번호를 본다.
+                cands = _adjacent_indices(idx, -1) + _adjacent_indices(idx, 1)
                 pred = _is_figure_target
             else:
-                cands = [idx + 1, idx - 1]
+                cands = _adjacent_indices(idx, 1) + _adjacent_indices(idx, -1)
                 pred = _is_any_target
+
+            if len(cands) == 2 and all(pred(page.items[pos]) for pos in cands):
+                number = _caption_number(s_txt)
+                if number is not None:
+                    first_ordinal = _target_ordinal(cands[0], pred)
+                    second_ordinal = _target_ordinal(cands[1], pred)
+                    if number == second_ordinal and number != first_ordinal:
+                        cands.reverse()
 
             for t_idx in cands:
                 if (

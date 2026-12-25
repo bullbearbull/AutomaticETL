@@ -52,40 +52,54 @@ def convert_ppt_to_pptx(
 
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="autoetl_lo_profile_") as profile_dir:
-        profile_uri = Path(profile_dir).resolve().as_uri()
-        cmd = [
-            soffice,
-            "--headless",
-            "--nologo",
-            "--nodefault",
-            "--norestore",
-            f"-env:UserInstallation={profile_uri}",
-            "--convert-to",
-            "pptx",
-            "--outdir",
-            str(target_dir),
-            str(src),
-        ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ParserInputError(f"LibreOffice PPT→PPTX 변환이 실패했다: {src.name}") from exc
-
-    if proc.returncode != 0:
-        raise ParserInputError(
-            f"LibreOffice PPT→PPTX 변환이 비정상 종료했다(exit={proc.returncode}): {src.name}"
-        )
-
     expected = target_dir / f"{src.stem}.pptx"
-    if not expected.is_file():
-        raise ParserInputError(f"LibreOffice 변환 결과 .pptx 파일을 찾을 수 없다: {expected.name}")
-    return expected
+    with (
+        tempfile.TemporaryDirectory(prefix="autoetl_lo_profile_") as profile_dir,
+        tempfile.TemporaryDirectory(prefix="autoetl_lo_previous_", dir=target_dir) as previous_dir,
+    ):
+        profile_uri = Path(profile_dir).resolve().as_uri()
+        previous = Path(previous_dir) / expected.name
+        if expected.is_file():
+            expected.replace(previous)
+        try:
+            cmd = [
+                soffice,
+                "--headless",
+                "--nologo",
+                "--nodefault",
+                "--norestore",
+                f"-env:UserInstallation={profile_uri}",
+                "--convert-to",
+                "pptx",
+                "--outdir",
+                str(target_dir),
+                str(src),
+            ]
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise ParserInputError(f"LibreOffice PPT→PPTX 변환이 실패했다: {src.name}") from exc
+
+            if proc.returncode != 0:
+                raise ParserInputError(
+                    f"LibreOffice PPT→PPTX 변환이 비정상 종료했다"
+                    f"(exit={proc.returncode}): {src.name}"
+                )
+
+            if not expected.is_file():
+                raise ParserInputError(
+                    f"LibreOffice 변환 결과 .pptx 파일을 찾을 수 없다: {expected.name}"
+                )
+        except BaseException:
+            if previous.is_file():
+                previous.replace(expected)
+            raise
+        return expected
 
 
 class LibreOfficePptxRenderer:
