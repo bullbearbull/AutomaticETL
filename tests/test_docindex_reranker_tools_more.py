@@ -159,5 +159,6 @@ def test_ensure_ready_supports_tokenizers_1x_compile(
     assert tok.truncation is not None
     assert tok.truncation.max_length == 128
     assert tok.padding is not None
-    assert (tok.padding.pad_id, tok.padding.pad_token) == expected_padding
+    actual_padding = (tok.padding.pad_id, tok.padding.pad_token)
+    assert actual_padding == expected_padding
     assert tok.compile_calls == 2

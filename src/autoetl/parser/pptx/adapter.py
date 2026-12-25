@@ -40,7 +40,13 @@ from autoetl.parser.image_io import (
 )
 from autoetl.parser.layout_detector import boxes_to_visual_regions
 from autoetl.parser.pptx.elements import RawPptxImage, RawSlideData, extract_slide_data
-from autoetl.parser.pptx.ooxml import PptxPackage, clamp, probe_image_dimensions
+from autoetl.parser.pptx.ooxml import (
+    CommentAuthor,
+    PptxPackage,
+    SlideRef,
+    clamp,
+    probe_image_dimensions,
+)
 from autoetl.parser.pptx.router import (
     AnalyzedSlide,
     analyze_slide,
@@ -405,6 +411,31 @@ def _drop_media_bytes(slide: RawSlideData) -> None:
     ]
 
 
+def _read_all_slides(
+    pkg: PptxPackage,
+    slide_refs: list[SlideRef],
+    selected_set: set[int] | None,
+    size_pt: tuple[float, float],
+    comment_authors: dict[str, CommentAuthor],
+) -> list[RawSlideData]:
+    """모든 슬라이드를 읽되, 고르지 않은 것은 그림 바이트를 버린다."""
+    slides: list[RawSlideData] = []
+    for ref in slide_refs:
+        slide = extract_slide_data(
+            pkg,
+            slide_number=ref.slide_number,
+            slide_id=ref.slide_id,
+            part_path=ref.part_path,
+            width_pt=size_pt[0],
+            height_pt=size_pt[1],
+            comment_authors=comment_authors,
+        )
+        if selected_set is not None and ref.slide_number not in selected_set:
+            _drop_media_bytes(slide)
+        slides.append(slide)
+    return slides
+
+
 class PptxDocumentAdapter:
     """OOXML `.pptx` 심층 결정론 파서·라우터 어댑터."""
 
@@ -438,20 +469,9 @@ class PptxDocumentAdapter:
             else:
                 selected_set = None
 
-            all_slides: list[RawSlideData] = []
-            for ref in slide_refs:
-                slide = extract_slide_data(
-                    pkg,
-                    slide_number=ref.slide_number,
-                    slide_id=ref.slide_id,
-                    part_path=ref.part_path,
-                    width_pt=slide_w,
-                    height_pt=slide_h,
-                    comment_authors=comment_authors,
-                )
-                if selected_set is not None and ref.slide_number not in selected_set:
-                    _drop_media_bytes(slide)
-                all_slides.append(slide)
+            all_slides = _read_all_slides(
+                pkg, slide_refs, selected_set, (slide_w, slide_h), comment_authors
+            )
             raw_slides = [
                 slide
                 for slide in all_slides

@@ -293,7 +293,8 @@ def test_context_of_a_late_change_holds_the_change() -> None:
         compare_text(f"{lead}납부 기한은 30일이다.", f"{lead}납부 기한은 60일이다.")
     )
 
-    assert changes and all("30일" in change.context for change in changes)
+    assert changes
+    assert all("30일" in change.context for change in changes)
 
 
 @pytest.mark.parametrize(
