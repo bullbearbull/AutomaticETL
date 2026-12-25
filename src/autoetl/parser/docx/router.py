@@ -56,7 +56,7 @@ _FIGURE_CAPTION_RE = re.compile(
     r"^(?:<\s*|\[)?(?:그림|차트|도식|사진|Figure|Fig\.|Chart|Diagram)\s*[0-9IVX\-]+",
     re.IGNORECASE,
 )
-_CAPTION_NUMBER_RE = re.compile(r"[0-9]+", re.ASCII)
+_CAPTION_NUMBER_RE = re.compile(r"\d+", re.ASCII)
 
 
 def _caption_match(text: str) -> re.Match[str] | None:

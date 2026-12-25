@@ -246,8 +246,10 @@ def test_render_side_by_side_marks_and_escapes_text() -> None:
     left, right = render_side_by_side(old, new)
     assert "~~70,000원~~" in left
     assert "**90,000원**" in right
-    assert "<b>" not in left and "&lt;b&gt;" in left
-    assert "![사진]" not in right and "\\!\\[사진\\]" in right
+    assert "<b>" not in left
+    assert "&lt;b&gt;" in left
+    assert "![사진]" not in right
+    assert "\\!\\[사진\\]" in right
     assert "[링크](https:" not in left
 
 

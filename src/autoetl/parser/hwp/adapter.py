@@ -464,6 +464,24 @@ def _read_hwpx_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes | Non
         return None
 
 
+def _read_hpf_spine(root: ET.Element) -> tuple[dict[str, str], list[str]]:
+    """OPF에서 `item`의 `id -> href`와 spine의 `itemref` 순서를 읽는다."""
+    item_hrefs: dict[str, str] = {}
+    itemrefs: list[str] = []
+    for elem in root.iter():
+        local = elem.tag.rsplit("}", 1)[-1]
+        if local == "item":
+            item_id = (elem.attrib.get("id") or "").strip()
+            href = (elem.attrib.get("href") or "").strip()
+            if item_id and href:
+                item_hrefs[item_id] = href
+        elif local == "itemref":
+            idref = (elem.attrib.get("idref") or "").strip()
+            if idref:
+                itemrefs.append(idref)
+    return item_hrefs, itemrefs
+
+
 def _ordered_hwpx_section_infos(
     zf: zipfile.ZipFile,
     section_infos: list[zipfile.ZipInfo],
@@ -481,19 +499,7 @@ def _ordered_hwpx_section_infos(
     except ET.ParseError:
         return section_infos
 
-    item_hrefs: dict[str, str] = {}
-    itemrefs: list[str] = []
-    for elem in root.iter():
-        local = elem.tag.rsplit("}", 1)[-1]
-        if local == "item":
-            item_id = (elem.attrib.get("id") or "").strip()
-            href = (elem.attrib.get("href") or "").strip()
-            if item_id and href:
-                item_hrefs[item_id] = href
-        elif local == "itemref":
-            idref = (elem.attrib.get("idref") or "").strip()
-            if idref:
-                itemrefs.append(idref)
+    item_hrefs, itemrefs = _read_hpf_spine(root)
 
     by_name = {info.filename.lower(): info for info in section_infos}
     ordered: list[zipfile.ZipInfo] = []

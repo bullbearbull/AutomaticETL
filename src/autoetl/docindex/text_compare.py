@@ -6,6 +6,7 @@ import difflib
 import html
 import re
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -112,14 +113,8 @@ def _span(tokens: list[_Token], start: int, end: int, text_len: int) -> tuple[in
     return position, position
 
 
-def _raw_parts(
-    old: str,
-    new: str,
-    old_tokens: list[_Token],
-    new_tokens: list[_Token],
-    *,
-    ignore_layout: bool,
-) -> tuple[TextPart, ...]:
+def _unaligned_parts(old: str, new: str, *, ignore_layout: bool) -> tuple[TextPart, ...] | None:
+    """토큰을 맞춰 보지 않아도 결과가 정해지는 경우. 아니면 `None`."""
     if old == new:
         return (TextPart("same", old, 0, 0),) if old else ()
     if not old:
@@ -131,14 +126,45 @@ def _raw_parts(
         new_layout = "".join(unicodedata.normalize("NFKC", new).split())
         if old_layout == new_layout:
             return (TextPart("same", old, 0, 0),)
+    return None
 
-    if ignore_layout:
-        left = [token for token in old_tokens if token.key and not token.key.isspace()]
-        right = [token for token in new_tokens if token.key and not token.key.isspace()]
-    else:
-        left, right = old_tokens, new_tokens
-    left_keys = [token.key if ignore_layout else token.text for token in left]
-    right_keys = [token.key if ignore_layout else token.text for token in right]
+
+def _comparable(tokens: list[_Token], *, ignore_layout: bool) -> tuple[list[_Token], list[str]]:
+    if not ignore_layout:
+        return tokens, [token.text for token in tokens]
+    kept = [token for token in tokens if token.key and not token.key.isspace()]
+    return kept, [token.key for token in kept]
+
+
+def _changed_parts(
+    tag: str, deleted: str, added: str, old_start: int, new_start: int
+) -> list[TextPart]:
+    parts: list[TextPart] = []
+    if tag != "insert" and deleted:
+        parts.append(TextPart("deleted", deleted, old_start, new_start))
+    if tag != "delete" and added:
+        parts.append(TextPart("added", added, old_start, new_start))
+    return parts
+
+
+def _append_same(parts: list[TextPart], text: str, old_start: int, new_start: int) -> None:
+    if text:
+        parts.append(TextPart("same", text, old_start, new_start))
+
+
+def _raw_parts(
+    old: str,
+    new: str,
+    old_tokens: list[_Token],
+    new_tokens: list[_Token],
+    *,
+    ignore_layout: bool,
+) -> tuple[TextPart, ...]:
+    fixed = _unaligned_parts(old, new, ignore_layout=ignore_layout)
+    if fixed is not None:
+        return fixed
+    left, left_keys = _comparable(old_tokens, ignore_layout=ignore_layout)
+    right, right_keys = _comparable(new_tokens, ignore_layout=ignore_layout)
     if not left_keys and not right_keys:
         return (TextPart("same", old, 0, 0),)
     matcher = difflib.SequenceMatcher(None, left_keys, right_keys, autojunk=len(left_keys) > 5000)
@@ -148,32 +174,19 @@ def _raw_parts(
     parts: list[TextPart] = []
     old_cursor = new_cursor = 0
 
-    def _same(text: str, old_start: int, new_start: int) -> None:
-        if text:
-            parts.append(TextPart("same", text, old_start, new_start))
-
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         o1, o2 = _span(left, i1, i2, len(old))
         n1, n2 = _span(right, j1, j2, len(new))
         if old_cursor < o1 or new_cursor < n1:
-            _same(old[old_cursor:o1], old_cursor, new_cursor)
+            _append_same(parts, old[old_cursor:o1], old_cursor, new_cursor)
         old_cursor, new_cursor = o1, n1
         if tag == "equal":
-            _same(old[o1:o2], o1, n1)
-        elif tag == "delete":
-            if o1 != o2:
-                parts.append(TextPart("deleted", old[o1:o2], o1, n1))
-        elif tag == "insert":
-            if n1 != n2:
-                parts.append(TextPart("added", new[n1:n2], o1, n1))
+            _append_same(parts, old[o1:o2], o1, n1)
         else:
-            if o1 != o2:
-                parts.append(TextPart("deleted", old[o1:o2], o1, n1))
-            if n1 != n2:
-                parts.append(TextPart("added", new[n1:n2], o1, n1))
+            parts.extend(_changed_parts(tag, old[o1:o2], new[n1:n2], o1, n1))
         old_cursor, new_cursor = o2, n2
     if old_cursor < len(old) or new_cursor < len(new):
-        _same(old[old_cursor:], old_cursor, new_cursor)
+        _append_same(parts, old[old_cursor:], old_cursor, new_cursor)
     return _coalesce(parts)
 
 
@@ -273,9 +286,8 @@ def _short_context(text: str, limit: int = 90) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def important_changes(parts: tuple[TextPart, ...]) -> tuple[ImportantChange, ...]:
-    """뜻을 바꿀 수 있는 바뀜만 골라 낸다. 나머지가 안전하다는 뜻은 아니다."""
-    changes: list[ImportantChange] = []
+def _change_groups(parts: tuple[TextPart, ...]) -> Iterator[tuple[int, int]]:
+    """같지 않은 조각이 이어진 구간의 `(시작, 끝)`을 차례로 준다."""
     index = 0
     while index < len(parts):
         if parts[index].kind == "same":
@@ -284,18 +296,25 @@ def important_changes(parts: tuple[TextPart, ...]) -> tuple[ImportantChange, ...
         end = index + 1
         while end < len(parts) and parts[end].kind != "same":
             end += 1
+        yield index, end
+        index = end
+
+
+def important_changes(parts: tuple[TextPart, ...]) -> tuple[ImportantChange, ...]:
+    """뜻을 바꿀 수 있는 바뀜만 골라 낸다. 나머지가 안전하다는 뜻은 아니다."""
+    changes: list[ImportantChange] = []
+    for index, end in _change_groups(parts):
         group = parts[index:end]
         old_text = "".join(part.text for part in group if part.kind == "deleted")
         new_text = "".join(part.text for part in group if part.kind == "added")
         kinds = _important_kinds(old_text + " " + new_text)
-        if kinds:
-            before = parts[index - 1].text if index > 0 else ""
-            after = parts[end].text if end < len(parts) else ""
-            # 앞의 같은 글이 길어도 바뀐 말이 잘리지 않게 앞뒤를 먼저 줄인다.
-            context = _short_context(before[-30:] + (old_text or new_text) + after[:60])
-            for kind in kinds:
-                changes.append(ImportantChange(kind, old_text, new_text, context))
-        index = end
+        if not kinds:
+            continue
+        before = parts[index - 1].text if index > 0 else ""
+        after = parts[end].text if end < len(parts) else ""
+        # 앞의 같은 글이 길어도 바뀐 말이 잘리지 않게 앞뒤를 먼저 줄인다.
+        context = _short_context(before[-30:] + (old_text or new_text) + after[:60])
+        changes.extend(ImportantChange(kind, old_text, new_text, context) for kind in kinds)
     return tuple(changes)
 
 
