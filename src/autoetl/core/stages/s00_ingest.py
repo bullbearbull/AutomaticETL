@@ -30,9 +30,14 @@
   충분한 근거가 필요하다 — 데이터 표본의 강형 컬럼(정수·소수·날짜 다수)이
   2개 이상이고, 그 칸에 값이 있는(빈 칸과 흔한 결측 표기는 헤더 근거로
   세지 않는다) 위쪽 연속 행의 값이 텍스트 형태일 때만 헤더로 센다(비율
-  0.5 이상, 최대 5행). 다중 행 헤더면 컬럼 이름은 마지막 헤더 행(필드
-  행)이고 applied_normalizations에 남긴다. 첫 행이 데이터 형태면 헤더
-  없음(0행)은 강형 칸 전부가 데이터의 세부 형태(정수·소수·날짜)와 같고
+  0.5 이상, 최대 5행). 첫 데이터 행의 날짜·숫자 칸에 글이 든 파일도 모양이
+  같으므로, 둘째 행부터는 제목이라는 근거(header_rows)가 더 있어야 한다.
+  맨 윗줄이 문서 이름·작성일·묶음 제목이고 컬럼 제목은 그 아래에 있는
+  파일이면 그 줄까지 건너뛴다. 다중 행 헤더면 컬럼 이름은 마지막 헤더
+  행(필드 행)의 글이고, 그 칸이 비었으면 위의 제목이다(세로로 합친 칸).
+  applied_normalizations와 경고에 남긴다. 첫 행에 데이터와 모양이 같은
+  번호·이메일이 있으면 헤더 없음(0행)이다. 첫 행이 데이터 형태면 헤더
+  없음은 강형 칸 전부가 데이터의 세부 형태(정수·소수·날짜)와 같고
   값 자릿수까지 데이터 범위 안일 때만 인정한다 — 자릿수 범위는 표본에서
   첫 행을 뺀 나머지 전체로 잡고(앞쪽 작은 값이 빠지면 커지는 순서
   데이터를 헤더로 잘못 본다) 숫자 강형 컬럼 **과반**에서 벗어나야 헤더
@@ -61,6 +66,7 @@ import itertools
 import re
 import tempfile
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
@@ -69,6 +75,15 @@ from charset_normalizer import from_bytes
 
 from autoetl.contracts import IngestFormat, IngestManifest, SourceColumn, SourceFile
 from autoetl.core.errors import InputError
+from autoetl.core.header_rows import (
+    column_titles,
+    continues_titles,
+    first_title_line,
+    holds_codes,
+    is_undecided,
+    mostly_untitled,
+    names_columns,
+)
 from autoetl.core.naming import original_ident
 
 if TYPE_CHECKING:
@@ -109,6 +124,7 @@ MISSING_MARKERS = frozenset(
 누출 경로를 막는다(리드 재검토 #119).
 """
 
+_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
 _DATE_RE = re.compile(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}([ T]\d{1,2}:\d{2}(:\d{2})?)?$")
 _BOM_ENCODINGS: tuple[tuple[bytes, str], ...] = (
     (b"\xef\xbb\xbf", "utf-8-sig"),
@@ -129,12 +145,15 @@ class SourceSpec:
     delimiter: str
     header_row_count: int
     skip_lines: int  # DuckDB read_csv가 건너뛸 물리 줄 수(헤더가 끝나는 줄)
-    header: list[str]  # 마지막 헤더 행 기준 이름(strip·빈칸 col_N 채움)
+    header: list[str]  # 마지막 헤더 행 기준 이름(strip, 빈칸은 윗줄 제목이나 col_N으로 채움)
     row_count: int  # 데이터 행 수(헤더 제외)
     size_bytes: int
     applied_normalizations: list[str]
     warnings: list[str]
     converted: bool  # load_path가 임시 파일이면 True(컨텍스트가 삭제)
+    uneven: bool = False  # 제목 줄과 칸 수가 다른 데이터 행이 있으면 True
+    upper_titles: Sequence[Sequence[str]] = ()  # 컬럼마다 header로 쓰지 않은 윗줄 제목
+    untitled: bool = False  # 값이 있는 컬럼의 절반 이상에 제목이 없으면 True
 
 
 def deduplicate_source_names(header: list[str]) -> list[str]:
@@ -509,62 +528,120 @@ def _column_profiles(rows: list[list[str]]) -> dict[int, str]:
     return strong
 
 
-def _digit_range_contains(sample_rows: list[list[str]], index: int, digits: int) -> bool:
-    """첫 행 자릿수가 데이터 자릿수 범위 안인가.
-
-    범위는 표본에서 첫 행을 뺀 나머지 전체(앞쪽 작은 값 포함)로 잰다 —
-    프로파일 행(검사 구간 뒤)만 쓰면 값이 커지는 순서(일련번호)의 앞쪽
-    작은 값이 빠져 첫 행이 범위 밖이 되어버린다(재검토 #122).
-    """
+def _digit_range_contains(data_rows: list[list[str]], index: int, digits: int) -> bool:
+    """셀 자릿수가 `data_rows`의 같은 열 자릿수 범위 안인가."""
     data_digits = [
         _digit_count(row[index])
-        for row in sample_rows[1:]
+        for row in data_rows
         if index < len(row) and row[index].strip() and not _is_missing_marker(row[index])
     ]
     return bool(data_digits) and min(data_digits) <= digits <= max(data_digits)
 
 
-def _header_row_count(
-    rows: list[list[str]], strong: dict[int, str], sample_rows: list[list[str]]
-) -> tuple[int, bool]:
+def _rows_below(sample_rows: list[list[str]], count: int) -> list[list[str]]:
+    """위쪽 `count`행이 헤더일 때 데이터가 확실한 행. 쪽마다 되풀이한 헤더는 뺀다."""
+    top = sample_rows[:count]
+    below = sample_rows[HEADER_SCAN_LIMIT:] or sample_rows[count:]
+    return [row for row in below if row not in top]
+
+
+def _holds_measures(cells: dict[int, str], indexes: list[int], data_rows: list[list[str]]) -> bool:
+    """강형 칸에 날짜나 숫자가 있는가. 네 자리 값이 없는 컬럼의 연도는 제목일 수 있어 뺀다."""
+    return any(
+        _profile_kind(cells[index]) != "text"
+        and not (_YEAR_RE.match(cells[index]) and not _digit_range_contains(data_rows, index, 4))
+        for index in indexes
+        if index in cells
+    )
+
+
+def _is_title_row(
+    row: list[str], above: list[list[str]], indexes: list[int], data_rows: list[list[str]]
+) -> bool:
+    """위쪽 행 `row`를 헤더로 셀 것인가. `above`는 이미 헤더로 센 행, `indexes`는 강형 컬럼이다.
+
+    첫 행은 강형 칸의 텍스트 비율만 본다. 둘째 행부터는 데이터 행을 헤더로 잘못 보면 그 행이
+    사라지므로, 텍스트가 과반이고 강형 칸에 데이터 값이 없으며 제목이라는 근거가 있어야 한다.
+    """
+    cells = {index: cell.strip() for index, cell in enumerate(row) if cell.strip()}
+    evidence = [
+        cells[index]
+        for index in indexes
+        if index in cells
+        and not _is_missing_marker(cells[index])
+        and not (above and is_undecided(cells[index]))
+    ]
+    if len(evidence) < MIN_HEADER_EVIDENCE:
+        return False  # 빈 칸·결측 표기는 헤더 근거가 아니다 — 근거 부족은 데이터로 본다.
+    ratio = sum(1 for cell in evidence if _profile_kind(cell) == "text") / len(evidence)
+    if not above:
+        return ratio >= HEADER_TEXT_RATIO
+    if ratio <= HEADER_TEXT_RATIO or _holds_measures(cells, indexes, data_rows):
+        return False
+    return continues_titles(above, cells, indexes, data_rows)
+
+
+def _count_title_rows(sample_rows: list[list[str]], indexes: list[int], count: int = 0) -> int:
+    """헤더 행 수. `count`는 이미 헤더로 센 행의 수, `indexes`는 강형 컬럼이다."""
+    rows = sample_rows[:HEADER_SCAN_LIMIT]
+    while count < len(rows) and _is_title_row(
+        rows[count], rows[:count], indexes, _rows_below(sample_rows, count + 1)
+    ):
+        count += 1
+    return count
+
+
+def find_lower_titles(sample_rows: list[list[str]]) -> tuple[int, int] | None:
+    """첫 행이 문서 이름이나 묶음 제목이고 컬럼 제목은 그 아래에 있는 표의 헤더.
+
+    Returns:
+        (컬럼 제목이 시작하는 행의 번호, 헤더 행 수). 첫 행이 컬럼 제목인 표면 None.
+    """
+    for index in range(min(len(sample_rows), HEADER_SCAN_LIMIT) - 1, 0, -1):
+        above = sample_rows[:index]
+        if sample_rows[index] in above:
+            continue  # 쪽마다 되풀이한 헤더다. 그 사이의 행은 데이터다.
+        cells = {
+            position: text
+            for position, cell in enumerate(sample_rows[index])
+            if (text := cell.strip()) and not _is_missing_marker(text)
+        }
+        if names_columns(above, cells, _rows_below(sample_rows, index + 1)):
+            strong = _column_profiles(_rows_below(sample_rows, index + 1))
+            count = _count_title_rows(sample_rows, sorted(strong), index + 1)
+            return first_title_line(above, cells), count
+    return None
+
+
+def _header_row_count(sample_rows: list[list[str]], strong: dict[int, str]) -> tuple[int, bool]:
     """위쪽 행이 데이터 형태와 다른 동안 헤더로 센다(최대 HEADER_SCAN_LIMIT행).
 
     기본은 헤더 1행이다. 낮은 근거로 0행·2행 이상으로 판정하면 데이터 행이
     사라지고 셀 값이 컬럼 이름(로그·LLM 메타데이터로 나가는 값)이 되므로
     판정을 바꾸려면 (1) 강형 컬럼 2개 이상, (2) 값 있는 강형 칸 2개 이상
     (빈 칸과 흔한 결측 표기는 근거로 세지 않는다), (3) 그 값의 텍스트 비율
-    0.5 이상이 연속해야 한다. 첫 행이 데이터 형태면 헤더 없음(0행)은 강형
-    칸 전부가 데이터의 세부 형태(정수·소수·날짜)와 같고 값 자릿수까지
-    데이터 범위(표본에서 첫 행을 뺀 나머지) 안일 때만 인정한다. 자릿수가
-    범위 밖인 숫자 강형 컬럼이 **과반**일 때만 헤더 근거로 삼는다 — 한
-    컬럼만 어긋나는 것은 일련번호처럼 값이 커지는 순서 데이터다. 연도형
+    0.5 이상이 연속해야 한다. 둘째 행부터는 조건이 더 있다(`_is_title_row`).
+
+    첫 행에 데이터와 모양이 같은 번호·이메일이 있으면 헤더 없음(0행)이다.
+    그런 값이 없어도 첫 행이 데이터 형태면 헤더 없음은 강형 칸 전부가
+    데이터의 세부 형태(정수·소수·날짜)와 같고 값 자릿수까지 데이터
+    범위(표본에서 첫 행을 뺀 나머지) 안일 때만 인정한다. 자릿수가 범위
+    밖인 숫자 강형 컬럼이 **과반**일 때만 헤더 근거로 삼는다 — 한 컬럼만
+    어긋나는 것은 일련번호처럼 값이 커지는 순서 데이터다. 연도형
     숫자 헤더('2020')는 소수 데이터와 세부 형태로, 인구 같은 큰 정수
     데이터와는 자릿수로 구분된다.
 
     Returns:
         (헤더 행 수, 자릿수 근거만으로 1행으로 판정했는가 — 경고용).
     """
+    first = sample_rows[0]
+    if holds_codes(dict(enumerate(first)), _rows_below(sample_rows, 1)):
+        return 0, False  # 첫 행에 데이터와 모양이 같은 번호·이메일이 있다 — 헤더가 없다.
     if len(strong) < MIN_STRONG_COLUMNS:
         return 1, False  # 근거가 될 강형 컬럼이 부족하다 — 관례대로 1행 헤더.
     indexes = sorted(strong)
-    count = 0
-    for row in rows:
-        evidence = [
-            row[index]
-            for index in indexes
-            if index < len(row) and row[index].strip() and not _is_missing_marker(row[index])
-        ]
-        if len(evidence) < MIN_HEADER_EVIDENCE:
-            break  # 빈 칸·결측 표기는 헤더 근거가 아니다 — 근거 부족은 데이터로 본다.
-        ratio = sum(1 for cell in evidence if _profile_kind(cell) == "text") / len(evidence)
-        # 2행 이상 다중 헤더로 판정하면 실제 데이터 행이 사라지고 셀 값이 컬럼명이 되므로,
-        # 첫 헤더 이후(count >= 1)에는 엄격 과반(> 0.5)일 때만 추가 헤더 행으로 인정한다.
-        if (count >= 1 and ratio <= HEADER_TEXT_RATIO) or ratio < HEADER_TEXT_RATIO:
-            break  # 데이터 형태다.
-        count += 1
-    if count:
+    if count := _count_title_rows(sample_rows, indexes):
         return count, False
-    first = rows[0]
     numeric: list[int] = []
     for index in indexes:
         cell = first[index] if index < len(first) else ""
@@ -575,15 +652,37 @@ def _header_row_count(
     outside = sum(
         1
         for index in numeric
-        if not _digit_range_contains(sample_rows, index, _digit_count(first[index]))
+        if not _digit_range_contains(sample_rows[1:], index, _digit_count(first[index]))
     )
     if numeric and outside * 2 > len(numeric):
         return 1, True  # 자릿수 근거만으로 1행 — 확인 요청 경고를 남긴다.
     return 0, False  # 첫 행까지 데이터와 세부 형태·자릿수가 같다 — 헤더가 없다.
 
 
-def _normalized_names(header_row: list[str]) -> list[str]:
-    return [name.strip() or f"col_{index + 1}" for index, name in enumerate(header_row)]
+def title_row_warnings(name: str, header_rows: int, untitled: bool) -> list[str]:
+    """`name` 표의 헤더가 한 행이 아니거나 `untitled`이면 알리는 글. 그 행의 글자는 적지 않는다."""
+    if header_rows == 0:
+        return [
+            f"{name}: 제목 줄이 없는 표로 보고 첫 줄부터 자료로 읽는다. 열 이름은 `col_1`처럼 "
+            "차례대로 짓는다."
+        ]
+    warnings: list[str] = []
+    if header_rows > 1:
+        warnings.append(
+            f"{name}: 표의 위쪽 {header_rows}줄을 열 제목으로 읽는다. 그 가운데 자료가 있으면 "
+            "저장되지 않으니 파일을 열어 확인해야 한다."
+        )
+    if untitled:
+        warnings.append(
+            f"{name}: 열의 절반 이상에 제목이 없어 `col_2`처럼 이름을 짓는다. 진짜 제목이 더 "
+            "아래에 있으면 그 위의 줄을 지우고 다시 넣어야 한다."
+        )
+    return warnings
+
+
+def column_names(titles: Sequence[Sequence[str]]) -> list[str]:
+    """컬럼 이름. 컬럼마다 제목 줄 가운데 맨 아래에 적은 제목을 쓰고, 제목이 없으면 `col_N`이다."""
+    return [found[0] if found else f"col_{index}" for index, found in enumerate(titles, start=1)]
 
 
 def _scan_records(
@@ -639,10 +738,13 @@ def probe_source(path: Path) -> SourceSpec:
         # 프로파일은 헤더 검사 구간 뒤의 행으로 한다(검사 구간 행이 프로파일을
         # 오염시키지 않게). 표본이 검사 구간보다 짧으면 첫 행만 빼고 쓴다.
         profile_rows = sample_rows[HEADER_SCAN_LIMIT:] or sample_rows[1:]
-        strong = _column_profiles(profile_rows)
-        header_rows, numeric_header = _header_row_count(
-            sample_rows[:HEADER_SCAN_LIMIT], strong, sample_rows
-        )
+        first_title, numeric_header = 0, False
+        if lower := find_lower_titles(sample_rows):
+            first_title, header_rows = lower
+        else:
+            header_rows, numeric_header = _header_row_count(
+                sample_rows, _column_profiles(profile_rows)
+            )
         if numeric_header:
             # 자릿수 비교만으로 1행을 정했다 — 반대 방향(일련번호 데이터를
             # 헤더로 보는 것)의 위험이 있으니 확인을 요청한다(값은 없다).
@@ -651,16 +753,18 @@ def probe_source(path: Path) -> SourceSpec:
                 "첫 행 자릿수가 데이터 자릿수 범위 밖이다"
             )
         applied: list[str] = []
-        if header_rows == 0:
-            names = [f"col_{index + 1}" for index in range(width)]
-            warnings.append("헤더 행이 없다고 판정해 col_N 규칙으로 이름 지었다")
-            skip_lines = 0
-        else:
-            names = _normalized_names(sample_rows[header_rows - 1])
+        titles: list[list[str]] = [[] for _ in range(width)]
+        skip_lines = 0
+        if header_rows:
+            titles = column_titles(sample_rows[first_title:header_rows])
             # 헤더가 끝나는 물리 줄까지 건너뛴다(빈 줄이 앞에 있어도 정확).
             skip_lines = sample_lines[header_rows - 1]
-            if header_rows >= 2:
-                applied.append(f"다중 행 헤더 {header_rows}행, 마지막 행 사용")
+        if header_rows >= 2:
+            applied.append(f"다중 행 헤더 {header_rows}행, 컬럼마다 맨 아래 제목 사용")
+        names = column_names(titles)
+        untitled = mostly_untitled(titles, sample_rows[header_rows:])
+        warnings.extend(title_row_warnings(path.name, header_rows, untitled))
+        data_widths = widths - Counter(len(row) for row in sample_rows[:header_rows])
     except BaseException:
         if converted:
             load_path.unlink(missing_ok=True)
@@ -678,6 +782,9 @@ def probe_source(path: Path) -> SourceSpec:
         applied_normalizations=applied,
         warnings=warnings,
         converted=converted,
+        uneven=any(count != len(names) for count in data_widths),
+        upper_titles=[found[1:] for found in titles],
+        untitled=untitled,
     )
 
 

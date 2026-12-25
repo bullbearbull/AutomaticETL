@@ -431,6 +431,9 @@ export const statusText = {
   error: '작업을 마치지 못했어요. 화면의 안내를 확인해 주세요',
 } as const;
 
+/** A spreadsheet writes every line with the same number of cells, so saving again hides the bad line. */
+const RESAVE_CAUTION = '엑셀에서 열어 그대로 다시 저장하면 어긋난 자리를 찾을 수 없게 돼요.';
+
 export const databaseErrorCopy = {
   emptyFile: (name: string) => ({
     what: `${withParticle(name, '이/가')} 비어 있어요`,
@@ -441,6 +444,16 @@ export const databaseErrorCopy = {
     what: `${name} 파일에 데이터 행이 없어요`,
     why: '첫 줄의 열 이름만 들어 있고 실제 데이터 줄이 비어 있어 DB로 만들 수 없어요.',
     how: '데이터 행을 채운 뒤 다시 넣거나, 다른 파일만 남겨 진행해 주세요.',
+  }),
+  csvQuoteOpen: (name: string, line: string) => ({
+    what: `${name} 파일의 ${line}번째 줄에서 연 따옴표가 제자리에서 닫히지 않았어요`,
+    why: '그 뒤의 줄까지 한 칸으로 읽혀서, 어디까지가 한 행인지 알 수 없어요.',
+    how: `메모장 같은 글 편집기로 열어 그 줄의 따옴표를 고친 뒤 다시 넣어 주세요. ${RESAVE_CAUTION}`,
+  }),
+  csvCellsDiffer: (name: string, counts: string, checks: string) => ({
+    what: `${name} 파일은 줄의 칸 수가 서로 맞지 않아요`,
+    why: `${counts} 값이 어느 열의 것인지 알 수 없어요.`,
+    how: `메모장 같은 글 편집기로 열어 ${checks} 확인해 주세요. ${RESAVE_CAUTION}`,
   }),
   noTablesFound: {
     what: '읽을 수 있는 표를 찾지 못했어요',

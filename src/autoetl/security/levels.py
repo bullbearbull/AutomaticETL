@@ -195,6 +195,7 @@ SENSITIVE_TYPE_DEFAULT_LEVEL: Mapping[SensitiveType, SensitivityLevel] = Mapping
     {
         SensitiveType.RESIDENT_REGISTRATION_NUMBER: SensitivityLevel.L3,
         SensitiveType.FOREIGNER_REGISTRATION_NUMBER: SensitivityLevel.L3,
+        SensitiveType.IDENTITY_NUMBER: SensitivityLevel.L3,
         SensitiveType.CARD_NUMBER: SensitivityLevel.L3,
         SensitiveType.BANK_ACCOUNT: SensitivityLevel.L2,
         SensitiveType.PHONE_NUMBER: SensitivityLevel.L2,

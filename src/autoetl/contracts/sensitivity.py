@@ -14,6 +14,7 @@ class SensitiveType(str, Enum):
 
     RESIDENT_REGISTRATION_NUMBER = "resident_registration_number"
     FOREIGNER_REGISTRATION_NUMBER = "foreigner_registration_number"
+    IDENTITY_NUMBER = "identity_number"
     BUSINESS_REGISTRATION_NUMBER = "business_registration_number"
     CARD_NUMBER = "card_number"
     PHONE_NUMBER = "phone_number"

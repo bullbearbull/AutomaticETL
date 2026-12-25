@@ -363,6 +363,8 @@ def _stored_types(kind: PhysicalType, engine: str) -> set[str]:
             null_handling=NullHandling.NULL,
         )
         stored = db_loader._dialect_col_type(column, mapping, engine)
+        if engine == "postgres":
+            assert mapping.type_cast == stored.lower()
         found.add(re.sub(r"\(\d+\)", "(n)", re.sub(r"\(\d+, \d+\)", "(p, s)", stored)))
     return found
 

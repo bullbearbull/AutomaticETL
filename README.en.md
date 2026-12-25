@@ -160,24 +160,31 @@ None of these 6 files, nor the `--format json` / `report` output, contains indiv
 
 Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback. For programs that read the result, [the format document](docs/loaded-database-format.md) (in Korean) explains every table and column, with example queries.
 
+In a CSV file, cells that contain a comma or a line break must be in double quotes. A row whose number of cells differs from the header row is not saved, because its values could land in the wrong columns; the result tells you which line of the file it is. Fix that line in a text editor. If you open the file in a spreadsheet and save it again, every line gets the same number of cells: the values stay in the wrong columns, and the bad line can no longer be found. If you have the original Excel file (`.xlsx`), you can load that instead of the CSV.
+
+The first line of a CSV file or an Excel table is read as the column titles. If the first line is a document name, a date, or a heading over several columns, the title line is looked for below it. The result says so if two or more lines were read as titles, if the table seems to have no title line, or if at least half of the columns have no title: please check that the table was read correctly. Columns without a title are named by their position, such as `col_1` and `col_2`. Titles are also used to find the columns that hold personal information, so put a title line at the top and give every column a title if you can.
+
 #### Mask personal information while saving
 
 Add `--mask-pii` to `autoetl load`, or press **가리고 저장하기** (mask and save) on the new screen, and the columns that look like personal information are found and changed before they are saved:
 
 | Column | What is saved |
 | --- | --- |
-| A column that looks like personal information | Only some of the letters are kept (for example `홍길동` → `홍*동`). |
+| A column that looks like personal information | Only some of the letters are kept (for example `홍길동` → `홍*동`, `192.0.2.8` → `192.0.2.***`). |
 | One of those that is a primary key or links to another table | A code that starts with `h_`. The same value always gets the same code, so the links between tables stay. |
 | A text column that contains values of the columns above, such as a file name | The whole text becomes a code. |
 
 The codes are made with the secret key on this computer. To get the same codes on another computer, back up the key as described in **Back up and move the ETL masking key** below.
 
-Only the columns that were found are changed. A name written in free text, such as a memo, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
+The columns are found by their title and by the shape of their values. Even when the title is only `고객` (customer) or `배송지` (delivery place), a column is masked if its values look like Korean personal names or like addresses with a building number. If a column that was found should stay as it is, choose the columns to mask yourself: on the new screen, choose only those columns in the table structure and press **그대로 저장하기** (save as is); on the command line, use an `--overrides` file instead of `--mask-pii`.
+
+Only the columns that were found are changed. A name or an IP address written in free text, such as a memo or a log message, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
 
 #### DB table and column naming rules
 
 When loading into a DB, table and column names default to the original name (`original`). Korean names are preserved, and single-table loads and multi-table loads use the same rules.
 
+- Tables are named after the file. For Excel, the sheet name is used when the workbook is loaded on its own, and the file name is added in front when it is loaded together with other files (for example, the `Products` sheet of `shop.xlsx` becomes `products` on its own and `shop_products` with other files). So the same workbook goes into different tables depending on whether it is loaded alone or with other files.
 - Unicode letters (Korean, Latin, and others) and ASCII digits (`0`–`9`) are kept. Everything else, including spaces, symbols, and emoji, becomes `_`. Unicode digit characters (for example `Ⅷ`) are not kept.
 - Consecutive `_` characters are collapsed into one, and leading/trailing `_` are removed. Latin text is split at case boundaries and lowercased to snake_case (for example `CustomerName` → `customer_name`). Korean text is left as is.
 - If the result starts with a digit, tables get a `t_` prefix and columns get a `c_` prefix (for example `2023년 매출` → `t_2023년_매출`).
