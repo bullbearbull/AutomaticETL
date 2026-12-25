@@ -64,7 +64,6 @@ from autoetl.parser.pptx.elements import (
     _extract_native_chart,
     _extract_smartart_diagram,
     _extract_svg_text_hints,
-    _format_alpha,
     _int_to_roman,
 )
 from autoetl.parser.pptx.ooxml import PptxPackage
@@ -626,6 +625,16 @@ _CHOSUNG_CHARS = (
     "ㅍ",
     "ㅎ",
 )
+
+
+def _format_repeated_letter(num: int) -> str:
+    """Word의 글자 번호. z 다음은 `aa`, `bb`, `cc`처럼 같은 글자를 겹친다."""
+    if not 0 < num <= 780:
+        return "a" if num <= 0 else str(num)
+    turn, letter = divmod(num - 1, 26)
+    return chr(ord("a") + letter) * (turn + 1)
+
+
 _SINO_DIGITS = "영일이삼사오육칠팔구"
 _SINO_UNITS = ("천", "백", "십", "")
 
@@ -667,9 +676,9 @@ def _format_number(num: int, num_fmt: str) -> str:
     if fmt == "decimalenclosedcircle":
         return chr(0x2460 + num - 1) if 1 <= num <= 20 else str(num)
     if fmt == "lowerletter":
-        return _format_alpha(num)
+        return _format_repeated_letter(num)
     if fmt == "upperletter":
-        return _format_alpha(num).upper()
+        return _format_repeated_letter(num).upper()
     if fmt == "lowerroman":
         return _int_to_roman(max(1, num))
     if fmt == "upperroman":

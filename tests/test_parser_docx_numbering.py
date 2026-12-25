@@ -171,6 +171,9 @@ def test_parse_document_heading_paragraph_number_counts(tmp_path: Path) -> None:
         (1234, "koreanCounting", "천이백삼십사."),
         (10000, "koreanCounting", "10000."),
         (27, "lowerLetter", "aa."),
+        (28, "lowerLetter", "bb."),
+        (53, "upperLetter", "AAA."),
+        (10**12, "lowerLetter", "1000000000000."),
         (1, "none", ""),
     ],
 )

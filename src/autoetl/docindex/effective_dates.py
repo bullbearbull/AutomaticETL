@@ -39,7 +39,8 @@ _ARTICLE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08][^)\uff09\n]*[)\uff09]\s*"
 _RULE_TITLE = re.compile(r"시행일|유효\s*기간")
 _RULE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08]\s*(?:{_RULE_TITLE.pattern})\s*[)\uff09]\s*"
 _DOCUMENT_SUBJECT = (
-    r"이\s*(?:법(?:률)?|규정|규칙|조례|시행령|지침|내규|약관|고시|훈령|예규|세칙)\s*(?:은|는)\s*"
+    r"(?:이|본)\s*(?:법(?:률)?|영|시행령|시행규칙|규정|규칙|조례|지침|내규|약관|정관|고시|훈령|예규|세칙)"
+    r"\s*(?:은|는)\s*"
 )
 _QUOTE_PAIRS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "「": "」", "『": "』"}
 _QUOTE_OPENERS = re.compile(f"[{re.escape(''.join(_QUOTE_PAIRS))}]")

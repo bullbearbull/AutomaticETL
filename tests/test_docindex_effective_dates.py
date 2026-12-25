@@ -751,15 +751,33 @@ def test_document_start_from_years_and_jinan_wording(
 
 @pytest.mark.parametrize(
     "subject",
-    ["지침", "내규", "약관", "고시", "훈령", "예규", "세칙"],
+    [
+        "이 영은",
+        "이 시행규칙은",
+        "이 정관은",
+        "이 지침은",
+        "이 내규는",
+        "이 약관은",
+        "이 고시는",
+        "이 훈령은",
+        "이 예규는",
+        "이 세칙은",
+        "본 규정은",
+    ],
 )
 def test_document_start_additional_subjects(subject: str) -> None:
-    document = [f"이 {subject}은 2026년 1월 1일부터 시행한다."]
+    document = [f"{subject} 2026년 1월 1일부터 시행한다."]
 
     start = detect_document_start(document, "provision")
 
     assert start.start_date == "2026-01-01"
     assert start.needs_review is False
+
+
+def test_one_article_with_its_own_date_is_not_the_document_start() -> None:
+    document = ["이 고시의 제5조는 2026년 1월 1일부터 시행한다."]
+
+    assert detect_document_start(document, "provision").start_date is None
 
 
 def test_document_start_polite_ending() -> None:
