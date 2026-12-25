@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import re
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
@@ -59,6 +60,45 @@ _ONE_TABLE = NamedTableInput(
         (f"E-{index + 1:03d}", name, f"{name}_신청서.pdf") for index, name in enumerate(_NAMES * 2)
     ),
 )
+# 여러 사람이 저마다 지은 파일 이름이라 모양에 규칙이 없다.
+_FILE_SHAPES = (
+    "신청서({name}).pdf",
+    "{name}-통장사본.jpg",
+    "203103{index:02d}_{name}_이력서.hwp",
+    "{name} 이력서 최종.docx (235KB)",
+    "이력서 {name}.pdf 외 2건",
+)
+_MIXED_SHAPES = NamedTableInput(
+    "entries",
+    ("entry_no", "이름", "file_name"),
+    tuple(
+        (f"E-{index + 1:03d}", name, _FILE_SHAPES[index % 5].format(name=name, index=index + 1))
+        for index, name in enumerate(_NAMES * 5)
+    ),
+)
+# 제목만으로는 무엇을 적었는지 알 수 없어 값을 보고 찾는 열
+_BUYERS = ("강가온", "이나래", "박다솜", "최라온", "정마루", "윤보람")
+_PASSPORTS = tuple(f"M{10_000_000 + index * 137}" for index in range(len(_BUYERS)))
+_ORDERS = NamedTableInput(
+    "orders",
+    ("order_no", "고객", "배송지", "여권번호", "attachment", "scan_file"),
+    tuple(
+        (
+            f"O-{index + 1:03d}",
+            _BUYERS[index % 6],
+            f"서울시 강남구 가상로 {index + 1}, {index + 101}호",
+            _PASSPORTS[index % 6],
+            f"신청서_{_BUYERS[index % 6]}_{index % 3 + 1}.pdf",
+            f"scan_{_PASSPORTS[index % 6]}.png",
+        )
+        for index in range(18)
+    ),
+)
+# 내부 대역과, 문서와 예시에 쓰라고 떼어 둔 대역의 주소
+_IPV4 = tuple(f"10.0.{index % 3}.{index + 1}" for index in range(12))
+_IPV6 = tuple(f"2001:db8:{index % 3}::{index + 8:x}" for index in range(12))
+_LOCAL_IPV6 = tuple(f"fe80::{index + 1:x}" for index in range(12))
+_ZERO_START_IPV6 = tuple(f"::abcd:{index % 3}:{index + 8:x}" for index in range(12))
 _TEXT_KEY = NamedTableInput(
     "files",
     ("file_name", "pages"),
@@ -123,8 +163,14 @@ def _code(tmp_path: Path, value: str) -> str:
 @ENGINES
 @pytest.mark.parametrize(
     "tables",
-    [(_APPLICANTS,), (_APPLICANTS, _FILES), (_ONE_TABLE,), (_APPLICANTS, _TEXT_KEY)],
-    ids=["one-list", "linked-text", "text-beside-the-name", "text-as-key"],
+    [
+        (_APPLICANTS,),
+        (_APPLICANTS, _FILES),
+        (_ONE_TABLE,),
+        (_MIXED_SHAPES,),
+        (_APPLICANTS, _TEXT_KEY),
+    ],
+    ids=["one-list", "linked-text", "text-beside-the-name", "text-of-many-shapes", "text-as-key"],
 )
 def test_auto_masking_leaves_no_original_value_in_any_table(
     tmp_path: Path, engine: str, tables: tuple[NamedTableInput, ...]
@@ -150,6 +196,57 @@ def test_auto_masking_leaves_no_original_value_in_any_table(
             query = f'SELECT "{column}" FROM "{table.target_table}"'
             before, after = _rows(raw_path, query), _rows(masked_path, query)
             assert set(before).isdisjoint(after), (table.target_table, column)
+
+
+@ENGINES
+def test_auto_masking_hides_columns_that_only_their_values_give_away(
+    tmp_path: Path, engine: str
+) -> None:
+    raw_path, masked_path = tmp_path / f"raw.{engine}", tmp_path / f"masked.{engine}"
+    load_tables(extra_tables=[_ORDERS], db_path=raw_path, engine=engine)
+    _, masked = load_tables(
+        extra_tables=[_ORDERS], db_path=masked_path, engine=engine, auto_mask_pii=True
+    )
+
+    personal = (*_BUYERS, "가상로", *_PASSPORTS)
+    assert {column for _, column in _cells_with(raw_path, personal)} >= set(_ORDERS.headers[1:])
+    assert _cells_with(masked_path, personal) == set()
+    assert (masked.status, masked.total_rows_quarantined) == ("succeeded", 0)
+    assert set(masked.tables[0].masked_columns) == set(_ORDERS.headers[1:])
+
+
+@ENGINES
+@pytest.mark.parametrize("addresses", [_IPV4, _IPV6], ids=["v4", "v6"])
+def test_auto_masking_leaves_no_ip_address_in_any_table(
+    tmp_path: Path, engine: str, addresses: tuple[str, ...]
+) -> None:
+    hosts = NamedTableInput(
+        "hosts",
+        ("client_ip", "place"),
+        tuple((address, f"지점{index % 5}") for index, address in enumerate(addresses)),
+    )
+    visits = NamedTableInput(
+        "visits",
+        ("visit_no", "client_ip", "message"),
+        tuple(
+            (f"V-{index + 1:03d}", address, f"{address}에서 접속함")
+            for index, address in enumerate(addresses * 2)
+        ),
+    )
+    raw_path, masked_path = tmp_path / f"raw.{engine}", tmp_path / f"masked.{engine}"
+    load_tables(extra_tables=[hosts, visits], db_path=raw_path, engine=engine)
+    _, masked = load_tables(
+        extra_tables=[hosts, visits], db_path=masked_path, engine=engine, auto_mask_pii=True
+    )
+
+    assert _cells_with(raw_path, addresses)
+    assert _cells_with(masked_path, addresses) == set()
+    assert (masked.status, masked.total_rows_quarantined) == ("succeeded", 0)
+    assert _joined_counts(masked_path, engine) == {("visits", "hosts"): len(visits.rows)}
+    assert {table.target_table: table.masked_columns for table in masked.tables} == {
+        "hosts": ["client_ip"],
+        "visits": ["client_ip", "message"],
+    }
 
 
 @ENGINES
@@ -416,6 +513,141 @@ def test_names_are_found_however_the_file_name_is_written(pattern: str) -> None:
     assert _found(_entries(names, texts)) == {
         ("entries", "file_name"): {("entries", "이름")},
     }
+
+
+def _irregular(
+    values: Sequence[str], patterns: Sequence[str], header: str = "이름"
+) -> NamedTableInput:
+    """값마다 다른 모양을 돌아가며 써서, 규칙이 보이지 않는 글 열이 든 표를 만든다."""
+    texts = [
+        patterns[index % len(patterns)].format(name=value.replace(":", "-"), index=index + 1)
+        for index, value in enumerate(values)
+    ]
+    table = _entries(values, texts, header)
+    with MultiTableContext(extra_tables=[table]) as mctx:
+        (bundle,) = profile_all_tables(mctx)
+    assert bundle.classifications[-1].string_pattern is None
+    return table
+
+
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        _FILE_SHAPES,
+        ("{name}.PDF ({index}KB)", "이력서 {name}.hwp 외 {index}건", "{index}_{name}_사본.JPG(2)"),
+        ("access_{name}.log.{index}", "203103{index:02d}-{name}.log.gz", "{name}.log-{index}"),
+        (
+            "https://example.com/{name}/신청 서류",
+            "http://files.example.org/down?name={name}&no={index}",
+            "https://example.com/{index}/{name} 자료",
+        ),
+        ("C:\\내 문서\\{name}", "d:/신청/{index}/{name} 서류", "E:\\{index} 서류\\{name}"),
+        ("/home/files/{index}/{name}", "~/{name}/신청 서류", "\\\\files\\{name} 자료"),
+        ("인사/203103{index:02d}/{name}", "{name}\\신청\\{index}", "자료/{name}/서류/{index}/"),
+    ],
+    ids=["files", "with-notes", "old-logs", "web-addresses", "drives", "from-the-top", "folders"],
+)
+def test_names_are_found_in_file_names_of_many_shapes(patterns: tuple[str, ...]) -> None:
+    assert _found(_irregular(_NAMES * 5, patterns)) == {
+        ("entries", "file_name"): {("entries", "이름")},
+    }
+
+
+@pytest.mark.parametrize("addresses", [_IPV4, _IPV6], ids=["v4", "v6"])
+def test_addresses_are_found_in_file_names_of_many_shapes(addresses: tuple[str, ...]) -> None:
+    patterns = ("access_{name}.log.{index}", "{index} {name} 접속 기록.txt", "{name}.gz")
+
+    assert _found(_irregular(addresses * 2, patterns, "client_ip")) == {
+        ("entries", "file_name"): {("entries", "client_ip")},
+    }
+
+
+@pytest.mark.parametrize(("memos", "expected"), [(2, True), (3, False)])
+def test_texts_that_are_mostly_memos_are_left_readable(memos: int, expected: bool) -> None:
+    files = ("{index}번 {name}.pdf", "{name}-{index}.jpg")
+    writings = (
+        "{index}번 {name}님 방문",
+        "담당 확인 {name} {index}",
+        "{name}님 신청서.pdf {index}쪽",
+    )
+
+    assert bool(_found(_irregular(_NAMES * 4, files + writings[:memos]))) is expected
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "{address} 주소에서 접속함",
+        "{address}에서 접속함",
+        "log_{address}.txt",
+        "203103{index:02d}_{address}_{index}.log",
+        "[{address}] login",
+    ],
+)
+@pytest.mark.parametrize(
+    "addresses",
+    [_IPV4, _IPV6, _LOCAL_IPV6, _ZERO_START_IPV6],
+    ids=["v4", "v6", "v6-local", "v6-zero-start"],
+)
+@pytest.mark.parametrize("rewritten", [False, True], ids=["as-is", "with-hyphens-in-capitals"])
+def test_addresses_are_found_however_the_text_is_written(
+    pattern: str, addresses: tuple[str, ...], rewritten: bool
+) -> None:
+    in_text = [re.sub("[.:]", "-", a).upper() if rewritten else a for a in addresses]
+    texts = [pattern.format(address=a, index=index + 1) for index, a in enumerate(in_text)]
+
+    assert _found(_entries(addresses, texts, "client_ip")) == {
+        ("entries", "file_name"): {("entries", "client_ip")},
+    }
+
+
+def test_ipv4_addresses_are_found_between_letters() -> None:
+    texts = [f"ip{address}port login" for address in _IPV4]
+
+    assert _found(_entries(_IPV4, texts, "client_ip")) == {
+        ("entries", "file_name"): {("entries", "client_ip")},
+    }
+
+
+@pytest.mark.parametrize(
+    ("addresses", "column"),
+    [
+        (_IPV4, "{address}:{index}"),
+        (_IPV4, "{address}/24"),
+        (_IPV4, "::ffff:{address}"),
+        (_IPV4, " {address} "),
+        (_IPV6, "[{address}]:{index}"),
+        (_LOCAL_IPV6, "{address}%eth0"),
+    ],
+    ids=["port", "network", "mapped", "spaces", "v6-port", "v6-device"],
+)
+def test_addresses_are_compared_without_what_is_written_around_them(
+    addresses: tuple[str, ...], column: str
+) -> None:
+    cells = [column.format(address=a, index=50001 + i) for i, a in enumerate(addresses)]
+    texts = [f"log_{address}.txt" for address in addresses]
+
+    assert _found(_entries(cells, texts, "client_ip")) == {
+        ("entries", "file_name"): {("entries", "client_ip")},
+    }
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        # 숫자를 이어 붙이면 `10.0.1.11`과 같아지는 번호
+        [f"FILE-100111{index:02d}.pdf" for index in range(12)],
+        # 앞이나 뒤가 다른 주소
+        [f"log_10.0.1.{110 + index}.txt" for index in range(12)],
+        [f"log_{110 + index}.0.1.11.txt" for index in range(12)],
+        [f"2031-03-{index + 1:02d}_::1_unknown.txt" for index in range(12)],
+    ],
+    ids=["joined-digits", "longer-end", "longer-start", "too-short"],
+)
+def test_texts_with_other_numbers_are_not_taken_for_addresses(texts: list[str]) -> None:
+    addresses = ["10.0.1.11", "10.0.1.1", "10.0.1.12", "::1", "unknown", "10.0.1.13"] * 2
+
+    assert _found(_entries(addresses, texts, "client_ip")) == {}
 
 
 def test_phone_numbers_are_found_without_their_hyphens() -> None:

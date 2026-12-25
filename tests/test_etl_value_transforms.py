@@ -54,7 +54,24 @@ from autoetl.core.multi_context import NamedTableInput
         (SensitiveType.NAME, "가나다라", "가**라"),
         (SensitiveType.ADDRESS, "Test District Imaginary-Road 000", "Test District ***"),
         (SensitiveType.ADDRESS, "TestBlock", "Test***"),
+        (SensitiveType.ADDRESS, "서울시 강남구 가상로 12, 101호", "서울시 강남구 ***"),
+        (SensitiveType.ADDRESS, "(00000) 서울시 강남구 가상로 12", "서울시 ***"),
+        (SensitiveType.ADDRESS, "가상로 12 101호", "가상로 ***"),
+        (SensitiveType.ADDRESS, "가상아파트 101동 1203호", "가상아파트 ***"),
+        (SensitiveType.ADDRESS, "가상로12길 3 2층", "***"),
+        (SensitiveType.ADDRESS, "가상로12 101호", "가상로***"),
+        (SensitiveType.ADDRESS, "예시동 123-4", "예시동 ***"),
+        (SensitiveType.IDENTITY_NUMBER, "M00000000", "M0*****00"),
+        (SensitiveType.IDENTITY_NUMBER, "11-00-000000-00", "11******00"),
         (SensitiveType.IP_ADDRESS, "203.0.113.7", "203.0.113.***"),
+        (SensitiveType.IP_ADDRESS, "203.0.113.7:443", "203.0.113.***"),
+        (SensitiveType.IP_ADDRESS, "2001:0DB8:85a3::8a2e:370:7334", "2001:db8:85a3:***"),
+        (SensitiveType.IP_ADDRESS, "2001:db8::8", "2001:db8:0:***"),
+        (SensitiveType.IP_ADDRESS, "[2001:db8:1:2::8]:443", "2001:db8:1:***"),
+        (SensitiveType.IP_ADDRESS, "fe80::1%eth0", "fe80:0:0:***"),
+        (SensitiveType.IP_ADDRESS, "::ffff:203.0.113.7", "::ffff:203.0.113.***"),
+        (SensitiveType.IP_ADDRESS, "::ffff:cb00:7107", "::ffff:203.0.113.***"),
+        (SensitiveType.IP_ADDRESS, "unknown", "un***wn"),
         (SensitiveType.BUSINESS_REGISTRATION_NUMBER, "000-00-00000", "000-**-***00"),
         (None, " ", ""),
         (None, "ab", "**"),
@@ -287,7 +304,7 @@ def test_quarantine_masks_detected_ip_without_an_explicit_policy(tmp_path: Path)
     assert (result.total_rows_loaded, result.total_rows_quarantined) == (2, 1)
     catalog = inspect_db_catalog(db_path)
     ip_column = next(col for col in catalog["columns"] if col["source_column"] == "ip_address")
-    assert (ip_column["pii_level"], ip_column["masking_policy"]) == ("L1", "none")
+    assert (ip_column["pii_level"], ip_column["masking_policy"]) == ("L2", "none")
     (rejected,) = catalog["quarantine"]
     assert (rejected["source_row_number"], rejected["error_category"]) == (3, "unique_violation")
     assert json.loads(rejected["raw_row_json"]) == {

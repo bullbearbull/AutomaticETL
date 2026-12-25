@@ -183,7 +183,7 @@ def test_multirow_header_uses_last_row_and_physical_skip(tmp_path: Path) -> None
     assert spec.delimiter == ";"
     assert spec.header_row_count == 2
     assert spec.skip_lines == 4
-    assert spec.header == ["SKU", "Quantity", "col_3"]
+    assert spec.header == ["SKU", "Quantity", "Labels"]
     assert spec.row_count == 5
     assert any("다중 행 헤더" in item for item in spec.applied_normalizations)
 
@@ -208,7 +208,7 @@ def test_headerless_data_retains_first_row_with_shorter_serial(tmp_path: Path) -
     assert spec.skip_lines == 0
     assert spec.header == ["col_1", "col_2", "col_3"]
     assert spec.row_count == 6
-    assert any("헤더 행이 없다고" in warning for warning in spec.warnings)
+    assert any("제목 줄이 없는 표로 보고" in warning for warning in spec.warnings)
 
     with AnalysisContext(source, spec=spec, threads=1) as context:
         assert context.connection.execute("SELECT * FROM raw WHERE c0 = '1'").fetchone() == (

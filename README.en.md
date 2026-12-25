@@ -10,7 +10,7 @@ Everything runs on your own PC by default. When reading documents, only regions 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
-![Version](https://img.shields.io/badge/version-0.2.0--beta.4-orange)
+![Version](https://img.shields.io/badge/version-0.3.0--beta.1-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -44,9 +44,9 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 All three run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
 
 <details>
-<summary><b>Current status and feature details</b> (<code>v0.2.0-beta.4</code>)</summary>
+<summary><b>Current status and feature details</b> (<code>v0.3.0-beta.1</code>)</summary>
 
-> Status: **`v0.2.0-beta.4`** (installable from Git; not yet on PyPI).
+> Status: **`v0.3.0-beta.1`** (installable from Git; not yet on PyPI).
 > - **Document parser (`parse`, `ui`, `doctor`)**: ready to use across 8 formats, with RAG chunking, folder batching, a local web UI, and optional ONNX layout / OCR-VLM backends.
 > - **Deterministic Structured ETL (`analyze`, `ui`)**: zero-AI (0MB) multi-file CSV/TSV/XLSX analysis — missing values, 10-role column classification, structured string pattern decomposition, cross-table FKs (including hidden string-slot FKs), optimal PK selection, verified PostgreSQL DDL, Mermaid ERD, and topological Load Plan.
 > - **Original-Text Document Index & Retrieval (`index`, `query`)**: VectorDB-free, LLM-free **SQLite FTS5 (Korean 2-gram) + outline tree + sandboxed DuckDB table SQL** (0MB default) plus optional **ultra-lightweight CPU ONNX Cross-Encoder reranker** (100M–280M) returning full unbroken original-text `EvidencePack`s and agent/MCP tool schemas.
@@ -59,7 +59,7 @@ All three run without an AI model. Scan and chart reading (OCR/VLM) and search r
 <table>
 <tr>
 <td width="50%" valign="top"><img src="assets/screenshot-database.png" alt="The Build a DB from Excel/CSV tab, showing the column structure of a customer table and columns that look like personal data."><br><sub><b>Build a DB from Excel/CSV</b>. Finds column roles and links between tables, and flags columns that look like personal data.</sub></td>
-<td width="50%" valign="top"><img src="assets/screenshot-search.png" alt="The Search documents tab, showing three matches for a retention-period query with the original passage as evidence."><br><sub><b>Search documents</b>. Shows each match with its document name, page, and place in the outline.</sub></td>
+<td width="50%" valign="top"><img src="assets/screenshot-search.png" alt="The Search documents tab, showing two matches for a retention-period query with the original passage as evidence."><br><sub><b>Search documents</b>. Shows each match with its document name, page, and place in the outline.</sub></td>
 </tr>
 </table>
 
@@ -160,24 +160,31 @@ None of these 6 files, nor the `--format json` / `report` output, contains indiv
 
 Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback. For programs that read the result, [the format document](docs/loaded-database-format.md) (in Korean) explains every table and column, with example queries.
 
+In a CSV file, cells that contain a comma or a line break must be in double quotes. A row whose number of cells differs from the header row is not saved, because its values could land in the wrong columns; the result tells you which line of the file it is. Fix that line in a text editor. If you open the file in a spreadsheet and save it again, every line gets the same number of cells: the values stay in the wrong columns, and the bad line can no longer be found. If you have the original Excel file (`.xlsx`), you can load that instead of the CSV.
+
+The first line of a CSV file or an Excel table is read as the column titles. If the first line is a document name, a date, or a heading over several columns, the title line is looked for below it. The result says so if two or more lines were read as titles, if the table seems to have no title line, or if at least half of the columns have no title: please check that the table was read correctly. Columns without a title are named by their position, such as `col_1` and `col_2`. Titles are also used to find the columns that hold personal information, so put a title line at the top and give every column a title if you can.
+
 #### Mask personal information while saving
 
 Add `--mask-pii` to `autoetl load`, or press **가리고 저장하기** (mask and save) on the new screen, and the columns that look like personal information are found and changed before they are saved:
 
 | Column | What is saved |
 | --- | --- |
-| A column that looks like personal information | Only some of the letters are kept (for example `홍길동` → `홍*동`). |
+| A column that looks like personal information | Only some of the letters are kept (for example `홍길동` → `홍*동`, `192.0.2.8` → `192.0.2.***`). |
 | One of those that is a primary key or links to another table | A code that starts with `h_`. The same value always gets the same code, so the links between tables stay. |
 | A text column that contains values of the columns above, such as a file name | The whole text becomes a code. |
 
 The codes are made with the secret key on this computer. To get the same codes on another computer, back up the key as described in **Back up and move the ETL masking key** below.
 
-Only the columns that were found are changed. A name written in free text, such as a memo, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
+The columns are found by their title and by the shape of their values. Even when the title is only `고객` (customer) or `배송지` (delivery place), a column is masked if its values look like Korean personal names or like addresses with a building number. If a column that was found should stay as it is, choose the columns to mask yourself: on the new screen, choose only those columns in the table structure and press **그대로 저장하기** (save as is); on the command line, use an `--overrides` file instead of `--mask-pii`.
+
+Only the columns that were found are changed. A name or an IP address written in free text, such as a memo or a log message, can stay as it is, so choose how to protect such a column yourself in the web UI's table structure or in an `--overrides` file.
 
 #### DB table and column naming rules
 
 When loading into a DB, table and column names default to the original name (`original`). Korean names are preserved, and single-table loads and multi-table loads use the same rules.
 
+- Tables are named after the file. For Excel, the sheet name is used when the workbook is loaded on its own, and the file name is added in front when it is loaded together with other files (for example, the `Products` sheet of `shop.xlsx` becomes `products` on its own and `shop_products` with other files). So the same workbook goes into different tables depending on whether it is loaded alone or with other files.
 - Unicode letters (Korean, Latin, and others) and ASCII digits (`0`–`9`) are kept. Everything else, including spaces, symbols, and emoji, becomes `_`. Unicode digit characters (for example `Ⅷ`) are not kept.
 - Consecutive `_` characters are collapsed into one, and leading/trailing `_` are removed. Latin text is split at case boundaries and lowercased to snake_case (for example `CustomerName` → `customer_name`). Korean text is left as is.
 - If the result starts with a digit, tables get a `t_` prefix and columns get a `c_` prefix (for example `2023년 매출` → `t_2023년_매출`).
@@ -199,7 +206,7 @@ autoetl load ./sales_data --db ./warehouse.sqlite --name-style english
 
 For example, `고객` becomes `customer`, `고객목록` becomes `customer_list`, and `주문일자` becomes `order_date`.
 
-> **Note:** Re-loading the same file into a database created by an older version can create a separate table under the new name. Re-loading after changing the name style has the same effect. After the naming rules or name style change, load into a fresh database. Continuing with an existing database by matching its table and column names is not supported yet (column names also change, and protection history may not carry over).
+> **Note:** Do not keep loading into a database created by an older version (up to `0.2.0b4`); start a new one. Tables and columns are named differently now, so a file that was already loaded stops with a notice and a changed file ends up in a separate table. Changing the name style has the same effect. Continuing with an existing database by matching its table and column names is not supported yet (column names also change, and protection history may not carry over).
 
 #### Back up and move the ETL masking key
 
@@ -299,12 +306,14 @@ Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate fron
 
 Every tab follows the same **Add → Review & adjust → Export** steps. Each tab has its own address (`http://127.0.0.1:8765/#extract`, `#database`, `#search`, `#settings`), and the browser asks before a reload or close while files or results are on screen. The preview address `/next/` opens the same screen. The screen text is in Korean.
 
+Files you add on the screen are kept on this PC in `autoetl/history/` under your user configuration folder: `~/.config/autoetl/history/` on Linux, `~/Library/Application Support/autoetl/history/` on macOS and `%APPDATA%\autoetl\history\` on Windows. Set `AUTOETL_HISTORY_DIR` to use another folder. Adding a file with the same name again keeps both, listed by the time you added them, and you can pin the version to use. Delete one or all of them in the settings tab.
+
 | Tab | Input | What you can do |
 | --- | --- | --- |
 | **Extract text & tables** (문서 글·표 추출) | PDF · Hangul (HWP, HWPX) · Word (DOC, DOCX) · PowerPoint (PPT, PPTX) · Excel (XLSX) | See body text, tables and figures and how each page was read, copy a table for pasting into Excel, save the result as a ZIP (including table CSVs and the Excel workbook) |
 | **Build a DB from Excel/CSV** (엑셀·CSV로 DB 만들기) | Several CSV · TSV · Excel (XLSX) files | Pick a purpose (service, statistics/analysis, or archive), review column roles, table links and columns that look like personal data, then save a design ZIP or a SQLite (`.sqlite`) / DuckDB (`.duckdb`) file. Mask or hash personal columns, and save a backup of this PC's secret key here |
-| **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, search with synonyms, and optionally use a local reranker model |
-| **Settings** (설정) | – | See which features work on this PC and which programs are worth installing |
+| **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, list the articles of laws and rules with their effective dates, search with synonyms, and optionally use a local reranker model |
+| **Settings** (설정) | – | See which features work on this PC and which programs are worth installing, and delete files kept on this PC |
 
 **Earlier screen** (`http://127.0.0.1:8765/classic`)  
 The earlier three-tab screen (document parser, multi-table ETL analysis, document search) stays here for one more version while you move to the new one.

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from autoetl.core.header_rows import resembles_data
 from autoetl.parser.contracts import (
     ExtractedTable,
     ParseStrategy,
@@ -376,6 +377,19 @@ def _stream_parse_sheet_xml(
     return cells, merges, headers, footers, truncated
 
 
+def _without_data_rows(grid: list[list[str]], header_rows: int) -> int:
+    """제목으로 센 위쪽 `header_rows`행에 자료 행이 있으면 그 앞까지만 센다.
+
+    자료 행을 제목에 합치면 그 행이 사라지고 이름이나 전화번호가 열 이름이 된다.
+    """
+    top = grid[:header_rows]
+    below = [row for row in grid[header_rows:] if row not in top]
+    for index in range(1, header_rows):
+        if resembles_data(dict(enumerate(top[index])), below):
+            return index
+    return header_rows
+
+
 def _build_band_table(
     band_rows: list[int],
     cells: dict[tuple[int, int], _CellValue],
@@ -466,9 +480,10 @@ def _build_band_table(
                 v.replace(",", "").replace(".", "").isdigit() for v in row1_vals
             ):
                 header_row_count = 2
+        header_row_count = _without_data_rows(grid, header_row_count)
 
     # 헤더 행 병합 라벨 전파로 깔끔한 GFM/CSV 헤더 생성
-    if header_row_count == 1:
+    if header_row_count == 1 and not has_merged:
         headers = [grid[0][c] if grid[0][c] else f"col_{c + 1}" for c in range(n_cols)]
         data_rows = grid[1:] if n_rows >= 2 else []
     else:

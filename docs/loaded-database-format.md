@@ -2,7 +2,7 @@
 
 AutomaticETL로 만든 DB와 JSON을 다른 프로그램이 읽을 때 보는 문서입니다. 표와 열의 이름, 값의 뜻, 형식이 바뀔 때 알리는 방법을 적었습니다.
 
-지금 형식 버전은 `0.2.0`입니다. 문서의 표와 예시는 자동 테스트(`tests/test_loaded_database_format_doc.py`)가 실제로 만든 DB와 코드에 맞춰 봅니다. 하나라도 다르면 테스트가 실패합니다.
+지금 형식 버전은 `0.3.0`입니다. 문서의 표와 예시는 자동 테스트(`tests/test_loaded_database_format_doc.py`)가 실제로 만든 DB와 코드에 맞춰 봅니다. 하나라도 다르면 테스트가 실패합니다.
 
 | 결과물 | 얻는 방법 | 보는 곳 |
 | --- | --- | --- |
@@ -162,7 +162,8 @@ WHERE o."주문번호" = 1001;
 
 ### 이름
 
-- 표 이름은 파일 이름(엑셀은 시트 이름), 열 이름은 제목 줄에서 만듭니다. 규칙은 [README의 DB 테이블·칼럼 이름 규칙](../README.md#db-테이블칼럼-이름-규칙)에 있습니다.
+- 표 이름은 파일 이름, 열 이름은 제목 줄에서 만듭니다. 규칙은 [README의 DB 테이블·칼럼 이름 규칙](../README.md#db-테이블칼럼-이름-규칙)에 있습니다. 제목이 여러 줄이면 열마다 맨 아래에 적은 제목을 쓰고, 엑셀에서 합친 묶음 제목은 그 앞에 붙입니다(`상반기_매출`). 제목이 빈 열은 `col_3`처럼 자리 번호로 짓고, 제목 줄이 없는 표는 모든 열을 그렇게 짓습니다.
+- 엑셀은 그 파일 하나만 저장하면 시트 이름(`상품`)이 표 이름이고, 다른 파일과 함께 저장하면 앞에 파일 이름이 붙습니다(`가게_상품`). 그래서 같은 엑셀이라도 혼자 저장할 때와 함께 저장할 때 서로 다른 표에 들어갑니다. 한 시트에 표가 여러 개면 뒤에 `_1`, `_2`가 붙습니다.
 - 원본 이름과 DB 이름의 짝은 `_etl_column_registry`의 `source_column`과 `target_column`에 있습니다. 이름을 짐작하지 말고 여기에서 찾아 주세요.
 - 이름에 한글이 들어갈 수 있으니 SQL에서는 큰따옴표로 감쌉니다.
 - 열은 순서가 아니라 이름으로 읽어 주세요. 나중에 저장한 파일에 새 열이 있으면 표의 맨 뒤에 더해지고, 앞서 저장한 행의 그 칸은 NULL입니다. 새 파일에 없는 열은 지우지 않고, 이미 있던 값도 그대로 둡니다.
@@ -201,6 +202,7 @@ WHERE o."주문번호" = 1001;
 - `timestamptz`, `json`, `binary`는 형식에만 있고, 지금은 자동으로 고르지 않습니다. `+09:00`처럼 시간대가 붙은 시각은 글자로 남습니다.
 - 빈 칸과 `-`, `N/A`, `n/a`, `NULL`, `null`, `해당없음`은 NULL로 저장합니다.
 - 나중에 저장하는 파일의 값은 이미 있는 열의 형식에 맞추고, 맞지 않는 값이 든 행은 따로 둡니다. 다만 SQLite에서는 파일에 적힌 글자 그대로 저장하기도 하므로, 숫자나 날짜 열에도 글자가 있을 수 있습니다.
+- DuckDB와 PostgreSQL에서는 소수 자릿수가 열보다 많은 값은 반올림하고, 날짜 열에 온 시각은 떼고 저장합니다. 이런 행은 따로 두지 않고, 몇 개인지만 결과의 `warnings`에 적습니다. 저장할 때 메모를 적지 않았으면 배치의 `notes`에도 적습니다.
 
 ### 키와 연결
 
@@ -252,12 +254,12 @@ WHERE o."주문번호" = 1001;
 | `schema_fingerprint` | 글자 | 없음 | | 열의 이름, 형식, NULL 규칙으로 만든 열여섯 자리. `varchar(24)`의 길이까지 보므로 열이 같아도 달라질 수 있음 |
 | `increment_mode` | 글자 | 없음 | | 같은 표에 다시 저장하는 방식(`IncrementMode`) |
 | `primary_key_columns` | 글자 | 없음 | | 대표 키 열의 DB 이름. JSON 목록 |
-| `rows_read` | 정수 | 없음 | | 읽은 행 |
-| `rows_loaded` | 정수 | 없음 | | 저장한 행. 새로 넣은 행과 값을 바꾼 행을 더한 수 |
+| `rows_read` | 정수 | 없음 | | 읽은 행. CSV의 빈 줄은 세지 않음 |
+| `rows_loaded` | 정수 | 없음 | | 저장한 행. 새로 넣은 행과, 이미 있던 행을 새 값으로 바꾼 행을 더한 수. 값이 그대로인 행도 셈 |
 | `rows_quarantined` | 정수 | 없음 | | 따로 둔 행 |
 | `schema_drift_detected` | 정수 | 없음 | | 같은 표의 앞선 저장과 `schema_fingerprint`가 다르면 1 |
 | `loaded_at` | 글자 | 없음 | | 이 데이터셋을 기록한 시각. 초 아래 여섯 자리까지 적고, 같은 표에서는 나중에 저장한 것이 언제나 큼 |
-| `rows_updated` | 정수 | 없음 | | `rows_loaded` 가운데 이미 있던 행의 값을 바꾼 수 |
+| `rows_updated` | 정수 | 없음 | | `rows_loaded` 가운데 대표 키가 같은 행이 이미 있던 수. 새 값이 앞의 값과 같아도 셈 |
 | `rollback_snapshots_json` | 글자 | 있음 | | 되돌리기에 쓰는 기록. 바꾸기 전의 값이 들어 있음 |
 | `snapshot_source_batches_json` | 글자 | 있음 | | 되돌리기에 쓰는 기록 |
 
@@ -274,7 +276,7 @@ WHERE o."주문번호" = 1001;
 | `source_column` | 글자 | 없음 | | 원본의 열 제목. 프로그램이 만든 번호 열이면 `__surrogate__` |
 | `target_column` | 글자 | 없음 | 기본 키 | DB의 열 이름 |
 | `data_role` | 글자 | 없음 | | 열의 역할(`data_role`) |
-| `db_type` | 글자 | 없음 | | 이 데이터셋에 맞춰 고른 형식. DB 종류와 상관없이 PostgreSQL의 이름으로 적음(`varchar(24)`, `decimal(7, 1)`) |
+| `db_type` | 글자 | 없음 | | 이 데이터셋에 맞춰 고른 형식. DB 종류와 상관없이 3절 표의 PostgreSQL 칸에 있는 이름을 소문자로 적음(`int`, `varchar(24)`, `decimal(7, 1)`) |
 | `is_primary_key` | 정수 | 없음 | | 대표 키에 들어가면 1 |
 | `is_unique` | 정수 | 없음 | | 같은 값이 두 번 들어가지 못하면 1. 혼자서 대표 키인 열과 사용자가 유일하다고 정한 열 |
 | `foreign_key_ref` | 글자 | 있음 | | 가리키는 표와 열(`회원(회원번호)`) |
@@ -296,14 +298,16 @@ WHERE o."주문번호" = 1001;
 | `batch_id` | 글자 | 없음 | | 배치. 외래 키는 걸지 않음 |
 | `dataset_id` | 글자 | 없음 | | 데이터셋. 외래 키는 걸지 않음 |
 | `target_table` | 글자 | 없음 | | 들어가려던 업무 표 |
-| `source_row_number` | 정수 | 없음 | | 원본의 몇 번째 행인지. 제목 줄을 빼고 1부터 |
+| `source_row_number` | 정수 | 없음 | | 원본의 몇 번째 행인지. 자료의 첫 행이 1. CSV의 빈 줄은 세지 않으므로 파일의 줄 번호와 다를 수 있음 |
 | `error_category` | 글자 | 없음 | | 저장하지 못한 까닭(`error_category`) |
-| `error_column` | 글자 | 없음 | | 문제가 된 DB 열. 여러 개면 쉼표로 이음 |
+| `error_column` | 글자 | 없음 | | 문제가 된 DB 열. 여러 개면 쉼표로 이음. 어느 열인지 알 수 없으면 빈 글자 |
 | `error_detail` | 글자 | 없음 | | 사람이 읽는 설명. 글은 바뀔 수 있음 |
 | `raw_row_json` | 글자 | 없음 | | 원본 행. 원본의 열 제목과 값으로 만든 JSON이고, 값은 글자이거나 `null` |
 | `quarantined_at` | 글자 | 없음 | | 배치의 `loaded_at`과 같은 시각 |
 
 `raw_row_json`에서는 개인정보로 보이는 열을 언제나 가립니다. 가리지 않고 저장하기를 골랐어도 그렇습니다. 코드로 바꿔 저장하는 키 열은 여기서도 코드이고, 원본 열 하나가 키 열 여러 개가 되었으면 `{"DB 열": "코드"}` 모양입니다.
+
+CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이 어느 열의 것인지 알 수 없어 가릴 수도 없습니다. 그래서 `raw_row_json`은 언제나 `{}`이고, 파일의 몇 번째 줄인지와 칸이 몇 개인지만 `error_detail`에 적습니다.
 
 ### `_etl_masking_keys`: 비밀 키의 이름
 
@@ -336,6 +340,8 @@ WHERE o."주문번호" = 1001;
 | `name` | 홍길동 | 홍\*동 |
 | `phone_number` | 010-0000-0001 | 010-\*\*\*\*-0001 |
 | `email` | hong@example.com | ho\*\*\*@example.com |
+| `ip_address` | 192.0.2.8 | 192.0.2.\*\*\* |
+| `ip_address` | 2001:db8::8 | 2001:db8:0:\*\*\* |
 
 **`hash`인 열**에는 `h_`와 스물네 자리로 된 코드가 있습니다.
 
@@ -357,8 +363,11 @@ WHERE o."주문번호" = 1001;
 | 저장한 배치를 되돌림 | `rolled_back` | 남아 있음 | 넣은 행을 지우고, 바꾼 행을 앞의 값으로 되살림. 더해진 열은 남음 |
 
 - 지금 들어 있는 자료를 알고 싶으면 `status`가 `succeeded`나 `partial`인 배치만 보세요.
+- 되돌려도 따로 둔 행(`_etl_quarantine_rows`)과 컬럼 사전(`_etl_column_registry`)은 그대로 남습니다.
+- DuckDB에서는 서로 이어진 표를 함께 저장한 배치를 되돌릴 수 없습니다. SQLite와 PostgreSQL에서는 되돌릴 수 있습니다.
+- `failed`인 배치는 `_etl_load_batches`의 한 행만 남깁니다. 따로 둔 행은 남기지 않고, `total_rows_read`에는 멈추기 전에 읽은 표의 행만 들어 있습니다.
 - 표 하나에 데이터셋이 여러 개면 `_etl_datasets`의 `loaded_at`이 가장 큰 것이 마지막입니다. 2절의 두 번째 예시가 그렇게 찾습니다.
-- 파일 내용(`source_sha256`)이 같으면 이미 저장한 파일로 봅니다. `--force`를 붙이면 건너뛰지 않습니다.
+- 같은 표에 넣을 파일의 내용(`source_sha256`)이 앞서 저장한 것과 같으면 이미 저장한 파일로 보고 건너뜁니다. `--force`를 붙이면 건너뛰지 않습니다. 내용이 같아도 파일 이름이 달라 다른 표에 들어가면 새로 저장합니다.
 - 대표 키가 번호 열인 표에는 같은 내용이 다시 쌓일 수 있습니다. `increment_mode`가 `append`인 표입니다.
 
 ## 7. 적재 계획 JSON
@@ -509,7 +518,7 @@ WHERE o."주문번호" = 1001;
 | `target_table` | string | DB의 표 이름 |
 | `target_column` | string | DB의 열 이름 |
 | `transform` | string | 원본 값을 바꾸는 규칙 |
-| `type_cast` | string | PostgreSQL의 이름으로 적은 형식. `_etl_column_registry`의 `db_type`이 됨 |
+| `type_cast` | string | 3절 표의 PostgreSQL 칸에 있는 이름을 소문자로 적은 형식. `_etl_column_registry`의 `db_type`이 됨 |
 | `null_handling` | NullHandling | 빈칸을 다루는 방법 |
 | `default_value` | string? | 빈칸에 넣을 값. 지금은 언제나 `null` |
 
@@ -719,9 +728,9 @@ WHERE o."주문번호" = 1001;
 | 값 | 뜻 |
 | --- | --- |
 | `L0` | 개인정보로 보이지 않음 |
-| `L1` | 낮음. 사업자등록번호, IP 주소 |
-| `L2` | 중간. 이름, 전화번호, 이메일, 주소, 생년월일, 계좌번호 |
-| `L3` | 높음. 주민등록번호, 외국인등록번호, 카드번호 |
+| `L1` | 낮음. 사업자등록번호 |
+| `L2` | 중간. 이름, 전화번호, 이메일, 주소, 생년월일, 계좌번호, IP 주소 |
+| `L3` | 높음. 주민등록번호, 외국인등록번호, 여권번호, 운전면허번호, 개인통관고유부호, 카드번호 |
 
 ### `SensitiveType`: 개인정보의 종류
 
@@ -729,6 +738,7 @@ WHERE o."주문번호" = 1001;
 | --- | --- |
 | `resident_registration_number` | 주민등록번호 |
 | `foreigner_registration_number` | 외국인등록번호 |
+| `identity_number` | 여권번호, 운전면허번호, 개인통관고유부호 |
 | `business_registration_number` | 사업자등록번호 |
 | `card_number` | 카드번호 |
 | `phone_number` | 전화번호 |
@@ -743,6 +753,7 @@ WHERE o."주문번호" = 1001;
 
 | 값 | 뜻 |
 | --- | --- |
+| `misaligned_row` | CSV 행의 칸 수가 제목 줄과 다름 |
 | `cast_error` | 값을 열의 형식으로 바꾸지 못함 |
 | `not_null_violation` | 비어 있으면 안 되는 칸이 비어 있음 |
 | `pk_duplicate` | 한 파일 안에서 대표 키가 겹침 |
@@ -786,6 +797,6 @@ WHERE o."주문번호" = 1001;
 | 형식 버전 | 프로그램 버전 | 바뀐 것 |
 | --- | --- | --- |
 | `0.2.0` | 0.2.0b4 | 이 문서의 기준 |
-| 다음 버전 | 아직 내지 않음 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted` |
+| `0.3.0` | 0.3.0b1 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. IP 주소의 등급이 `L1`에서 `L2`로 바뀌어, 가리고 저장하면 이름이나 전화번호처럼 가려짐. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted`, `error_category`의 `misaligned_row`, `SensitiveType`의 `identity_number` |
 
 이름을 만드는 방법이 바뀌었으니, 앞선 버전으로 만든 DB에는 이어서 저장하지 말고 새 DB에 저장해 주세요. 원본의 이름이 모두 영어여서 이름이 그대로인 DB에 이어서 저장하면, 먼저 `_etl_datasets`에 새 열 세 개가 더해집니다.

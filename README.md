@@ -10,7 +10,7 @@ PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
-![Version](https://img.shields.io/badge/version-0.2.0--beta.4-orange)
+![Version](https://img.shields.io/badge/version-0.3.0--beta.1-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -44,9 +44,9 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 세 기능 모두 AI 모델 없이 돌아갑니다. 스캔·차트 해석(OCR·VLM)과 검색 결과 재정렬(CPU 리랭커)은 필요할 때만 켭니다.
 
 <details>
-<summary><b>지금 상태와 기능 자세히</b> (<code>v0.2.0-beta.4</code>)</summary>
+<summary><b>지금 상태와 기능 자세히</b> (<code>v0.3.0-beta.1</code>)</summary>
 
-> 현재 **`v0.2.0-beta.4`** 베타 상태입니다. 아직 PyPI에는 올리지 않았고 Git으로 설치해 쓸 수 있습니다.
+> 현재 **`v0.3.0-beta.1`** 베타 상태입니다. 아직 PyPI에는 올리지 않았고 Git으로 설치해 쓸 수 있습니다.
 > - **문서 파서 (`parse`, `ui`, `doctor`)**: 8개 포맷 파싱, RAG 청킹, 폴더 일괄 처리, 로컬 웹 UI, 선택 레이아웃·OCR/VLM 연동까지 바로 사용 가능
 > - **결정론 정형 ETL (`analyze`, `ui`)**: 여러 CSV·TSV·XLSX 파일의 결측치·10종 칼럼 유형 분류·규칙 문자열 내부 분해·테이블 간 FK(숨은 문자열 슬롯 FK 포함)·최적 PK 선정·PostgreSQL DDL·Mermaid ERD·위상 적재 계획(Load Plan)을 **AI/LLM 없이(0MB)** 바로 생성
 > - **원문 문서 인덱스·리트리벌 (`index`, `query`)**: VectorDB·생성 LLM 없이 **SQLite FTS5(한글 2-gram) + 목차 트리 + DuckDB 표 SQL**(0MB 기본)과 선택 **초경량 CPU ONNX 리랭커**(100M–280M)로 청크 절단 없는 원문 `EvidencePack` 반환
@@ -59,7 +59,7 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 <table>
 <tr>
 <td width="50%" valign="top"><img src="assets/screenshot-database.png" alt="엑셀·CSV로 DB 만들기 탭. 고객 표의 열 구조와 개인정보로 보이는 열이 표시된다."><br><sub><b>엑셀·CSV로 DB 만들기</b>. 여러 파일의 열 성격과 표 연결을 찾고, 개인정보로 보이는 열을 표시합니다.</sub></td>
-<td width="50%" valign="top"><img src="assets/screenshot-search.png" alt="문서 내용 검색 탭. 보관 기간을 찾은 결과 세 곳과 원문 근거가 보인다."><br><sub><b>문서 내용 검색</b>. 찾은 원문을 문서 이름·쪽·목차 위치와 함께 보여 줍니다.</sub></td>
+<td width="50%" valign="top"><img src="assets/screenshot-search.png" alt="문서 내용 검색 탭. 보관 기간을 찾은 결과 두 곳과 원문 근거가 보인다."><br><sub><b>문서 내용 검색</b>. 찾은 원문을 문서 이름·쪽·목차 위치와 함께 보여 줍니다.</sub></td>
 </tr>
 </table>
 
@@ -160,24 +160,31 @@ etl_plan/
 
 `autoetl load` 또는 웹 UI의 **DB로 저장하기**로 적재하면 업무 테이블(행마다 `_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at` 이력 포함)과 함께 디폴트 관리 테이블 4종(`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`)이 자동으로 생성되어 저장 시점·고유 ID·데이터 종류·컬럼 사전·오류 격리함을 추적할 수 있습니다. 표와 열의 뜻, 다른 프로그램에서 읽는 예시는 [적재한 DB와 적재 계획의 형식](docs/loaded-database-format.md)에 있습니다.
 
+CSV에서 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 합니다. 묶지 않아 제목 줄과 칸 수가 달라진 행은 값이 옆 열로 밀릴 수 있으므로 저장하지 않고, 파일의 몇 번째 줄인지 알려 줍니다. 그 줄은 메모장 같은 글 편집기에서 고쳐 주세요. 엑셀 같은 표 계산 프로그램에서 열어 그대로 다시 저장하면 줄마다 칸 수가 같아져, 값은 밀린 채로 남고 어긋난 자리를 찾을 수 없게 됩니다. 원래 엑셀 파일(`.xlsx`)이 있으면 CSV 대신 그 파일을 넣어도 됩니다.
+
+CSV와 엑셀 표의 첫 줄은 열 제목으로 읽습니다. 첫 줄이 문서 이름이나 작성일, 여러 열을 묶는 제목이면 그 아래에서 제목 줄을 찾습니다. 제목을 두 줄 이상으로 읽었거나, 제목 줄이 없는 표로 보았거나, 제목이 빈 열이 절반 이상이면 저장 결과에 알려 주니, 맞게 읽었는지 확인해 주세요. 제목이 없는 열의 이름은 `col_1`, `col_2`처럼 자리 번호로 지어집니다. 가려야 할 열은 제목을 보고도 찾으니, 되도록 맨 위에 제목 줄을 두고 열마다 제목을 적어 주세요.
+
 #### 개인정보를 가리고 저장하기
 
 `autoetl load`에 `--mask-pii`를 붙이거나 새 화면에서 **가리고 저장하기**를 누르면, 개인정보로 보이는 열을 찾아 아래처럼 바꿔 저장합니다.
 
 | 열 | 저장되는 값 |
 | --- | --- |
-| 개인정보로 보이는 열 | 일부 글자만 남깁니다(예: `홍길동` → `홍*동`). |
+| 개인정보로 보이는 열 | 일부 글자만 남깁니다(예: `홍길동` → `홍*동`, `192.0.2.8` → `192.0.2.***`). |
 | 그중 표의 대표 키나 다른 표와 잇는 열 | `h_`로 시작하는 코드로 바꿉니다. 같은 값은 같은 코드가 되므로 표 사이의 연결은 그대로입니다. |
 | 파일 이름처럼 위 열의 값이 들어 있는 글 열 | 글 전체를 코드로 바꿉니다. |
 
 코드는 이 PC의 비밀 키로 만듭니다. 다른 PC에서도 같은 코드가 나오게 하려면 아래 **ETL 마스킹 키 백업과 이전**대로 키를 백업해 두세요.
 
-찾아낸 열만 가립니다. 메모처럼 자유롭게 쓴 글에 들어 있는 이름은 그대로 남을 수 있으니, 그런 열은 웹 화면의 표 구조나 `--overrides` 파일에서 직접 보호 방식을 골라 주세요.
+개인정보로 보이는 열은 제목과 값의 모양으로 찾습니다. 제목이 `고객`이나 `배송지`여도 값이 한국 사람 이름이나 번지까지 적은 주소로 보이면 가립니다. 찾아낸 열 가운데 그대로 두어야 할 열이 있으면 가릴 열을 직접 골라 주세요. 웹 화면에서는 표 구조에서 가릴 열만 고른 뒤 **그대로 저장하기**를 누르고, 명령어에서는 `--mask-pii` 대신 `--overrides` 파일을 씁니다.
+
+찾아낸 열만 가립니다. 메모나 로그처럼 자유롭게 쓴 글에 들어 있는 이름과 IP 주소는 그대로 남을 수 있으니, 그런 열은 웹 화면의 표 구조나 `--overrides` 파일에서 직접 보호 방식을 골라 주세요.
 
 #### DB 테이블·칼럼 이름 규칙
 
 DB에 적재할 때 테이블·칼럼 이름의 기본값은 원본 이름(`original`)입니다. 한글 이름도 그대로 남으며, 단일 표 적재와 여러 표 적재가 같은 규칙을 씁니다.
 
+- 테이블 이름은 파일 이름으로 만듭니다. 엑셀은 그 파일 하나만 적재하면 시트 이름을 쓰고, 다른 파일과 함께 적재하면 앞에 파일 이름을 붙입니다(예: `가게.xlsx`의 `상품` 시트는 혼자면 `상품`, 함께면 `가게_상품`). 그래서 같은 엑셀이라도 혼자 적재할 때와 함께 적재할 때 서로 다른 테이블에 들어갑니다.
 - 유니코드 문자(한글·라틴 문자 등)와 ASCII 숫자(`0`–`9`)는 남기고, 공백·기호·이모지 등 나머지는 `_`로 바꿉니다. 유니코드 숫자 문자(예: `Ⅷ`)는 남기지 않습니다.
 - 연속된 `_`는 하나로 합치고 앞뒤 `_`는 지웁니다. 라틴 문자는 대소문자 경계에서 나눠 소문자 snake_case로 만듭니다(예: `CustomerName` → `customer_name`). 한글은 그대로 둡니다.
 - 결과가 숫자로 시작하면 테이블에는 `t_`, 칼럼에는 `c_`를 붙입니다(예: `2023년 매출` → `t_2023년_매출`).
@@ -199,7 +206,7 @@ autoetl load ./sales_data --db ./warehouse.sqlite --name-style english
 
 예를 들어 `고객`은 `customer`, `고객목록`은 `customer_list`, `주문일자`는 `order_date`가 됩니다.
 
-> **주의:** 이전 버전에서 만든 DB에 같은 파일을 다시 적재하면 새 이름 규칙으로 별도의 테이블이 생길 수 있습니다. 이름 방식을 바꾼 뒤 다시 적재하는 경우에도 마찬가지입니다. 이름 규칙이나 이름 방식이 바뀐 뒤에는 새 DB에 적재하세요. 기존 DB의 표·열 이름을 맞춰 이어 쓰는 것은 아직 지원하지 않습니다(열 이름도 달라지고 보호 이력이 이어지지 않을 수 있습니다).
+> **주의:** 이전 버전(`0.2.0b4`까지)으로 만든 DB에는 이어서 적재하지 말고 새 DB에 적재하세요. 표와 열의 이름을 짓는 규칙이 달라서, 이미 적재한 파일이면 멈추고 알리며 내용이 달라진 파일이면 별도의 테이블이 생깁니다. 이름 방식을 바꾼 뒤에도 마찬가지입니다. 기존 DB의 표·열 이름을 맞춰 이어 쓰는 것은 아직 지원하지 않습니다(열 이름도 달라지고 보호 이력이 이어지지 않을 수 있습니다).
 
 #### ETL 마스킹 키 백업과 이전
 
@@ -316,12 +323,14 @@ cd frontend && npm run dev
 
 모든 탭이 **넣기 → 확인·다듬기 → 내보내기** 같은 순서로 움직입니다. 탭 주소(`http://127.0.0.1:8765/#extract`, `#database`, `#search`, `#settings`)로 바로 열 수 있고, 넣은 파일이나 결과가 화면에 있을 때 새로 고치거나 창을 닫으려 하면 한 번 더 묻습니다. 미리 보기 때 쓰던 `/next/` 주소로도 같은 화면이 열립니다.
 
+화면에 넣은 파일은 이 PC의 사용자 설정 폴더 아래 `autoetl/history/`에 보관됩니다. Linux는 `~/.config/autoetl/history/`, macOS는 `~/Library/Application Support/autoetl/history/`, Windows는 `%APPDATA%\autoetl\history\`이고 `AUTOETL_HISTORY_DIR`로 바꿀 수 있습니다. 같은 이름의 파일을 다시 넣어도 덮어쓰지 않고 넣은 시각별로 남으며, 그중 쓸 버전을 **기준으로 쓰기**로 고정할 수 있습니다. 남은 기록은 설정 탭에서 하나씩 또는 모두 지울 수 있습니다.
+
 | 탭 | 넣는 파일 | 할 수 있는 일 |
 | --- | --- | --- |
 | **문서 글·표 추출** | PDF · 한글(HWP·HWPX) · 워드(DOC·DOCX) · 파워포인트(PPT·PPTX) · 엑셀(XLSX) | 본문·표·그림을 정리해 보여 주고 어떻게 읽었는지 확인, 표를 엑셀에 바로 붙여 넣을 수 있게 복사, 결과를 ZIP(표 CSV·엑셀 파일 포함)으로 저장 |
 | **엑셀·CSV로 DB 만들기** | CSV · TSV · 엑셀(XLSX) 여러 개 | 저장 목적(일반 서비스용, 통계·분석용, 원본 보관용)을 고르면 열 성격·표 연결·개인정보로 보이는 열을 살펴보고, 설계안 ZIP이나 SQLite(`.sqlite`)·DuckDB(`.duckdb`) 파일로 저장. 개인정보 열을 가리거나 알아볼 수 없게 바꾸고, 이 PC의 비밀 키 백업 파일도 여기서 저장 |
-| **문서 내용 검색** | 위 추출 탭과 같은 문서 여러 개 | 찾을 내용에 맞는 원문과 쪽(슬라이드·시트)을 근거와 함께 보여 줌. 같은 뜻 단어 함께 찾기, 내 PC의 정밀 검색 모델(선택) 사용 |
-| **설정** | – | 이 PC에서 어떤 기능을 쓸 수 있는지, 더 설치하면 좋은 프로그램이 무엇인지 확인 |
+| **문서 내용 검색** | 위 추출 탭과 같은 문서 여러 개 | 찾을 내용에 맞는 원문과 쪽(슬라이드·시트)을 근거와 함께 보여 줌. 법령·규정처럼 조항이 있는 문서는 조항 목록과 시행 기간도 보여 줌. 같은 뜻 단어 함께 찾기, 내 PC의 정밀 검색 모델(선택) 사용 |
+| **설정** | – | 이 PC에서 어떤 기능을 쓸 수 있는지, 더 설치하면 좋은 프로그램이 무엇인지 확인. 이 PC에 남긴 파일 기록을 보고 지우기 |
 
 **예전 화면** (`http://127.0.0.1:8765/classic`)  
 **문서 글·표 추출**, **엑셀·CSV 구조 분석**, **문서 내용 검색** 3개 탭이 있는 예전 화면입니다. 새 화면으로 옮겨 가는 동안 쓸 수 있게 한 버전 동안만 남겨 둡니다.
