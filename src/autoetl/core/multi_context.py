@@ -273,10 +273,7 @@ def _write_rows_to_temp_csv(
         writer = csv.writer(fh, delimiter=",")
         writer.writerow(clean_headers)
         for row in rows:
-            padded = [
-                (row[i] if i < len(row) else "").replace("\r", " ").replace("\n", " ")
-                for i in range(n_cols)
-            ]
+            padded = [row[i] if i < len(row) else "" for i in range(n_cols)]
             writer.writerow(padded)
     return out_path, out_path.stat().st_size
 

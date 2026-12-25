@@ -104,6 +104,16 @@ def _utf16_length(text: str) -> int:
     return len(text) + sum(1 for ch in text if ord(ch) > 0xFFFF)
 
 
+def _truncate_utf16(text: str, limit: int) -> str:
+    """UTF-16 단위 길이를 넘지 않게 자르고 보충 문자는 쪼개지 않게 한다."""
+    used = 0
+    for index, ch in enumerate(text):
+        used += 2 if ord(ch) > 0xFFFF else 1
+        if used > limit:
+            return text[:index]
+    return text
+
+
 def check_xlsx_sheet_limits(rows: Sequence[Sequence[XlsxCell]]) -> None:
     """`rows`가 엑셀 시트 한도 안에 들어가는지 본다. 넘으면 `XlsxLimitError`를 낸다."""
     if len(rows) > XLSX_MAX_ROWS:
@@ -148,14 +158,14 @@ def _safe_sheet_names(names: Sequence[str]) -> list[str]:
     safe: list[str] = []
     for index, raw in enumerate(names):
         base = _SHEET_NAME_FORBIDDEN_RE.sub("_", raw).strip().strip("'")
-        base = base[:_SHEET_NAME_MAX_CHARS].strip().strip("'")
+        base = _truncate_utf16(base, _SHEET_NAME_MAX_CHARS).strip().strip("'")
         if not base or base.lower() == "history":  # History는 엑셀이 따로 쓰는 이름이다.
             base = f"Sheet{index + 1}"
         candidate = base
         suffix = 2
         while candidate.lower() in taken:
             tail = f"_{suffix}"
-            candidate = base[: _SHEET_NAME_MAX_CHARS - len(tail)] + tail
+            candidate = _truncate_utf16(base, _SHEET_NAME_MAX_CHARS - len(tail)) + tail
             suffix += 1
         taken.add(candidate.lower())
         safe.append(candidate)

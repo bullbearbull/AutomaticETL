@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 from autoetl.parser._zip import ZIP_MEMBER_ERRORS, open_zip
 from autoetl.parser.adapters import ParserInputError
@@ -204,20 +205,24 @@ class PlaceholderLookup:
         self, ph_type: str | None, ph_idx: str | None
     ) -> tuple[tuple[float, float, float, float] | None, float | None]:
         """`(rect_pt, default_font_size)`를 `(type, idx) → idx → type` 우선순위로 조회한다."""
+        if not ph_type and not ph_idx:
+            return None, None
+        lookup_type = ph_type or "obj"
         style: PlaceholderStyle | None = None
-        if ph_type and ph_idx:
-            style = self.by_type_and_idx.get((ph_type, ph_idx))
+        if ph_idx:
+            style = self.by_type_and_idx.get((lookup_type, ph_idx))
         if style is None and ph_idx:
             style = self.by_idx.get(ph_idx)
-        if style is None and ph_type:
-            style = self.by_type.get(ph_type)
+        if style is None:
+            style = self.by_type.get(lookup_type)
 
         rect = style.rect_pt if style is not None else None
         font = style.default_font_size if style is not None else None
-        if font is None and ph_type:
-            if ph_type in ("title", "ctrTitle"):
+        if font is None:
+            eff_type = ph_type or (style.ph_type if style is not None else None) or "obj"
+            if eff_type in ("title", "ctrTitle"):
                 font = self.title_default_font
-            elif ph_type in ("body", "subTitle", "obj"):
+            elif eff_type in ("body", "subTitle", "obj"):
                 font = self.body_default_font
         return rect, font
 
@@ -351,6 +356,10 @@ def _collect_placeholders_from_xml(
             lookup.by_type_and_idx[key] = _merge(lookup.by_type_and_idx.get(key), style)
         if ph_idx:
             lookup.by_idx[ph_idx] = _merge(lookup.by_idx.get(ph_idx), style)
+            if not ph_type:
+                # type 없는 placeholder도 같은 idx의 type별 항목을 덮어쓴다.
+                for key in [k for k in lookup.by_type_and_idx if k[1] == ph_idx]:
+                    lookup.by_type_and_idx[key] = _merge(lookup.by_type_and_idx[key], style)
         if ph_type:
             lookup.by_type[ph_type] = _merge(lookup.by_type.get(ph_type), style)
 
@@ -530,6 +539,11 @@ class PptxPackage:
                     if resolved is None:
                         continue
                     target = resolved
+                    # 이름에 `%`가 그대로 든 파트가 없을 때만 퍼센트 해독한 이름을 쓴다.
+                    if "%" in raw_target and not self.has_part(target):
+                        decoded = _resolve_zip_path(part_path, unquote(raw_target))
+                        if decoded is not None and self.has_part(decoded):
+                            target = decoded
                 rels[r_id] = Relationship(
                     r_id=r_id,
                     rel_type=rel_type,

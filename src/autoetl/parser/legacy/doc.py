@@ -202,12 +202,12 @@ def _decode_piece_table(word_doc: bytes, table_stm: bytes, fc_clx: int, lcb_clx:
     return "".join(chunks)
 
 
-def _split_nonempty_chunks(segment: str) -> list[str]:
+def _split_nonempty_chunks(segment: str, *, deduplicate: bool = True) -> list[str]:
     cleaned = _clean_doc_fields(segment)
     parts: list[str] = []
     for raw_ln in re.split(r"[\r\x07\x0c]+", cleaned):
         ln = " ".join(raw_ln.replace("\t", " ").split()).strip()
-        if ln and ln not in parts:
+        if ln and (not deduplicate or ln not in parts):
             parts.append(ln)
     return parts
 
@@ -490,7 +490,7 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
     if txbx_text.strip():
         txbx_items: list[RawDocxBodyItem] = [
             RawDocxParagraph(text=ln, font_size_pt=10.0, in_textbox=True)
-            for ln in _split_nonempty_chunks(txbx_text)
+            for ln in _split_nonempty_chunks(txbx_text, deduplicate=False)
         ]
         if txbx_items:
             if segments:
@@ -521,8 +521,12 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
         )
 
     headers_list = _split_nonempty_chunks(hdd_text)[:4]
-    footnotes_list = [(str(i + 1), ln) for i, ln in enumerate(_split_nonempty_chunks(ftn_text))]
-    endnotes_list = [(str(i + 1), ln) for i, ln in enumerate(_split_nonempty_chunks(edn_text))]
+    footnotes_list = [
+        (str(i + 1), ln) for i, ln in enumerate(_split_nonempty_chunks(ftn_text, deduplicate=False))
+    ]
+    endnotes_list = [
+        (str(i + 1), ln) for i, ln in enumerate(_split_nonempty_chunks(edn_text, deduplicate=False))
+    ]
     comments_list = [
         DocxCommentEntry(
             comment_id=str(i + 1),
@@ -531,7 +535,7 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
             date="",
             text=ln,
         )
-        for i, ln in enumerate(_split_nonempty_chunks(atn_text))
+        for i, ln in enumerate(_split_nonempty_chunks(atn_text, deduplicate=False))
     ]
 
     pages: list[RawDocxPage] = []

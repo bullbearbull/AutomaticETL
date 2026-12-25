@@ -1530,6 +1530,7 @@ def _group_horizontal_rules(
     cand_lines: list[_HSeg],
     recoverable: dict[_HSeg, int],
     page_height: float,
+    spans: list[RawTextSpan] | None = None,
 ) -> list[list[_HSeg]]:
     """x 범위가 70% 이상 겹치고 수직 간격이 합리적인 가로선들을 y 순서대로 묶는다.
 
@@ -1538,14 +1539,19 @@ def _group_horizontal_rules(
     바꾸지 않게 한다. 후보선이 기준을 바꾸면 그 뒤의 일반 선이 후보선과 8pt 안쪽으로
     붙어 새 그룹으로 갈라지고, 일반 표의 첫 선 위 밴드가 24pt로 넓어져 영역이 달라진다.
     일반 표 선만 있는 그룹에서는 마지막 선이 곧 마지막 일반 표 선이라 기존과 같다.
+    일반 표 선 사이에 텍스트가 없는 간격이 그룹의 일반적인 행 간격보다 크게 벌어지면 그룹을
+    닫아, 빈 간격으로 떨어진 두 표가 하나로 합쳐지지 않게 한다.
     각 그룹의 선은 y 오름차순을 유지한다.
     """
     max_gap = page_height * 0.45
     groups: list[list[_HSeg]] = []
+    closed_groups: set[int] = set()
     for seg in cand_lines:
         seg_source = recoverable.get(seg)
         placed = False
-        for grp in groups:
+        for group_idx, grp in enumerate(groups):
+            if group_idx in closed_groups:
+                continue
             ref: _HSeg | None
             if seg_source is None:
                 # 일반 표 선은 마지막 일반 표 선과 비교한다. 그룹에 일반 표 선이 없으면
@@ -1564,7 +1570,17 @@ def _group_horizontal_rules(
                     continue
             ov = min(seg.x1, ref.x1) - max(seg.x0, ref.x0)
             min_len = min(seg.length, ref.length)
-            if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= max_gap:
+            gap = seg.y - ref.y
+            if ov >= min_len * 0.7 and 8.0 <= gap <= max_gap:
+                if seg_source is None and recoverable.get(ref) is None and len(grp) >= 2:
+                    gaps = sorted(b.y - a.y for a, b in pairwise(grp))
+                    typical_gap = gaps[len(gaps) // 2]
+                    has_text = spans is not None and any(
+                        ref.y < sp.y_center < seg.y for sp in spans
+                    )
+                    if gap > max(36.0, typical_gap * 1.8) and not has_text:
+                        closed_groups.add(group_idx)
+                        break
                 grp.append(seg)
                 placed = True
                 break
@@ -1612,7 +1628,7 @@ def _detect_horizontal_ruled_tables(
 
     cand_lines.sort(key=lambda h: h.y)
     # x 범위가 70% 이상 겹치고 수직 간격이 합리적인 가로선들을 그룹으로 묶음
-    groups = _group_horizontal_rules(cand_lines, recoverable, page.height)
+    groups = _group_horizontal_rules(cand_lines, recoverable, page.height, page.spans)
 
     tables: list[ExtractedTable] = []
     used_spans: set[int] = set()

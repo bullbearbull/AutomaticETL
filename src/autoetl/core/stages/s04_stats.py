@@ -226,7 +226,11 @@ def _compute_temporal_stats(
             f") SELECT prev_ts, ts, diff_s FROM deltas ORDER BY diff_s ASC"
         ).fetchall()
         if diffs:
-            median_s = _safe_float(diffs[len(diffs) // 2][2])
+            middle = len(diffs) // 2
+            if len(diffs) % 2:
+                median_s = _safe_float(diffs[middle][2])
+            else:
+                median_s = (_safe_float(diffs[middle - 1][2]) + _safe_float(diffs[middle][2])) / 2
             if median_s > 0:
                 dominant_freq = _format_duration_label(median_s)
                 threshold = median_s * 2.5
