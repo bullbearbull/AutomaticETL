@@ -226,11 +226,9 @@ def _compute_temporal_stats(
             f") SELECT prev_ts, ts, diff_s FROM deltas ORDER BY diff_s ASC"
         ).fetchall()
         if diffs:
-            middle = len(diffs) // 2
-            if len(diffs) % 2:
-                median_s = _safe_float(diffs[middle][2])
-            else:
-                median_s = (_safe_float(diffs[middle - 1][2]) + _safe_float(diffs[middle][2])) / 2
+            # 간격 수가 짝수면 가운데 두 간격의 평균이 중앙값이다.
+            middle = diffs[(len(diffs) - 1) // 2 : len(diffs) // 2 + 1]
+            median_s = sum(_safe_float(row[2]) for row in middle) / len(middle)
             if median_s > 0:
                 dominant_freq = _format_duration_label(median_s)
                 threshold = median_s * 2.5

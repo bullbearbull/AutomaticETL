@@ -428,11 +428,11 @@ _BFCHAR_BEGIN = "beginbfchar"
 _BFCHAR_END = "endbfchar"
 _BFRANGE_BEGIN = "beginbfrange"
 _BFRANGE_END = "endbfrange"
-_BFCHAR_PAIR_RE = re.compile(r"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>")
-_BFRANGE_ENTRY_RE = re.compile(
-    r"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*(?:<([0-9A-Fa-f\s]+)>|\[([^\]]+)\])"
-)
-_HEX_TOKEN_RE = re.compile(r"<([0-9A-Fa-f\s]+)>")
+# PDF 16진수 문자열 안에는 공백이 올 수 있다. 숫자가 하나도 없는 `< >`는 잇는 값이 아니다.
+_HEX_STRING = r"<\s*([0-9A-Fa-f][0-9A-Fa-f\s]*)>"
+_BFCHAR_PAIR_RE = re.compile(rf"{_HEX_STRING}\s*{_HEX_STRING}")
+_BFRANGE_ENTRY_RE = re.compile(rf"{_HEX_STRING}\s*{_HEX_STRING}\s*(?:{_HEX_STRING}|\[([^\]]+)\])")
+_HEX_TOKEN_RE = re.compile(_HEX_STRING)
 
 
 def _cmap_hex_int(hex_str: str) -> int:

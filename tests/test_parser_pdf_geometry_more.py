@@ -59,3 +59,11 @@ def test_extract_type0_widths_allows_whitespace_inside_hex_strings() -> None:
         "C": 0.9,
         "D": 0.5,
     }
+
+
+def test_extract_type0_widths_skips_hex_strings_without_digits() -> None:
+    cmap = "1 beginbfchar\n< > < >\n<0001> <0042>\nendbfchar\n"
+    font = _type0_font(cmap, [1, [250]])
+
+    # 숫자가 없는 `< >` 하나 때문에 글꼴의 폭 전체를 버리지 않는다.
+    assert _extract_type0_unicode_widths(font) == {"B": 0.25}

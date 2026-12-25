@@ -1526,6 +1526,18 @@ def _split_rule_group_by_provenance(
     return sorted(((segs, gid) for gid, segs in by_source.items()), key=lambda item: item[0][0].y)
 
 
+def _is_blank_break(
+    group: list[_HSeg], ref: _HSeg, seg: _HSeg, spans: list[RawTextSpan] | None
+) -> bool:
+    """`ref`와 `seg` 사이가 그룹의 보통 행 간격보다 크게 벌어지고 글자도 없는지 본다."""
+    if len(group) < 2:
+        return False
+    gaps = sorted(below.y - above.y for above, below in pairwise(group))
+    if seg.y - ref.y <= max(36.0, gaps[len(gaps) // 2] * 1.8):
+        return False
+    return not any(ref.y < span.y_center < seg.y for span in spans or ())
+
+
 def _group_horizontal_rules(
     cand_lines: list[_HSeg],
     recoverable: dict[_HSeg, int],
@@ -1570,17 +1582,11 @@ def _group_horizontal_rules(
                     continue
             ov = min(seg.x1, ref.x1) - max(seg.x0, ref.x0)
             min_len = min(seg.length, ref.length)
-            gap = seg.y - ref.y
-            if ov >= min_len * 0.7 and 8.0 <= gap <= max_gap:
-                if seg_source is None and recoverable.get(ref) is None and len(grp) >= 2:
-                    gaps = sorted(b.y - a.y for a, b in pairwise(grp))
-                    typical_gap = gaps[len(gaps) // 2]
-                    has_text = spans is not None and any(
-                        ref.y < sp.y_center < seg.y for sp in spans
-                    )
-                    if gap > max(36.0, typical_gap * 1.8) and not has_text:
-                        closed_groups.add(group_idx)
-                        break
+            if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= max_gap:
+                both_ruled = seg_source is None and recoverable.get(ref) is None
+                if both_ruled and _is_blank_break(grp, ref, seg, spans):
+                    closed_groups.add(group_idx)
+                    break
                 grp.append(seg)
                 placed = True
                 break

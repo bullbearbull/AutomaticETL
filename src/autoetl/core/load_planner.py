@@ -3015,6 +3015,11 @@ def build_multi_table_load_plan(
     )
 
 
+def _on_one_line(value: str) -> str:
+    """보고서의 표와 목록이 깨지지 않게 줄바꿈을 빈칸으로 바꾼다."""
+    return value.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+
+
 def render_analysis_report(bundle: MultiTableAnalysisBundle) -> str:
     """다중 테이블 분석·패턴 분해·PK/FK·시험 적재·PII·적재 계획을 Markdown으로 렌더링한다."""
     lp = bundle.load_plan
@@ -3189,7 +3194,7 @@ def render_analysis_report(bundle: MultiTableAnalysisBundle) -> str:
             lines.append(
                 f"| `{cls.column}` | `{cls.physical_type.value}` | `{cls.category.value}` | "
                 f"{cls.missing_count} ({cls.missing_rate:.1%}) | {cls.unique_count} | "
-                f"{cls.cardinality_ratio:.2f} | {'; '.join(note_parts) or '-'} |"
+                f"{cls.cardinality_ratio:.2f} | {_on_one_line('; '.join(note_parts)) or '-'} |"
             )
         lines.append("")
 
@@ -3199,12 +3204,14 @@ def render_analysis_report(bundle: MultiTableAnalysisBundle) -> str:
                 sp = pcol.string_pattern
                 assert sp is not None
                 lines.append(
-                    f"- **`{pcol.column}`**: 템플릿 `{sp.template}` "
-                    f"(전략 `{sp.strategy}`, 일치율 {sp.coverage:.1%}, 정규식 `{sp.regex_pattern}`)"
+                    f"- **`{pcol.column}`**: 템플릿 `{_on_one_line(sp.template)}` "
+                    f"(전략 `{sp.strategy}`, 일치율 {sp.coverage:.1%}, "
+                    f"정규식 `{_on_one_line(sp.regex_pattern)}`)"
                 )
                 for seg in sp.segments:
                     if seg.kind is StringSegmentKind.LITERAL:
-                        lines.append(f"  - [{seg.position}] 고정부: `{seg.literal_value}`")
+                        literal = _on_one_line(seg.literal_value or "")
+                        lines.append(f"  - [{seg.position}] 고정부: `{literal}`")
                     else:
                         cat_v = seg.slot_category.value if seg.slot_category else "-"
                         lines.append(

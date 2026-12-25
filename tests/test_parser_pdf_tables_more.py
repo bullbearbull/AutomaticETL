@@ -60,3 +60,29 @@ def test_separate_horizontal_tables_with_blank_gap_are_not_merged() -> None:
     ]
     assert [cell.text for cell in tables[0].cells] == ["Item", "Count", "Pen", "5"]
     assert [cell.text for cell in tables[1].cells] == ["Name", "Qty", "Book", "7"]
+
+
+def test_tall_row_with_text_stays_in_the_same_table() -> None:
+    """행 하나가 높아도 그 안에 글자가 있으면 표를 나누지 않는다."""
+    page = RawPageData(
+        page=1,
+        width=595.0,
+        height=842.0,
+        rotation=0,
+        spans=[
+            _span("Item", 70, 105, 110, 115),
+            _span("Note", 250, 105, 285, 115),
+            _span("Pen", 70, 135, 100, 145),
+            _span("Blue", 250, 135, 280, 145),
+            _span("Book", 70, 185, 105, 195),
+            _span("Long", 250, 185, 285, 195),
+        ],
+        lines=[RawVectorLine(60, y, 340, y) for y in (100, 130, 160, 220)],
+        rects=[],
+        curves=[],
+        images=[],
+    )
+
+    tables = extract_ruled_tables(page).tables
+
+    assert [(table.bbox.top, table.bbox.bottom) for table in tables] == [(100.0, 220.0)]
