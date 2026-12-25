@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 from typing import Literal, NamedTuple
 
+from autoetl.core.hangul import compose_hangul
 from autoetl.core.naming import ascii_lower
 
 __all__ = ["SINO_WORDS", "english_ident"]
@@ -647,6 +648,7 @@ def english_ident(raw: str, *, kind: Literal["table", "column"], used: set[str])
     그 결과를 ``used``에 넣는다. 접미사를 붙일 때는 전체가 63바이트를 넘지 않도록 기본
     이름을 먼저 자른다(글자 경계 유지). 빈 ``used``에 대해서는 항상 같은 결과를 낸다.
     """
+    raw = compose_hangul(raw)
     cleaned = _clean(raw)
     if not cleaned:
         cleaned = _fallback(raw, kind=kind)

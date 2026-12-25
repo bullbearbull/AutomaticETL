@@ -75,6 +75,7 @@ from charset_normalizer import from_bytes
 
 from autoetl.contracts import IngestFormat, IngestManifest, SourceColumn, SourceFile
 from autoetl.core.errors import InputError
+from autoetl.core.hangul import compose_hangul, holds_separated_hangul
 from autoetl.core.header_rows import (
     column_titles,
     continues_titles,
@@ -104,7 +105,6 @@ SNIFF_BACKTRACK_BYTES = 4096
 ENCODING_CANDIDATES = 5
 LOW_CONFIDENCE = 0.7
 CHUNK_BYTES = 1024 * 1024
-CONVERT_CHARS = 1024 * 1024
 SINGLE_BYTE_MIN_BYTES = 200
 """1바이트 코드페이지 판정 문턱(바이트 256개 중 혼자 디코딩되는 개수 하한).
 
@@ -287,7 +287,7 @@ def _sniff_sample(path: Path, failure_position: int) -> bytes:
 
 
 def _convert_to_utf8(path: Path, encoding: str) -> Path:
-    """스트리밍 변환한 UTF-8 임시 파일. 실패해도 남지 않게 probe가 관리한다.
+    """나뉜 한글을 합쳐 스트리밍 변환한 UTF-8 임시 파일. 실패해도 남지 않게 probe가 관리한다.
 
     newline=""로 써서 줄바꿈을 그대로 둔다 — Windows 텍스트 모드 기본값은
     '\\n'을 '\\r\\n'으로 바꿔 원본의 '\\r\\n'이 '\\r\\r\\n'이 되고 적재가 깨진다.
@@ -297,8 +297,7 @@ def _convert_to_utf8(path: Path, encoding: str) -> Path:
     )
     try:
         with open(path, encoding=encoding, newline="", errors="strict") as source:
-            while chunk := source.read(CONVERT_CHARS):
-                handle.write(chunk)
+            handle.writelines(map(compose_hangul, source))
         handle.close()
     except BaseException:
         handle.close()
@@ -307,21 +306,30 @@ def _convert_to_utf8(path: Path, encoding: str) -> Path:
     return Path(handle.name)
 
 
+def _utf8_load_path(path: Path) -> tuple[Path, bool]:
+    """UTF-8 파일은 원본을 그대로 쓰고, 나뉜 한글이 있을 때만 합친 임시 파일을 쓴다.
+
+    BOM은 두 경우 모두 utf-8-sig로 읽으며 뗀다.
+    """
+    if holds_separated_hangul(path):
+        return _convert_to_utf8(path, "utf-8-sig"), True
+    return path, False
+
+
 def _detect_encoding(path: Path) -> tuple[str, Path, bool, list[str]]:
     """인코딩을 감지해 (encoding, load_path, converted, warnings)을 돌려준다."""
     warnings: list[str] = []
     bom = _bom_encoding(path)
     if bom is not None and _decodes_as(path, bom):
         if bom == "utf-8-sig":
-            # UTF-8 BOM: 원본을 그대로 쓴다(헤더 판독 때 utf-8-sig로 뗀다).
-            return "utf-8", path, False, warnings
+            return "utf-8", *_utf8_load_path(path), warnings
         return bom, _convert_to_utf8(path, bom), True, warnings
     if bom is not None:
         warnings.append(f"BOM이 {bom}을(를) 가리키지만 엄격 디코딩에 실패했다")
 
     failure = _utf8_failure_position(path)
     if failure < 0:
-        return "utf-8", path, False, warnings
+        return "utf-8", *_utf8_load_path(path), warnings
 
     # CP949 우선 규칙(리드 재검토 #119): 1바이트 코드페이지 후보는 '전체
     # 파일이 읽히는가' 검증으로 구분되지 않는다(거의 다 통과한다). 그래서
@@ -752,7 +760,7 @@ def probe_source(path: Path) -> SourceSpec:
                 "숫자 모양 헤더로 판정했다. 확인이 필요하다 — "
                 "첫 행 자릿수가 데이터 자릿수 범위 밖이다"
             )
-        applied: list[str] = []
+        applied = ["나뉜 한글을 합침"] if converted and encoding == "utf-8" else []
         titles: list[list[str]] = [[] for _ in range(width)]
         skip_lines = 0
         if header_rows:

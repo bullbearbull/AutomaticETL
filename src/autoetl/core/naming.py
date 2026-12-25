@@ -25,6 +25,8 @@ import hashlib
 import unicodedata
 from typing import Literal
 
+from autoetl.core.hangul import compose_hangul
+
 __all__ = ["MAX_IDENT_BYTES", "ascii_lower", "original_ident", "shorten_identifier"]
 
 #: PostgreSQL 식별자 최대 바이트 수(`NAMEDATALEN - 1`).
@@ -172,6 +174,7 @@ def original_ident(raw: str, *, kind: Literal["table", "column"], used: set[str]
     함수는 이름을 만들기만 하고 ``used``를 바꾸지 않는다. 호출한 쪽이 반환값을
     직접 추가해야 하며, 같은 ``used``에 대해 항상 같은 결과를 낸다.
     """
+    raw = compose_hangul(raw)
     cleaned = _clean(raw)
     if not cleaned:
         cleaned = _fallback(raw, kind=kind)
