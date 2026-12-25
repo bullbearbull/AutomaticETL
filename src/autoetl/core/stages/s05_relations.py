@@ -213,7 +213,8 @@ def _offset_correlation(
 ) -> float | None:
     row = ctx.connection.execute(
         f"SELECT corr(x, y) FROM (SELECT {_offset_from_lowest(a, types[0])} AS x, "
-        f"{_offset_from_lowest(b, types[1])} AS y FROM {view})"
+        f"{_offset_from_lowest(b, types[1])} AS y FROM {view} "
+        f"WHERE {a} IS NOT NULL AND {b} IS NOT NULL)"
     ).fetchone()
     return _finite(row[0]) if row is not None else None
 

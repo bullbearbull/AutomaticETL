@@ -63,3 +63,18 @@ def test_pearson_survives_a_difference_wider_than_the_type() -> None:
 
     assert _pearson(ctx, "wide", "x", "y") == pytest.approx(-0.3273268353539886)
     conn.close()
+
+
+@pytest.mark.parametrize("far", [-9 * 10**18, 9 * 10**18])
+@pytest.mark.parametrize("missing", ["x", "y"])
+def test_pearson_ignores_values_without_a_partner(far: int, missing: str) -> None:
+    """짝이 없는 값은 상관에 들지 않으므로, 아주 커도 짝이 있는 값을 뭉개면 안 된다."""
+    conn = duckdb.connect()
+    ctx: Any = SimpleNamespace(connection=conn)
+    conn.execute("CREATE TABLE pairs (x BIGINT, y BIGINT)")
+    conn.execute("INSERT INTO pairs VALUES (1, 1), (2, 2), (3, 3)")
+    lonely = (None, far) if missing == "x" else (far, None)
+    conn.execute("INSERT INTO pairs VALUES (?, ?)", list(lonely))
+
+    assert _pearson(ctx, "pairs", "x", "y") == pytest.approx(1.0)
+    conn.close()
