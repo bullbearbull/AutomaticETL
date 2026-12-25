@@ -41,7 +41,8 @@ if TYPE_CHECKING:
 #: 줄 시작에 늘 글머리로 보는 기호.
 _BULLET_GLYPHS = "•▪▫■□●○◦◆◇▶▷▸▹►"
 #: -, *, ·는 뒤에 공백이 따라야 글머리로 본다. 그러지 않으면 값의 일부(-5%, *표시)다.
-_BULLET_SIGNS = "-*·"
+#: 한글이 바로 붙은 -(`-추진 배경`)는 빼기 부호일 수 없으므로 글머리로 본다.
+_SIGN_BULLET_RE = re.compile(r"[-*·] |-(?=[가-힣])")
 
 _ORDERED_LIST_PREFIX_RE = re.compile(
     r"^(?:\d+(?:\.\d+)*[.)]|[a-zA-Z][.)]|[ivxlcdmIVXLCDM]+\.|[가-하ㄱ-ㅎ][.)]|\(\d+\))\s+"
@@ -185,7 +186,7 @@ def _without_bullet(text: str) -> str:
     """글머리 표시를 뺀 나머지를 돌려준다. 표시가 겹치면 계속 뺀다."""
     rest = text
     while rest:
-        if rest[0] in _BULLET_GLYPHS or (rest[0] in _BULLET_SIGNS and rest[1:2] == " "):
+        if rest[0] in _BULLET_GLYPHS or _SIGN_BULLET_RE.match(rest):
             rest = rest[1:].lstrip(" ")
         else:
             return rest

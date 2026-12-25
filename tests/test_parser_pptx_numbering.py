@@ -134,11 +134,15 @@ def test_each_text_box_starts_its_own_list(tmp_path: Path) -> None:
         ("romanUcParenBoth", "(II)"),
         ("circleNumDbPlain", "②"),
         ("circleNumWdWhitePlain", "②"),
-        ("unknown", "1."),
+        ("unknown", "2."),
     ],
 )
 def test_auto_number_formats(number_type: str, expected: str) -> None:
     assert _format_auto_number(2, number_type) == expected
+
+
+def test_a_huge_start_number_does_not_grow_the_roman_marker() -> None:
+    assert len(_format_auto_number(10**12, "romanLcPeriod")) < 20
 
 
 def test_circle_number_after_twenty_is_plain_digits() -> None:

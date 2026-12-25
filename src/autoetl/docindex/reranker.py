@@ -95,7 +95,7 @@ def _slice_windows(
         return all_windows
 
     # 질의 토큰(2글자 이상) 겹침 수로 핵심 창을 빠르게 선별하고, 선두 창(인덱스 0)은 항상 보존
-    # 검색과 같은 어휘를 쓰므로 물음이 길어지거나 물음이 붙어도 같은 창을 고른다
+    # 검색과 같은 어휘를 쓰므로 물음이 길어지거나 물음표가 붙어도 같은 창을 고른다
     q_terms = [term for term in extract_query_terms(query) if len(term) >= 2]
     if not q_terms:
         return all_windows[:max_windows]

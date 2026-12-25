@@ -37,7 +37,7 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 
 | 기능 | 넣는 것 | 얻는 것 |
 | --- | --- | --- |
-| **문서 글·표 추출**<br>`parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV·엑셀, RAG 청크, 처리 리포트 |
+| **문서 글·표 추출**<br>`parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV, 표마다 시트 하나인 엑셀 파일, RAG 청크, 처리 리포트 |
 | **엑셀·CSV로 DB 만들기**<br>`analyze` · `load` | CSV · TSV · 엑셀 여러 개 | 열 성격·표 연결(PK·FK), PostgreSQL DDL·ERD·적재 계획, SQLite·DuckDB·PostgreSQL 적재 |
 | **문서 내용 검색**<br>`index` · `query` | 문서 여러 개나 폴더 | 근거가 붙은 원문 섹션 전체, 문서 속 표 SQL 조회 |
 

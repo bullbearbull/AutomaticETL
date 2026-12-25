@@ -353,28 +353,32 @@ def _format_alpha(num: int) -> str:
     return out
 
 
-def _format_roman(num: int) -> str:
-    pairs = (
-        (1000, "m"),
-        (900, "cm"),
-        (500, "d"),
-        (400, "cd"),
-        (100, "c"),
-        (90, "xc"),
-        (50, "l"),
-        (40, "xl"),
-        (10, "x"),
-        (9, "ix"),
-        (5, "v"),
-        (4, "iv"),
-        (1, "i"),
-    )
-    value = max(1, num)
+_ROMAN_PAIRS: tuple[tuple[int, str], ...] = (
+    (1000, "m"),
+    (900, "cm"),
+    (500, "d"),
+    (400, "cd"),
+    (100, "c"),
+    (90, "xc"),
+    (50, "l"),
+    (40, "xl"),
+    (10, "x"),
+    (9, "ix"),
+    (5, "v"),
+    (4, "iv"),
+    (1, "i"),
+)
+
+
+def _int_to_roman(num: int) -> str:
+    if num <= 0:
+        return str(num)
+    n = min(num, 3999)
     out: list[str] = []
-    for amount, glyph in pairs:
-        while value >= amount:
-            out.append(glyph)
-            value -= amount
+    for val, sym in _ROMAN_PAIRS:
+        while n >= val:
+            out.append(sym)
+            n -= val
     return "".join(out)
 
 
@@ -386,14 +390,14 @@ def _format_auto_number(num: int, number_type: str) -> str:
         "arabic": str(num),
         "alphaLc": _format_alpha(num),
         "alphaUc": _format_alpha(num).upper(),
-        "romanLc": _format_roman(num),
-        "romanUc": _format_roman(num).upper(),
+        "romanLc": _int_to_roman(max(1, num)),
+        "romanUc": _int_to_roman(max(1, num)).upper(),
     }
     for base, value in bases.items():
         for suffix, ending in (("Period", "."), ("ParenR", ")"), ("ParenBoth", ")"), ("Plain", "")):
             if number_type == base + suffix:
                 return f"({value}{ending}" if suffix == "ParenBoth" else f"{value}{ending}"
-    return "1."
+    return f"{num}."
 
 
 def _extract_paragraphs_from_txbody(

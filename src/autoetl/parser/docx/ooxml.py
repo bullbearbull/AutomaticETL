@@ -183,6 +183,12 @@ def twips_to_pt(value: float | int | str | None, default: float = 0.0) -> float:
         return default
 
 
+def toggle_is_on(element: ET.Element) -> bool:
+    """켜고 끄는 요소(`w:vanish`, `w:isLgl` 등)가 켜졌는지. 값이 없으면 켜진 것이다."""
+    raw = (element.attrib.get(qn(NS_W, "val")) or element.attrib.get("val") or "1").strip().lower()
+    return raw not in ("0", "false", "off")
+
+
 def half_pt_to_pt(value: float | int | str | None) -> float | None:
     """WordprocessingML 반포인트(`w:sz`, 1/2 pt)를 포인트(pt)로 변환한다."""
     if value is None:
@@ -574,7 +580,8 @@ def _parse_lvl_format(lvl_el: ET.Element) -> tuple[int, ListLevelFormat] | None:
         if raw_start is not None:
             with contextlib.suppress(ValueError):
                 start_val = int(raw_start)
-    is_lgl = lvl_el.find(qn(NS_W, "isLgl")) is not None
+    lgl_el = lvl_el.find(qn(NS_W, "isLgl"))
+    is_lgl = lgl_el is not None and toggle_is_on(lgl_el)
     return ilvl, ListLevelFormat(
         num_fmt=num_fmt,
         lvl_text=lvl_text,

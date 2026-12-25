@@ -483,3 +483,21 @@ def test_split_long_prose_overlap_does_not_start_inside_number() -> None:
     assert parts[0] == "금액은123456원"
     assert parts[1].startswith("원")
     assert all(len(part) <= 10 for part in parts)
+
+
+def test_split_long_prose_never_drops_text_between_overlapping_parts() -> None:
+    from autoetl.parser.chunker import _split_long_prose
+
+    rng = random.Random(7)
+    for _ in range(3000):
+        text = "".join(rng.choice("가나 12,.\n") for _ in range(rng.randint(5, 60)))
+        limit = rng.randint(3, 15)
+        parts = _split_long_prose(text, limit, rng.randint(0, limit))
+        covered = 0
+        for part in parts:
+            while covered < len(text) and text[covered].isspace():
+                covered += 1
+            start = text.rfind(part, 0, covered + len(part))
+            assert start >= 0
+            covered = max(covered, start + len(part))
+        assert not text[covered:].strip()

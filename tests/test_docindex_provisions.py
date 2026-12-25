@@ -934,3 +934,23 @@ def test_ordinary_words_are_not_relative_articles(text: str) -> None:
     provisions = parse_provisions(["제1조(준비)", "제2조(실행) " + text])
 
     assert find_provision_references(provisions) == []
+
+
+def test_words_that_start_like_a_subitem_are_not_references() -> None:
+    provisions = parse_provisions(
+        ["제1조(준비)", "제2조(실행) 저 목표와 더 목적에 맞는 일, 가 목록과 너 목소리를 본다."]
+    )
+
+    assert find_provision_references(provisions) == []
+
+
+def test_law_name_is_found_in_a_long_provision() -> None:
+    line = "법 제1조 및 이 법 제2조를 따른다. " * 200
+    provisions = parse_provisions(["제1조(준비)", "제2조(실행) " + line])
+
+    references = find_provision_references(provisions)
+
+    assert [(ref.target_seq, ref.external_law) for ref in references] == [
+        (None, "법"),
+        (2, None),
+    ] * 200

@@ -102,6 +102,7 @@ def test_a_sign_that_is_not_a_bullet_stays(given: str, expected: str) -> None:
         ("•• 겹친 표시", "- 겹친 표시"),
         ("■ -3%", "- -3%"),
         ("•", "- •"),
+        ("-추진 배경", "- 추진 배경"),
     ],
 )
 def test_a_real_bullet_still_leaves_the_item(given: str, expected: str) -> None:

@@ -116,6 +116,16 @@ def test_parse_document_is_lgl_uses_digits_for_all_levels(tmp_path: Path) -> Non
     assert "1.1 둘째" in markdown
 
 
+def test_parse_document_is_lgl_can_be_switched_off(tmp_path: Path) -> None:
+    levels = _lvl(0, "lowerLetter", "%1") + _lvl(1, "lowerLetter", "%1.%2", lgl=True)
+    levels = levels.replace("<w:isLgl/>", '<w:isLgl w:val="0"/>')
+    path = _make_docx(tmp_path / "lgl_off.docx", _p("첫째", 0) + _p("둘째", 1), _numbering(levels))
+    markdown = render_document_markdown(
+        parse_document(path, options=ParseOptions(extract_crops=False))
+    )
+    assert "a.a 둘째" in markdown
+
+
 def test_parse_document_empty_template_has_no_marker(tmp_path: Path) -> None:
     path = _make_docx(tmp_path / "empty.docx", _p("글", 0), _numbering(_lvl(0, "decimal", "")))
     markdown = render_document_markdown(
@@ -154,7 +164,12 @@ def test_parse_document_heading_paragraph_number_counts(tmp_path: Path) -> None:
         (21, "decimalEnclosedCircle", "21."),
         (11, "koreanCounting", "십일."),
         (11, "koreanLegal", "열하나."),
-        (11, "koreanDigital", "십일."),
+        (10, "koreanDigital", "일영."),
+        (11, "koreanDigital", "일일."),
+        (100, "koreanCounting", "백."),
+        (150, "koreanCounting", "백오십."),
+        (1234, "koreanCounting", "천이백삼십사."),
+        (10000, "koreanCounting", "10000."),
         (27, "lowerLetter", "aa."),
         (1, "none", ""),
     ],

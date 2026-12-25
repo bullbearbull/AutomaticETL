@@ -37,7 +37,7 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 
 | Feature | Input | Output |
 | --- | --- | --- |
-| **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV/XLSX, RAG chunks, routing report |
+| **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV files, one Excel workbook with a sheet per table, RAG chunks, routing report |
 | **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL |
 | **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents |
 
@@ -345,10 +345,10 @@ Index parsed bundles (`parsed.json`) or raw documents into a single SQLite file 
 ```bash
 # Default 0MB mode: SQLite FTS5 + outline tree + DuckDB table SQL
 autoetl index ./docs --out ./doc_index.sqlite
-autoetl query ./doc_index.sqlite "encryption retention policy"
+autoetl query ./doc_index.sqlite "personal data encryption retention"
 
 # Optional ultra-lightweight CPU ONNX Cross-Encoder reranker (~280MB INT8, returns full original text)
-autoetl query ./doc_index.sqlite "encryption retention policy" \
+autoetl query ./doc_index.sqlite "personal data encryption retention" \
   --reranker onnx --reranker-model ./models/jina_v2_int8/onnx/model_int8.onnx --format json
 ```
 
@@ -367,7 +367,7 @@ print(etl.load_plan.selected_candidate_id, etl.load_plan.ddl_sql)
 # VectorDB-free original-text document index & 5 agent/MCP tools
 autoetl.build_document_index("./docs", "./doc_index.sqlite")
 with autoetl.DocumentToolkit("./doc_index.sqlite") as kit:
-    evidence = kit.search_documents("encryption retention policy", top_k=5)
+    evidence = kit.search_documents("personal data encryption retention", top_k=5)
     tools_schema = kit.tool_schemas()  # drop directly into OpenAI / MCP / custom agents
 
 # Document parsing & chunking

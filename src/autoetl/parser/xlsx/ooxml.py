@@ -180,6 +180,15 @@ class XlsxStyleCatalog:
         return self.cell_xfs[style_idx]
 
 
+def _date_time_kind(cleaned: str) -> str:
+    """리터럴을 뺀 서식에 날짜·시각 기호가 있으면 `date`·`time`·`datetime`, 없으면 빈 글."""
+    has_date = any(tok in cleaned for tok in ("yy", "dd", "년", "월", "일")) or bool(
+        _MONTH_DAY_DATE_RE.search(cleaned)
+    )
+    has_time = any(tok in cleaned for tok in ("h", "ss", "am/pm", "시", "분"))
+    return ("date" if has_date else "") + ("time" if has_time else "")
+
+
 def _classify_format_code(num_fmt_id: int, fmt_code: str) -> str:
     """Excel 숫자 서식의 종류(datetime·date·time·duration·percent·comma·general)를 판별한다."""
     if num_fmt_id in _BUILTIN_DATETIME_FMT_IDS:
@@ -205,16 +214,8 @@ def _classify_format_code(num_fmt_id: int, fmt_code: str) -> str:
         return "percent"
     if _DURATION_TOKEN_RE.search(unquoted):
         return "duration"
-    has_date = any(tok in cleaned for tok in ("yy", "dd", "년", "월", "일")) or bool(
-        _MONTH_DAY_DATE_RE.search(cleaned)
-    )
-    has_time = any(tok in cleaned for tok in ("h", "ss", "am/pm", "시", "분"))
-    if has_date and has_time:
-        return "datetime"
-    if has_date:
-        return "date"
-    if has_time:
-        return "time"
+    if date_time := _date_time_kind(cleaned):
+        return date_time
     if "," in cleaned and ("0" in cleaned or "#" in cleaned):
         return "comma"
     return "general"
@@ -319,6 +320,16 @@ def _format_decimal_clean(raw_str: str, *, comma: bool) -> str:
         return raw_str
 
 
+def _format_duration(days: float, style: XlsxCellStyle) -> str:
+    """경과 시간 서식(`[h]:mm`)의 값을 24시간이 넘어도 그대로 시간으로 적는다."""
+    hours, rem = divmod(round(days * 86400), 3600)
+    minutes, seconds = divmod(rem, 60)
+    unquoted = _QUOTED_OR_ESCAPE_RE.sub("", style.fmt_code.split(";", 1)[0]).lower()
+    if style.num_fmt_id in _BUILTIN_DURATION_FMT_IDS or "s" in unquoted:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    return f"{hours}:{minutes:02d}"
+
+
 def format_excel_number(
     raw_value: str,
     style: XlsxCellStyle | None,
@@ -339,15 +350,7 @@ def format_excel_number(
     )
 
     if kind == "duration" and math.isfinite(num) and num >= 0 and style is not None:
-        total_sec = round(num * 86400)
-        hours, rem = divmod(total_sec, 3600)
-        minutes, seconds = divmod(rem, 60)
-        first_sec = style.fmt_code.split(";", 1)[0]
-        unquoted = _QUOTED_OR_ESCAPE_RE.sub("", first_sec).lower()
-        show_seconds = style.num_fmt_id in _BUILTIN_DURATION_FMT_IDS or "s" in unquoted
-        if show_seconds:
-            return f"{hours}:{minutes:02d}:{seconds:02d}"
-        return f"{hours}:{minutes:02d}"
+        return _format_duration(num, style)
 
     if kind in ("date", "datetime", "time") and math.isfinite(num):
         dt = _serial_to_datetime(num, date1904=date1904)

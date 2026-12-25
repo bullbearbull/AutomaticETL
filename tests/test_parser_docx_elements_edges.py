@@ -31,7 +31,6 @@ from autoetl.parser.docx.elements import (
     _extract_sdt_checkbox,
     _format_omath_node,
     _format_ordered_list_marker,
-    _int_to_roman,
     _iter_unwrapped_children,
     _parse_section_pr,
     _resolve_blip_embed_id,
@@ -51,6 +50,7 @@ from autoetl.parser.pptx.elements import (
     RawPptxImage,
     RawPptxOleObject,
     RawPptxSmartArt,
+    _int_to_roman,
 )
 
 _NS = (

@@ -140,6 +140,31 @@ def _threaded_comment_text(el: ET.Element) -> str:
     return txt.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
+def _order_threads(nodes: list[_ThreadedComment]) -> list[_ThreadedComment]:
+    """답글을 부모 바로 뒤에 놓는다. 부모가 없거나 순환하는 항목도 빠뜨리지 않는다."""
+    ids = {node.comment_id for node in nodes if node.comment_id}
+    children: dict[str, list[_ThreadedComment]] = {}
+    roots: list[_ThreadedComment] = []
+    for node in nodes:
+        if node.parent_id in ids:
+            children.setdefault(node.parent_id, []).append(node)
+        else:
+            roots.append(node)
+
+    ordered: list[_ThreadedComment] = []
+    seen: set[int] = set()
+    # 뒤에 nodes를 한 번 더 두어 순환 때문에 뿌리에서 닿지 않는 항목을 마저 꺼낸다.
+    stack = [*reversed(nodes), *reversed(roots)]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        ordered.append(node)
+        stack.extend(reversed(children.get(node.comment_id, [])))
+    return ordered
+
+
 def _read_threaded_comments(pkg: XlsxPackage, part_path: str) -> list[_ThreadedComment]:
     """스레드 주석 파트에서 댓글·답글을 파일 순서대로(답글은 부모 뒤에) 읽는다."""
     root = pkg.read_xml(part_path)
@@ -149,13 +174,12 @@ def _read_threaded_comments(pkg: XlsxPackage, part_path: str) -> list[_ThreadedC
     for el in root.iter():
         if local_name(el.tag) != "threadedComment":
             continue
-        ref = el.attrib.get("ref", "").strip()
         txt = _threaded_comment_text(el)
         if not txt:
             continue
         nodes.append(
             _ThreadedComment(
-                ref=ref,
+                ref=el.attrib.get("ref", "").strip(),
                 date=el.attrib.get("dT", "").strip(),
                 person_id=el.attrib.get("personId", "").strip(),
                 comment_id=el.attrib.get("id", "").strip(),
@@ -163,36 +187,7 @@ def _read_threaded_comments(pkg: XlsxPackage, part_path: str) -> list[_ThreadedC
                 text=txt,
             )
         )
-
-    ids = {node.comment_id for node in nodes if node.comment_id}
-    children: dict[str, list[_ThreadedComment]] = {}
-    roots: list[_ThreadedComment] = []
-    for node in nodes:
-        if node.parent_id and node.parent_id in ids:
-            children.setdefault(node.parent_id, []).append(node)
-        else:
-            roots.append(node)
-
-    ordered: list[_ThreadedComment] = []
-    seen: set[int] = set()
-
-    def _emit(start: list[_ThreadedComment]) -> None:
-        stack = list(reversed(start))
-        while stack:
-            node = stack.pop()
-            key = id(node)
-            if key in seen:
-                continue
-            seen.add(key)
-            ordered.append(node)
-            stack.extend(reversed(children.get(node.comment_id, [])))
-
-    _emit(roots)
-    # 부모 id가 순환하거나 끊긴 깨진 파일에서도 나머지 항목을 빠뜨리지 않는다.
-    for node in nodes:
-        if id(node) not in seen:
-            _emit([node])
-    return ordered
+    return _order_threads(nodes)
 
 
 _THREADED_NOTICE_START = "[Threaded comment]"

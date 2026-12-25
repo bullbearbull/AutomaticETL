@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import re
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,28 +59,38 @@ def estimate_token_count(text: str) -> int:
     return max(1, est)
 
 
+_NUMBER_RE = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")
+
+
+def _number_around(numbers: list[tuple[int, int]], boundary: int) -> tuple[int, int] | None:
+    """경계가 숫자 한가운데에 놓이면 그 숫자의 시작과 끝을 돌려준다."""
+    index = bisect_left(numbers, (boundary, 0)) - 1
+    if index >= 0 and boundary < numbers[index][1]:
+        return numbers[index]
+    return None
+
+
+def _natural_cut(text: str, start: int, end: int, max_chars: int) -> int:
+    """문단/줄바꿈 -> 문장 끝 -> 공백 순으로 자연 경계를 찾는다. 없으면 `end` 그대로."""
+    for sep in ("\n\n", "\n", ". ", "다. ", "요. ", "? ", "! ", " "):
+        pos = text.rfind(sep, start + max_chars // 2, end)
+        if pos > start:
+            return pos + len(sep)
+    return end
+
+
 def _split_long_prose(text: str, max_chars: int, overlap_chars: int) -> list[str]:
-    """단일 초대형 문단을 줄바꿈·문장·공백 경계 우선으로 오버랩 분할한다."""
+    """단일 초대형 문단을 줄바꿈·문장·공백 경계 우선으로 오버랩 분할한다.
+
+    한 조각에 들어가는 숫자(`1,234,567`, `3.14`)는 중간에서 자르지 않는다.
+    """
     if len(text) <= max_chars:
         return [text]
-
-    import re
-    from bisect import bisect_left
-
-    # Preserve complete numeric tokens that can fit within a single chunk.
     numbers = [
-        (match.start(), match.end())
-        for match in re.finditer(r"\d+(?:,\d+)*(?:\.\d+)?", text)
-        if len(match.group()) <= max_chars
+        match.span()
+        for match in _NUMBER_RE.finditer(text)
+        if match.end() - match.start() <= max_chars
     ]
-    number_starts = [left for left, _ in numbers]
-
-    def containing_number(boundary: int) -> tuple[int, int] | None:
-        index = bisect_left(number_starts, boundary) - 1
-        if index >= 0 and boundary < numbers[index][1]:
-            return numbers[index]
-        return None
-
     chunks: list[str] = []
     start = 0
     n = len(text)
@@ -86,16 +98,8 @@ def _split_long_prose(text: str, max_chars: int, overlap_chars: int) -> list[str
     while start < n:
         end = min(n, start + max_chars)
         if end < n:
-            # 문단/줄바꿈 -> 문장 끝 -> 공백 순으로 자연 경계 탐색
-            cut = -1
-            for sep in ("\n\n", "\n", ". ", "다. ", "요. ", "? ", "! ", " "):
-                pos = text.rfind(sep, start + max_chars // 2, end)
-                if pos > start:
-                    cut = pos + len(sep)
-                    break
-            if cut > start:
-                end = cut
-            number = containing_number(end)
+            end = _natural_cut(text, start, end, max_chars)
+            number = _number_around(numbers, end)
             if number is not None and number[0] > start:
                 end = number[0]
         piece = text[start:end].strip()
@@ -103,12 +107,11 @@ def _split_long_prose(text: str, max_chars: int, overlap_chars: int) -> list[str
             chunks.append(piece)
         if end >= n:
             break
-        next_start = max(start + 1, end - safe_overlap)
-        # Do not introduce a partial number at the start of an overlap.
-        number = containing_number(next_start)
+        start = max(start + 1, end - safe_overlap)
+        # 겹치는 부분도 숫자 중간에서 시작하지 않는다.
+        number = _number_around(numbers, start)
         if number is not None:
-            next_start = number[1]
-        start = next_start
+            start = number[1]
     return chunks
 
 

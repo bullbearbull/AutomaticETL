@@ -39,7 +39,8 @@ _KOREAN_ITEMS = "가나다라마바사아자차카타파하거너더러머버서
 _ARTICLE = r"제\s*[0-9]+\s*조(?:\s*의\s*[0-9]+)?"
 _PARAGRAPH = r"제\s*[0-9]+\s*항"
 _NUMBER = r"제\s*[0-9]+\s*호"
-_SUBITEM = rf"[{_KOREAN_ITEMS}]\s*목"
+# "저 목표", "더 목적에"처럼 목으로 시작하는 다른 낱말은 뺀다.
+_SUBITEM = rf"[{_KOREAN_ITEMS}]\s*목(?!록|적|표|소리|차)"
 # 동조·본조·전조는 붙여 쓴 말만 받고, 뒤에 조사나 번호가 아닌 글자가 오면 다른 낱말로 본다.
 _SAME = (
     r"(?:(?:같은|이)\s+조|(?:동|본|전)조"
@@ -77,6 +78,7 @@ _LAW_ALIAS_DEFINITION = re.compile(
     r"(?P<alias>[^\"”'\s)]+)[\"”']?\s*이라\s*한다\s*\)"
 )
 _BARE_LAW_PREFIX = re.compile(r"(?<![0-9A-Za-z가-힣])(?P<alias>[가-힣A-Za-z]+)\s+$")
+_BARE_LAW_WINDOW = 64
 _CURRENT_LAW_PREFIX = re.compile(r"(?:^|\s)이\s+$")
 _SAME_LAW_PREFIX = re.compile(r"같은\s+$")
 
@@ -399,7 +401,8 @@ def _law_aliases(provisions: Sequence[Provision]) -> dict[str, str]:
 
 
 def _bare_law_before(text: str, start: int, aliases: dict[str, str]) -> tuple[str | None, bool]:
-    prefix = text[:start]
+    # 바로 앞 낱말만 보면 된다. 본문 전체를 자르면 긴 조문에서 참조 수의 제곱으로 느려진다.
+    prefix = text[max(0, start - _BARE_LAW_WINDOW) : start]
     found = _BARE_LAW_PREFIX.search(prefix)
     if found is None:
         return None, False
@@ -656,6 +659,16 @@ def _source_match(body: str, normalized: str, match: re.Match[str], group: str |
     return body[source_offset(body, normalized, start) : source_offset(body, normalized, end)]
 
 
+def _continues_previous(normalized: str, previous_end: int, match: re.Match[str]) -> bool:
+    """앞 참조에 이어진 참조인지. `같은 조`·`동조`는 떨어져 있어도 앞 참조를 가리킨다."""
+    if match["law"] is not None or _EXPLICIT_SCOPE.match(match["first"]):
+        return False
+    bridge = normalized[previous_end : match.start()]
+    return bool(
+        _REFERENCE_CONNECTOR.fullmatch(bridge) or _SAME_ARTICLE_PREFIX.match(match["first"])
+    )
+
+
 def _references_for_provision(
     index: _ReferenceIndex, provision: Provision, law_aliases: dict[str, str]
 ) -> Iterator[ProvisionReference]:
@@ -664,25 +677,12 @@ def _references_for_provision(
     previous: _ResolvedCitation | None = None
     previous_end = 0
     for match in _REFERENCE.finditer(normalized):
-        bridge = normalized[previous_end : match.start()]
-        coordinated = _REFERENCE_CONNECTOR.fullmatch(bridge)
-        relative_same = _SAME_ARTICLE_PREFIX.match(match["first"])
-        if (
-            match["law"] is not None
-            or _EXPLICIT_SCOPE.match(match["first"])
-            or (not coordinated and not relative_same)
-        ):
+        bare_law, current_document = _bare_law_before(normalized, match.start(), law_aliases)
+        if current_document or not _continues_previous(normalized, previous_end, match):
             previous = None
-        law = previous.law if previous is not None else None
-        if match["law"] is not None:
-            law = _source_match(body, normalized, match, "law")
-        else:
-            bare_law, current_document = _bare_law_before(normalized, match.start(), law_aliases)
-            if current_document:
-                previous = None
-                law = None
-            elif bare_law is not None:
-                law = bare_law
+        inherited = previous.law if previous is not None else None
+        named = _source_match(body, normalized, match, "law") if match["law"] else bare_law
+        law = named or inherited
         endpoints = index.endpoints(match["first"], match["last"], provision, law, previous)
         raw = _source_match(body, normalized, match, 0)
         for target in endpoints:

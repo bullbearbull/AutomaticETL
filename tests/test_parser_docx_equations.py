@@ -71,6 +71,19 @@ def test_fraction_keeps_unambiguous_forms(xml: str, expected: str) -> None:
     assert _format_omath_node(_math(xml)) == expected
 
 
+@pytest.mark.parametrize(
+    ("den", "expected"),
+    [
+        ("자기자본", "순이익/자기자본"),
+        ("자기자본x", "순이익/(자기자본x)"),
+        ("log(x)", "순이익/log(x)"),
+        ("a*b", "순이익/(a*b)"),
+    ],
+)
+def test_a_korean_word_in_a_denominator_is_one_name(den: str, expected: str) -> None:
+    assert _format_omath_node(_math(_frac(_run("순이익"), _run(den)))) == expected
+
+
 def test_scripts_parenthesize_a_fraction_base() -> None:
     base = _frac(_run("a"), _run("b"))
     sup = f"<m:sSup><m:e>{base}</m:e><m:sup>{_run('2')}</m:sup></m:sSup>"

@@ -51,6 +51,7 @@ from autoetl.parser.docx.ooxml import (
     make_bbox,
     probe_image_dimensions,
     qn,
+    toggle_is_on,
     twips_to_pt,
 )
 from autoetl.parser.pptx.elements import (
@@ -63,6 +64,8 @@ from autoetl.parser.pptx.elements import (
     _extract_native_chart,
     _extract_smartart_diagram,
     _extract_svg_text_hints,
+    _format_alpha,
+    _int_to_roman,
 )
 from autoetl.parser.pptx.ooxml import PptxPackage
 
@@ -227,111 +230,82 @@ def _omath_is_grouped(value: str) -> bool:
     return _omath_group_end(value, 0) == len(value) - 1
 
 
+#: 뒤에 인자나 첨자가 바로 붙을 때만 함수 이름으로 본다.
+_OMATH_FUNCTION_RE = re.compile(
+    r"(?:overline|underline|binom|sqrt|hat|tilde|sin|cos|tan|log|ln|lim|max|min)(?=[(\[{_^])"
+)
+#: 곱의 한 인수. 한글 낱말은 글자마다 나누지 않고 이름 하나로 센다.
+_OMATH_ATOM_RE = re.compile(r"\\[^\W\d_]*|\d+|[가-힣]+|.", re.DOTALL)
+
+
+def _omath_after_group(value: str, start: int) -> int:
+    """괄호 묶음 다음 위치. 짝이 닫히지 않으면 문자열 끝으로 본다."""
+    end = _omath_group_end(value, start)
+    return len(value) if end is None else end + 1
+
+
+def _omath_after_script(value: str, start: int) -> int:
+    """첨자 표시(`_`, `^`) 뒤에 온 첨자 하나의 다음 위치."""
+    if value[start : start + 1] in ("(", "[", "{"):
+        return _omath_after_group(value, start)
+    return min(len(value), start + 1)
+
+
+def _omath_after_factor(value: str, start: int) -> int:
+    """괄호 묶음·함수 호출·숫자·글자 가운데 하나인 인수의 다음 위치."""
+    if value[start] in "([{":
+        return _omath_after_group(value, start)
+    if name := _OMATH_FUNCTION_RE.match(value, start):
+        after = name.end()
+        if value[after] in "_^":
+            return _omath_after_script(value, after + 1)
+        return _omath_after_group(value, after)
+    atom = _OMATH_ATOM_RE.match(value, start)
+    after = atom.end() if atom else start + 1
+    if value[start] == "\\" and value[after : after + 1] == "{":
+        return _omath_after_group(value, after)
+    return after
+
+
 def _omath_is_implicit_product(value: str) -> bool:
     """괄호·첨자·함수 호출을 하나로 보고 암시적 곱셈인지 확인한다."""
-    if not value:
-        return False
-    function_names = (
-        "overline",
-        "underline",
-        "binom",
-        "sqrt",
-        "hat",
-        "tilde",
-        "sin",
-        "cos",
-        "tan",
-        "log",
-        "ln",
-        "lim",
-        "max",
-        "min",
-    )
     factors = 0
     idx = 0
     while idx < len(value):
         char = value[idx]
-        if char.isspace():
-            idx += 1
-            continue
-        if char in "([{":
-            end = _omath_group_end(value, idx)
-            idx = len(value) if end is None else end + 1
-            factors += 1
-            continue
-        if char == "\\":
-            idx += 1
-            while idx < len(value) and value[idx].isalpha():
-                idx += 1
-            if idx < len(value) and value[idx] == "{":
-                end = _omath_group_end(value, idx)
-                if end is not None:
-                    idx = end + 1
-            factors += 1
-            continue
-        if char.isdigit():
-            idx += 1
-            while idx < len(value) and value[idx].isdigit():
-                idx += 1
-            factors += 1
-            continue
-        if char.isalpha():
-            matched_name = ""
-            for name in function_names:
-                if value.startswith(name, idx):
-                    after = idx + len(name)
-                    if after < len(value) and value[after] in "([{_^":
-                        matched_name = name
-                        break
-            if matched_name:
-                idx += len(matched_name)
-                if idx < len(value) and value[idx] in "([{":
-                    end = _omath_group_end(value, idx)
-                    idx = len(value) if end is None else end + 1
-                elif idx < len(value) and value[idx] in "_^":
-                    idx += 1
-                    if idx < len(value) and value[idx] in "([{":
-                        end = _omath_group_end(value, idx)
-                        if end is not None:
-                            idx = end + 1
-                    elif idx < len(value):
-                        idx += 1
-                factors += 1
-                continue
-            factors += 1
-            idx += 1
-            continue
-        if char in "_^":
-            idx += 1
-            if idx < len(value) and value[idx] in "([{":
-                end = _omath_group_end(value, idx)
-                if end is not None:
-                    idx = end + 1
-            elif idx < len(value):
-                idx += 1
-            continue
         if char in "*/":
             return True
-        if char in "+-":
+        if char in "+-" or char.isspace():
             idx += 1
-            continue
-        factors += 1
-        idx += 1
+        elif char in "_^":
+            idx = _omath_after_script(value, idx + 1)
+        else:
+            factors += 1
+            idx = _omath_after_factor(value, idx)
     return factors > 1
 
 
-def _omath_needs_fraction_parens(value: str, *, denominator: bool) -> bool:
-    """분수의 분자·분모에서 연산 우선순위를 바꾸는 묶음이 필요한지 확인한다."""
-    if not value or _omath_is_grouped(value):
-        return False
+def _omath_outside_groups(value: str) -> str:
+    """괄호 묶음을 뺀 바깥 글자만 남긴다."""
+    outside: list[str] = []
     depth = 0
     for char in value:
         if char in "([{":
             depth += 1
         elif char in ")]}":
             depth = max(0, depth - 1)
-        elif depth == 0 and (char.isspace() or char in "+/-" or (denominator and char == "*")):
-            return True
+        elif depth == 0:
+            outside.append(char)
+    return "".join(outside)
+
+
+def _omath_needs_fraction_parens(value: str, *, denominator: bool) -> bool:
+    """분수의 분자·분모에서 연산 우선순위를 바꾸는 묶음이 필요한지 확인한다."""
+    if not value or _omath_is_grouped(value):
+        return False
+    operators = "+/-*" if denominator else "+/-"
+    if any(char.isspace() or char in operators for char in _omath_outside_groups(value)):
+        return True
     return denominator and _omath_is_implicit_product(value)
 
 
@@ -652,62 +626,25 @@ _CHOSUNG_CHARS = (
     "ㅍ",
     "ㅎ",
 )
-_ROMAN_PAIRS: tuple[tuple[int, str], ...] = (
-    (1000, "m"),
-    (900, "cm"),
-    (500, "d"),
-    (400, "cd"),
-    (100, "c"),
-    (90, "xc"),
-    (50, "l"),
-    (40, "xl"),
-    (10, "x"),
-    (9, "ix"),
-    (5, "v"),
-    (4, "iv"),
-    (1, "i"),
-)
-
-
-def _int_to_roman(num: int) -> str:
-    if num <= 0:
-        return str(num)
-    n = min(num, 3999)
-    out: list[str] = []
-    for val, sym in _ROMAN_PAIRS:
-        while n >= val:
-            out.append(sym)
-            n -= val
-    return "".join(out)
-
-
-def _format_letters(num: int) -> str:
-    value = max(1, num)
-    out = ""
-    while value:
-        value, rem = divmod(value - 1, 26)
-        out = chr(ord("a") + rem) + out
-    return out
+_SINO_DIGITS = "영일이삼사오육칠팔구"
+_SINO_UNITS = ("천", "백", "십", "")
 
 
 def _format_sino_korean(num: int) -> str:
-    if num < 0:
-        return str(num)
-    if num < 10:
-        return "영일이삼사오육칠팔구"[num]
-    if num < 100:
-        tens, ones = divmod(num, 10)
-        return (
-            ("" if tens == 1 else "영일이삼사오육칠팔구"[tens])
-            + "십"
-            + ("" if ones == 0 else "영일이삼사오육칠팔구"[ones])
-        )
-    if num < 10000:
-        thousands, rest = divmod(num, 1000)
-        return (
-            "영일이삼사오육칠팔구"[thousands] + "천" + (_format_sino_korean(rest) if rest else "")
-        )
-    return str(num)
+    """한자어 수(`십일`, `백이십`). 1만부터는 아라비아 숫자로 둔다."""
+    if not 0 < num < 10000:
+        return _SINO_DIGITS[0] if num == 0 else str(num)
+    out = ""
+    for digit, unit in zip(f"{num:04d}", _SINO_UNITS, strict=True):
+        if digit == "0":
+            continue
+        out += unit if digit == "1" and unit else _SINO_DIGITS[int(digit)] + unit
+    return out
+
+
+def _format_korean_digits(num: int) -> str:
+    """자리마다 한 글자씩 읽는 수. Word의 `koreanDigital`은 10을 `일영`으로 보인다."""
+    return "".join(_SINO_DIGITS[int(digit)] for digit in str(num)) if num >= 0 else str(num)
 
 
 def _format_korean_legal(num: int) -> str:
@@ -730,9 +667,9 @@ def _format_number(num: int, num_fmt: str) -> str:
     if fmt == "decimalenclosedcircle":
         return chr(0x2460 + num - 1) if 1 <= num <= 20 else str(num)
     if fmt == "lowerletter":
-        return _format_letters(num)
+        return _format_alpha(num)
     if fmt == "upperletter":
-        return _format_letters(num).upper()
+        return _format_alpha(num).upper()
     if fmt == "lowerroman":
         return _int_to_roman(max(1, num))
     if fmt == "upperroman":
@@ -741,8 +678,10 @@ def _format_number(num: int, num_fmt: str) -> str:
         return _GANADA_CHARS[(max(1, num) - 1) % len(_GANADA_CHARS)]
     if fmt == "chosung":
         return _CHOSUNG_CHARS[(max(1, num) - 1) % len(_CHOSUNG_CHARS)]
-    if fmt in ("koreancounting", "koreandigital"):
+    if fmt == "koreancounting":
         return _format_sino_korean(num)
+    if fmt == "koreandigital":
+        return _format_korean_digits(num)
     if fmt == "koreanlegal":
         return _format_korean_legal(num)
     return str(num)
@@ -775,11 +714,6 @@ def _render_list_marker(
         return str(value) if current.is_lgl else _format_number(value, level_fmt.num_fmt)
 
     return re.sub(r"%([1-9])", replace, template)
-
-
-def _toggle_is_on(element: ET.Element) -> bool:
-    raw = (element.attrib.get(qn(NS_W, "val")) or element.attrib.get("val") or "1").strip().lower()
-    return raw not in ("0", "false", "off")
 
 
 def _extract_ffdata_checkbox(fld_char_el: ET.Element) -> str | None:
@@ -1312,7 +1246,7 @@ def _extract_segmented_paragraph(
         p_rpr = ppr.find(qn(NS_W, "rPr"))
         if p_rpr is not None:
             vanish_el = p_rpr.find(qn(NS_W, "vanish"))
-            if vanish_el is not None and _toggle_is_on(vanish_el):
+            if vanish_el is not None and toggle_is_on(vanish_el):
                 return [], False, None
             sz_el = p_rpr.find(qn(NS_W, "sz"))
             p_font_size = (
@@ -1489,7 +1423,7 @@ def _extract_segmented_paragraph(
         nonlocal bold_chars, italic_chars, mono_chars, prose_chars, field_depth, in_field_instr
         rpr = r_el.find(qn(NS_W, "rPr"))
         vanish_el = rpr.find(qn(NS_W, "vanish")) if rpr is not None else None
-        if vanish_el is not None and _toggle_is_on(vanish_el):
+        if vanish_el is not None and toggle_is_on(vanish_el):
             return
 
         r_font: float | None = None
