@@ -54,6 +54,7 @@ from autoetl.core.csv_rows import (
     write_aligned_rows,
 )
 from autoetl.core.errors import InputError
+from autoetl.core.hangul import compose_hangul
 from autoetl.core.header_rows import column_titles, holds_codes, mostly_untitled
 from autoetl.core.naming import original_ident
 from autoetl.core.naming_english import english_ident
@@ -291,7 +292,10 @@ def _write_rows_to_temp_csv(
         writer = csv.writer(fh, delimiter=",")
         writer.writerow(clean_headers)
         for row in rows:
-            padded = [_edge_breaks_to_spaces(row[i]) if i < len(row) else "" for i in range(n_cols)]
+            padded = [
+                _edge_breaks_to_spaces(compose_hangul(row[i])) if i < len(row) else ""
+                for i in range(n_cols)
+            ]
             writer.writerow(padded)
     return out_path, out_path.stat().st_size
 
@@ -305,18 +309,19 @@ def _titles_and_rows(table: ExtractedTable) -> tuple[list[list[str]], list[list[
     count = table.header_row_count
     top = [[""] * table.col_count for _ in range(count)]
     for cell in takewhile(lambda cell: cell.row < count, table.cells):
-        top[cell.row][cell.col] = cell.text
-    lower = find_lower_titles([*top, *table.rows[:SAMPLE_RECORDS]])
+        top[cell.row][cell.col] = compose_hangul(cell.text)
+    sample = [list(map(compose_hangul, row)) for row in table.rows[:SAMPLE_RECORDS]]
+    lower = find_lower_titles([*top, *sample])
     if lower is not None and lower[1] > count:
         first, last = lower
         extra = last - count
-        titles = column_titles([*top, *table.rows[:extra]][first:])
+        titles = column_titles([*top, *sample[:extra]][first:])
         return titles, table.rows[extra:], last
-    if count == 1 and holds_codes(dict(enumerate(top[0])), table.rows):
+    if count == 1 and holds_codes(dict(enumerate(top[0])), sample):
         return [[] for _ in range(table.col_count)], [*top, *table.rows], 0
     titles = [
         [name] if name != f"col_{index}" else []
-        for index, name in enumerate(table.headers[: table.col_count], start=1)
+        for index, name in enumerate(map(compose_hangul, table.headers[: table.col_count]), start=1)
     ]
     titles += [[] for _ in range(table.col_count - len(titles))]
     return titles, table.rows, count
@@ -502,16 +507,17 @@ class MultiTableContext:
                 if not mem.rows:
                     self.warnings.append(f"'{mem.name}' 테이블에 데이터 행이 없어 건너뛰었다.")
                     continue
+                headers = list(map(compose_hangul, mem.headers))
                 csv_path, size_bytes = _write_rows_to_temp_csv(
                     self._temp_dir,
                     f"staged_mem_{mem_idx}.csv",
-                    mem.headers,
+                    headers,
                     mem.rows,
                 )
                 self._temp_files.append(csv_path)
                 clean_headers = [
                     h.replace("\r", " ").replace("\n", " ").strip() or f"col_{i + 1}"
-                    for i, h in enumerate(mem.headers)
+                    for i, h in enumerate(headers)
                 ]
                 spec = SourceSpec(
                     original_path=Path(mem.source_path),
