@@ -368,6 +368,8 @@ _PERSON_NAME_NON_NAME_TOKENS = (
 
 _DOB_HINTS = (
     "생년월일",
+    "출생연월일",
+    "출생일자",
     "출생일",
     "생일",
     "birth_date",
@@ -473,6 +475,19 @@ _RRN_TOKENS = (
     "residentnumber",
 )
 _CARD_HINTS = ("카드번호", "card_no", "card_number", "credit_card")
+# 띄어쓰기를 빼고 견주어도 다른 제목과 섞이지 않는 말. `생일`처럼 짧은 말은 `학생 일정`에도 있고
+# `주민번호`는 `입주민 번호`에도 있어, 제목 전체가 그 말일 때만 같다고 본다.
+_LONG_TITLES = frozenset(
+    {
+        "생년월일",
+        "출생연월일",
+        "출생일자",
+        "계좌번호",
+        "카드번호",
+        "주민등록번호",
+        "메일주소",
+    }
+)
 # 여권번호·운전면허번호·개인통관고유부호를 적는 제목. 띄어쓰기와 밑줄을 빼고 견준다.
 _IDENTITY_NUMBER_TITLES = (
     "여권번호",
@@ -595,6 +610,17 @@ def _contains_hint(col_name: str, hints: tuple[str, ...]) -> bool:
     low = col_name.strip().lower()
     compact = low.replace(" ", "_")
     return any(h in low or h in compact for h in hints)
+
+
+def _titled(col_name: str, hints: tuple[str, ...]) -> bool:
+    """제목에 힌트가 있는지, `생년 월일`·`계 좌`·`D.O.B`처럼 띄거나 나누어 적은 것까지 본다."""
+    if _contains_hint(col_name, hints):
+        return True
+    joined = _TITLE_SEPARATOR_RE.sub("", col_name.lower())
+    return any(
+        joined == _TITLE_SEPARATOR_RE.sub("", hint) or (hint in _LONG_TITLES and hint in joined)
+        for hint in hints
+    )
 
 
 def _strip_required_field_mark(value: str) -> str:
@@ -777,7 +803,7 @@ def _classify_column(
             s
             for s in samples
             if _CARD_SHAPE_RE.fullmatch(s)
-            and ("-" in s or " " in s or _contains_hint(col_name, _CARD_HINTS))
+            and ("-" in s or " " in s or _titled(col_name, _CARD_HINTS))
         ]
         if len(card_hits) / n >= VALUE_MATCH_THRESHOLD:
             luhn_valid = sum(1 for s in card_hits if _valid_luhn(s))
@@ -789,7 +815,7 @@ def _classify_column(
                     len(card_hits) / n,
                     validated=True,
                 )
-            elif _contains_hint(col_name, _CARD_HINTS):
+            elif _titled(col_name, _CARD_HINTS):
                 failed = len(card_hits) - luhn_valid
                 notes.append(f"`{col_name}`: 카드번호 형식이나 Luhn 검증 실패 {failed}건 포함")
                 _add(SensitiveType.CARD_NUMBER, "name_hint+pattern", 0.80, len(card_hits) / n)
@@ -808,11 +834,9 @@ def _classify_column(
         if ip_share >= VALUE_MATCH_THRESHOLD:
             _add(SensitiveType.IP_ADDRESS, "pattern", 0.92, ip_share)
 
-        if _contains_hint(col_name, _BANK_ACCOUNT_HINTS):
+        if _titled(col_name, _BANK_ACCOUNT_HINTS):
             acct_hits = sum(1 for s in samples if _BANK_ACCT_VALUE_RE.fullmatch(s))
-            rate = max(
-                acct_hits / n, 0.85 if _contains_hint(col_name, _BANK_ACCOUNT_HINTS) else 0.0
-            )
+            rate = max(acct_hits / n, 0.85 if _titled(col_name, _BANK_ACCOUNT_HINTS) else 0.0)
             _add(SensitiveType.BANK_ACCOUNT, "name_hint+pattern", 0.90, min(1.0, rate))
 
     # 2. S3 의미 타입 연동
@@ -833,13 +857,13 @@ def _classify_column(
 
     # 3. 결정론적 컬럼명 힌트 (패턴만으로 잡기 어려운 성명·생년월일·주소·계좌 등)
     tokenized_name = _CAMEL_WORD_BOUNDARY_RE.sub("_", col_name)
-    email_hint = _contains_hint(col_name, _EMAIL_HINTS)
-    rrn_hint = _contains_hint(col_name, _RRN_HINTS) or name_matches(tokenized_name, _RRN_TOKENS)
-    card_hint = _contains_hint(col_name, _CARD_HINTS)
-    bank_hint = _contains_hint(col_name, _BANK_ACCOUNT_HINTS)
-    phone_hint = _contains_hint(col_name, _PHONE_HINTS)
-    dob_hint = _contains_hint(col_name, _DOB_HINTS)
-    address_hint = _contains_hint(col_name, _ADDRESS_HINTS) and not email_hint
+    email_hint = _titled(col_name, _EMAIL_HINTS)
+    rrn_hint = _titled(col_name, _RRN_HINTS) or name_matches(tokenized_name, _RRN_TOKENS)
+    card_hint = _titled(col_name, _CARD_HINTS)
+    bank_hint = _titled(col_name, _BANK_ACCOUNT_HINTS)
+    phone_hint = _titled(col_name, _PHONE_HINTS)
+    dob_hint = _titled(col_name, _DOB_HINTS)
+    address_hint = _titled(col_name, _ADDRESS_HINTS) and not email_hint
     identity_share = _identity_number_share(tokenized_name, samples)
     if rrn_hint:
         _add(SensitiveType.RESIDENT_REGISTRATION_NUMBER, "name_hint", 0.92, max(best_rate, 0.80))

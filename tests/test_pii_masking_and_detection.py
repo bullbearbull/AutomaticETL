@@ -295,6 +295,56 @@ def test_name_hints_distinguish_people_addresses_and_accounts() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        *(
+            (header, SensitiveType.DATE_OF_BIRTH)
+            for header in (
+                "생년 월일",
+                "생 년 월 일",
+                "생년\n월일",
+                "생년_월일",
+                "생년.월.일",
+                "신청자 생년 월일(6자리)",
+                "신청자생년 월일",
+                "출생 일자",
+                "출생 연월일",
+                "신청자출생 연월일",
+                "신청자출생 일자",
+                "생 일",
+                "D.O.B",
+                "Birth\nDate",
+                "birthDt",
+            )
+        ),
+        ("계 좌 번 호", SensitiveType.BANK_ACCOUNT),
+        ("환불계 좌번호", SensitiveType.BANK_ACCOUNT),
+        ("계 좌", SensitiveType.BANK_ACCOUNT),
+        ("accountNo", SensitiveType.BANK_ACCOUNT),
+        ("신용카드 번호", SensitiveType.CARD_NUMBER),
+        ("card-no", SensitiveType.CARD_NUMBER),
+        ("본인 주민등록 번호", SensitiveType.RESIDENT_REGISTRATION_NUMBER),
+        ("주민 번호", SensitiveType.RESIDENT_REGISTRATION_NUMBER),
+        ("연 락 처", SensitiveType.PHONE_NUMBER),
+        ("비상용 메일 주소", SensitiveType.EMAIL),
+        ("주 소", SensitiveType.ADDRESS),
+    ],
+)
+def test_headers_written_apart_are_found_like_headers_written_together(
+    header: str, expected: SensitiveType
+) -> None:
+    (assignment,) = _detect({header: ["synthetic value"]}).assignments
+
+    assert assignment.types == [expected]
+
+
+def test_spaced_headers_that_only_share_letters_with_personal_data_are_left_alone() -> None:
+    headers = ("학생 일정", "발생 일시", "생산 일자", "입주민 번호", "카드사 번호", "통계 좌표")
+
+    assert _detect({header: ["synthetic value"] for header in headers}).assignments == []
+
+
 _PERSON_NAME_HEADERS = (
     "담당자",
     "담당자명",

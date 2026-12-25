@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from itertools import pairwise
 
 MOSTLY = 0.6
 """서로 다른 값 가운데 이만큼이 이름이나 주소로 보이면 그 열로 본다."""
@@ -100,6 +99,10 @@ _PROVINCES = frozenset(
     }
 )
 _LOT_NUMBER_RE = re.compile(r"산?\d+(?:-\d+)?(?:번지)?")
+# 길 이름과 띄어 적은 갈래 길: `가상로 3길 12`, `가상로 12번길 3`, `가상로 3가길 5`
+_BRANCH_ROAD_RE = re.compile(r"\d+[가-힣]?길[\d-]*")
+# 번지 앞에 띄어 적는 말: `예시리 산 1-2`, `가상대로 지하 12`
+_BEFORE_NUMBER = frozenset({"산", "지하"})
 _ROOM_RE = re.compile(r"\d(?:호|층|번지)(?![가-힣])")
 
 
@@ -150,13 +153,17 @@ def _name_anywhere_in(value: str) -> str | None:
 
 
 def _has_street_number(words: Sequence[str]) -> bool:
-    """`가상로 12`, `가상로12길 3`, `우동 123-4`처럼 길이나 동네에 번호가 있는지 본다."""
-    for word, following in pairwise([*words, ""]):
+    """`가상로 12`, `가상로 12길 3`, `우동 123-4`처럼 길이나 동네에 번호가 있는지 본다."""
+    for word, following, third in zip(words, [*words[1:], ""], [*words[2:], "", ""], strict=False):
         street = word.rstrip("0123456789-")
         if len(street) < 2 or street[0].isdecimal() or street[-1] not in "로길동리가":
             continue
         # 길 이름에는 번호를 붙여 적기도 한다: `가상로12`
-        if (word != street and street[-1] in "로길") or _LOT_NUMBER_RE.fullmatch(following):
+        if word != street and street[-1] in "로길":
+            return True
+        if street[-1] == "로" and _BRANCH_ROAD_RE.fullmatch(following):
+            return True
+        if _LOT_NUMBER_RE.fullmatch(third if following in _BEFORE_NUMBER else following):
             return True
     return False
 
