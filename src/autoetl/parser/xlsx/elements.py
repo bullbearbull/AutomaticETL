@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from autoetl.core.header_rows import resembles_data
+from autoetl.parser.adapters import ParserInputError
 from autoetl.parser.contracts import (
     ExtractedTable,
     ParseStrategy,
@@ -109,13 +110,24 @@ class _ThreadedComment:
     text: str
 
 
+def _read_comment_part(pkg: XlsxPackage, part_path: str) -> ET.Element | None:
+    """스레드 주석과 사람 파트를 읽는다. 깨졌으면 없는 것으로 본다.
+
+    두 파트는 덧붙은 정보라, 깨져도 셀과 옛 주석은 읽을 수 있어야 한다.
+    """
+    try:
+        return pkg.read_xml(part_path)
+    except ParserInputError:
+        return None
+
+
 def _extract_xlsx_persons(pkg: XlsxPackage) -> dict[str, str]:
     """워크북 관계의 persons 파트에서 사람 id별 표시 이름을 읽는다."""
     persons: dict[str, str] = {}
     for rel in pkg.read_rels("xl/workbook.xml").values():
         if not rel.rel_type.endswith("/person"):
             continue
-        root = pkg.read_xml(rel.target)
+        root = _read_comment_part(pkg, rel.target)
         if root is None:
             continue
         for el in root.iter():
@@ -166,8 +178,8 @@ def _order_threads(nodes: list[_ThreadedComment]) -> list[_ThreadedComment]:
 
 
 def _read_threaded_comments(pkg: XlsxPackage, part_path: str) -> list[_ThreadedComment]:
-    """스레드 주석 파트에서 댓글·답글을 파일 순서대로(답글은 부모 뒤에) 읽는다."""
-    root = pkg.read_xml(part_path)
+    """스레드 주석 파트에서 댓글·답글을 파일 순서대로 읽는다."""
+    root = _read_comment_part(pkg, part_path)
     if root is None:
         return []
     nodes: list[_ThreadedComment] = []
@@ -187,7 +199,7 @@ def _read_threaded_comments(pkg: XlsxPackage, part_path: str) -> list[_ThreadedC
                 text=txt,
             )
         )
-    return _order_threads(nodes)
+    return nodes
 
 
 _THREADED_NOTICE_START = "[Threaded comment]"
@@ -209,27 +221,31 @@ def _extract_sheet_comments(pkg: XlsxPackage, sheet_part: str) -> list[DocxComme
     rels = pkg.read_rels(sheet_part)
     comments: list[DocxCommentEntry] = []
     threaded_refs: set[str] = set()
-    persons = _extract_xlsx_persons(pkg)
+    # 답글이 부모와 다른 파트에 있을 수 있어 모두 모은 뒤에 순서를 정한다.
+    threads = [
+        node
+        for rel in rels.values()
+        if rel.rel_type.endswith("/threadedComment")
+        for node in _read_threaded_comments(pkg, rel.target)
+    ]
+    persons = _extract_xlsx_persons(pkg) if threads else {}
 
-    for rel in rels.values():
-        if not rel.rel_type.endswith("/threadedComment"):
-            continue
-        for node in _read_threaded_comments(pkg, rel.target):
-            cid = str(len(comments) + 1)
-            prefix = f"[{node.ref}] " if node.ref else ""
-            if node.parent_id:
-                prefix = f"{prefix}(답글) "
-            comments.append(
-                DocxCommentEntry(
-                    comment_id=cid,
-                    author=persons.get(node.person_id.casefold()) or "Excel 주석",
-                    initials="",
-                    date=node.date,
-                    text=f"{prefix}{node.text}",
-                )
+    for node in _order_threads(threads):
+        cid = str(len(comments) + 1)
+        prefix = f"[{node.ref}] " if node.ref else ""
+        if node.parent_id:
+            prefix = f"{prefix}(답글) "
+        comments.append(
+            DocxCommentEntry(
+                comment_id=cid,
+                author=persons.get(node.person_id.casefold()) or "Excel 주석",
+                initials="",
+                date=node.date,
+                text=f"{prefix}{node.text}",
             )
-            if node.ref:
-                threaded_refs.add(node.ref.upper())
+        )
+        if node.ref:
+            threaded_refs.add(node.ref.upper())
 
     for rel in rels.values():
         if not rel.rel_type.endswith("/comments"):

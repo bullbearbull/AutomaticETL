@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import posixpath
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
@@ -229,12 +230,16 @@ def _omath_is_grouped(value: str) -> bool:
     return _omath_group_end(value, 0) == len(value) - 1
 
 
+#: 괄호 묶음의 여는 글자와 닫는 글자를 적는 요소.
+_OMATH_ENDS = ("begChr", "endChr")
 #: 뒤에 인자나 첨자가 바로 붙을 때만 함수 이름으로 본다.
 _OMATH_FUNCTION_RE = re.compile(
-    r"(?:overline|underline|binom|sqrt|hat|tilde|sin|cos|tan|log|ln|lim|max|min)(?=[(\[{_^])"
+    r"(?:overline|underline|binom|sqrt|hat|tilde|sin|cos|tan|exp|log|ln|lim|max|min)(?=[(\[{_^])"
 )
 #: 곱의 한 인수. 한글 낱말은 글자마다 나누지 않고 이름 하나로 센다.
-_OMATH_ATOM_RE = re.compile(r"\\[^\W\d_]*|\d+|[가-힣]+|.", re.DOTALL)
+_OMATH_ATOM_RE = re.compile(r"\\[^\W\d_]*|\d+(?:\.\d+)?|[가-힣]+|.", re.DOTALL)
+#: 앞 글자에 붙는 첨자 글자와 프라임. 인수로 따로 세지 않는다.
+_OMATH_ATTACHED = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿⁱ₀₁₂₃₄₅₆₇₈₉₊₋₍₎\u2032\u2033")
 
 
 def _omath_after_group(value: str, start: int) -> int:
@@ -274,7 +279,7 @@ def _omath_is_implicit_product(value: str) -> bool:
         char = value[idx]
         if char in "*/":
             return True
-        if char in "+-" or char.isspace():
+        if char in "+-" or char.isspace() or char in _OMATH_ATTACHED or unicodedata.combining(char):
             idx += 1
         elif char in "_^":
             idx = _omath_after_script(value, idx + 1)
@@ -306,6 +311,20 @@ def _omath_needs_fraction_parens(value: str, *, denominator: bool) -> bool:
     if any(char.isspace() or char in operators for char in _omath_outside_groups(value)):
         return True
     return denominator and _omath_is_implicit_product(value)
+
+
+def _omath_is_one_unit(den: ET.Element | None) -> bool:
+    """분모가 함수 호출·근호·기호로 둘러싼 묶음 하나뿐이면 괄호가 더 필요 없다."""
+    parts = [ch for ch in den if not local_name(ch.tag).endswith("Pr")] if den is not None else []
+    if len(parts) != 1:
+        return False
+    tag = local_name(parts[0].tag)
+    if tag == "func":
+        return bool(_format_omath_node(parts[0].find(qn(NS_M, "fName"))))
+    if tag == "d":
+        ends = [parts[0].find(f"{qn(NS_M, 'dPr')}/{qn(NS_M, name)}") for name in _OMATH_ENDS]
+        return all(end is None or _omath_attribute(end, "val") for end in ends)
+    return tag == "rad"
 
 
 def _format_omath_script_base(base: str) -> str:
@@ -353,13 +372,16 @@ def _format_omath_node(elem: ET.Element | None) -> str:
 
     if tag == "f":  # 분수 <m:f><m:num>...</m:num><m:den>...</m:den></m:f>
         num = _format_omath_node(elem.find(qn(NS_M, "num")))
-        den = _format_omath_node(elem.find(qn(NS_M, "den")))
+        den_el = elem.find(qn(NS_M, "den"))
+        den = _format_omath_node(den_el)
         fpr = elem.find(qn(NS_M, "fPr"))
         ftype = _omath_attribute(fpr.find(qn(NS_M, "type")) if fpr is not None else None, "val")
         if ftype == "noBar" and num and den:
             return f"binom({num}, {den})"
         num_s = f"({num})" if _omath_needs_fraction_parens(num, denominator=False) else num
-        den_s = f"({den})" if _omath_needs_fraction_parens(den, denominator=True) else den
+        den_s = den
+        if not _omath_is_one_unit(den_el) and _omath_needs_fraction_parens(den, denominator=True):
+            den_s = f"({den})"
         if num_s and den_s:
             return f"{num_s}/{den_s}"
         return num_s or den_s
@@ -391,6 +413,8 @@ def _format_omath_node(elem: ET.Element | None) -> str:
     if tag in ("limLow", "limUpp"):
         base = _format_omath_node(elem.find(qn(NS_M, "e")))
         limit = _format_omath_node(elem.find(qn(NS_M, "lim")))
+        if not base:
+            return limit
         marker = "_" if tag == "limLow" else "^"
         return f"{base}{_format_math_script(marker, limit)}"
 

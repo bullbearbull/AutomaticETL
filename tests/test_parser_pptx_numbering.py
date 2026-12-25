@@ -148,3 +148,24 @@ def test_a_huge_start_number_does_not_grow_the_roman_marker() -> None:
 def test_circle_number_after_twenty_is_plain_digits() -> None:
     assert _format_auto_number(20, "circleNumDbPlain") == "⑳"
     assert _format_auto_number(21, "circleNumDbPlain") == "21"
+
+
+def test_text_box_list_style_numbers_its_paragraphs(tmp_path: Path) -> None:
+    """글상자 `lstStyle`의 자동 번호를 따르되, 문단에 직접 적힌 글머리가 먼저다."""
+    list_style = (
+        '<a:lstStyle><a:lvl1pPr><a:buAutoNum type="arabicPeriod" startAt="4"/></a:lvl1pPr>'
+        '<a:lvl2pPr><a:buChar char="•"/></a:lvl2pPr></a:lstStyle>'
+    )
+    no_bullet = "<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:t>설명</a:t></a:r></a:p>"
+    own_number = _p("다", auto="alphaLcParenR")
+    shape = _shape(2, [_p("가"), _p("나"), no_bullet, own_number])
+    path = _make_pptx(tmp_path / "list-style.pptx", [shape.replace("<a:lstStyle/>", list_style)])
+
+    markdown = render_document_markdown(
+        parse_document(path, options=ParseOptions(extract_crops=False))
+    )
+
+    assert "4. 가" in markdown
+    assert "5. 나" in markdown
+    assert "6. " not in markdown
+    assert "a) 다" in markdown

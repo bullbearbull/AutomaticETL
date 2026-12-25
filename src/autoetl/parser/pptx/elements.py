@@ -400,6 +400,35 @@ def _format_auto_number(num: int, number_type: str) -> str:
     return f"{num}."
 
 
+def _own_bullet(ppr: ET.Element | None) -> ET.Element | None:
+    """문단에 직접 적힌 글머리 요소. 여럿이면 없음 > 번호 > 기호 순으로 고른다."""
+    if ppr is None:
+        return None
+    for name in ("buNone", "buAutoNum", "buChar", "buBlip"):
+        if (bullet := ppr.find(qn(NS_A, name))) is not None:
+            return bullet
+    return None
+
+
+def _list_style_numbers(lst_style: ET.Element | None) -> dict[int, ET.Element]:
+    """글상자 `lstStyle`에서 자동 번호를 쓰는 레벨과 그 번호 요소."""
+    numbers: dict[int, ET.Element] = {}
+    if lst_style is not None:
+        for level in range(9):
+            bullet = _own_bullet(lst_style.find(qn(NS_A, f"lvl{level + 1}pPr")))
+            if bullet is not None and local_name(bullet.tag) == "buAutoNum":
+                numbers[level] = bullet
+    return numbers
+
+
+def _auto_number_format(auto: ET.Element) -> tuple[str, int]:
+    """`buAutoNum`의 번호 형식과 시작 번호."""
+    start = 1
+    with contextlib.suppress(ValueError):
+        start = max(0, int(auto.attrib.get("startAt", "1")))
+    return auto.attrib.get("type", "arabicPeriod"), start
+
+
 def _extract_paragraphs_from_txbody(
     tx_body: ET.Element | None,
     *,
@@ -419,17 +448,13 @@ def _extract_paragraphs_from_txbody(
                 if def_rpr is not None and "sz" in def_rpr.attrib:
                     with contextlib.suppress(ValueError):
                         lvl_fonts[lvl_idx - 1] = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
+    lvl_numbers = _list_style_numbers(lst_style)
 
     paragraphs: list[RawPptxParagraph] = []
     counters: dict[int, tuple[tuple[str, int], int]] = {}
     for p_el in tx_body.findall(qn(NS_A, "p")):
         ppr = p_el.find(qn(NS_A, "pPr"))
         level = 0
-        is_bullet = False
-        is_numbered = False
-        number_type = "arabicPeriod"
-        number_start = 1
-        explicit_no_bullet = False
         p_def_font: float | None = None
 
         if ppr is not None:
@@ -437,24 +462,17 @@ def _extract_paragraphs_from_txbody(
                 level = max(0, int(ppr.attrib.get("lvl", "0")))
             except ValueError:
                 level = 0
-            if ppr.find(qn(NS_A, "buNone")) is not None:
-                explicit_no_bullet = True
-            elif ppr.find(qn(NS_A, "buAutoNum")) is not None:
-                auto = ppr.find(qn(NS_A, "buAutoNum"))
-                is_bullet = True
-                is_numbered = True
-                if auto is not None:
-                    number_type = auto.attrib.get("type", "arabicPeriod")
-                    with contextlib.suppress(ValueError):
-                        number_start = max(0, int(auto.attrib.get("startAt", "1")))
-            elif (
-                ppr.find(qn(NS_A, "buChar")) is not None or ppr.find(qn(NS_A, "buBlip")) is not None
-            ):
-                is_bullet = True
             def_rpr = ppr.find(qn(NS_A, "defRPr"))
             if def_rpr is not None and "sz" in def_rpr.attrib:
                 with contextlib.suppress(ValueError):
                     p_def_font = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
+
+        bullet = _own_bullet(ppr)
+        if bullet is None:
+            bullet = lvl_numbers.get(level)
+        bullet_kind = local_name(bullet.tag) if bullet is not None else ""
+        explicit_no_bullet = bullet_kind == "buNone"
+        is_bullet = bullet_kind in ("buAutoNum", "buChar", "buBlip")
 
         pieces: list[str] = []
         run_fonts: list[float] = []
@@ -530,12 +548,13 @@ def _extract_paragraphs_from_txbody(
         for deeper_level in [active for active in counters if active > level]:
             del counters[deeper_level]
         number_marker = ""
-        if is_numbered:
-            signature = (number_type, number_start)
+        is_numbered = bullet is not None and bullet_kind == "buAutoNum"
+        if bullet is not None and is_numbered:
+            signature = _auto_number_format(bullet)
             previous = counters.get(level)
-            value = previous[1] + 1 if previous and previous[0] == signature else number_start
+            value = previous[1] + 1 if previous and previous[0] == signature else signature[1]
             counters[level] = (signature, value)
-            number_marker = _format_auto_number(value, number_type)
+            number_marker = _format_auto_number(value, signature[0])
         else:
             counters.pop(level, None)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -225,3 +226,89 @@ def test_comments_hidden_when_include_comments_is_off(tmp_path: Path) -> None:
     assert "확인 부탁드립니다" not in all_text
     assert "확인했습니다" not in all_text
     assert "[문서 주석]" not in all_text
+
+
+def _corrupt_member(path: Path, member: str) -> None:
+    """ZIP 멤버의 압축 데이터 첫 바이트를 깨뜨린다."""
+    with zipfile.ZipFile(path) as zf:
+        offset = zf.getinfo(member).header_offset
+    raw = bytearray(path.read_bytes())
+    name_len = int.from_bytes(raw[offset + 26 : offset + 28], "little")
+    extra_len = int.from_bytes(raw[offset + 28 : offset + 30], "little")
+    raw[offset + 30 + name_len + extra_len] ^= 0xFF
+    path.write_bytes(raw)
+
+
+def _thread_xlsx(path: Path) -> Path:
+    return _build_xlsx(
+        path,
+        comments_xml=_old_comments_with_notice(),
+        threaded_xml=_threaded_comments_xml(),
+        persons_xml=_persons_xml(),
+    )
+
+
+def test_unreadable_thread_part_falls_back_to_old_copy(tmp_path: Path) -> None:
+    """압축이 깨진 스레드 파트 때문에 파일 전체를 못 읽으면 안 된다."""
+    xlsx = _thread_xlsx(tmp_path / "bad-thread.xlsx")
+    _corrupt_member(xlsx, "xl/threadedComments/threadedComment1.xml")
+
+    assert _comment_lines(xlsx) == [
+        "tc={P-1}: [B2] 확인 부탁드립니다",
+        "박기존: [C2] 기존 메모",
+    ]
+    doc = parse_document(xlsx, options=ParseOptions(include_comments=False))
+    assert doc.pages[0].tables[0].cells
+
+
+def test_unreadable_person_part_uses_the_fallback_author(tmp_path: Path) -> None:
+    xlsx = _thread_xlsx(tmp_path / "bad-person.xlsx")
+    _corrupt_member(xlsx, "xl/persons/person.xml")
+
+    assert _comment_lines(xlsx) == [
+        "Excel 주석 (2025-02-03): [B2] 확인 부탁드립니다",
+        "Excel 주석 (2025-02-03): [B2] (답글) 확인했습니다",
+        "박기존: [C2] 기존 메모",
+    ]
+
+
+def _add_second_thread_part(path: Path, xml: str) -> None:
+    with zipfile.ZipFile(path) as zf:
+        parts = {name: zf.read(name) for name in zf.namelist()}
+    rels_name = "xl/worksheets/_rels/sheet1.xml.rels"
+    root = ET.fromstring(parts[rels_name])
+    ET.SubElement(
+        root,
+        f"{{{_NS_REL}}}Relationship",
+        {"Id": "rId3", "Type": _TC_REL, "Target": "../threadedComments/threadedComment2.xml"},
+    )
+    parts[rels_name] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    parts["xl/threadedComments/threadedComment2.xml"] = xml.encode("utf-8")
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in parts.items():
+            zf.writestr(name, data)
+
+
+def test_reply_in_another_part_follows_its_parent(tmp_path: Path) -> None:
+    second = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<ThreadedComments xmlns="{_NS_TC}">'
+        '<threadedComment ref="C2" dT="2025-02-04T10:00:00.000" '
+        'personId="{P-2}" id="{D-1}" text="다른 글"/>'
+        '<threadedComment ref="B2" dT="2025-02-04T10:40:00.000" '
+        'personId="{P-2}" id="{D-2}" parentId="{C-1}" text="늦은 답글"/>'
+        "</ThreadedComments>"
+    )
+    xlsx = _build_xlsx(
+        tmp_path / "two-parts.xlsx",
+        threaded_xml=_threaded_comments_xml(),
+        persons_xml=_persons_xml(),
+    )
+    _add_second_thread_part(xlsx, second)
+
+    assert _comment_lines(xlsx) == [
+        "김검토 (2025-02-03): [B2] 확인 부탁드립니다",
+        "이승인 (2025-02-03): [B2] (답글) 확인했습니다",
+        "이승인 (2025-02-04): [B2] (답글) 늦은 답글",
+        "이승인 (2025-02-04): [C2] 다른 글",
+    ]

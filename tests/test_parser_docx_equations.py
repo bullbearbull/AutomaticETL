@@ -175,3 +175,53 @@ def test_prescript_places_subscript_before_superscript() -> None:
 )
 def test_existing_equation_spellings_do_not_change(xml: str, expected: str) -> None:
     assert _format_omath_node(_math(xml)) == expected
+
+
+def _delimited(value: str, begin: str, end: str) -> str:
+    return (
+        f"<m:d><m:dPr><m:begChr m:val='{begin}'/><m:endChr m:val='{end}'/></m:dPr>"
+        f"<m:e>{_run(value)}</m:e></m:d>"
+    )
+
+
+def _func(name: str, arg: str) -> str:
+    return f"<m:func><m:fName>{_run(name)}</m:fName><m:e>{_run(arg)}</m:e></m:func>"
+
+
+@pytest.mark.parametrize(
+    ("denominator", "expected"),
+    [
+        (_func("exp", "x"), "1/exp(x)"),
+        (_func("f", "x+1"), "1/f(x+1)"),
+        (_run("exp(x)"), "1/exp(x)"),
+        (f"<m:rad><m:deg>{_run('3')}</m:deg><m:e>{_run('x')}</m:e></m:rad>", "1/sqrt[3](x)"),
+        (_run("2.5"), "1/2.5"),
+        (_run("x²"), "1/x²"),
+        (_run("x₁\u2032"), "1/x₁\u2032"),
+        (_run("x\u0302"), "1/x\u0302"),
+        (_delimited("x+1", "|", "|"), "1/|x+1|"),
+    ],
+)
+def test_one_unit_denominators_have_no_extra_parentheses(denominator: str, expected: str) -> None:
+    assert _format_omath_node(_math(_frac(_run("1"), denominator))) == expected
+
+
+@pytest.mark.parametrize(
+    ("denominator", "expected"),
+    [
+        (_run("a(b+c)"), "1/(a(b+c))"),
+        (_run("2.5x"), "1/(2.5x)"),
+        (_run("x²y"), "1/(x²y)"),
+        (_run("2") + _func("exp", "x"), "1/(2exp(x))"),
+        (_delimited("x+1", "", ""), "1/(x+1)"),
+        (f"<m:func><m:fName/><m:e>{_run('x+1')}</m:e></m:func>", "1/(x+1)"),
+    ],
+)
+def test_product_and_sum_denominators_keep_parentheses(denominator: str, expected: str) -> None:
+    assert _format_omath_node(_math(_frac(_run("1"), denominator))) == expected
+
+
+@pytest.mark.parametrize("tag", ["limLow", "limUpp"])
+def test_limit_without_a_base_has_no_dangling_marker(tag: str) -> None:
+    xml = f"<m:{tag}><m:e/><m:lim>{_run('n→∞')}</m:lim></m:{tag}>"
+    assert _format_omath_node(_math(xml)) == "n→∞"
