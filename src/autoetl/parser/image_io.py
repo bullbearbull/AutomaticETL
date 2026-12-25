@@ -153,6 +153,8 @@ def decode_pdf_image_stream(
         return EncodedImage(data=png, extension=".png", width=width, height=height)
 
     # ColorSpace 이름이 복합 배열(ICCBased 등)일 때 픽셀 길이로 채널 추정
+    if "INDEXED" in cs:
+        return None
     if len(pixels) == width * height * 3:
         png = encode_png(pixels, width, height, channels=3)
         return EncodedImage(data=png, extension=".png", width=width, height=height)
@@ -255,6 +257,7 @@ def decode_png(data: bytes) -> DecodedImage | None:
     color_type = -1
     interlace = 0
     palette: bytes | None = None
+    trns: bytes | None = None
     idat_parts: list[bytes] = []
 
     while pos + 12 <= len(data):
@@ -273,6 +276,8 @@ def decode_png(data: bytes) -> DecodedImage | None:
             )
         elif ctype == b"PLTE":
             palette = payload
+        elif ctype == b"tRNS":
+            trns = payload
         elif ctype == b"IDAT":
             idat_parts.append(payload)
         elif ctype == b"IEND":
@@ -299,6 +304,16 @@ def decode_png(data: bytes) -> DecodedImage | None:
             if palette is None or len(palette) < 3:
                 return None
             max_idx = (len(palette) // 3) - 1
+            if trns:
+                rgba = bytearray(width * height * 4)
+                for i, idx in enumerate(unfiltered):
+                    p_idx = min(idx, max_idx)
+                    p_off = p_idx * 3
+                    rgba[i * 4] = palette[p_off]
+                    rgba[i * 4 + 1] = palette[p_off + 1]
+                    rgba[i * 4 + 2] = palette[p_off + 2]
+                    rgba[i * 4 + 3] = trns[p_idx] if p_idx < len(trns) else 255
+                return DecodedImage(width=width, height=height, channels=4, pixels=bytes(rgba))
             rgb = bytearray(width * height * 3)
             for i, idx in enumerate(unfiltered):
                 p_off = min(idx, max_idx) * 3
@@ -306,6 +321,30 @@ def decode_png(data: bytes) -> DecodedImage | None:
                 rgb[i * 3 + 1] = palette[p_off + 1]
                 rgb[i * 3 + 2] = palette[p_off + 2]
             return DecodedImage(width=width, height=height, channels=3, pixels=bytes(rgb))
+        if color_type == 0 and trns and len(trns) >= 2:
+            key = struct.unpack(">H", trns[:2])[0] & 0xFF
+            ga = bytearray(width * height * 2)
+            for i, value in enumerate(unfiltered):
+                ga[i * 2] = value
+                ga[i * 2 + 1] = 0 if value == key else 255
+            return DecodedImage(width=width, height=height, channels=2, pixels=bytes(ga))
+        if color_type == 2 and trns and len(trns) >= 6:
+            key_r, key_g, key_b = struct.unpack(">HHH", trns[:6])
+            key_r &= 0xFF
+            key_g &= 0xFF
+            key_b &= 0xFF
+            rgba = bytearray(width * height * 4)
+            for i in range(width * height):
+                src = i * 3
+                dst = i * 4
+                r = unfiltered[src]
+                g = unfiltered[src + 1]
+                b = unfiltered[src + 2]
+                rgba[dst] = r
+                rgba[dst + 1] = g
+                rgba[dst + 2] = b
+                rgba[dst + 3] = 0 if (r == key_r and g == key_g and b == key_b) else 255
+            return DecodedImage(width=width, height=height, channels=4, pixels=bytes(rgba))
         return DecodedImage(width=width, height=height, channels=ch, pixels=unfiltered)
 
     if bit_depth == 1 and color_type == 0:
@@ -321,6 +360,14 @@ def decode_png(data: bytes) -> DecodedImage | None:
                 byte = unfiltered[r_off + (x >> 3)]
                 bit = (byte >> (7 - (x & 7))) & 1
                 gray[out_off + x] = 255 if bit else 0
+        if trns and len(trns) >= 2:
+            key = struct.unpack(">H", trns[:2])[0] & 1
+            key_value = 255 if key else 0
+            ga = bytearray(width * height * 2)
+            for i, value in enumerate(gray):
+                ga[i * 2] = value
+                ga[i * 2 + 1] = 0 if value == key_value else 255
+            return DecodedImage(width=width, height=height, channels=2, pixels=bytes(ga))
         return DecodedImage(width=width, height=height, channels=1, pixels=bytes(gray))
 
     return None

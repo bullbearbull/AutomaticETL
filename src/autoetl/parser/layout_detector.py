@@ -321,6 +321,8 @@ def apply_layout_nms(
         if cand_area <= 0.0:
             continue
         suppressed = False
+        # 내부 박스가 먼저 살아남아도 컨테이너가 유지되면 함께 제거한다.
+        contained_prev: list[DetectedLayoutBox] = []
         for prev in kept:
             iou = _box_iou_px(cand.bbox_px, prev.bbox_px)
             if cand.element_kind == prev.element_kind and iou >= iou_threshold:
@@ -342,7 +344,16 @@ def apply_layout_nms(
                 ):
                     suppressed = True
                     break
+            elif (
+                inter > 0.0
+                and cand.element_kind in container_kinds
+                and prev.element_kind in inner_suppressible_kinds
+                and inter / prev_area >= containment_threshold
+            ):
+                contained_prev.append(prev)
         if not suppressed:
+            if contained_prev:
+                kept = [box for box in kept if box not in contained_prev]
             kept.append(cand)
     return kept
 
@@ -457,6 +468,15 @@ def boxes_to_visual_regions(
         if skip_header_footer and (
             box.element_kind == ElementKind.HEADER_FOOTER
             or box.recommended_strategy == ParseStrategy.SKIP_DECORATIVE
+        ):
+            continue
+
+        # 이미지와 전혀 겹치지 않는 박스는 가장자리 1px로 만들지 않는다.
+        if (
+            box.bbox_px[2] <= 0.0
+            or box.bbox_px[3] <= 0.0
+            or box.bbox_px[0] >= image_width_px
+            or box.bbox_px[1] >= image_height_px
         ):
             continue
 
@@ -1304,26 +1324,50 @@ class OnnxDocLayoutDetector:
             a0 = self._to_list(outputs[0])
             a1 = self._to_list(outputs[1])
             a2 = self._to_list(outputs[2])
-            if len(a0) == 1 and isinstance(a0[0], list) and a0[0] and isinstance(a0[0][0], list):
-                a0 = a0[0]
-            if (
-                len(a1) == 1
-                and isinstance(a1[0], list)
-                and (not a1[0] or not isinstance(a1[0][0], list))
+
+            # 배치 래퍼는 박스인지 벡터인지 먼저 구분해 푼다.
+            def _boxes_batch(value: list[Any]) -> tuple[list[Any], int] | None:
+                if (
+                    value
+                    and isinstance(value[0], list)
+                    and len(value[0]) == 4
+                    and not isinstance(value[0][0], list)
+                ):
+                    return value, 2 if len(value) > 1 else 1
+                if (
+                    len(value) == 1
+                    and isinstance(value[0], list)
+                    and value[0]
+                    and isinstance(value[0][0], list)
+                    and len(value[0][0]) == 4
+                ):
+                    return value[0], 3
+                return None
+
+            def _vector_batch(value: list[Any]) -> list[Any]:
+                if (
+                    len(value) == 1
+                    and isinstance(value[0], list)
+                    and (not value[0] or not isinstance(value[0][0], list))
+                ):
+                    return value[0]
+                return value
+
+            boxes_arr: list[Any] | None = None
+            scores_arr: list[Any] | None = None
+            labels_arr: list[Any] | None = None
+            first_boxes = _boxes_batch(a0)
+            second_boxes = _boxes_batch(a1)
+            if first_boxes is not None and (
+                second_boxes is None or first_boxes[1] >= second_boxes[1]
             ):
-                a1 = a1[0]
-            if (
-                len(a2) == 1
-                and isinstance(a2[0], list)
-                and (not a2[0] or not isinstance(a2[0][0], list))
-            ):
-                a2 = a2[0]
-            if a0 and isinstance(a0[0], list) and len(a0[0]) == 4:
-                boxes_arr, scores_arr, labels_arr = a0, a1, a2
-            elif a1 and isinstance(a1[0], list) and len(a1[0]) == 4:
-                labels_arr, boxes_arr, scores_arr = a0, a1, a2
-            else:
-                boxes_arr, scores_arr, labels_arr = None, None, None
+                boxes_arr = first_boxes[0]
+                scores_arr = _vector_batch(a1)
+                labels_arr = _vector_batch(a2)
+            elif second_boxes is not None:
+                boxes_arr = second_boxes[0]
+                labels_arr = _vector_batch(a0)
+                scores_arr = _vector_batch(a2)
             if boxes_arr is not None and scores_arr is not None and labels_arr is not None:
                 n = min(len(boxes_arr), len(scores_arr), len(labels_arr))
                 for idx in range(n):

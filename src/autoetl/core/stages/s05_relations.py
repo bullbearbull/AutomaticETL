@@ -79,6 +79,18 @@ CATEGORY_CARDINALITY_LIMIT = 20
 
 NUMERIC_TYPES = frozenset({PhysicalType.INTEGER, PhysicalType.DECIMAL, PhysicalType.FLOAT})
 CATEGORY_TYPES = frozenset({PhysicalType.STRING, PhysicalType.BOOLEAN})
+_PEARSON_INTEGER_TYPES = (
+    "TINYINT",
+    "SMALLINT",
+    "INTEGER",
+    "BIGINT",
+    "HUGEINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "UHUGEINT",
+)
 
 
 def _type_rank(assignment: TypeAssignment, position: int) -> tuple[int, int]:
@@ -165,7 +177,22 @@ def _finite(value: object) -> float | None:
 
 
 def _pearson(ctx: AnalysisContext, view: str, a: str, b: str) -> float | None:
-    row = ctx.connection.execute(f"SELECT corr({a}, {b}) FROM {view}").fetchone()
+    """큰 오프셿의 수치에서도 안정적으로 Pearson 상관을 잰다."""
+    integer_types = ", ".join(f"'{name}'" for name in _PEARSON_INTEGER_TYPES)
+    row = ctx.connection.execute(
+        f"WITH base AS ("
+        f"SELECT {a}, {b}, "
+        f"CASE WHEN typeof({a}) IN ({integer_types}) THEN {a}::DECIMAL(38, 0) "
+        f"ELSE {a}::DOUBLE / NULLIF(MAX(ABS({a}::DOUBLE)) OVER (), 0) END AS av, "
+        f"CASE WHEN typeof({b}) IN ({integer_types}) THEN {b}::DECIMAL(38, 0) "
+        f"ELSE {b}::DOUBLE / NULLIF(MAX(ABS({b}::DOUBLE)) OVER (), 0) END AS bv "
+        f"FROM {view} WHERE {a} IS NOT NULL AND {b} IS NOT NULL), "
+        f"bounds AS (SELECT MIN(av) AS amin, MAX(av) AS amax, "
+        f"MIN(bv) AS bmin, MAX(bv) AS bmax FROM base), "
+        f"scaled AS (SELECT (av - amin) / NULLIF((amax - amin)::DOUBLE, 0) AS x, "
+        f"(bv - bmin) / NULLIF((bmax - bmin)::DOUBLE, 0) AS y FROM base, bounds) "
+        f"SELECT corr(x, y) FROM scaled"
+    ).fetchone()
     return _finite(row[0]) if row is not None else None
 
 

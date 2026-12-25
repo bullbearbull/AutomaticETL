@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import unicodedata
 from dataclasses import dataclass
 
@@ -94,6 +95,24 @@ def _clip_to_page(
     )
 
 
+def _repeating_logo_signature(
+    img: RawImagePlacement, page: RawPageData
+) -> tuple[int, int, int, int]:
+    """같은 위치·크기와 같은 이미지 내용을 한 로고 후보로 본다."""
+    clipped = _clip_to_page((img.x0, img.top, img.x1, img.bottom), page.width, page.height)
+    w = clipped[2] - clipped[0]
+    h = clipped[3] - clipped[1]
+    data = img.decoded_data if img.decoded_data is not None else img.raw_data
+    content = hashlib.sha256(data).digest() if data is not None else b""
+    x_bin = round((clipped[0] / page.width) * 20)
+    return (
+        hash((x_bin, content)),
+        round((clipped[1] / page.height) * 20),
+        round((w / page.width) * 20),
+        round((h / page.height) * 20),
+    )
+
+
 def _is_decorative_image(
     img: RawImagePlacement,
     page: RawPageData,
@@ -116,12 +135,7 @@ def _is_decorative_image(
         return True, "충분한 디지털 텍스트 아래 깔린 전체 배경 이미지"
 
     # 여러 페이지의 상·하단 같은 위치에 반복되는 작은 로고
-    sig = (
-        round((clipped[0] / page.width) * 20),
-        round((clipped[1] / page.height) * 20),
-        round((w / page.width) * 20),
-        round((h / page.height) * 20),
-    )
+    sig = _repeating_logo_signature(img, page)
     if sig in repeating_logo_keys and cov < 0.08:
         return True, "다수 페이지에 반복되는 머리글/바닥글 로고"
 
@@ -142,12 +156,7 @@ def find_repeating_logo_signatures(pages: list[RawPageData]) -> set[tuple[int, i
             h = clipped[3] - clipped[1]
             if w < 12.0 or h < 12.0 or (w * h) / page_area >= 0.08:
                 continue
-            sig = (
-                round((clipped[0] / page.width) * 20),
-                round((clipped[1] / page.height) * 20),
-                round((w / page.width) * 20),
-                round((h / page.height) * 20),
-            )
+            sig = _repeating_logo_signature(img, page)
             seen_in_page.add(sig)
         for sig in seen_in_page:
             counts[sig] = counts.get(sig, 0) + 1
@@ -362,9 +371,16 @@ def detect_page_visuals(
             meaningful_images,
             key=lambda pair: (pair[1][2] - pair[1][0]) * (pair[1][3] - pair[1][1]),
         )
-        single_dominant = (
-            (largest_box[2] - largest_box[0]) * (largest_box[3] - largest_box[1])
-        ) / page_area >= 0.65
+        # 다른 그림이 가장 큰 그림 밖으로 나가면(나눠 저장한 스캔) 한 장만 OCR하면 내용이 빠진다.
+        single_dominant = (largest_box[2] - largest_box[0]) * (
+            largest_box[3] - largest_box[1]
+        ) / page_area >= 0.65 and all(
+            box[0] >= largest_box[0] - 1.0
+            and box[1] >= largest_box[1] - 1.0
+            and box[2] <= largest_box[2] + 1.0
+            and box[3] <= largest_box[3] + 1.0
+            for _, box in meaningful_images
+        )
         is_landscape = page.width > page.height * 1.15
         strategy = (
             ParseStrategy.VLM_FULL_PAGE
