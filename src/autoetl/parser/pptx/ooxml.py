@@ -201,21 +201,20 @@ class PlaceholderLookup:
     title_default_font: float | None = None
     body_default_font: float | None = None
 
+    def _style_for(self, ph_type: str, ph_idx: str | None) -> PlaceholderStyle | None:
+        if ph_idx:
+            style = self.by_type_and_idx.get((ph_type, ph_idx)) or self.by_idx.get(ph_idx)
+            if style is not None:
+                return style
+        return self.by_type.get(ph_type)
+
     def resolve(
         self, ph_type: str | None, ph_idx: str | None
     ) -> tuple[tuple[float, float, float, float] | None, float | None]:
         """`(rect_pt, default_font_size)`를 `(type, idx) → idx → type` 우선순위로 조회한다."""
         if not ph_type and not ph_idx:
             return None, None
-        lookup_type = ph_type or "obj"
-        style: PlaceholderStyle | None = None
-        if ph_idx:
-            style = self.by_type_and_idx.get((lookup_type, ph_idx))
-        if style is None and ph_idx:
-            style = self.by_idx.get(ph_idx)
-        if style is None:
-            style = self.by_type.get(lookup_type)
-
+        style = self._style_for(ph_type or "obj", ph_idx)
         rect = style.rect_pt if style is not None else None
         font = style.default_font_size if style is not None else None
         if font is None:

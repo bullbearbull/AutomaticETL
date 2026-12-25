@@ -73,12 +73,12 @@ _REFERENCE_CONNECTOR = re.compile(
     r"\s*(?:(?:[,、·\u119e및와과]|또는|내지|같은\s*법|본문|단서|전단|후단)\s*)+"
 )
 _SAME_ARTICLE_PREFIX = re.compile(r"(?:같은|동)\s*조")
-_FROM_HERE = re.compile(r"(?:본|이|전)\s*조|전\s*항")
+_FROM_HERE = re.compile(r"[본이전]\s*조|전\s*항")
 _LAW_ALIAS_DEFINITION = re.compile(
     r"「(?P<law>[^」\n]+)」\s*\(\s*이하\s*[\"“']?"
     r"(?P<alias>[^\"”'\s)]+)[\"”']?\s*이라\s*한다\s*\)"
 )
-_BARE_LAW_PREFIX = re.compile(r"(?<![0-9A-Za-z가-힣])(?P<alias>[가-힣A-Za-z]+)\s+$")
+_BARE_LAW_PREFIX = re.compile(r"(?<![0-9A-Za-z가-힣])(?P<alias>[가-힣A-Za-z]+)$")
 _BARE_LAW_WINDOW = 64
 _CURRENT_LAW_PREFIX = re.compile(r"(?:^|\s)이\s+$")
 _SAME_LAW_PREFIX = re.compile(r"같은\s+$")
@@ -403,8 +403,9 @@ def _law_aliases(provisions: Sequence[Provision]) -> dict[str, str]:
 
 def _bare_law_before(text: str, start: int, aliases: dict[str, str]) -> tuple[str | None, bool]:
     # 바로 앞 낱말만 보면 된다. 본문 전체를 자르면 긴 조문에서 참조 수의 제곱으로 느려진다.
-    prefix = text[max(0, start - _BARE_LAW_WINDOW) : start]
-    found = _BARE_LAW_PREFIX.search(prefix)
+    window = text[max(0, start - _BARE_LAW_WINDOW) : start]
+    prefix = window.rstrip()
+    found = _BARE_LAW_PREFIX.search(prefix) if prefix != window else None
     if found is None:
         return None, False
     alias = found["alias"]

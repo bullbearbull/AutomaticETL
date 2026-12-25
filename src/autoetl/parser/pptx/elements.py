@@ -527,9 +527,8 @@ def _extract_paragraphs_from_txbody(
         else:
             eff_font = default_font_size
 
-        for active_level in list(counters):
-            if active_level > level:
-                del counters[active_level]
+        for deeper_level in [active for active in counters if active > level]:
+            del counters[deeper_level]
         number_marker = ""
         if is_numbered:
             signature = (number_type, number_start)
