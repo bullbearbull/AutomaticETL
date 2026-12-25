@@ -78,7 +78,7 @@ _LAW_ALIAS_DEFINITION = re.compile(
     r"「(?P<law>[^」\n]+)」\s*\(\s*이하\s*[\"“']?"
     r"(?P<alias>[^\"”'\s)]+)[\"”']?\s*이라\s*한다\s*\)"
 )
-_BARE_LAW_PREFIX = re.compile(r"(?<![0-9A-Za-z가-힣])(?P<alias>[가-힣A-Za-z]+)$")
+_WORD = re.compile(r"[0-9A-Za-z가-힣]+")
 _BARE_LAW_WINDOW = 64
 _CURRENT_LAW_PREFIX = re.compile(r"(?:^|\s)이\s+$")
 _SAME_LAW_PREFIX = re.compile(r"같은\s+$")
@@ -405,11 +405,12 @@ def _bare_law_before(text: str, start: int, aliases: dict[str, str]) -> tuple[st
     # 바로 앞 낱말만 보면 된다. 본문 전체를 자르면 긴 조문에서 참조 수의 제곱으로 느려진다.
     window = text[max(0, start - _BARE_LAW_WINDOW) : start]
     prefix = window.rstrip()
-    found = _BARE_LAW_PREFIX.search(prefix) if prefix != window else None
-    if found is None:
+    # 끝에서부터 읽는다. 앞에서부터 찾으면 낱말마다 끝까지 다시 본다.
+    found = _WORD.match(prefix[::-1]) if prefix != window else None
+    if found is None or re.search("[0-9]", found[0]):
         return None, False
-    alias = found["alias"]
-    before = prefix[: found.start()]
+    before = prefix[: -len(found[0])]
+    alias = prefix[len(before) :]
     if alias == "법":
         if _CURRENT_LAW_PREFIX.search(before):
             return None, True
