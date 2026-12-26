@@ -98,9 +98,12 @@ def _starts_with_double_quoted_field(lines: Sequence[str], delimiter: str) -> bo
     return any(found.group(1) for found in opening.finditer("".join(lines)))
 
 
-def _with_doubled_quotes(lines: Iterator[str], delimiter: str) -> Iterator[str]:
+def _with_doubled_quotes(
+    lines: Iterator[str], delimiter: str, *, spaced: bool = False
+) -> Iterator[str]:
     r"""큰따옴표로 묶은 칸 안의 `\"`를 표준 CSV의 `""`로 바꾼다. 묶지 않은 칸은 그대로 둔다."""
-    opening = re.compile(f'(?:^|{re.escape(delimiter)})"')
+    gap = "[ \t]*" if spaced else ""
+    opening = re.compile(f'(?:^|{re.escape(delimiter)}){gap}"')
     quoted = False
     for line in lines:
         parts: list[str] = []
@@ -127,7 +130,9 @@ class _Reading:
     ) -> Iterator[list[str]]:
         """`strict`면 닫는 따옴표 바로 뒤에 다른 글자가 붙은 행에서 csv.Error를 낸다."""
         return csv.reader(
-            _with_doubled_quotes(lines, delimiter) if self.backslash_quotes else lines,
+            _with_doubled_quotes(lines, delimiter, spaced=self.skipinitialspace)
+            if self.backslash_quotes
+            else lines,
             delimiter=delimiter,
             quotechar=self.quotechar,
             skipinitialspace=self.skipinitialspace,
@@ -140,6 +145,8 @@ _OTHER_READINGS = (
     _Reading(skipinitialspace=True),  # 쉼표와 큰따옴표 사이에 빈칸을 둔 파일
     _Reading(backslash_quotes=True),  # 칸 안의 따옴표를 \"로 적은 파일
     _Reading(quotechar="'"),  # 작은따옴표로 묶은 파일
+    _Reading(skipinitialspace=True, backslash_quotes=True),  # 빈칸과 역슬래시를 함께 쓴 파일
+    _Reading(quotechar="'", skipinitialspace=True),  # 빈칸과 작은따옴표를 함께 쓴 파일
 )
 
 
@@ -249,18 +256,66 @@ def _trimmed_blocks(counts: Sequence[int], *, width: int, rows_before: int) -> f
     return frozenset(short)
 
 
+def _closes_at_a_field_start(record: _Record, reading: _Reading, *, delimiter: str) -> bool:
+    """뒤의 줄에서 칸을 여는 자리의 따옴표에 닫히고 그 뒤에 글자가 이어지는가.
+
+    칸 수가 맞아 보여도, 뒤의 행에서 칸을 여는 따옴표가 앞 행의 열린 따옴표를 닫았다면
+    그 행까지 한 칸으로 삼킨 것이다. 닫는 따옴표 뒤에 말이 붙은 두 줄 글은 그렇지 않다.
+    """
+    lines = (
+        list(_with_doubled_quotes(iter(record.lines), delimiter, spaced=reading.skipinitialspace))
+        if reading.backslash_quotes
+        else record.lines
+    )
+    quote = reading.quotechar
+    quoted = False
+    field_start = True
+    for number, line in enumerate(lines):
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if quoted:
+                if char != quote:
+                    index += 1
+                    continue
+                if index + 1 < len(line) and line[index + 1] == quote:
+                    index += 2
+                    continue
+                before = line[:index].rstrip(" \t")
+                rest = line[index + 1 :]
+                after = rest.lstrip(" \t") if reading.skipinitialspace else rest
+                opens_a_field = not before or before[-1] == delimiter
+                if number and opens_a_field and after and after[0] not in (delimiter, "\r", "\n"):
+                    return True
+                quoted = False
+                field_start = False
+            elif char == quote and field_start:
+                quoted = True
+                field_start = False
+            elif char == delimiter:
+                field_start = True
+            elif char not in " \t" or not reading.skipinitialspace:
+                field_start = False
+            index += 1
+    return False
+
+
 def _swallows_rows(record: _Record, reading: _Reading, *, delimiter: str, width: int) -> bool:
     """닫히지 않은 따옴표 때문에 뒤의 행까지 한 칸으로 읽혔는가."""
     if len(record.lines) == 1:
         return False
     if not record.closed:
         return True
-    if len(record.cells) == width or width == 1:
+    if width == 1:
         return False
-    full = [line.count(delimiter) >= width - 1 for line in record.lines]
-    if not (full[0] and any(full[1:])):
+    if _closes_at_a_field_start(record, reading, delimiter=delimiter):
+        return True
+    # 칸 수가 어긋난 채 사이에 온전한 행이 끼어 있고 따옴표도 깨졌으면 행을 삼킨 것이다.
+    inner = record.lines[1:-1]
+    if len(record.cells) == width or not any(
+        line.count(delimiter) == width - 1 and reading.quotechar not in line for line in inner
+    ):
         return False
-    # 뒤의 행에서 칸을 여는 따옴표에 닫혔다면 그 따옴표 바로 뒤에 글자가 이어진다.
     try:
         next(reading.rows(iter(record.lines), delimiter, strict=True))
     except csv.Error:

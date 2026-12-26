@@ -430,6 +430,11 @@ def _char_bucket(ch: str) -> str:
 
 def _try_fixed_width_strategy(values: Sequence[str]) -> _CandidateDecomposition | None:
     """전략 C: 고정 길이 코드(`202604010001` 등)를 위치별 상수·날짜·순번 블록으로 슬라이싱한다."""
+    # 숫자가 없는 글자 값(인명·단어·문장)은 고정폭 코드가 아니므로 글자 위치로 자르지 않는다.
+    has_digit = sum(any(_ASCII_DIGITS_RE.fullmatch(ch) for ch in v) for v in values)
+    if has_digit / len(values) < MIN_COVERAGE:
+        return None
+
     len_counts = Counter(len(v) for v in values)
     dom_len, dom_cnt = len_counts.most_common(1)[0]
     if dom_len < 4 or dom_len > 32 or dom_cnt / len(values) < MIN_COVERAGE:
@@ -439,7 +444,9 @@ def _try_fixed_width_strategy(values: Sequence[str]) -> _CandidateDecomposition 
 
     # 1) 순수 숫자 고정폭 코드의 YYYYMMDD / YYYYMM 접두사 + 순번 우선 분해
     #    (같은 달 표본에서 앞 7자리 '2026040'이 상수로 과적합되는 것을 방지한다.)
-    if dom_len >= 10 and all(_ASCII_DIGITS_RE.fullmatch(v) for v in same_len):
+    #    한 건에 글자가 섞였더라도(5%까지) 날짜 접두사 분해는 그대로 시도한다.
+    digit_ratio = sum(1 for v in same_len if _ASCII_DIGITS_RE.fullmatch(v)) / len(same_len)
+    if dom_len >= 10 and digit_ratio >= 0.95:
         if sum(_is_valid_yyyymmdd(v[:8]) for v in same_len) / len(same_len) >= 0.95:
             tok_rows = [[v[:8], v[8:]] if len(v) == dom_len else [v] for v in values]
             cand = _build_decomposition_from_token_rows(

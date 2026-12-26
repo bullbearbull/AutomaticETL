@@ -281,6 +281,7 @@ class _ChildCandidate:
     category: ColumnRoleCategory
     unique_count: int
     is_unique: bool
+    row_count: int = 0
     likely_surrogate_index: bool = False
     slot_name: str | None = None
     slot_extract_hint: str | None = None
@@ -351,6 +352,7 @@ def _collect_child_candidates(
                         category=cls.category,
                         unique_count=cls.unique_count,
                         is_unique=(cls.missing_count == 0 and cls.cardinality_ratio >= 0.999),
+                        row_count=bundle.source.row_count,
                         likely_surrogate_index=bool(
                             cls.index_meta is not None and cls.index_meta.likely_surrogate_index
                         ),
@@ -414,8 +416,16 @@ def _discover_cross_table_fks(
                 continue
             if not _types_compatible_for_fk(child.physical_type, parent.physical_type):
                 continue
-            # 자식의 고유값 수가 부모보다 지나치게 많으면 포함률 95% 불가능(조기 프루닝)
-            if child.unique_count > max(parent.unique_count * 1.15, parent.unique_count + 2):
+            # 고유값이 부모보다 지나치게 많아도 포함률은 행 기준이라 고아 행이 적으면 채택된다.
+            # 부모에 없는 고유값이 한 행씩만 차지해도 기준에 못 미칠 때만 조기 프루닝한다.
+            # 고유값은 글자 그대로 센 수라 "00123"과 "123"처럼 같은 키가 둘로 세어질 수 있으므로,
+            # 고유값 수가 부모와 비슷하면 그대로 두고 본다.
+            if child.unique_count > max(parent.unique_count * 1.15, parent.unique_count + 2) and (
+                child.slot_name is not None
+                or child.row_count <= 0
+                or 1 - (child.unique_count - parent.unique_count) / child.row_count
+                < min_inclusion_rate
+            ):
                 continue
 
             name_sim = _semantic_name_similarity(

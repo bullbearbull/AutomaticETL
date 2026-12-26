@@ -89,7 +89,8 @@ _RASTER_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"
 
 _NUMBERED_HEADING_RE = re.compile(r"^(?:\d+(?:\.\d+)*\.?|제\s*\d+\s*[장절관조항])\s+\S")
 _EXISTING_LIST_PREFIX_RE = re.compile(
-    r"^(?:\d+(?:\.\d+)*[.)]|[가-하ㄱ-ㅎ][.)]|[•·▪▫◦○●□■▸▹►▶\-\u2013\u2014*])\s*"
+    r"^(?:\d+(?:\.\d+)+[.)]?(?=\s)|\d+[.)](?!\d)|[가-하ㄱ-ㅎ][.)]"
+    r"|[•·▪▫◦○●□■▸▹►▶\-\u2013\u2014*])\s*"
 )
 _SECTION_NUM_RE = re.compile(r"(\d+)")
 _HWPX_METADATA_DAMAGED_WARNING = (
@@ -696,6 +697,19 @@ def _make_slot_bbox(
     )
 
 
+def _has_non_text_content(blocks: Sequence[Block]) -> bool:
+    """글자로 드러나지 않는 그림·표 같은 내용이 블록 안에 있는지 본다."""
+    nodes = load_rhwp_nodes()
+    for blk in blocks:
+        if isinstance(blk, (nodes.PictureBlock, nodes.TableBlock)):
+            return True
+        if isinstance(
+            blk, (nodes.CaptionBlock, nodes.FootnoteBlock, nodes.EndnoteBlock)
+        ) and _has_non_text_content(blk.blocks):
+            return True
+    return False
+
+
 def _convert_table_block(
     tbl: TableBlock,
     *,
@@ -739,6 +753,9 @@ def _convert_table_block(
         trimmed_cols > 1
         and all(grid[r][trimmed_cols - 1] == "" for r in range(row_count))
         and not any(c.col < trimmed_cols - 1 < c.col + c.col_span for c in cells_out)
+        and not any(
+            c.col == trimmed_cols - 1 and _has_non_text_content(c.blocks) for c in tbl.cells
+        )
     ):
         trimmed_cols -= 1
     if trimmed_cols < col_count:
@@ -754,7 +771,7 @@ def _convert_table_block(
 
     header_row_flag_count = 0
     for r_idx in range(row_count):
-        if any(c.row == r_idx and c.role in ("column_header", "row_header") for c in tbl.cells):
+        if any(c.row == r_idx and c.role == "column_header" for c in tbl.cells):
             header_row_flag_count = r_idx + 1
         elif header_row_flag_count > 0:
             break

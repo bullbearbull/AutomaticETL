@@ -138,13 +138,32 @@ class AnalysisContext:
                     )
                     self.connection.execute(f"CREATE TABLE {RAW_TABLE} ({column_definitions})")
                 else:
-                    self.connection.execute(
+                    load_query = (
                         f"CREATE TABLE {RAW_TABLE} AS SELECT * FROM read_csv(?, "
                         f"header=false, skip={self.spec.skip_lines}, "
                         f"columns={{{columns_spec}}}, "
-                        f"allow_quoted_nulls=false, delim='{self.spec.delimiter}')",
-                        [str(self.spec.load_path)],
+                        f"allow_quoted_nulls=false, delim='{self.spec.delimiter}'"
                     )
+                    try:
+                        self.connection.execute(load_query + ")", [str(self.spec.load_path)])
+                    except duckdb.Error:
+                        # strict_mode(기본 true)는 \r\n·\r·\n이 섞인 줄바꿈을
+                        # 거부해 probe(csv 모듈)가 받아들인 파일을 적재하지 못한다.
+                        # 그럴 때만 strict_mode=false로 한 번 더 읽는다. 이때
+                        # 감지기는 이스케이프를 ''로 골라 ""를 풀지 않으므로
+                        # quote·escape를 csv 모듈처럼 못 박는다.
+                        self.connection.execute(
+                            load_query + ", strict_mode=false, quote='\"', escape='\"')",
+                            [str(self.spec.load_path)],
+                        )
+                    if len(self.columns) == 1:
+                        # 한 열 파일은 DuckDB가 빈 줄을 값이 NULL인 행으로 읽는다.
+                        # probe는 빈 줄을 데이터 행으로 세지 않으므로 지운다
+                        # (따옴표로 감싼 빈 값 ''은 NULL이 아니라 남는다).
+                        self.connection.execute(
+                            f"DELETE FROM {RAW_TABLE} "
+                            f"WHERE {quote_identifier(self.columns[0].column_id)} IS NULL"
+                        )
                 # 적재한 행 수와 감지한 행 수가 같은지 대조한다. 어긋나면 빈 줄
                 # 건너뛰기가 파일과 다르게 흘러 헤더가 데이터로 들어갔다는 뜻이다.
                 loaded = self.connection.execute(f"SELECT COUNT(*) FROM {RAW_TABLE}").fetchone()

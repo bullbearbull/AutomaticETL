@@ -307,11 +307,11 @@ def apply_layout_nms(
         ElementKind.FIGURE_IMAGE,
         ElementKind.VECTOR_DIAGRAM,
     }
+    # 캡션은 그림·표에 딸린 별도 글이라 안에 들어 있어도 지우지 않는다.
     inner_suppressible_kinds = {
         ElementKind.PARAGRAPH,
         ElementKind.HEADING,
         ElementKind.LIST_ITEM,
-        ElementKind.CAPTION,
         ElementKind.FORMULA_OR_CODE,
     }
 
@@ -383,7 +383,9 @@ def sort_layout_boxes_reading_order(
             for idx, b in enumerate(ordered, 1)
         ]
 
-    # 2단 레이아웃 여부 판단: 중앙선(50%)을 가로지르지 않는 좌·우 반폭 박스가 각 2개 이상
+    # 2단 레이아웃 여부 판단: 중심이 좌·우에 있는 단 박스와 전폭 박스를 나눈다.
+    # 넓은 본문 단과 좁은 옆 단도 단으로 보되, 전폭 제목이 있을 때만 한쪽이
+    # 한 상자뿐인 경우까지 2단으로 본다.
     mid_x = page_width_px * 0.5
     margin = page_width_px * 0.03
     left_narrow: list[DetectedLayoutBox] = []
@@ -393,14 +395,17 @@ def sort_layout_boxes_reading_order(
     for b in boxes:
         x0, _y0, x1, _y1 = b.bbox_px
         bw = x1 - x0
-        if x1 <= mid_x + margin and bw <= page_width_px * 0.56:
+        center_x = (x0 + x1) * 0.5
+        if center_x < mid_x - margin and bw <= page_width_px * 0.68:
             left_narrow.append(b)
-        elif x0 >= mid_x - margin and bw <= page_width_px * 0.56:
+        elif center_x > mid_x + margin and bw <= page_width_px * 0.68:
             right_narrow.append(b)
         else:
             full_width.append(b)
 
-    is_two_col = len(left_narrow) >= 2 and len(right_narrow) >= 2
+    is_two_col = bool(left_narrow and right_narrow) and (
+        (len(left_narrow) >= 2 and len(right_narrow) >= 2) or bool(full_width)
+    )
 
     if not is_two_col:
         # 단일 컬럼: y0 기준 정렬(거의 같은 줄이면 x0 오름차순)
@@ -559,7 +564,13 @@ def _build_downsampled_masks(
                     x_start = gx * step
                     x_end = min(w, x_start + step)
                     for x in range(x_start, x_end, sub):
-                        if px[row_off + x * ch] < ink_threshold:
+                        off = row_off + x * ch
+                        gray = px[off]
+                        if ch == 2:
+                            # 투명한 픽셀은 흰 종이 위에 겹친 밝기로 본다.
+                            alpha = px[off + 1]
+                            gray = (gray * alpha + 255 * (255 - alpha)) // 255
+                        if gray < ink_threshold:
                             row_ink[gx] = 1
                             break
         return ink, color, gw, gh, step
@@ -582,6 +593,12 @@ def _build_downsampled_masks(
                     r = px[off]
                     g = px[off + 1]
                     b = px[off + 2]
+                    if ch == 4:
+                        # 투명한 픽셀은 흰 종이 위에 겹친 색으로 본다.
+                        alpha = px[off + 3]
+                        r = (r * alpha + 255 * (255 - alpha)) // 255
+                        g = (g * alpha + 255 * (255 - alpha)) // 255
+                        b = (b * alpha + 255 * (255 - alpha)) // 255
                     if not row_ink[gx] and ((r * 77 + g * 150 + b * 29) >> 8) < ink_threshold:
                         row_ink[gx] = 1
                     if not row_col[gx] and (max(r, g, b) - min(r, g, b)) > color_diff_threshold:
@@ -1103,12 +1120,16 @@ def _decode_image_to_rgb_array(inp: LayoutDetectionInput, np_mod: Any) -> Any:
             gray = arr.reshape((decoded.height, decoded.width, 1))
             return np_mod.repeat(gray, 3, axis=2)
         if decoded.channels == 2:
-            ga = arr.reshape((decoded.height, decoded.width, 2))
-            return np_mod.repeat(ga[:, :, :1], 3, axis=2)
+            ga = arr.reshape((decoded.height, decoded.width, 2)).astype(np_mod.float32)
+            # 투명한 픽셀은 흰 종이 위에 겹친 밝기로 본다.
+            gray = ga[:, :, :1] * (ga[:, :, 1:] / 255.0) + 255.0 * (1.0 - ga[:, :, 1:] / 255.0)
+            return np_mod.repeat(gray, 3, axis=2).astype(np_mod.uint8)
         if decoded.channels == 3:
             return arr.reshape((decoded.height, decoded.width, 3))
         if decoded.channels == 4:
-            return arr.reshape((decoded.height, decoded.width, 4))[:, :, :3]
+            rgba = arr.reshape((decoded.height, decoded.width, 4)).astype(np_mod.float32)
+            alpha = rgba[:, :, 3:] / 255.0
+            return (rgba[:, :, :3] * alpha + 255.0 * (1.0 - alpha)).astype(np_mod.uint8)
 
     # JPEG/WebP 등은 선택 의존성 Pillow가 있을 때 디코딩 폴백
     try:

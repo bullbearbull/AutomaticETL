@@ -84,6 +84,14 @@ def _union_area_bboxes(visuals: list[VisualRegion]) -> float:
     return total
 
 
+def _is_composite_scan_region(region: VisualRegion) -> bool:
+    """여러 그림으로 나뉜 전체 슬라이드 스캔 영역인지 판별한다."""
+    return (
+        region.element_kind == ElementKind.SCANNED_PAGE
+        and region.recommended_strategy == ParseStrategy.VLM_FULL_PAGE
+    )
+
+
 def _apply_layout_detection_to_slide(
     item: AnalyzedSlide,
     *,
@@ -92,6 +100,12 @@ def _apply_layout_detection_to_slide(
     """스캔/스크린샷 전용 슬라이드에 레이아웃 객체 탐지를 적용해 세부 영역으로 분기한다."""
     if not item.is_full_slide_scan or not item.visual_images:
         return item
+
+    scan_visuals = [v for v in item.visuals if v.element_kind == ElementKind.SCANNED_PAGE]
+    if any(_is_composite_scan_region(v) for v in scan_visuals):
+        return item
+    scan_ids = {v.region_id for v in scan_visuals} or set(item.visual_images)
+    preserved_visuals = [v for v in item.visuals if v.region_id not in scan_ids]
 
     dom_img = next(iter(item.visual_images.values()))
     if not dom_img.raw_bytes:
@@ -128,16 +142,17 @@ def _apply_layout_detection_to_slide(
         image_height_px=img_h,
         detector_name=layout_detector.name,
         skip_header_footer=True,
-        start_index=1,
+        start_index=len(preserved_visuals) + 1,
     )
     if not region_pairs:
         return item
 
     new_visuals = [reg for reg, _ in region_pairs]
+    combined_visuals = [*preserved_visuals, *new_visuals]
     crop_rects = {reg.region_id: px_rect for reg, px_rect in region_pairs}
 
-    # 기존 SCANNED_PAGE 블록을 세분화된 시각 블록(읽기 순서 보존)으로 교체
-    non_visual_blocks = [b for b in item.blocks if b.visual_region_id is None]
+    # 기존 SCANNED_PAGE 블록만 세분화된 시각 블록(읽기 순서 보존)으로 교체
+    kept_blocks = [b for b in item.blocks if b.visual_region_id not in scan_ids]
     new_vis_blocks = [
         DocumentBlock(
             block_id=f"{v.region_id}_blk",
@@ -155,16 +170,16 @@ def _apply_layout_detection_to_slide(
     ]
     # 발표자 노트·주석이 있다면 마지막에 유지
     trailing_suffixes = ("_notes", "_comments")
-    trailing_blocks = [b for b in non_visual_blocks if b.block_id.endswith(trailing_suffixes)]
-    other_blocks = [b for b in non_visual_blocks if not b.block_id.endswith(trailing_suffixes)]
+    trailing_blocks = [b for b in kept_blocks if b.block_id.endswith(trailing_suffixes)]
+    other_blocks = [b for b in kept_blocks if not b.block_id.endswith(trailing_suffixes)]
     combined_blocks = [
         blk.model_copy(update={"reading_order": idx})
         for idx, blk in enumerate([*other_blocks, *new_vis_blocks, *trailing_blocks], 1)
     ]
 
     slide_area = max(1.0, item.raw.width_pt * item.raw.height_pt)
-    vis_area_ratio = round(clamp(_union_area_bboxes(new_visuals) / slide_area, 0.0, 1.0), 4)
-    has_vlm = any(v.recommended_strategy == ParseStrategy.VLM_REGION for v in new_visuals)
+    vis_area_ratio = round(clamp(_union_area_bboxes(combined_visuals) / slide_area, 0.0, 1.0), 4)
+    has_vlm = any(v.recommended_strategy == ParseStrategy.VLM_REGION for v in combined_visuals)
     new_primary = ParseStrategy.VLM_REGION if has_vlm else ParseStrategy.EMBEDDED_IMAGE_OCR
 
     non_vis_routes = [r for r in item.route.regions if not r.requires_vision]
@@ -178,7 +193,7 @@ def _apply_layout_detection_to_slide(
             reason=v.reason,
             requires_vision=True,
         )
-        for v in new_visuals
+        for v in combined_visuals
     ]
     all_routes = [*non_vis_routes, *vis_routes]
     all_strats = [r.strategy for r in all_routes]
@@ -188,7 +203,7 @@ def _apply_layout_detection_to_slide(
     summary_parts = ", ".join(f"{k} {cnt}" for k, cnt in kind_counts.items())
     new_metrics = item.route.metrics.model_copy(
         update={
-            "visual_region_count": len(new_visuals),
+            "visual_region_count": len(combined_visuals),
             "visual_area_ratio": vis_area_ratio,
         }
     )
@@ -212,8 +227,12 @@ def _apply_layout_detection_to_slide(
     return AnalyzedSlide(
         raw=item.raw,
         tables=item.tables,
-        visuals=new_visuals,
-        visual_images={},
+        visuals=combined_visuals,
+        visual_images={
+            v.region_id: item.visual_images[v.region_id]
+            for v in preserved_visuals
+            if v.region_id in item.visual_images
+        },
         blocks=combined_blocks,
         header_footer_blocks=item.header_footer_blocks,
         route=new_route,
@@ -248,6 +267,7 @@ def _extract_crop_for_pptx_visual(
 
     encoded: EncodedImage | None = None
     via_embedded = False
+    allow_embedded = not _is_composite_scan_region(region)
 
     if layout_crop_rect is not None and decoded_layout_page is not None:
         encoded = crop_decoded_image(decoded_layout_page, *layout_crop_rect)
@@ -260,7 +280,13 @@ def _extract_crop_for_pptx_visual(
     )
 
     # 표준 래스터 이미지(PNG/JPG 등)는 렌더러 없이 원본 바이트 즉시 사용
-    if encoded is None and is_direct_raster and embedded_img is not None and embedded_img.raw_bytes:
+    if (
+        encoded is None
+        and allow_embedded
+        and is_direct_raster
+        and embedded_img is not None
+        and embedded_img.raw_bytes
+    ):
         encoded = EncodedImage(
             data=embedded_img.raw_bytes,
             extension=embedded_img.extension,
@@ -282,6 +308,7 @@ def _extract_crop_for_pptx_visual(
     # 렌더러가 없거나 실패해도 내장 벡터/VML 미리보기(.svg/.emf/.wmf 등)가 있으면 보존
     if (
         encoded is None
+        and allow_embedded
         and has_embedded_bytes
         and embedded_img is not None
         and embedded_img.raw_bytes

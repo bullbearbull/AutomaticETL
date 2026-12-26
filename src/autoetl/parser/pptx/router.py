@@ -175,6 +175,16 @@ def _count_usable_chars(text: str) -> tuple[int, int]:
     return total, usable
 
 
+def _rect_center_inside(
+    outer: tuple[float, float, float, float],
+    inner: tuple[float, float, float, float],
+) -> bool:
+    """안쪽 상자의 중심점이 바깥 상자 안에 있는지 판단한다."""
+    cx = (inner[0] + inner[2]) / 2.0
+    cy = (inner[1] + inner[3]) / 2.0
+    return outer[0] <= cx <= outer[2] and outer[1] <= cy <= outer[3]
+
+
 def estimate_deck_body_font_size(slides: list[RawSlideData]) -> float | None:
     """전체 슬라이드에서 본문(제목·머리글/바닥글 제외) 글꼴 크기 중앙값을 추정한다."""
     sizes: list[float] = []
@@ -208,7 +218,8 @@ def find_repeating_pptx_logos(slides: list[RawSlideData]) -> set[str]:
                 seen_in_slide.add(img.media_part)
         for media_part in seen_in_slide:
             counts[media_part] += 1
-    threshold = max(3, int(len(slides) * 0.6))
+    # 슬라이드 수의 60% 이상(올림, 최소 2장)에 반복되면 로고로 본다.
+    threshold = max(2, (len(slides) * 3 + 4) // 5)
     return {mp for mp, cnt in counts.items() if cnt >= threshold}
 
 
@@ -255,7 +266,8 @@ def find_repeating_pptx_headers_footers(
         for pat in seen_bot:
             bot_counts[pat] += 1
 
-    threshold = max(3, int(len(slides) * 0.40))
+    # 슬라이드 수의 40% 이상(올림, 최소 2장)에 반복되면 머리글/바닥글로 본다.
+    threshold = max(2, (len(slides) * 2 + 4) // 5)
     rep_top = {pat for pat, cnt in top_counts.items() if cnt >= threshold}
     rep_bot = {pat for pat, cnt in bot_counts.items() if cnt >= threshold}
     return rep_top, rep_bot
@@ -655,7 +667,6 @@ def analyze_slide(
             visual_images[region_id] = prev
 
     # 3. 삽입 이미지 분류(반복 로고·아이콘·배경 벽지 필터링 + 픽토그램 군집 압축 + 스캔 판정)
-    has_title_ph = any(sp.ph_type in title_ph_types for sp in content_shapes)
     meaningful_imgs: list[tuple[RawPptxImage, tuple[float, float, float, float]]] = []
     for img in slide.images:
         rect = _clip_rect(img.rect_pt, sw, sh)
@@ -666,13 +677,24 @@ def analyze_slide(
             continue
         if img.media_part in repeating_logos and cov < 0.08:
             continue
-        if cov >= 0.85 and (
-            usable_chars >= 25
-            or (has_title_ph and usable_chars >= 6)
-            or len(tables) >= 1
-            or len(slide.smartarts) >= 1
-        ):
-            continue
+        if cov >= 0.85:
+            # 전체 배경 벽지 여부는 그림 상자 위에 얹힌 내용만 보고 판단한다.
+            overlay_chars = 0
+            overlay_title = False
+            for sp in content_shapes:
+                if not _rect_center_inside(rect, _clip_rect(sp.rect_pt, sw, sh)):
+                    continue
+                if sp.ph_type in title_ph_types:
+                    overlay_title = True
+                overlay_chars += _count_usable_chars(sp.full_text)[1]
+            overlay_objects = any(
+                _rect_center_inside(rect, (t.bbox.x0, t.bbox.top, t.bbox.x1, t.bbox.bottom))
+                for t in tables
+            ) or any(
+                _rect_center_inside(rect, _clip_rect(sa.rect_pt, sw, sh)) for sa in slide.smartarts
+            )
+            if overlay_chars >= 25 or (overlay_title and overlay_chars >= 6) or overlay_objects:
+                continue
         meaningful_imgs.append((img, rect))
 
     img_coverage = clamp(_union_area([r for _, r in meaningful_imgs]) / slide_area, 0.0, 1.0)
@@ -826,14 +848,18 @@ def analyze_slide(
         or (len(flowchart_shapes) >= 4 and len(slide.connectors) >= 1)
     )
     if has_diagram_cluster and not is_full_slide_scan:
+        # 곧게 그은 가로·세로 연결선은 한 변이 0이라 길이가 있는(가로 또는 세로) 것만 남긴다.
         diag_rects = [
-            _clip_rect(c.rect_pt, sw, sh) for c in slide.connectors if _rect_area(c.rect_pt) > 0
+            _clip_rect(c.rect_pt, sw, sh)
+            for c in slide.connectors
+            if c.rect_pt[2] > c.rect_pt[0] or c.rect_pt[3] > c.rect_pt[1]
         ]
         connected_ids = {
             sid for c in slide.connectors for sid in (c.start_shape_id, c.end_shape_id) if sid
         }
+        flowchart_ids = {sp.shape_id for sp in flowchart_shapes}
         for sp in slide.shapes:
-            if sp.shape_id in connected_ids or is_flowchart_preset(sp.prst_geom):
+            if sp.shape_id in connected_ids or sp.shape_id in flowchart_ids:
                 diag_rects.append(_clip_rect(sp.rect_pt, sw, sh))
         if diag_rects:
             dx0 = min(r[0] for r in diag_rects)
@@ -846,7 +872,7 @@ def analyze_slide(
                 node_hints = [
                     sp.full_text.splitlines()[0].strip()[:60]
                     for sp in slide.shapes
-                    if (sp.shape_id in connected_ids or is_flowchart_preset(sp.prst_geom))
+                    if (sp.shape_id in connected_ids or sp.shape_id in flowchart_ids)
                     and sp.full_text
                 ]
                 combined_hints = list(dict.fromkeys([*diagram_edges, *node_hints]))[:30]

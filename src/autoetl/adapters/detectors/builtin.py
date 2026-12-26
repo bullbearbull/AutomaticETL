@@ -36,14 +36,16 @@ __all__ = ["BUILTIN_DETECTORS", "EXCEL_SERIAL_MAX", "EXCEL_SERIAL_MIN", "parse_d
 _UNSIGNED_INT = re.compile(r"^\d+$", re.ASCII)
 _SIGNED_INT = re.compile(r"^[+-]?\d+$", re.ASCII)
 _DECIMAL = re.compile(r"^[₩$\s]*[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?원?[\s]*$", re.ASCII)
+# '-₩3,000'처럼 부호가 통화 기호 앞에 오는 표기.
+_SIGN_FIRST_DECIMAL = re.compile(r"^\s*[+-][₩$]\s*(\d{1,3}(,\d{3})+|\d+)(\.\d+)?원?\s*$", re.ASCII)
 _FLOAT = re.compile(r"^[+-]?\d+(\.\d+)?[eE][+-]?\d+$", re.ASCII)
 # The domain alternatives avoid overlapping repetitions while keeping the original language.
 _EMAIL = re.compile(
     r"^[^@\s]+@(?:[^@\s]\.[^@\s]+|[^@\s][^@\s.]+\.[^@\s]+)$",
     re.ASCII,
 )
-_URL = re.compile(r"^https?://\S+$", re.ASCII)
-_TIME = re.compile(r"^(\d{1,2}):(\d{2})(:(\d{2}))?$", re.ASCII)
+_URL = re.compile(r"^https?://\S+$", re.ASCII | re.IGNORECASE)
+_TIME = re.compile(r"^(\d{1,2}):(\d{2})(:(\d{2})(?:\.\d{1,6})?)?$", re.ASCII)
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?$", re.ASCII)
 _DENSE_DATE = re.compile(r"[0-9]{8}")
 
@@ -180,7 +182,7 @@ def _detect_date(sample: ColumnSample) -> TypeGuess | None:
     - 같은 컬럼에 문자열 날짜 형식 값이 하나라도 있다(형식 혼재).
     - 컬럼 이름이 날짜형 힌트다(date·dt·일자·날짜·일시).
     """
-    text_dates = [value for value in sample.values if _is_date_text(value)]
+    text_dates = [value for value in sample.values if _is_date_text(value.strip())]
     serial_fit = _fit(sample.values, _is_excel_serial)
     # 문자열 날짜가 '하나만' 있으면 게이트가 열리지 않는다(재검토 2차: 이름 힌트
     # 없는 2만~6만 정수에 yyyyMMdd 값 하나가 섞이면 가격이 통째로 날짜가 됐다).
@@ -226,9 +228,9 @@ def _detect_code(sample: ColumnSample) -> TypeGuess | None:
 
 def _decimal_parts(value: str) -> tuple[int, int] | None:
     """콤마·통화 기호를 뺀 (정수부 자릿수, 소수부 자릿수). 아니면 None."""
-    if _DECIMAL.fullmatch(value) is None:
+    if _DECIMAL.fullmatch(value) is None and _SIGN_FIRST_DECIMAL.fullmatch(value) is None:
         return None
-    digits = value.strip().strip("₩$").removesuffix("원").replace(",", "").replace(" ", "")
+    digits = re.sub(r"[₩$,\s]", "", value).removesuffix("원")
     unsigned = digits.lstrip("+-")
     int_part, _, frac_part = unsigned.partition(".")
     int_digits = len(int_part.lstrip("0")) or 1  # '0.5'의 정수부는 자릿수 1로 센다

@@ -132,8 +132,15 @@ def _file_columns(
             continue
         # 원본에 자동 번호와 이름이 같은 열이 있으면 앞서 저장할 때 `_2`를 붙여 따로 두었다.
         beside = named({number})
-        if any(src == columns[number] and col in stored.types for col, src in beside.items()):
-            return beside
+        moved = [
+            col for col, src in beside.items() if src == columns[number] and col in stored.types
+        ]
+        if not moved:
+            continue
+        # 파일에 `_2`로 따로 둔 열 이름이 그대로 있으면 표에서 내보낸 파일이므로 그 이름대로 맞춘다.
+        if any(col in columns for col in moved):
+            return columns
+        return beside
     return columns
 
 

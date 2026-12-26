@@ -40,11 +40,24 @@ from autoetl.parser.xlsx import XlsxDocumentAdapter
 
 _ADAPTER_REGISTRY: dict[str, DocumentFormatAdapter] = {}
 
+#: 한 번에 고를 수 있는 페이지 수의 상한. 이보다 크면 입력 실수로 본다.
+_MAX_SELECTED_PAGES = 1_000_000
+
+
+def _normalize_extension(ext: str) -> str:
+    """확장자 표기를 점으로 시작하는 소문자 형태로 맞춘다."""
+    cleaned = "".join(ext.split()).lower().rstrip(".")
+    if not cleaned:
+        return ""
+    return cleaned if cleaned.startswith(".") else f".{cleaned}"
+
 
 def register_adapter(adapter: DocumentFormatAdapter) -> None:
     """확장자별 문서 형식 어댑터를 등록한다."""
     for ext in adapter.extensions:
-        _ADAPTER_REGISTRY[ext.lower()] = adapter
+        normalized = _normalize_extension(ext)
+        if normalized:
+            _ADAPTER_REGISTRY[normalized] = adapter
 
 
 def supported_extensions() -> tuple[str, ...]:
@@ -54,7 +67,12 @@ def supported_extensions() -> tuple[str, ...]:
 
 def get_adapter_for_path(source_path: Path) -> DocumentFormatAdapter:
     """입력 파일의 확장자에 맞는 어댑터를 찾는다. 미지원 형식이면 ParserInputError."""
-    ext = source_path.suffix.lower()
+    # 이름 끝에 공백·점이 붙어도(다운로드·공유 과정에서 흔하다) 확장자로 본다.
+    trimmed = source_path.name.rstrip(" .")
+    suffix = Path(trimmed).suffix
+    if not suffix and trimmed.startswith("."):
+        suffix = trimmed
+    ext = _normalize_extension(suffix)
     adapter = _ADAPTER_REGISTRY.get(ext)
     if adapter is None:
         supported = ", ".join(supported_extensions()) or "(없음)"
@@ -62,6 +80,14 @@ def get_adapter_for_path(source_path: Path) -> DocumentFormatAdapter:
             f"지원하지 않는 문서 형식이다: '{ext or '(확장자 없음)'}' (현재 지원: {supported})"
         )
     return adapter
+
+
+def _page_number(token: str) -> int:
+    """십진 숫자 토큰을 페이지 번호로 바꾼다. 자릿수가 과하면 입력 오류다."""
+    try:
+        return int(token)
+    except ValueError:
+        raise ParserInputError("페이지 번호의 자릿수가 너무 많다.") from None
 
 
 def parse_page_selection(spec: str) -> tuple[int, ...]:
@@ -72,6 +98,7 @@ def parse_page_selection(spec: str) -> tuple[int, ...]:
 
     pages: list[int] = []
     seen: set[int] = set()
+    expanded = 0
     for part in cleaned.split(","):
         token = part.strip()
         if not token:
@@ -84,10 +111,13 @@ def parse_page_selection(spec: str) -> tuple[int, ...]:
                 or not pieces[1].strip().isdecimal()
             ):
                 raise ParserInputError(f"잘못된 페이지 범위 형식이다: '{token}'")
-            start = int(pieces[0].strip())
-            end = int(pieces[1].strip())
+            start = _page_number(pieces[0].strip())
+            end = _page_number(pieces[1].strip())
             if start < 1 or end < start:
                 raise ParserInputError(f"페이지 범위가 올바르지 않다: '{token}'")
+            expanded += end - start + 1
+            if expanded > _MAX_SELECTED_PAGES:
+                raise ParserInputError("고른 페이지 수가 너무 많다.")
             for p in range(start, end + 1):
                 if p not in seen:
                     seen.add(p)
@@ -95,13 +125,23 @@ def parse_page_selection(spec: str) -> tuple[int, ...]:
         else:
             if not token.isdecimal():
                 raise ParserInputError(f"잘못된 페이지 번호다: '{token}'")
-            p = int(token)
+            p = _page_number(token)
             if p < 1:
                 raise ParserInputError(f"페이지 번호는 1 이상이어야 한다: '{token}'")
             if p not in seen:
                 seen.add(p)
                 pages.append(p)
     return tuple(pages)
+
+
+def _reject_empty_file(path: Path) -> None:
+    """0바이트 파일은 어떤 형식으로도 빈 문서가 되지 않게 막는다."""
+    try:
+        empty = path.is_file() and path.stat().st_size == 0
+    except OSError:
+        empty = False
+    if empty:
+        raise ParserInputError("빈 문서 파일이다(0바이트).")
 
 
 def inspect_document(
@@ -113,6 +153,7 @@ def inspect_document(
 ) -> RoutingPlan:
     """문서의 구조 유형과 페이지·요소별 파싱 전략 계획(`RoutingPlan`)을 진단한다."""
     path = Path(source_path)
+    _reject_empty_file(path)
     adapter = get_adapter_for_path(path)
     return adapter.inspect(
         path,
@@ -132,6 +173,7 @@ def parse_document(
 ) -> ParsedDocument:
     """문서를 구조 진단 → (선택)레이아웃 탐지 → 라우팅 → 자료별 파싱 → 통합 IR까지 실행한다."""
     path = Path(source_path)
+    _reject_empty_file(path)
     adapter = get_adapter_for_path(path)
     return adapter.parse(
         path,

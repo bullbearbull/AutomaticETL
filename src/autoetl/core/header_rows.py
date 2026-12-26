@@ -348,7 +348,12 @@ def names_columns(
     personal = sum(map(names_personal_data, words))
     if personal > 1 or (personal and not others):
         return not any(map(_is_code_value, values)) and not any(
-            holds_codes(dict(enumerate(line)), data_rows) for line in others
+            holds_codes(dict(enumerate(line)), data_rows)
+            or (
+                len(others) > 1
+                and any(_is_value(cell.strip()) and not _is_year(cell.strip()) for cell in line)
+            )
+            for line in others
         )
     if values:
         return False

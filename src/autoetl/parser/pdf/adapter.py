@@ -362,12 +362,16 @@ def _extract_crop_for_visual(
     if encoded is None:
         if renderer.available:
             crop_bbox = None if region.element_kind == ElementKind.SCANNED_PAGE else region.bbox
-            encoded = renderer.render_region(
-                source_path,
-                region.page,
-                crop_bbox,
-                dpi=options.render_dpi,
-            )
+            try:
+                encoded = renderer.render_region(
+                    source_path,
+                    region.page,
+                    crop_bbox,
+                    dpi=options.render_dpi,
+                )
+            except Exception:
+                # 렌더러가 실패해도 문서 전체를 잃지 않고 이 영역만 실패로 남긴다.
+                return region.model_copy(update={"crop_status": CropStatus.FAILED}), None
             if encoded is None:
                 return region.model_copy(update={"crop_status": CropStatus.FAILED}), None
         else:
@@ -519,6 +523,9 @@ def _link_cross_page_tables(analyzed: list[_AnalyzedPage]) -> list[_AnalyzedPage
             continue
         if cur_tbl.col_count != prev_tbl.col_count or cur_tbl.col_count < 2:
             continue
+        # 캡션이 붙은 표는 새 표이므로 앞 표에서 이어진 것으로 보지 않는다.
+        if cur_tbl.caption:
+            continue
         if (
             abs(cur_tbl.bbox.x0 - prev_tbl.bbox.x0) > 18.0
             or abs(cur_tbl.bbox.x1 - prev_tbl.bbox.x1) > 18.0
@@ -609,12 +616,16 @@ def _resolve_full_page_image_for_layout(
         return embedded_encoded
 
     if renderer.available:
-        rendered = renderer.render_region(
-            source_path,
-            item.raw.page,
-            None,
-            dpi=options.render_dpi,
-        )
+        try:
+            rendered = renderer.render_region(
+                source_path,
+                item.raw.page,
+                None,
+                dpi=options.render_dpi,
+            )
+        except Exception:
+            # 렌더러가 실패하면 내장 이미지로 물러나고, 없으면 탐지를 건너뛴다.
+            rendered = None
         if rendered is not None:
             return rendered
 
@@ -660,7 +671,11 @@ def _apply_layout_detection_to_page(
         page_width_pt=item.raw.width,
         page_height_pt=item.raw.height,
     )
-    boxes = layout_detector.detect(det_input)
+    try:
+        boxes = layout_detector.detect(det_input)
+    except Exception:
+        # 탐지기가 실패한 페이지는 결정론 분석 결과를 그대로 둔다.
+        return item
     if not boxes:
         return item
 

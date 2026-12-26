@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from autoetl.core.relations_multi import MIN_INCLUSION_RATE, analyze_multi_table
 
 
 def analyze_tables(
-    sources: Sequence[str | Path] = (),
+    sources: Sequence[str | Path] | str | Path = (),
     *,
     extra_tables: Sequence[NamedTableInput] = (),
     purpose: Purpose | str = Purpose.OLTP,
@@ -37,7 +38,10 @@ def analyze_tables(
     """
     resolved_purpose = purpose if isinstance(purpose, Purpose) else Purpose(purpose)
     resolved_name_style = NameStyle(name_style)
-    inputs_arg: Sequence[str | Path] | None = list(sources) if sources else None
+    if isinstance(sources, (str, Path)):
+        inputs_arg: Sequence[str | Path] | None = [sources]
+    else:
+        inputs_arg = list(sources) if sources else None
     with MultiTableContext(
         inputs=inputs_arg,
         extra_tables=extra_tables,
@@ -63,6 +67,12 @@ def analyze_tables(
     warnings: list[str] = []
     for tb in tables:
         warnings.extend(tb.warnings)
+    remaining = Counter(warnings)
+    for warning in mctx.warnings:
+        if remaining[warning] > 0:
+            remaining[warning] -= 1
+        else:
+            warnings.append(warning)
     warnings.extend(relations.notes)
     warnings.extend(planning.warnings)
 

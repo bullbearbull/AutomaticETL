@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 from autoetl.parser._zip import ZIP_MEMBER_ERRORS, open_zip
 from autoetl.parser.adapters import ParserInputError
@@ -90,17 +91,25 @@ _CODE_STYLE_TOKENS = (
 
 _MONOSPACE_FONTS = frozenset(
     {
+        "andale mono",
         "consolas",
         "courier",
         "courier new",
         "d2coding",
+        "dejavu sans mono",
         "fira code",
+        "fira mono",
+        "inconsolata",
         "jetbrains mono",
+        "liberation mono",
         "lucida console",
         "menlo",
         "monaco",
         "nanumgothiccoding",
+        "noto sans mono",
+        "roboto mono",
         "source code pro",
+        "ubuntu mono",
     }
 )
 
@@ -523,7 +532,7 @@ class NumberingCatalog:
                     ovr_ilvl = 0
                 ovr_lvl = ovr_el.find(qn(NS_W, "lvl"))
                 if ovr_lvl is not None:
-                    lvl_fmt = _parse_lvl_format(ovr_lvl)
+                    lvl_fmt = _parse_lvl_format(ovr_lvl, ovr_ilvl)
                     if lvl_fmt is not None:
                         ilvl, fmt_obj = lvl_fmt
                         num_map[(num_id, ilvl)] = fmt_obj
@@ -555,8 +564,11 @@ class NumberingCatalog:
         return self._map.get((num_id, ilvl)) or self._map.get((num_id, 0))
 
 
-def _parse_lvl_format(lvl_el: ET.Element) -> tuple[int, ListLevelFormat] | None:
-    raw_ilvl = lvl_el.attrib.get(qn(NS_W, "ilvl")) or lvl_el.attrib.get("ilvl") or "0"
+def _parse_lvl_format(
+    lvl_el: ET.Element, default_ilvl: int = 0
+) -> tuple[int, ListLevelFormat] | None:
+    """`w:lvl`을 해석한다. `w:ilvl`이 적히지 않으면 `default_ilvl` 수준으로 본다."""
+    raw_ilvl = lvl_el.attrib.get(qn(NS_W, "ilvl")) or lvl_el.attrib.get("ilvl") or str(default_ilvl)
     try:
         ilvl = max(0, int(raw_ilvl))
     except ValueError:
@@ -775,6 +787,11 @@ class DocxPackage:
                     if resolved is None:
                         continue
                     target = resolved
+                    # 이름에 `%`가 그대로 든 파트가 없을 때만 퍼센트 해독한 이름을 쓴다.
+                    if "%" in raw_target and not self.has_part(target):
+                        decoded = _resolve_zip_path(part_path, unquote(raw_target))
+                        if decoded is not None and self.has_part(decoded):
+                            target = decoded
                 rels[r_id] = Relationship(
                     r_id=r_id,
                     rel_type=rel_type,

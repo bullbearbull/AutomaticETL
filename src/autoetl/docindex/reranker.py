@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import math
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -110,9 +111,11 @@ def _slice_windows(
     if not q_terms:
         return all_windows[:max_windows]
 
+    # 질의 토큰과 같은 너비로 맞춰 본문의 전각 표기도 겹침으로 센다.
+    folded = [unicodedata.normalize("NFKC", w).lower() for w in all_windows]
     scored_indices = sorted(
         range(1, len(all_windows)),
-        key=lambda i: sum(all_windows[i].lower().count(t) for t in q_terms),
+        key=lambda i: sum(folded[i].count(t) for t in q_terms),
         reverse=True,
     )
     chosen = sorted([0, *scored_indices[: max(0, max_windows - 1)]])

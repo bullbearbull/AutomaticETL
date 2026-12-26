@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections import Counter
 
 from autoetl.parser.contracts import (
@@ -27,6 +28,17 @@ from autoetl.parser.pdf.geometry import RawPageData, clamp, union_area
 from autoetl.parser.pdf.layout import PageLayoutResult
 from autoetl.parser.pdf.tables import TableDetectionResult
 from autoetl.parser.pdf.visuals import TextQualityStats, VisualDetectionResult
+
+
+def _usable_text_char_count(text: str) -> int:
+    """텍스트에서 유효 문자(문자·숫자·문장부호·기호) 수를 센다(공백·제어문자 제외)."""
+    count = 0
+    for ch in text:
+        if ch.isspace():
+            continue
+        if unicodedata.category(ch).startswith(("L", "N", "P", "S")):
+            count += 1
+    return count
 
 
 def build_page_route_decision(
@@ -93,6 +105,12 @@ def build_page_route_decision(
         header_footer_line_count=len(layout_res.header_footer_blocks),
     )
 
+    # 머리글·바닥글·쪽번호는 반복해서 붙는 장식이라 본문 글자 수에서 뺀다.
+    header_footer_chars = sum(
+        _usable_text_char_count(blk.text) for blk in layout_res.header_footer_blocks
+    )
+    body_usable_char_count = max(0, metrics.usable_char_count - header_footer_chars)
+
     total_spans = max(1, len(page.spans))
     table_span_ratio = len(tables_res.consumed_span_indices) / total_spans
     has_vector_diagrams = any(v.element_kind == ElementKind.VECTOR_DIAGRAM for v in visuals)
@@ -108,7 +126,7 @@ def build_page_route_decision(
 
     # 페이지 구조 유형 결정(우선순위 명확)
     if (
-        metrics.usable_char_count < 5
+        body_usable_char_count < 5
         and metrics.non_decorative_image_count == 0
         and metrics.table_count == 0
         and metrics.non_table_vector_count < 4
@@ -238,7 +256,7 @@ def build_page_route_decision(
     for idx, blk in enumerate(layout_res.text_blocks, 1):
         regions.append(
             RegionRoute(
-                region_id=f"p{page.page:03d}_b{idx:02d}",
+                region_id=f"p{page.page:03d}_b{idx:03d}",
                 element_kind=blk.kind,
                 strategy=blk.strategy,
                 bbox=blk.bbox,

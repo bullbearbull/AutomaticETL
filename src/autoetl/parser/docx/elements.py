@@ -1369,8 +1369,8 @@ def _extract_segmented_paragraph(
     fn_ids: list[str] = []
     en_ids: list[str] = []
     cm_ids: list[str] = []
-    field_depth = 0
-    in_field_instr = False
+    # 겹친 필드는 깊이마다 명령 구간인지 따로 기억한다.
+    field_instr_stack: list[bool] = []
 
     def _flush_segment(*, is_first_seg: bool) -> None:
         nonlocal cur_pieces, cur_attachments
@@ -1455,7 +1455,7 @@ def _extract_segmented_paragraph(
             page_break_before = True
 
     def _walk_run(r_el: ET.Element) -> None:
-        nonlocal bold_chars, italic_chars, mono_chars, prose_chars, field_depth, in_field_instr
+        nonlocal bold_chars, italic_chars, mono_chars, prose_chars
         rpr = r_el.find(qn(NS_W, "rPr"))
         vanish_el = rpr.find(qn(NS_W, "vanish")) if rpr is not None else None
         if vanish_el is not None and toggle_is_on(vanish_el):
@@ -1503,20 +1503,21 @@ def _extract_segmented_paragraph(
                     ch.attrib.get(qn(NS_W, "fldCharType")) or ch.attrib.get("fldCharType") or ""
                 ).lower()
                 if ftype == "begin":
-                    field_depth += 1
-                    in_field_instr = True
+                    field_instr_stack.append(True)
                     cb_sym = _extract_ffdata_checkbox(ch)
                     if cb_sym is not None:
                         cur_pieces.append(cb_sym)
                         prose_chars += 1
                 elif ftype == "separate":
-                    in_field_instr = False
+                    if field_instr_stack:
+                        field_instr_stack[-1] = False
                 elif ftype == "end":
-                    field_depth = max(0, field_depth - 1)
-                    if field_depth == 0:
-                        in_field_instr = False
+                    if field_instr_stack:
+                        field_instr_stack.pop()
                 continue
-            if ctag in ("instrText", "delInstrText") or in_field_instr:
+            if ctag in ("instrText", "delInstrText") or (
+                field_instr_stack and field_instr_stack[-1]
+            ):
                 continue
             if ctag == "lastRenderedPageBreak":
                 _trigger_page_break()
@@ -1801,7 +1802,12 @@ def _extract_docx_table(
 
     반환값의 세 번째 원소는 열 수/셀 수 안전 상한에 걸려 표를 절단했을 때의 경고 목록이다.
     """
-    tr_list = _iter_unwrapped_children(tbl_el, {"tr"})
+    # 변경 추적으로 지운 행(`<w:trPr><w:del/>`)은 받아들인 모습에서 빠진다.
+    tr_list = [
+        tr
+        for tr in _iter_unwrapped_children(tbl_el, {"tr"})
+        if (tr_pr := tr.find(qn(NS_W, "trPr"))) is None or tr_pr.find(qn(NS_W, "del")) is None
+    ]
     if not tr_list:
         return None, [], []
 
@@ -2020,11 +2026,17 @@ def _extract_docx_table(
                     side_visuals.extend(nested_vis)
                     table_warnings.extend(nested_warnings)
                     if nested_item is not None:
-                        nested_rows = [
-                            " | ".join(r)
-                            for r in ([nested_item.table.headers, *nested_item.table.rows])
-                            if any(r)
-                        ]
+                        nested_table = nested_item.table
+                        # 머리 행이 없거나 비어 있으면 지어낸 열 이름(`col_1`)을 넣지 않는다.
+                        has_header_text = nested_table.header_row_count > 0 and any(
+                            cell.row == 0 and cell.text.strip() for cell in nested_table.cells
+                        )
+                        nested_source = (
+                            [nested_table.headers, *nested_table.rows]
+                            if has_header_text
+                            else nested_table.rows
+                        )
+                        nested_rows = [" | ".join(r) for r in nested_source if any(r)]
                         if nested_rows:
                             joined_nested = " / ".join(nested_rows)
                             cell_lines.append(joined_nested)

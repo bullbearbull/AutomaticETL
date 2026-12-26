@@ -64,8 +64,11 @@ AMBIGUOUS_NOTE = (
     "상위 두 후보의 격차가 임계치 미달이라 LLM 확인 대상이다(--no-llm에서는 최상위 후보로 확정했다)"
 )
 
-CURRENCY_DECIMAL_SHAPE = "^[₩$\\s]*[+-]?(\\d{1,3}(,\\d{3})+|\\d+)(\\.\\d+)?[원]?[\\s]*$"
-"""탐지기(builtin._DECIMAL)와 같은 통화·콤마 허용 형태(위치 포함).
+CURRENCY_DECIMAL_SHAPE = (
+    "^\\s*[+-][₩$]\\s*(\\d{1,3}(,\\d{3})+|\\d+)(\\.\\d+)?원?\\s*$"
+    "|^[₩$\\s]*[+-]?(\\d{1,3}(,\\d{3})+|\\d+)(\\.\\d+)?[원]?[\\s]*$"
+)
+"""통화·콤마 허용 형태(위치 포함). '-₩3,000'처럼 부호가 기호 앞이어도 받는다.
 
 정규화·전수 산정이 이 기준을 공유한다(재검토 3차). 기호를 위치와 상관없이
 지우면 '1,5'→15, '12원34'→1234처럼 값이 조용히 바뀐다.
@@ -148,7 +151,7 @@ def _normalize_expression(
         )
         # 시리얼 분기도 정수 형태일 때만 — TRY_CAST INTEGER는 소수를 반올림한다.
         serial = (
-            f"CASE WHEN regexp_matches({quoted}, '^\\s*\\d+\\s*$') "
+            f"CASE WHEN regexp_matches({quoted}, '^\\s*[+-]?\\d+\\s*$') "
             f"AND TRY_CAST({quoted} AS INTEGER) BETWEEN {EXCEL_SERIAL_MIN} "
             f"AND {EXCEL_SERIAL_MAX} THEN DATE '1899-12-30' + "
             f"TRY_CAST({quoted} AS INTEGER) ELSE NULL END"

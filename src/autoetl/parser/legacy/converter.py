@@ -41,58 +41,90 @@ def convert_legacy_office_document(
         )
 
     target_dir = Path(out_dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ParserInputError(f"변환 결과 폴더를 만들 수 없다: {target_dir.name}") from exc
     expected = target_dir / f"{src.stem}.{fmt}"
+    try:
+        before = expected.lstat()
+        before_mark: tuple[int, int, int] | None = (
+            before.st_ino,
+            before.st_mtime_ns,
+            before.st_size,
+        )
+    except OSError:
+        before_mark = None
+    # 실행마다 따로 둔 폴더에서 변환해 동시 실행끼리 결과를 지우거나 섞지 않는다.
+    # 성공한 뒤에만 최종 위치로 옮기므로 실패해도 기존 파일이 그대로 남는다.
     with (
         tempfile.TemporaryDirectory(prefix="autoetl_lo_profile_") as profile_dir,
-        tempfile.TemporaryDirectory(prefix="autoetl_lo_previous_", dir=target_dir) as previous_dir,
+        tempfile.TemporaryDirectory(prefix="autoetl_lo_staging_", dir=target_dir) as staging_dir,
     ):
         profile_uri = Path(profile_dir).resolve().as_uri()
-        previous = Path(previous_dir) / expected.name
-        if expected.is_file():
-            expected.replace(previous)
+        staged = Path(staging_dir) / expected.name
+        cmd = [
+            soffice,
+            "--headless",
+            "--nologo",
+            "--nodefault",
+            "--norestore",
+            f"-env:UserInstallation={profile_uri}",
+            "--convert-to",
+            fmt,
+            "--outdir",
+            str(Path(staging_dir).resolve()),
+            # 대시로 시작하는 상대 경로가 옵션으로 읽히지 않게 절대 경로로 넘긴다.
+            str(src.resolve()),
+        ]
         try:
-            cmd = [
-                soffice,
-                "--headless",
-                "--nologo",
-                "--nodefault",
-                "--norestore",
-                f"-env:UserInstallation={profile_uri}",
-                "--convert-to",
-                fmt,
-                "--outdir",
-                str(target_dir),
-                str(src),
-            ]
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ParserInputError(
+                f"LibreOffice {src.suffix}→.{fmt} 변환이 실패했다: {src.name}"
+            ) from exc
+
+        if proc.returncode != 0:
+            raise ParserInputError(
+                f"LibreOffice {src.suffix}→.{fmt} 변환이 비정상 종료했다"
+                f"(exit={proc.returncode}): {src.name}"
+            )
+
+        if not staged.is_file():
+            # 결과가 최종 위치에 직접 생겼다면 실행 전과 달라졌을 때만 받는다.
             try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    timeout=timeout_seconds,
-                    check=False,
+                after = expected.lstat()
+                after_mark: tuple[int, int, int] | None = (
+                    after.st_ino,
+                    after.st_mtime_ns,
+                    after.st_size,
                 )
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise ParserInputError(
-                    f"LibreOffice {src.suffix}→.{fmt} 변환이 실패했다: {src.name}"
-                ) from exc
-
-            if proc.returncode != 0:
-                raise ParserInputError(
-                    f"LibreOffice {src.suffix}→.{fmt} 변환이 비정상 종료했다"
-                    f"(exit={proc.returncode}): {src.name}"
-                )
-
-            if not expected.is_file():
-                raise ParserInputError(
-                    f"LibreOffice 변환 결과 .{fmt} 파일을 찾을 수 없다: {expected.name}"
-                )
-        except BaseException:
-            if previous.is_file():
-                previous.replace(expected)
-            else:
-                expected.unlink(missing_ok=True)
-            raise
+            except OSError:
+                after_mark = None
+            if expected.is_file() and after_mark != before_mark:
+                if expected.stat().st_size == 0:
+                    raise ParserInputError(
+                        f"LibreOffice 변환 결과 .{fmt} 파일이 비어 있다: {expected.name}"
+                    )
+                return expected
+            raise ParserInputError(
+                f"LibreOffice 변환 결과 .{fmt} 파일을 찾을 수 없다: {expected.name}"
+            )
+        if staged.stat().st_size == 0:
+            raise ParserInputError(
+                f"LibreOffice 변환 결과 .{fmt} 파일이 비어 있다: {expected.name}"
+            )
+        try:
+            staged.replace(expected)
+        except OSError as exc:
+            raise ParserInputError(
+                f"LibreOffice 변환 결과 .{fmt} 파일을 옮길 수 없다: {expected.name}"
+            ) from exc
         return expected
 
 

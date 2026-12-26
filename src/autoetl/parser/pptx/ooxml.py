@@ -352,9 +352,16 @@ def _collect_placeholders_from_xml(
 
         if ph_type and ph_idx:
             key = (ph_type, ph_idx)
-            lookup.by_type_and_idx[key] = _merge(lookup.by_type_and_idx.get(key), style)
+            existing = lookup.by_type_and_idx.get(key)
+            if existing is None and overwrite:
+                # 레이아웃에 자기 위치·글꼴이 없는 placeholder는 마스터의 같은 type에서 물려받는다.
+                existing = lookup.by_type.get(ph_type)
+            lookup.by_type_and_idx[key] = _merge(existing, style)
         if ph_idx:
-            lookup.by_idx[ph_idx] = _merge(lookup.by_idx.get(ph_idx), style)
+            existing = lookup.by_idx.get(ph_idx)
+            if existing is None and overwrite and ph_type:
+                existing = lookup.by_type.get(ph_type)
+            lookup.by_idx[ph_idx] = _merge(existing, style)
             if not ph_type:
                 # type 없는 placeholder도 같은 idx의 type별 항목을 덮어쓴다.
                 for key in [k for k in lookup.by_type_and_idx if k[1] == ph_idx]:

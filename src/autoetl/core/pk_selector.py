@@ -20,12 +20,13 @@ from autoetl.contracts import (
 )
 
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
+_SEPARATOR_RE = re.compile(r"[\W_]+")
 _KEY_NAME_RE = re.compile(
-    r"(^|_)(id|pk|key|code|cd|no|num|seq|uuid|guid|번호|코드|식별자)$",
+    r"(?<![a-z0-9])(id|pk|key|code|cd|no|num|seq|uuid|guid|번호|코드|식별자)$",
     re.IGNORECASE,
 )
 _SEQ_DISCRIMINATOR_RE = re.compile(
-    r"(^|_)(line_?no|item_?no|detail_?no|sub_?no|row_?no|seq|seq_?no|line|순번|항번)$",
+    r"(?<![a-z0-9])(line_?no|item_?no|detail_?no|sub_?no|row_?no|seq|seq_?no|line|순번|항번)$",
     re.IGNORECASE,
 )
 
@@ -34,38 +35,74 @@ _SINGULAR_FORMS = {
     "aches": "ache",
     "alias": "alias",
     "aliases": "alias",
+    "analyses": "analysis",
+    "analysis": "analysis",
     "apaches": "apache",
+    "appendices": "appendix",
     "avalanches": "avalanche",
     "axes": "axe",
+    "axis": "axis",
     "backaches": "backache",
+    "basis": "basis",
+    "bonus": "bonus",
+    "buses": "bus",
     "caches": "cache",
+    "campus": "campus",
+    "census": "census",
     "cliches": "cliche",
     "cookies": "cookie",
+    "corpus": "corpus",
+    "crises": "crisis",
+    "crisis": "crisis",
+    "diagnoses": "diagnosis",
+    "diagnosis": "diagnosis",
     "dies": "die",
     "earaches": "earache",
+    "focus": "focus",
+    "gases": "gas",
     "headaches": "headache",
     "heartaches": "heartache",
+    "hypotheses": "hypothesis",
+    "hypothesis": "hypothesis",
+    "indices": "index",
+    "lenses": "lens",
     "lies": "lie",
+    "matrices": "matrix",
     "moustaches": "moustache",
     "movies": "movie",
     "mustaches": "mustache",
+    "news": "news",
     "niches": "niche",
+    "oases": "oasis",
+    "oasis": "oasis",
     "panaches": "panache",
+    "parentheses": "parenthesis",
+    "parenthesis": "parenthesis",
     "pies": "pie",
     "quiches": "quiche",
     "quizzes": "quiz",
+    "radius": "radius",
+    "series": "series",
+    "species": "species",
     "status": "status",
     "statuses": "status",
     "stomachaches": "stomachache",
+    "syntheses": "synthesis",
+    "synthesis": "synthesis",
+    "theses": "thesis",
+    "thesis": "thesis",
     "ties": "tie",
     "toothaches": "toothache",
     "tranches": "tranche",
+    "vertices": "vertex",
+    "virus": "virus",
     "zombies": "zombie",
 }
 
 
 def _to_snake(name: str) -> str:
-    return _CAMEL_RE.sub(r"\1_\2", name.strip()).lower()
+    snake = _CAMEL_RE.sub(r"\1_\2", name.strip()).lower()
+    return _SEPARATOR_RE.sub("_", snake).strip("_")
 
 
 def singularize(word: str) -> str:
@@ -73,6 +110,9 @@ def singularize(word: str) -> str:
     prefix, separator, last_word = w.rpartition("_")
     if last_word in _SINGULAR_FORMS:
         return prefix + separator + _SINGULAR_FORMS[last_word]
+    # analysis, basis처럼 `sis`로 끝나는 말은 단수다. apis, uris는 여기 걸리지 않는다.
+    if w.endswith("sis"):
+        return w
     if w.endswith("ies") and len(w) > 4:
         return w[:-3] + "y"
     if w.endswith(("sses", "xes", "ches", "shes", "zzes")):

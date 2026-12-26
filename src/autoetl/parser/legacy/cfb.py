@@ -244,24 +244,28 @@ class CfbFile:
             self._mini_stream = b""
 
         # 5. 디렉터리 레드-블랙 트리 순회 -> 계층 경로 맵 구축
+        # 형제 링크가 길게 이어진 파일에서도 죽지 않게 재귀 대신 스택으로 돈다.
         visited_ids: set[int] = set()
-
-        def _walk_tree(node_id: int, prefix: str) -> None:
+        stack: list[tuple[bool, int, str]] = [(False, root_entry.child_id, "")]
+        while stack:
+            is_process, node_id, prefix = stack.pop()
+            if is_process:
+                ent = entries[node_id]
+                if ent.obj_type == _OBJ_STREAM and ent.name:
+                    full_path = f"{prefix}/{ent.name}" if prefix else ent.name
+                    self._streams[full_path] = ent
+                    self._lower_streams[full_path.lower()] = full_path
+                elif ent.obj_type == _OBJ_STORAGE and ent.name:
+                    sub_prefix = f"{prefix}/{ent.name}" if prefix else ent.name
+                    stack.append((False, ent.child_id, sub_prefix))
+                continue
             if node_id == _NOSTREAM or node_id >= len(entries) or node_id in visited_ids:
-                return
+                continue
             visited_ids.add(node_id)
             ent = entries[node_id]
-            _walk_tree(ent.left_sib_id, prefix)
-            if ent.obj_type == _OBJ_STREAM and ent.name:
-                full_path = f"{prefix}/{ent.name}" if prefix else ent.name
-                self._streams[full_path] = ent
-                self._lower_streams[full_path.lower()] = full_path
-            elif ent.obj_type == _OBJ_STORAGE and ent.name:
-                sub_prefix = f"{prefix}/{ent.name}" if prefix else ent.name
-                _walk_tree(ent.child_id, sub_prefix)
-            _walk_tree(ent.right_sib_id, prefix)
-
-        _walk_tree(root_entry.child_id, "")
+            stack.append((False, ent.right_sib_id, prefix))
+            stack.append((True, node_id, prefix))
+            stack.append((False, ent.left_sib_id, prefix))
 
     def _read_sector(self, sec_id: int) -> bytes:
         offset = (sec_id + 1) * self._sector_size
@@ -460,9 +464,28 @@ def read_ole_summary_info(
 
 def _wrap_dib_as_bmp(dib_bytes: bytes) -> bytes:
     """OfficeArt DIB(BMP 정보 헤더만 포함)에 14바이트 `BM` 파일 헤더를 붙여 유효한 BMP로 만든다."""
-    if len(dib_bytes) < 40:
+    if len(dib_bytes) < 12:
         return dib_bytes
     header_size = struct.unpack_from("<I", dib_bytes, 0)[0]
+    if header_size == 12:
+        # BITMAPCOREHEADER는 너비·높이·비트 수가 2바이트씩이고 팔레트 항목이 3바이트다.
+        width, height, planes, bit_count = struct.unpack_from("<HHHH", dib_bytes, 4)
+        colors = (1 << bit_count) if bit_count <= 8 else 0
+        palette_end = 12 + colors * 3
+        if len(dib_bytes) < palette_end:
+            return dib_bytes
+        palette = b"".join(dib_bytes[12 + i * 3 : 15 + i * 3] + b"\x00" for i in range(colors))
+        pixels = dib_bytes[palette_end:]
+        info = struct.pack(
+            "<IiiHHIIiiII", 40, width, height, planes, bit_count, 0, len(pixels), 0, 0, colors, 0
+        )
+        pixel_offset = 14 + len(info) + len(palette)
+        file_size = pixel_offset + len(pixels)
+        return (
+            struct.pack("<2sIHHI", b"BM", file_size, 0, 0, pixel_offset) + info + palette + pixels
+        )
+    if len(dib_bytes) < 40:
+        return dib_bytes
     bit_count = struct.unpack_from("<H", dib_bytes, 14)[0]
     colors_used = struct.unpack_from("<I", dib_bytes, 32)[0]
     palette_bytes = 0
@@ -479,7 +502,44 @@ def _officeart_blip_extension(record_type: int) -> str:
         return ".png"
     if record_type == 0xF01F:
         return ".bmp"
+    if record_type == 0xF029:
+        return ".tiff"
     return ".jpg"
+
+
+def _tiff_dimensions(data: bytes) -> tuple[int | None, int | None]:
+    """TIFF 첫 IFD의 너비(256)·높이(257) 태그에서 픽셀 크기를 읽는다."""
+    if len(data) < 8 or data[:2] not in (b"II", b"MM"):
+        return None, None
+    endian = "<" if data[:2] == b"II" else ">"
+    if struct.unpack_from(f"{endian}H", data, 2)[0] != 42:
+        return None, None
+    ifd_off = struct.unpack_from(f"{endian}I", data, 4)[0]
+    if ifd_off + 2 > len(data):
+        return None, None
+    count = struct.unpack_from(f"{endian}H", data, ifd_off)[0]
+    width: int | None = None
+    height: int | None = None
+    for i in range(count):
+        off = ifd_off + 2 + i * 12
+        if off + 12 > len(data):
+            break
+        tag, value_type, value_count = struct.unpack_from(f"{endian}HHI", data, off)
+        if tag not in (256, 257) or value_count < 1:
+            continue
+        if value_type == 3:  # SHORT
+            value = struct.unpack_from(f"{endian}H", data, off + 8)[0]
+        elif value_type == 4:  # LONG
+            value = struct.unpack_from(f"{endian}I", data, off + 8)[0]
+        else:
+            continue
+        if tag == 256:
+            width = value
+        else:
+            height = value
+    if width and height:
+        return width, height
+    return None, None
 
 
 def extract_officeart_blips(
@@ -515,7 +575,11 @@ def extract_officeart_blips(
                 ext = _officeart_blip_extension(rec_type)
                 if rec_type == 0xF01F and not img_bytes.startswith(b"BM"):
                     img_bytes = _wrap_dib_as_bmp(img_bytes)
-                px_w, px_h = probe_image_dimensions(img_bytes, ext)
+                px_w, px_h = (
+                    _tiff_dimensions(img_bytes)
+                    if ext == ".tiff"
+                    else probe_image_dimensions(img_bytes, ext)
+                )
                 if px_w is not None and px_h is not None and px_w >= 8 and px_h >= 8:
                     digest = hashlib.sha256(img_bytes).digest()
                     if digest not in seen_hashes:

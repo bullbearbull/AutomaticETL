@@ -98,7 +98,8 @@ def _choose_rule(
     ]
     for rule, link in same_target:
         if wide is not None and rule.place == wide.place:
-            return wide, link
+            # 넓힐 수 없는 규칙은 이번 파일에서 같은 자리로 확인한 규칙을 쓴다.
+            return (rule if wide is recorded else wide), link
     # 글의 모양이 바뀌었어도 그 표를 가리키는 조각이 하나씩뿐이면 같은 조각이다.
     if len(same_target) == 1 and sum(other.link == piece.link for other in siblings) == 1:
         return same_target[0]

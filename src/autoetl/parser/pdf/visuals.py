@@ -115,6 +115,20 @@ def _repeating_logo_signature(img: RawImagePlacement, page: RawPageData) -> Logo
     )
 
 
+def _usable_chars_inside(page: RawPageData, box: tuple[float, float, float, float]) -> int:
+    """그림 박스 안에 얹힌 텍스트 스팬의 유효 문자 수를 센다."""
+    count = 0
+    for sp in page.spans:
+        if not rect_contains_center(box, (sp.x0, sp.top, sp.x1, sp.bottom), margin=4.0):
+            continue
+        for ch in sp.text:
+            if ch.isspace() or ch == "\ufffd":
+                continue
+            if unicodedata.category(ch).startswith(("L", "N", "P", "S")):
+                count += 1
+    return count
+
+
 def _is_decorative_image(
     img: RawImagePlacement,
     page: RawPageData,
@@ -133,7 +147,12 @@ def _is_decorative_image(
         return True, "작은 아이콘·불릿 크기"
 
     # PPTX 변환 PDF 등에서 흔한 전체 슬라이드 배경 이미지(위에 정상 텍스트가 풍부)
-    if cov >= 0.85 and text_quality.usable_chars >= 120 and text_quality.garbage_ratio < 0.2:
+    if (
+        cov >= 0.85
+        and text_quality.usable_chars >= 120
+        and text_quality.garbage_ratio < 0.2
+        and _usable_chars_inside(page, clipped) >= 120
+    ):
         return True, "충분한 디지털 텍스트 아래 깔린 전체 배경 이미지"
 
     # 여러 페이지의 상·하단 같은 위치에 반복되는 작은 로고
@@ -163,7 +182,8 @@ def find_repeating_logo_signatures(pages: list[RawPageData]) -> set[LogoSignatur
         for sig in seen_in_page:
             counts[sig] = counts.get(sig, 0) + 1
 
-    threshold = max(3, int(len(pages) * 0.6))
+    # 페이지의 60% 이상(올림)에 나오면 반복 로고로 본다.
+    threshold = max(2, (len(pages) * 3 + 4) // 5)
     return {sig for sig, cnt in counts.items() if cnt >= threshold}
 
 
