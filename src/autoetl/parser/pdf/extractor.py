@@ -500,6 +500,7 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
 
     root_resources = _resolve_obj(page.get("/Resources"))
     form_stack: list[_FormFrame] = []
+    do_opened_form: list[bool] = []
     line_width_stack: list[float] = [1.0]
     char_spacing_stack: list[float] = [0.0]
     h_scale_stack: list[float] = [100.0]
@@ -761,7 +762,10 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
                 last_draw_fs = abs(_float_operand(args[1])) or last_draw_fs
             return
 
-        if op == b"Do" and args:
+        if op == b"Do":
+            do_opened_form.append(False)
+            if not args:
+                return
             name = str(args[0])
             xobj = _lookup_xobject(active_resources(), name)
             if xobj is None or not hasattr(xobj, "get"):
@@ -773,6 +777,7 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
                 nested_ctm = compose_matrix(form_mat, eff_cm)
                 form_res = _resolve_obj(xobj.get("/Resources")) or active_resources()
                 form_stack.append(_FormFrame(ctm=nested_ctm, resources=form_res, active=False))
+                do_opened_form[-1] = True
             elif subtype == "/Image":
                 corners = [
                     apply_matrix(eff_cm, 0.0, 0.0),
@@ -861,8 +866,10 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
     def on_op_after(op: Any, args: Any, cm: Any, tm: Any) -> None:
         nonlocal last_draw_tm, last_draw_cm, last_draw_h_scale
         nonlocal moved_since_draw, left_line_since_draw, flushed_after_move
-        if op == b"Do" and form_stack:
-            form_stack.pop()
+        if op == b"Do" and do_opened_form:
+            # 그림의 Do까지 폼을 닫으면, 폼 안에서 그림 뒤에 나온 글자의 자리가 어긋난다.
+            if do_opened_form.pop():
+                form_stack.pop()
             return
         # pypdf는 줄을 옮긴 뒤 다음 글자를 그릴 때에야 앞줄을 visitor_text로 넘긴다. 새로 그린
         # 글자를 그리기 전에 기록하면 앞줄의 분할 힌트와 섞이므로, 다 그린 뒤에 기록한다.
