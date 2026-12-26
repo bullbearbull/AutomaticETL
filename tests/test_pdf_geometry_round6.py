@@ -72,14 +72,16 @@ def test_one_axis_reversed_crop_box_keeps_that_axis() -> None:
 
 
 @pytest.mark.parametrize(
-    ("rotation", "size"),
+    ("rotation", "expected_size"),
     [(0, (330.0, 560.0)), (90, (560.0, 330.0)), (180, (330.0, 560.0)), (270, (560.0, 330.0))],
 )
-def test_reversed_crop_box_maps_like_ordered_box(rotation: int, size: tuple[float, float]) -> None:
+def test_reversed_crop_box_maps_like_ordered_box(
+    rotation: int, expected_size: tuple[float, float]
+) -> None:
     flipped = PageCoordTransform(400.0, 620.0, 70.0, 60.0, rotation=rotation)
     ordered = PageCoordTransform(70.0, 60.0, 400.0, 620.0, rotation=rotation)
     corners = [(70.0, 60.0), (400.0, 620.0), (235.0, 340.0)]
-    assert (flipped.page_w, flipped.page_h) == size
+    assert (flipped.page_w, flipped.page_h) == expected_size
     mapped = [flipped.point(*corner) for corner in corners]
     expected = [ordered.point(*corner) for corner in corners]
     assert mapped == expected
