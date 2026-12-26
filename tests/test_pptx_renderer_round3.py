@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 import pytest
 
@@ -55,7 +56,8 @@ def test_hidden_slides_keep_pdf_page_numbers_aligned(
         profile_uri = next(
             arg.split("=", 1)[1] for arg in cmd if arg.startswith("-env:UserInstallation=")
         )
-        profile_dir = Path(unquote(urlparse(profile_uri).path))
+        # Windows의 file:///C:/... 는 url2pathname으로 풀어야 드라이브 경로가 된다.
+        profile_dir = Path(url2pathname(urlparse(profile_uri).path))
         config = (profile_dir / "user" / "registrymodifications.xcu").read_text(encoding="utf-8")
         page_count = 3 if "ExportHiddenSlides" in config and "<value>true</value>" in config else 2
         (out_dir / f"{source.stem}.pdf").write_text(f"pages={page_count}", encoding="ascii")

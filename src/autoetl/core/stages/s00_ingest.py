@@ -440,9 +440,8 @@ def _sample_quotes_are_aligned(sample: list[str], delimiter: str) -> bool:
                     return False
                 quoted = True
                 field_start = False
-            elif field_start and char == " ":
-                pass
-            else:
+            elif not (field_start and char == " "):
+                # 필드 첫머리의 빈칸은 건너뛰고 인용이 시작하기를 계속 기다린다.
                 field_start = char in (delimiter, "\r", "\n")
             index += 1
     return True
@@ -544,6 +543,25 @@ def _column_profiles(rows: list[list[str]]) -> dict[int, str]:
             if majority in ("int", "float", "date"):
                 strong[index] = majority
     return strong
+
+
+def _last_filled_row(rows: list[list[str]]) -> list[str]:
+    """열마다 마지막으로 값이 있는 칸을 모은 행. 짧은 표본의 형태 근거로 쓴다.
+
+    마지막 행만 보면 그 행에 빈 칸이 있을 때 근거가 사라져 첫 데이터 행을 헤더로 읽는다.
+    """
+    if not rows:
+        return []
+    width = Counter(len(row) for row in rows).most_common(1)[0][0]
+    cells = []
+    for index in range(width):
+        values = [
+            row[index]
+            for row in rows
+            if len(row) == width and row[index].strip() and not _is_missing_marker(row[index])
+        ]
+        cells.append(values[-1] if values else "")
+    return cells
 
 
 def _digit_range_contains(data_rows: list[list[str]], index: int, digits: int) -> bool:
@@ -738,6 +756,28 @@ def _scan_records(
     return sample_rows, sample_lines, widths, total
 
 
+def _scan_csv(
+    path: Path, load_path: Path, delimiter: str, sample: list[str]
+) -> tuple[list[list[str]], list[int], Counter[int], int]:
+    """레코드를 훑는다. 따옴표 앞 빈칸 때문에 레코드가 달리 나뉘는 파일은 빈칸을 건너뛴다."""
+    scanned = _scan_records(path, load_path, delimiter)
+    if not _has_spaced_quotes(sample, delimiter):
+        return scanned
+    spaced = _scan_records(path, load_path, delimiter, skipinitialspace=True)
+    return spaced if (spaced[3], spaced[1]) != (scanned[3], scanned[1]) else scanned
+
+
+def _profile_rows(sample_rows: list[list[str]]) -> list[list[str]]:
+    """컬럼 형태를 볼 행. 헤더 검사 구간 행이 형태를 오염시키지 않게 그 뒤의 행을 쓴다.
+
+    표본이 검사 구간보다 짧으면 첫 행 아래에서 열마다 마지막으로 값이 있는 칸을 쓴다.
+    """
+    rows = sample_rows[HEADER_SCAN_LIMIT:]
+    if not rows and len(sample_rows) > 1:
+        rows = [_last_filled_row(sample_rows[1:])]
+    return rows
+
+
 def probe_source(path: Path) -> SourceSpec:
     """인코딩·구분자·헤더 행을 추론해 적재와 S0 산출물이 쓸 명세를 만든다.
 
@@ -748,28 +788,19 @@ def probe_source(path: Path) -> SourceSpec:
         delimiter, sample = _choose_delimiter(load_path, path)
         if delimiter not in DELIMITER_CANDIDATES:
             raise InputError(f"지원하지 않는 구분자다({path}).")
-        sample_rows, sample_lines, widths, total = _scan_records(path, load_path, delimiter)
-        if _has_spaced_quotes(sample, delimiter):
-            spaced = _scan_records(path, load_path, delimiter, skipinitialspace=True)
-            if (spaced[3], spaced[1]) != (total, sample_lines):
-                sample_rows, sample_lines, widths, total = spaced
+        sample_rows, sample_lines, widths, total = _scan_csv(path, load_path, delimiter, sample)
         if total == 0:
             raise InputError(f"빈 CSV: {path}")
         width, hits = widths.most_common(1)[0]
         if hits != total:
             consistency = hits / total
             warnings.append(f"필드 수가 일관되지 않다(최빈 {width}칸, 일치 비율 {consistency:.3f})")
-        # 프로파일은 헤더 검사 구간 뒤의 행으로 한다(검사 구간 행이 프로파일을
-        # 오염시키지 않게). 표본이 검사 구간보다 짧으면 마지막 행만 쓴다.
-        profile_rows = sample_rows[HEADER_SCAN_LIMIT:]
-        if not profile_rows and len(sample_rows) > 1:
-            profile_rows = sample_rows[-1:]
         first_title, numeric_header = 0, False
         if lower := find_lower_titles(sample_rows):
             first_title, header_rows = lower
         else:
             header_rows, numeric_header = _header_row_count(
-                sample_rows, _column_profiles(profile_rows)
+                sample_rows, _column_profiles(_profile_rows(sample_rows))
             )
         if numeric_header:
             # 자릿수 비교만으로 1행을 정했다 — 반대 방향(일련번호 데이터를

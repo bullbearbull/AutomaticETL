@@ -327,6 +327,15 @@ def _titles_and_rows(table: ExtractedTable) -> tuple[list[list[str]], list[list[
     return titles, table.rows, count
 
 
+def _xlsx_table_names(
+    xlsx_path: Path, sheet_title: str, index: int, count: int, *, single_file_mode: bool
+) -> tuple[str, str]:
+    """시트 안 `index`번째 표의 보여 줄 이름과 원 표 이름. 표가 여럿일 때만 번호를 붙인다."""
+    label = f"{sheet_title}_{index + 1}" if count > 1 else sheet_title
+    raw_name = label if single_file_mode else f"{xlsx_path.stem}_{label}"
+    return f"{xlsx_path.name}::{label}", raw_name
+
+
 def _stage_xlsx_tables(
     xlsx_path: Path,
     *,
@@ -363,19 +372,19 @@ def _stage_xlsx_tables(
             continue
 
         for t_idx, tbl in enumerate(non_empty_tables):
-            suffix_label = f"_{t_idx + 1}" if len(non_empty_tables) > 1 else ""
-            display = f"{xlsx_path.name}::{sheet_title}{suffix_label}"
+            display, raw_table_name = _xlsx_table_names(
+                xlsx_path,
+                sheet_title,
+                t_idx,
+                len(non_empty_tables),
+                single_file_mode=single_file_mode,
+            )
             titles, rows, title_rows = _titles_and_rows(tbl)
             if not rows:
                 warnings.append(f"{display} 표에 데이터 행이 없어 건너뛰었다.")
                 continue
             headers = column_names(titles)
             untitled = mostly_untitled(titles, rows)
-            raw_table_name = (
-                f"{sheet_title}{suffix_label}"
-                if single_file_mode
-                else f"{xlsx_path.stem}_{sheet_title}{suffix_label}"
-            )
             csv_path, _ = _write_rows_to_temp_csv(
                 temp_dir,
                 f"staged_xlsx_{idx}.csv",

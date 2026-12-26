@@ -51,6 +51,16 @@ def _relabel_to_xlsx(text: str) -> str:
     )
 
 
+def _vision_crop_options(
+    options: ParseOptions, vision_adapter: VisionParserAdapter | None
+) -> tuple[bool, ParseOptions]:
+    """비전 어댑터가 켜졌는지와, 조각 이미지를 만들 때 쓸 옵션."""
+    active = vision_adapter is not None and not isinstance(vision_adapter, NoopVisionAdapter)
+    if active and not options.extract_crops:
+        return active, replace(options, extract_crops=True, crop_dir=None)
+    return active, options
+
+
 class XlsxDocumentAdapter:
     """OOXML SpreadsheetML(`.xlsx`)용 무의존성 `DocumentFormatAdapter` 구현체."""
 
@@ -172,14 +182,7 @@ class XlsxDocumentAdapter:
         all_tables: list[ExtractedTable] = []
         all_visuals: list[VisualRegion] = []
         doc_warnings: list[str] = list(extract_warnings)
-        vision_active = vision_adapter is not None and not isinstance(
-            vision_adapter, NoopVisionAdapter
-        )
-        crop_options = (
-            replace(options, extract_crops=True, crop_dir=None)
-            if vision_active and not options.extract_crops
-            else options
-        )
+        vision_active, crop_options = _vision_crop_options(options, vision_adapter)
 
         for item in analyzed_pages:
             doc_warnings.extend(f"p.{item.raw.page_number}: {w}" for w in item.route.warnings)

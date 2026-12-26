@@ -90,6 +90,9 @@ def _file_sha256(path: Path) -> tuple[str, int]:
 
 
 _BUNDLE_MARK_NAME = ".bundle_complete.json"
+_ROUTING_JSON_NAME = "routing_report.json"
+_ROUTING_MD_NAME = "routing_report.md"
+_CHUNKS_NAME = "chunks.jsonl"
 _BUNDLE_MARK_VERSION = 1
 
 
@@ -172,6 +175,34 @@ def _clear_bundle_mark(doc_out: Path) -> None:
         (doc_out / _BUNDLE_MARK_NAME).unlink()
 
 
+def _required_bundle_files(*, include_chunks: bool, plan_only: bool) -> set[str]:
+    """완료된 번들에 반드시 있어야 하는 파일 이름."""
+    if plan_only:
+        return {_ROUTING_JSON_NAME, _ROUTING_MD_NAME}
+    required = {"parsed.json", "document.md", _ROUTING_MD_NAME}
+    if include_chunks:
+        required.add(_CHUNKS_NAME)
+    return required
+
+
+def _bundle_file_matches(doc_out: Path, root: Path, rel: object, expected: object) -> bool:
+    """완료 표시에 적힌 파일 하나가 번들 안에 그대로 있는지 본다."""
+    if not isinstance(rel, str) or not isinstance(expected, str) or rel == _BUNDLE_MARK_NAME:
+        return False
+    rel_path = Path(rel)
+    if rel_path.is_absolute() or ".." in rel_path.parts or _is_atomic_temp(rel_path):
+        return False
+    candidate = doc_out / rel_path
+    try:
+        candidate.resolve().relative_to(root)
+        if not candidate.is_file():
+            return False
+        digest, _ = _file_sha256(candidate)
+    except (OSError, ValueError):
+        return False
+    return digest == expected
+
+
 def _bundle_mark_matches(
     doc_out: Path,
     *,
@@ -186,49 +217,27 @@ def _bundle_mark_matches(
         payload = json.loads((doc_out / _BUNDLE_MARK_NAME).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    if not isinstance(payload, dict) or payload.get("version") != _BUNDLE_MARK_VERSION:
+    if not isinstance(payload, dict):
         return False
-    if payload.get("input_sha256") != file_sha or payload.get("input_size") != file_size:
-        return False
-    if payload.get("options") != options_signature:
-        return False
-    if payload.get("include_chunks") is not include_chunks:
-        return False
-    if payload.get("plan_only") is not plan_only:
-        return False
+    same_run = (
+        payload.get("version") == _BUNDLE_MARK_VERSION
+        and payload.get("input_sha256") == file_sha
+        and payload.get("input_size") == file_size
+        and payload.get("options") == options_signature
+        and payload.get("include_chunks") is include_chunks
+        and payload.get("plan_only") is plan_only
+    )
     files = payload.get("files")
-    if not isinstance(files, dict) or not files:
+    if not same_run or not isinstance(files, dict) or not files:
         return False
-    required = {"routing_report.json" if plan_only else "parsed.json"}
-    if plan_only:
-        required.add("routing_report.md")
-    else:
-        required.update({"document.md", "routing_report.md"})
-        if include_chunks:
-            required.add("chunks.jsonl")
-    if not required.issubset(files):
+    if not _required_bundle_files(include_chunks=include_chunks, plan_only=plan_only).issubset(
+        files
+    ):
         return False
     root = doc_out.resolve()
-    for rel, expected in files.items():
-        if not isinstance(rel, str) or not isinstance(expected, str) or rel == _BUNDLE_MARK_NAME:
-            return False
-        rel_path = Path(rel)
-        if rel_path.is_absolute() or ".." in rel_path.parts or _is_atomic_temp(rel_path):
-            return False
-        candidate = doc_out / rel_path
-        try:
-            candidate.resolve().relative_to(root)
-        except (OSError, ValueError):
-            return False
-        if not candidate.is_file():
-            return False
-        try:
-            digest, _ = _file_sha256(candidate)
-        except OSError:
-            return False
-        if digest != expected:
-            return False
-    return True
+    return all(
+        _bundle_file_matches(doc_out, root, rel, expected) for rel, expected in files.items()
+    )
 
 
 def _is_temp_office_file(name: str) -> bool:
@@ -308,7 +317,7 @@ def _try_resume_cached_item(
         plan_only=plan_only,
     ):
         return None
-    meta_file = doc_out / ("routing_report.json" if plan_only else "parsed.json")
+    meta_file = doc_out / (_ROUTING_JSON_NAME if plan_only else "parsed.json")
     try:
         payload = json.loads(meta_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -338,7 +347,7 @@ def _try_resume_cached_item(
         pages = len(payload.get("pages") or [])
         tables = len(payload.get("tables") or [])
         visuals = len(payload.get("visual_regions") or [])
-        chunks_file = doc_out / "chunks.jsonl"
+        chunks_file = doc_out / _CHUNKS_NAME
         if include_chunks and chunks_file.is_file():
             chunks_cnt = sum(
                 1 for ln in chunks_file.read_text(encoding="utf-8").split("\n") if ln.strip()
@@ -495,11 +504,11 @@ def parse_batch(
                 )
                 doc_out.mkdir(parents=True, exist_ok=True)
                 _atomic_write_text(
-                    doc_out / "routing_report.json",
+                    doc_out / _ROUTING_JSON_NAME,
                     plan.model_dump_json(indent=2) + "\n",
                 )
                 _atomic_write_text(
-                    doc_out / "routing_report.md",
+                    doc_out / _ROUTING_MD_NAME,
                     render_routing_report_markdown(plan),
                 )
                 _mark_bundle(
@@ -595,7 +604,7 @@ def parse_batch(
         merged_lines: list[str] = []
         for it in results:
             if it.status in ("ok", "skipped_resume") and it.out_subdir:
-                cfile = dst_root / it.out_subdir / "chunks.jsonl"
+                cfile = dst_root / it.out_subdir / _CHUNKS_NAME
                 if cfile.is_file():
                     for ln in cfile.read_text(encoding="utf-8").split("\n"):
                         if ln.strip():

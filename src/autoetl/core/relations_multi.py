@@ -507,7 +507,7 @@ def _discover_cross_table_fks(
             # 우연 관계를 막는다(규칙 문자열 슬롯은 구조적 근거가 있어 유지한다).
             if (
                 child.slot_name is None
-                and name_sim == 0.0
+                and name_sim <= 0.0
                 and row_counts[child.table_id] <= _CHANCE_FK_MAX_ROWS
                 and row_counts[parent.table_id] <= _CHANCE_FK_MAX_ROWS
             ):
@@ -515,7 +515,12 @@ def _discover_cross_table_fks(
 
             p_qcol = quote_identifier(parent.col_id)
             parent_raw = f"p.{p_qcol}"
-            if child.physical_type is not parent.physical_type:
+            # 앞자리 0은 부모 키가 정수일 때만 없앤다. 적재는 자식 값을 부모 형으로 바꾸므로
+            # 글 부모 키 "001"에는 정수 1이 "1"로 들어가 이어지지 않는다.
+            if (
+                parent.physical_type is PhysicalType.INTEGER
+                and child.physical_type is not parent.physical_type
+            ):
                 child_key = _mixed_type_key_sql(child.sql_expr)
                 parent_key = _mixed_type_key_sql(parent_raw)
             else:
@@ -545,7 +550,8 @@ def _discover_cross_table_fks(
                 f"    AS matched_distinct, "
                 f"  (SELECT COUNT(*) FROM parent_vals) AS parent_distinct, "
                 f"  COUNT(DISTINCT cv.v) AS child_distinct, "
-                f"  (SELECT COUNT(*) FROM parent_keys) AS parent_key_distinct, "
+                f"  (SELECT COUNT(DISTINCT {_mixed_type_key_sql('v')}) FROM parent_vals) "
+                f"    AS parent_key_distinct, "
                 f"  (SELECT COUNT(*) FROM {parent.table_id}.normalized AS p "
                 f"   WHERE CAST({parent_raw} AS VARCHAR) <> '') AS parent_rows "
                 f"FROM child_vals AS cv "
