@@ -138,11 +138,11 @@ def _title_parts(text: str) -> tuple[str, list[str], str]:
     return "".join(title.split()), before, last
 
 
-def _names_measure(text: str) -> bool:
+def _names_measure(text: str, *, dated: bool = True) -> bool:
     """날짜·숫자 열의 제목으로 쓰는 말('납기일', '판매 금액(원)', 'ORDER_DT')이나 단위인가."""
     if _bare(text) in _UNITS:
         return True
-    measure_text = _YEAR_PREFIX_RE.sub("", text, count=1)
+    measure_text = _YEAR_PREFIX_RE.sub("", text, count=1) if dated else text
     if _DIGITS_RE.search(measure_text):
         return False  # '24시간'은 값이다.
     compact, before, last = _title_parts(measure_text)
@@ -155,7 +155,7 @@ def _names_measure(text: str) -> bool:
     return last in _MEASURE_TITLE_TOKENS and _NOT_TITLE_TOKENS.isdisjoint(before)
 
 
-def _names_personal_data(text: str) -> bool:
+def names_personal_data(text: str) -> bool:
     """생년월일이나 전화번호처럼 개인정보 열의 제목으로 쓰는 말인가."""
     compact, before, last = _title_parts(text)
     if compact.rstrip("*0123456789").endswith(_PERSONAL_TITLE_ENDINGS):
@@ -196,6 +196,8 @@ def continues_titles(
     cells: Mapping[int, str],
     measures: Collection[int],
     data_rows: Sequence[Sequence[str]],
+    *,
+    dated: bool = True,
 ) -> bool:
     """제목 줄 `above` 다음 줄도 제목인가.
 
@@ -210,7 +212,7 @@ def continues_titles(
     if _lacks_labels(cells, measures, data_rows):
         return True
     words = {index: text for index, text in cells.items() if index in measures}
-    if 2 * sum(map(_names_measure, words.values())) > len(words):
+    if 2 * sum(_names_measure(text, dated=dated) for text in words.values()) > len(words):
         return True
     return _splits_groups(above, words)
 
@@ -231,7 +233,7 @@ def _is_year(text: str) -> bool:
     return _YEAR_RE.fullmatch(text) is not None
 
 
-def _is_full_date(text: str) -> bool:
+def is_full_date(text: str) -> bool:
     """연·월·일을 적은 글인가."""
     return _FULL_DATE_RE.fullmatch(text) is not None
 
@@ -310,7 +312,11 @@ def _divides_groups(above: Sequence[Sequence[str]], cells: Mapping[int, str]) ->
 
 
 def names_columns(
-    above: Sequence[Sequence[str]], cells: Mapping[int, str], data_rows: Sequence[Sequence[str]]
+    above: Sequence[Sequence[str]],
+    cells: Mapping[int, str],
+    data_rows: Sequence[Sequence[str]],
+    *,
+    dated: bool = True,
 ) -> bool:
     """열 제목이 아닌 줄 `above` 아래에서 `cells`(열 번호 → 글)가 열 제목을 적은 줄인가.
 
@@ -328,17 +334,17 @@ def names_columns(
         for index, text in cells.items()
         if _is_value(text)
         and not _is_year_title(text, index, data_rows)
-        and not _is_full_date(text)
+        and not (dated and is_full_date(text))
     ]
     others = [line for line in above if not _is_note(line, columns)]
-    personal = sum(map(_names_personal_data, words))
+    personal = sum(map(names_personal_data, words))
     if personal > 1 or (personal and not others):
         return not any(map(_is_code_value, values)) and not any(
             holds_codes(dict(enumerate(line)), data_rows) for line in others
         )
     if values:
         return False
-    if not others and 2 * sum(map(_names_measure, words)) > len(words):
+    if not others and 2 * sum(_names_measure(w, dated=dated) for w in words) > len(words):
         return True
     if not any(map(_filled, above)):
         return True
@@ -346,7 +352,9 @@ def names_columns(
     return len(cells) > 2 and _has_title_words(cells, columns) and _divides_groups(above, cells)
 
 
-def first_title_line(above: Sequence[Sequence[str]], cells: Mapping[int, str]) -> int:
+def first_title_line(
+    above: Sequence[Sequence[str]], cells: Mapping[int, str], *, dated: bool = True
+) -> int:
     """`above` 아래의 `cells`가 열 제목일 때 제목이 시작하는 줄의 번호.
 
     세로로 합친 제목은 묶음 제목 줄에 있으므로 그 줄부터 센다. 바로 윗줄이 다른 말로 적은 열
@@ -361,7 +369,7 @@ def first_title_line(above: Sequence[Sequence[str]], cells: Mapping[int, str]) -
     if (
         2 * (len(texts) - len(untitled)) > len(cells)
         and not any(map(_is_value, texts.values()))
-        and all(_names_measure(text) or _names_personal_data(text) for text in untitled)
+        and all(_names_measure(text, dated=dated) or names_personal_data(text) for text in untitled)
     ):
         return len(above) - 1
     return len(above)
@@ -393,8 +401,10 @@ __all__ = [
     "continues_titles",
     "first_title_line",
     "holds_codes",
+    "is_full_date",
     "is_undecided",
     "mostly_untitled",
     "names_columns",
+    "names_personal_data",
     "resembles_data",
 ]

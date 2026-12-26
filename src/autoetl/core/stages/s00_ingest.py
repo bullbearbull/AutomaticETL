@@ -81,6 +81,7 @@ from autoetl.core.header_rows import (
     continues_titles,
     first_title_line,
     holds_codes,
+    is_full_date,
     is_undecided,
     mostly_untitled,
     names_columns,
@@ -98,6 +99,8 @@ HEADER_SCAN_LIMIT = 5
 PROFILE_SAMPLE_ROWS = 200
 SAMPLE_RECORDS = HEADER_SCAN_LIMIT + PROFILE_SAMPLE_ROWS
 HEADER_TEXT_RATIO = 0.5
+_YEAR_TITLE_RE = re.compile(r"(?:19|20)\d{2}년?\s*[^\d\s]\D*")
+_DIGIT_OR_AT_RE = re.compile(r"[\d@]")
 MIN_STRONG_COLUMNS = 2
 MIN_HEADER_EVIDENCE = 2
 ENCODING_SAMPLE_BYTES = 64 * 1024
@@ -574,11 +577,16 @@ def _digit_range_contains(data_rows: list[list[str]], index: int, digits: int) -
     return bool(data_digits) and min(data_digits) <= digits <= max(data_digits)
 
 
-def _rows_below(sample_rows: list[list[str]], count: int) -> list[list[str]]:
-    """위쪽 `count`행이 헤더일 때 데이터가 확실한 행. 쪽마다 되풀이한 헤더는 뺀다."""
+def _rows_below(
+    sample_rows: list[list[str]], count: int, *, strict: bool = False
+) -> list[list[str]]:
+    """위쪽 `count`행이 헤더일 때 데이터가 확실한 행. 쪽마다 되풀이한 헤더는 뺀다.
+
+    `strict`면 검사 구간 뒤에 행이 하나라도 있으면 그 행만 본다.
+    """
     top = sample_rows[:count]
     below = sample_rows[HEADER_SCAN_LIMIT:]
-    if len(below) < MIN_HEADER_EVIDENCE:
+    if len(below) < (1 if strict else MIN_HEADER_EVIDENCE):
         below = sample_rows[count:]
     return [row for row in below if row not in top]
 
@@ -594,7 +602,12 @@ def _holds_measures(cells: dict[int, str], indexes: list[int], data_rows: list[l
 
 
 def _is_title_row(
-    row: list[str], above: list[list[str]], indexes: list[int], data_rows: list[list[str]]
+    row: list[str],
+    above: list[list[str]],
+    indexes: list[int],
+    data_rows: list[list[str]],
+    *,
+    strict: bool = False,
 ) -> bool:
     """위쪽 행 `row`를 헤더로 셀 것인가. `above`는 이미 헤더로 센 행, `indexes`는 강형 컬럼이다.
 
@@ -616,20 +629,28 @@ def _is_title_row(
         return ratio >= HEADER_TEXT_RATIO
     if ratio <= HEADER_TEXT_RATIO or _holds_measures(cells, indexes, data_rows):
         return False
-    return continues_titles(above, cells, indexes, data_rows)
+    return continues_titles(above, cells, indexes, data_rows, dated=not strict)
 
 
-def _count_title_rows(sample_rows: list[list[str]], indexes: list[int], count: int = 0) -> int:
+def _count_title_rows(
+    sample_rows: list[list[str]], indexes: list[int], count: int = 0, *, strict: bool = False
+) -> int:
     """헤더 행 수. `count`는 이미 헤더로 센 행의 수, `indexes`는 강형 컬럼이다."""
     rows = sample_rows[:HEADER_SCAN_LIMIT]
     while count < len(rows) and _is_title_row(
-        rows[count], rows[:count], indexes, _rows_below(sample_rows, count + 1)
+        rows[count],
+        rows[:count],
+        indexes,
+        _rows_below(sample_rows, count + 1, strict=strict),
+        strict=strict,
     ):
         count += 1
     return count
 
 
-def find_lower_titles(sample_rows: list[list[str]]) -> tuple[int, int] | None:
+def find_lower_titles(
+    sample_rows: list[list[str]], *, strict: bool = False
+) -> tuple[int, int] | None:
     """첫 행이 문서 이름이나 묶음 제목이고 컬럼 제목은 그 아래에 있는 표의 헤더.
 
     Returns:
@@ -644,14 +665,17 @@ def find_lower_titles(sample_rows: list[list[str]]) -> tuple[int, int] | None:
             for position, cell in enumerate(sample_rows[index])
             if (text := cell.strip()) and not _is_missing_marker(text)
         }
-        if names_columns(above, cells, _rows_below(sample_rows, index + 1)):
-            strong = _column_profiles(_rows_below(sample_rows, index + 1))
-            count = _count_title_rows(sample_rows, sorted(strong), index + 1)
-            return first_title_line(above, cells), count
+        below = _rows_below(sample_rows, index + 1, strict=strict)
+        if names_columns(above, cells, below, dated=not strict):
+            strong = _column_profiles(below)
+            count = _count_title_rows(sample_rows, sorted(strong), index + 1, strict=strict)
+            return first_title_line(above, cells, dated=not strict), count
     return None
 
 
-def _header_row_count(sample_rows: list[list[str]], strong: dict[int, str]) -> tuple[int, bool]:
+def _header_row_count(
+    sample_rows: list[list[str]], strong: dict[int, str], *, strict: bool = False
+) -> tuple[int, bool]:
     """위쪽 행이 데이터 형태와 다른 동안 헤더로 센다(최대 HEADER_SCAN_LIMIT행).
 
     기본은 헤더 1행이다. 낮은 근거로 0행·2행 이상으로 판정하면 데이터 행이
@@ -673,12 +697,12 @@ def _header_row_count(sample_rows: list[list[str]], strong: dict[int, str]) -> t
         (헤더 행 수, 자릿수 근거만으로 1행으로 판정했는가 — 경고용).
     """
     first = sample_rows[0]
-    if holds_codes(dict(enumerate(first)), _rows_below(sample_rows, 1)):
+    if holds_codes(dict(enumerate(first)), _rows_below(sample_rows, 1, strict=strict)):
         return 0, False  # 첫 행에 데이터와 모양이 같은 번호·이메일이 있다 — 헤더가 없다.
     if len(strong) < MIN_STRONG_COLUMNS:
         return 1, False  # 근거가 될 강형 컬럼이 부족하다 — 관례대로 1행 헤더.
     indexes = sorted(strong)
-    if count := _count_title_rows(sample_rows, indexes):
+    if count := _count_title_rows(sample_rows, indexes, strict=strict):
         return count, False
     numeric: list[int] = []
     for index in indexes:
@@ -778,6 +802,67 @@ def _profile_rows(sample_rows: list[list[str]]) -> list[list[str]]:
     return rows
 
 
+def _header_decision(sample_rows: list[list[str]], *, strict: bool) -> tuple[int, int, bool]:
+    """(제목이 시작하는 줄, 제목 줄 수, 자릿수 근거만으로 1행으로 봤는가).
+
+    `strict`는 짧은 표의 근거를 넓히지 않고 날짜를 적은 줄을 제목으로 보지 않는다.
+    """
+    if lower := find_lower_titles(sample_rows, strict=strict):
+        return (*lower, False)
+    if strict:
+        rows = sample_rows[HEADER_SCAN_LIMIT:] or sample_rows[1:]
+    else:
+        rows = _profile_rows(sample_rows)
+    count, numeric = _header_row_count(sample_rows, _column_profiles(rows), strict=strict)
+    return 0, count, numeric
+
+
+def _personal_columns(sample_rows: list[list[str]], first: int, count: int) -> set[int]:
+    """제목이 개인정보를 가리키는 열. 제목 줄이 없으면 비어 있다."""
+    # s07은 이 모듈을 가져다 쓰므로 여기서는 부를 때 가져온다.
+    from autoetl.core.stages.s07_sensitivity import is_personal_title
+
+    titles = column_titles(sample_rows[first:count]) if count else []
+    return {index for index, found in enumerate(titles) if found and is_personal_title(found[0])}
+
+
+def _adds_titles_only(sample_rows: list[list[str]], start: int, count: int) -> bool:
+    """`start`부터 `count` 앞까지를 제목으로 더 읽어도 자료를 잃지 않는다고 볼 근거가 있는가."""
+    if _personal_columns(sample_rows, count - 1, count):
+        return True  # 맨 아랫줄이 '이름' 같은 제목이면 그 위도 자료가 아니다.
+    if not start:
+        return False  # 첫 줄을 자료로 봤으면 개인정보 제목이 있어야 뒤집는다.
+    for above, row in itertools.pairwise(sample_rows[start - 1 : count]):
+        texts = [text for cell in row if (text := cell.strip())]
+        if all(is_full_date(text) or _YEAR_TITLE_RE.fullmatch(text) for text in texts):
+            continue
+        # '상반기,,하반기,' 아래 '예정,완료,예정,완료'처럼 묶음 제목 밑에 되풀이하는 작은 제목.
+        grouped = any(not cell.strip() for cell in above)
+        repeated = len(set(texts)) < len(texts)
+        if not (grouped and repeated and not any(map(_DIGIT_OR_AT_RE.search, texts))):
+            return False
+    return True
+
+
+def _choose_header(sample_rows: list[list[str]]) -> tuple[int, int, bool]:
+    """제목 줄을 고른다. 넓혀 본 판정은 자료 행이나 개인정보 제목을 잃지 않을 때만 쓴다.
+
+    짧은 표는 근거가 적어 첫 데이터 행을 제목으로 읽기 쉽다. 그러면 그 행의 값이 열 이름이 되고
+    가릴 열을 놓친다.
+    """
+    careful = _header_decision(sample_rows, strict=True)
+    wider = _header_decision(sample_rows, strict=False)
+    if wider[:2] == careful[:2]:
+        return wider
+    if not _personal_columns(sample_rows, *careful[:2]) <= _personal_columns(
+        sample_rows, *wider[:2]
+    ):
+        return careful
+    if wider[1] > careful[1] and not _adds_titles_only(sample_rows, careful[1], wider[1]):
+        return careful
+    return wider
+
+
 def probe_source(path: Path) -> SourceSpec:
     """인코딩·구분자·헤더 행을 추론해 적재와 S0 산출물이 쓸 명세를 만든다.
 
@@ -795,13 +880,7 @@ def probe_source(path: Path) -> SourceSpec:
         if hits != total:
             consistency = hits / total
             warnings.append(f"필드 수가 일관되지 않다(최빈 {width}칸, 일치 비율 {consistency:.3f})")
-        first_title, numeric_header = 0, False
-        if lower := find_lower_titles(sample_rows):
-            first_title, header_rows = lower
-        else:
-            header_rows, numeric_header = _header_row_count(
-                sample_rows, _column_profiles(_profile_rows(sample_rows))
-            )
+        first_title, header_rows, numeric_header = _choose_header(sample_rows)
         if numeric_header:
             # 자릿수 비교만으로 1행을 정했다 — 반대 방향(일련번호 데이터를
             # 헤더로 보는 것)의 위험이 있으니 확인을 요청한다(값은 없다).
