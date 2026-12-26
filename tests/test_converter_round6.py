@@ -94,3 +94,28 @@ def test_empty_conversion_output_is_rejected_and_stale_kept(
         convert_legacy_office_document(src, "docx", out_dir)
 
     assert stale.read_bytes() == b"stale"
+
+
+def test_symlinked_source_keeps_its_own_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """이름이 다른 심볼릭 링크를 넘겨도 링크 이름으로 결과를 받는다."""
+    original = tmp_path / "원본.doc"
+    original.write_bytes(b"fake-doc")
+    alias = tmp_path / "별칭.doc"
+    try:
+        alias.symlink_to(original)
+    except OSError:
+        pytest.skip("심볼릭 링크를 만들 수 없는 환경")
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        _write_output(cmd, b"converted")
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(converter, "find_libreoffice_binary", lambda _b: "/fake/soffice")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    result = convert_legacy_office_document(alias, "docx", tmp_path / "out")
+
+    assert result.name == "별칭.docx"
+    assert result.read_bytes() == b"converted"

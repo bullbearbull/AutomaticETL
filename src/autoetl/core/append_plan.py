@@ -138,7 +138,9 @@ def _file_columns(
         if not moved:
             continue
         # 파일에 `_2`로 따로 둔 열 이름이 그대로 있으면 표에서 내보낸 파일이므로 그 이름대로 맞춘다.
-        if any(col in columns for col in moved):
+        # 다만 그 원본 열도 `_2`를 붙인 이름으로 표에 있으면 처음부터 두 이름이 다 있던 원본이다.
+        renamed = {source: col for col, source in beside.items()}
+        if any(col in columns and renamed.get(columns[col]) not in stored.types for col in moved):
             return columns
         return beside
     return columns

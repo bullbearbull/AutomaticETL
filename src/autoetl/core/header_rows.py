@@ -319,6 +319,20 @@ def _divides_groups(above: Sequence[Sequence[str]], cells: Mapping[int, str]) ->
     )
 
 
+def _no_values_around(
+    values: Sequence[str], others: Sequence[Sequence[str]], data_rows: Sequence[Sequence[str]]
+) -> bool:
+    """개인정보 이름이 적힌 줄과 그 위 줄에 자료로 볼 값이 없는가."""
+    return not any(map(_is_code_value, values)) and not any(
+        holds_codes(dict(enumerate(line)), data_rows)
+        or (
+            len(others) > 1
+            and any(_is_value(cell.strip()) and not _is_year(cell.strip()) for cell in line)
+        )
+        for line in others
+    )
+
+
 def names_columns(
     above: Sequence[Sequence[str]],
     cells: Mapping[int, str],
@@ -347,14 +361,7 @@ def names_columns(
     others = [line for line in above if not _is_note(line, columns)]
     personal = sum(map(names_personal_data, words))
     if personal > 1 or (personal and not others):
-        return not any(map(_is_code_value, values)) and not any(
-            holds_codes(dict(enumerate(line)), data_rows)
-            or (
-                len(others) > 1
-                and any(_is_value(cell.strip()) and not _is_year(cell.strip()) for cell in line)
-            )
-            for line in others
-        )
+        return _no_values_around(values, others, data_rows)
     if values:
         return False
     if not others and 2 * sum(_names_measure(w, dated=dated) for w in words) > len(words):

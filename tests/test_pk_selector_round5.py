@@ -8,20 +8,21 @@ from autoetl.core.multi_context import MultiTableContext, NamedTableInput, profi
 from autoetl.core.relations_multi import analyze_multi_table_relations
 
 
-def test_korean_key_suffix_after_hangul_breaks_tie() -> None:
-    customers = NamedTableInput(
-        name="고객",
-        headers=("이메일", "고객번호"),
+@pytest.mark.parametrize("number_header", ["전화번호", "전화 번호", "Phone No."])
+def test_phone_number_column_does_not_take_the_key_from_the_name(number_header: str) -> None:
+    applicants = NamedTableInput(
+        name="applicants",
+        headers=("이름", number_header),
         rows=(
-            ("gaon@example.invalid", "C001"),
-            ("narae@example.invalid", "C002"),
-            ("dasom@example.invalid", "C003"),
+            ("가온", "010-4000-1000"),
+            ("나래", "010-4037-1091"),
+            ("다솜", "010-4074-1182"),
         ),
     )
-    with MultiTableContext(extra_tables=[customers]) as mctx:
+    with MultiTableContext(extra_tables=[applicants]) as mctx:
         analysis = analyze_multi_table_relations(mctx, profile_all_tables(mctx))
 
-    assert analysis.primary_keys["고객"].columns == ["고객번호"]
+    assert analysis.primary_keys["applicants"].columns == ["이름"]
 
 
 def test_spaced_table_key_header_matches_singular_table_name() -> None:

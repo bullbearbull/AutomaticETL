@@ -22,11 +22,11 @@ from autoetl.contracts import (
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SEPARATOR_RE = re.compile(r"[\W_]+")
 _KEY_NAME_RE = re.compile(
-    r"(?<![a-z0-9])(id|pk|key|code|cd|no|num|seq|uuid|guid|번호|코드|식별자)$",
+    r"(^|_)(id|pk|key|code|cd|no|num|seq|uuid|guid|번호|코드|식별자)$",
     re.IGNORECASE,
 )
 _SEQ_DISCRIMINATOR_RE = re.compile(
-    r"(?<![a-z0-9])(line_?no|item_?no|detail_?no|sub_?no|row_?no|seq|seq_?no|line|순번|항번)$",
+    r"(^|_)(line_?no|item_?no|detail_?no|sub_?no|row_?no|seq|seq_?no|line|순번|항번)$",
     re.IGNORECASE,
 )
 
@@ -100,9 +100,13 @@ _SINGULAR_FORMS = {
 }
 
 
+def _split_camel(name: str) -> str:
+    return _CAMEL_RE.sub(r"\1_\2", name.strip()).lower()
+
+
 def _to_snake(name: str) -> str:
-    snake = _CAMEL_RE.sub(r"\1_\2", name.strip()).lower()
-    return _SEPARATOR_RE.sub("_", snake).strip("_")
+    """띄어쓰기·기호까지 `_`로 모은다. 테이블 이름과 맞춰 볼 때만 쓴다."""
+    return _SEPARATOR_RE.sub("_", _split_camel(name)).strip("_")
 
 
 def singularize(word: str) -> str:
@@ -154,8 +158,8 @@ def _score_candidate_key(
         reasons.append("2칼럼 복합 키")
         c0, c1 = candidate.columns[0], candidate.columns[1]
         is_weak_entity = (
-            c0 in outgoing_fk_cols and _SEQ_DISCRIMINATOR_RE.search(_to_snake(c1)) is not None
-        ) or (c1 in outgoing_fk_cols and _SEQ_DISCRIMINATOR_RE.search(_to_snake(c0)) is not None)
+            c0 in outgoing_fk_cols and _SEQ_DISCRIMINATOR_RE.search(_split_camel(c1)) is not None
+        ) or (c1 in outgoing_fk_cols and _SEQ_DISCRIMINATOR_RE.search(_split_camel(c0)) is not None)
         if is_weak_entity:
             score += 12.0
             reasons.append("상세(약한 개체) 테이블의 FK + 순번 복합 키")
@@ -220,7 +224,9 @@ def _score_candidate_key(
             "id",
         }:
             name_hits += 2
-        elif _KEY_NAME_RE.search(snake) is not None:
+        # 여기에 띄어쓰기나 한글 뒤 `번호`까지 받으면 전화번호가 이름 대신 키가 되어
+        # 가려지는 열이 달라진다.
+        elif _KEY_NAME_RE.search(_split_camel(col)) is not None:
             name_hits += 1
     if name_hits > 0:
         bonus = min(15.0, name_hits * 6.0)

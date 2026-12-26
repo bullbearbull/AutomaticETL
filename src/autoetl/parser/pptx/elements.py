@@ -794,13 +794,21 @@ def _extract_native_table(
     )
 
 
+# 엑셀 시트의 행 수. 이보다 큰 `ptCount`는 깨진 값으로 본다(빈 칸을 그만큼 만들면 메모리가 찬다).
+_MAX_CHART_POINTS = 1_048_576
+
+
+def _bounded_pt_count(count: int) -> int:
+    return count if 0 <= count <= _MAX_CHART_POINTS else 0
+
+
 def _chart_pt_count(src: ET.Element) -> int:
     """캐시의 `ptCount`가 알리는 전체 점 개수. 없거나 읽을 수 없으면 0이다."""
     count_el = src.find(qn(NS_C, "ptCount"))
     if count_el is None:
         return 0
     try:
-        return max(0, int(count_el.attrib.get("val", "0")))
+        return _bounded_pt_count(int(count_el.attrib.get("val", "0")))
     except ValueError:
         return 0
 
@@ -1033,7 +1041,7 @@ def _read_chartex_dim(dim_el: ET.Element, *, is_numeric: bool) -> list[str]:
     for lvl in lvls:
         # 값이 빈 점은 점 자체가 없을 수 있어 ptCount만큼 빈 문자열로 채운다.
         with contextlib.suppress(ValueError):
-            pt_count = max(pt_count, int(lvl.attrib.get("ptCount", "0")))
+            pt_count = max(pt_count, _bounded_pt_count(int(lvl.attrib.get("ptCount", "0"))))
         pmap: dict[int, str] = {}
         for pt in lvl.findall(qn(NS_CX, "pt")):
             try:

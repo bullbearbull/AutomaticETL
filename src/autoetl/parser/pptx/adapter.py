@@ -92,6 +92,15 @@ def _is_composite_scan_region(region: VisualRegion) -> bool:
     )
 
 
+def _image_size(image: RawPptxImage) -> tuple[int, int]:
+    """그림의 픽셀 크기. 적힌 값이 없으면 바이트에서 읽고, 그래도 모르면 0이다."""
+    width, height = image.pixel_width or 0, image.pixel_height or 0
+    if width <= 0 or height <= 0:
+        probed = probe_image_dimensions(image.raw_bytes or b"", image.extension)
+        width, height = probed[0] or 0, probed[1] or 0
+    return width, height
+
+
 def _apply_layout_detection_to_slide(
     item: AnalyzedSlide,
     *,
@@ -111,12 +120,7 @@ def _apply_layout_detection_to_slide(
     if not dom_img.raw_bytes:
         return item
 
-    img_w = dom_img.pixel_width or 0
-    img_h = dom_img.pixel_height or 0
-    if img_w <= 0 or img_h <= 0:
-        pw, ph = probe_image_dimensions(dom_img.raw_bytes, dom_img.extension)
-        img_w = pw or 0
-        img_h = ph or 0
+    img_w, img_h = _image_size(dom_img)
     if img_w <= 0 or img_h <= 0:
         return item
 

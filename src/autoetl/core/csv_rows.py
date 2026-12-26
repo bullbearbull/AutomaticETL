@@ -256,6 +256,38 @@ def _trimmed_blocks(counts: Sequence[int], *, width: int, rows_before: int) -> f
     return frozenset(short)
 
 
+def _closing_quotes(
+    lines: Sequence[str], *, quote: str, delimiter: str, spaced: bool
+) -> Iterator[tuple[int, str, int]]:
+    """칸을 닫는 따옴표의 (줄 번호, 줄, 자리)를 차례로 낸다."""
+    quoted = False
+    field_start = True
+    for number, line in enumerate(lines):
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if quoted and char == quote and line[index + 1 : index + 2] == quote:
+                index += 1
+            elif quoted and char == quote:
+                quoted = False
+                yield number, line, index
+            elif not quoted and char == quote and field_start:
+                quoted, field_start = True, False
+            elif not quoted:
+                # 칸 구분자 뒤와, 그 뒤에 이어진 빈칸까지가 칸을 여는 자리다.
+                field_start = char == delimiter or (field_start and spaced and char in " \t")
+            index += 1
+
+
+def _opened_a_field(line: str, index: int, *, delimiter: str, spaced: bool) -> bool:
+    """`index`의 따옴표가 칸을 여는 자리에 있고 그 뒤에 글자가 이어지는가."""
+    before = line[:index].rstrip(" \t")
+    rest = line[index + 1 :]
+    after = rest.lstrip(" \t") if spaced else rest
+    opens_a_field = not before or before[-1] == delimiter
+    return opens_a_field and bool(after) and after[0] not in (delimiter, "\r", "\n")
+
+
 def _closes_at_a_field_start(record: _Record, reading: _Reading, *, delimiter: str) -> bool:
     """뒤의 줄에서 칸을 여는 자리의 따옴표에 닫히고 그 뒤에 글자가 이어지는가.
 
@@ -267,37 +299,12 @@ def _closes_at_a_field_start(record: _Record, reading: _Reading, *, delimiter: s
         if reading.backslash_quotes
         else record.lines
     )
-    quote = reading.quotechar
-    quoted = False
-    field_start = True
-    for number, line in enumerate(lines):
-        index = 0
-        while index < len(line):
-            char = line[index]
-            if quoted:
-                if char != quote:
-                    index += 1
-                    continue
-                if index + 1 < len(line) and line[index + 1] == quote:
-                    index += 2
-                    continue
-                before = line[:index].rstrip(" \t")
-                rest = line[index + 1 :]
-                after = rest.lstrip(" \t") if reading.skipinitialspace else rest
-                opens_a_field = not before or before[-1] == delimiter
-                if number and opens_a_field and after and after[0] not in (delimiter, "\r", "\n"):
-                    return True
-                quoted = False
-                field_start = False
-            elif char == quote and field_start:
-                quoted = True
-                field_start = False
-            elif char == delimiter:
-                field_start = True
-            elif char not in " \t" or not reading.skipinitialspace:
-                field_start = False
-            index += 1
-    return False
+    spaced = reading.skipinitialspace
+    closings = _closing_quotes(lines, quote=reading.quotechar, delimiter=delimiter, spaced=spaced)
+    return any(
+        number > 0 and _opened_a_field(line, index, delimiter=delimiter, spaced=spaced)
+        for number, line, index in closings
+    )
 
 
 def _swallows_rows(record: _Record, reading: _Reading, *, delimiter: str, width: int) -> bool:

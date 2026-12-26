@@ -358,6 +358,28 @@ def apply_layout_nms(
     return kept
 
 
+def _split_by_column(
+    boxes: Sequence[DetectedLayoutBox], page_width_px: float
+) -> tuple[list[DetectedLayoutBox], list[DetectedLayoutBox], list[DetectedLayoutBox]]:
+    """박스를 왼쪽 단, 오른쪽 단, 전폭으로 나눈다."""
+    mid_x = page_width_px * 0.5
+    margin = page_width_px * 0.03
+    left_narrow: list[DetectedLayoutBox] = []
+    right_narrow: list[DetectedLayoutBox] = []
+    full_width: list[DetectedLayoutBox] = []
+    for b in boxes:
+        x0, _y0, x1, _y1 = b.bbox_px
+        narrow = x1 - x0 <= page_width_px * 0.68
+        center_x = (x0 + x1) * 0.5
+        if center_x < mid_x - margin and narrow:
+            left_narrow.append(b)
+        elif center_x > mid_x + margin and narrow:
+            right_narrow.append(b)
+        else:
+            full_width.append(b)
+    return left_narrow, right_narrow, full_width
+
+
 def sort_layout_boxes_reading_order(
     boxes: Sequence[DetectedLayoutBox],
     *,
@@ -386,22 +408,7 @@ def sort_layout_boxes_reading_order(
     # 2단 레이아웃 여부 판단: 중심이 좌·우에 있는 단 박스와 전폭 박스를 나눈다.
     # 넓은 본문 단과 좁은 옆 단도 단으로 보되, 전폭 제목이 있을 때만 한쪽이
     # 한 상자뿐인 경우까지 2단으로 본다.
-    mid_x = page_width_px * 0.5
-    margin = page_width_px * 0.03
-    left_narrow: list[DetectedLayoutBox] = []
-    right_narrow: list[DetectedLayoutBox] = []
-    full_width: list[DetectedLayoutBox] = []
-
-    for b in boxes:
-        x0, _y0, x1, _y1 = b.bbox_px
-        bw = x1 - x0
-        center_x = (x0 + x1) * 0.5
-        if center_x < mid_x - margin and bw <= page_width_px * 0.68:
-            left_narrow.append(b)
-        elif center_x > mid_x + margin and bw <= page_width_px * 0.68:
-            right_narrow.append(b)
-        else:
-            full_width.append(b)
+    left_narrow, right_narrow, full_width = _split_by_column(boxes, page_width_px)
 
     is_two_col = bool(left_narrow and right_narrow) and (
         (len(left_narrow) >= 2 and len(right_narrow) >= 2) or bool(full_width)

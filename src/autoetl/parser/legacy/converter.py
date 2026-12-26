@@ -16,6 +16,26 @@ from autoetl.parser.adapters import ParserInputError
 from autoetl.parser.pptx.renderer import find_libreoffice_binary
 
 
+def _file_mark(path: Path) -> tuple[int, int, int] | None:
+    """파일이 바뀌었는지 볼 표시(inode, 수정 시각, 크기). 읽을 수 없으면 None."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def _accept_direct_output(
+    expected: Path, before_mark: tuple[int, int, int] | None, fmt: str
+) -> Path:
+    """결과가 최종 위치에 직접 생겼다면 실행 전과 달라졌을 때만 받는다."""
+    if not expected.is_file() or _file_mark(expected) == before_mark:
+        raise ParserInputError(f"LibreOffice 변환 결과 .{fmt} 파일을 찾을 수 없다: {expected.name}")
+    if expected.stat().st_size == 0:
+        raise ParserInputError(f"LibreOffice 변환 결과 .{fmt} 파일이 비어 있다: {expected.name}")
+    return expected
+
+
 def convert_legacy_office_document(
     source_path: Path | str,
     target_format: str,
@@ -46,15 +66,7 @@ def convert_legacy_office_document(
     except OSError as exc:
         raise ParserInputError(f"변환 결과 폴더를 만들 수 없다: {target_dir.name}") from exc
     expected = target_dir / f"{src.stem}.{fmt}"
-    try:
-        before = expected.lstat()
-        before_mark: tuple[int, int, int] | None = (
-            before.st_ino,
-            before.st_mtime_ns,
-            before.st_size,
-        )
-    except OSError:
-        before_mark = None
+    before_mark = _file_mark(expected)
     # 실행마다 따로 둔 폴더에서 변환해 동시 실행끼리 결과를 지우거나 섞지 않는다.
     # 성공한 뒤에만 최종 위치로 옮기므로 실패해도 기존 파일이 그대로 남는다.
     with (
@@ -75,7 +87,8 @@ def convert_legacy_office_document(
             "--outdir",
             str(Path(staging_dir).resolve()),
             # 대시로 시작하는 상대 경로가 옵션으로 읽히지 않게 절대 경로로 넘긴다.
-            str(src.resolve()),
+            # 결과 이름이 이 경로의 이름을 따르므로 심볼릭 링크는 풀지 않는다.
+            str(src.absolute()),
         ]
         try:
             proc = subprocess.run(
@@ -96,25 +109,7 @@ def convert_legacy_office_document(
             )
 
         if not staged.is_file():
-            # 결과가 최종 위치에 직접 생겼다면 실행 전과 달라졌을 때만 받는다.
-            try:
-                after = expected.lstat()
-                after_mark: tuple[int, int, int] | None = (
-                    after.st_ino,
-                    after.st_mtime_ns,
-                    after.st_size,
-                )
-            except OSError:
-                after_mark = None
-            if expected.is_file() and after_mark != before_mark:
-                if expected.stat().st_size == 0:
-                    raise ParserInputError(
-                        f"LibreOffice 변환 결과 .{fmt} 파일이 비어 있다: {expected.name}"
-                    )
-                return expected
-            raise ParserInputError(
-                f"LibreOffice 변환 결과 .{fmt} 파일을 찾을 수 없다: {expected.name}"
-            )
+            return _accept_direct_output(expected, before_mark, fmt)
         if staged.stat().st_size == 0:
             raise ParserInputError(
                 f"LibreOffice 변환 결과 .{fmt} 파일이 비어 있다: {expected.name}"

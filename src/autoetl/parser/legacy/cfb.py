@@ -518,25 +518,16 @@ def _tiff_dimensions(data: bytes) -> tuple[int | None, int | None]:
     if ifd_off + 2 > len(data):
         return None, None
     count = struct.unpack_from(f"{endian}H", data, ifd_off)[0]
-    width: int | None = None
-    height: int | None = None
+    sizes: dict[int, int] = {}
     for i in range(count):
         off = ifd_off + 2 + i * 12
         if off + 12 > len(data):
             break
         tag, value_type, value_count = struct.unpack_from(f"{endian}HHI", data, off)
-        if tag not in (256, 257) or value_count < 1:
-            continue
-        if value_type == 3:  # SHORT
-            value = struct.unpack_from(f"{endian}H", data, off + 8)[0]
-        elif value_type == 4:  # LONG
-            value = struct.unpack_from(f"{endian}I", data, off + 8)[0]
-        else:
-            continue
-        if tag == 256:
-            width = value
-        else:
-            height = value
+        value_format = {3: "H", 4: "I"}.get(value_type)  # SHORT, LONG
+        if tag in (256, 257) and value_count >= 1 and value_format:
+            sizes[tag] = struct.unpack_from(f"{endian}{value_format}", data, off + 8)[0]
+    width, height = sizes.get(256), sizes.get(257)
     if width and height:
         return width, height
     return None, None
