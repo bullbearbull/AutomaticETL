@@ -85,9 +85,6 @@ _DISALLOWED_FK_CATEGORIES = frozenset(
     }
 )
 
-_CHANCE_FK_MAX_ROWS = 5
-"""이름 근거 없는 직접 FK 후보에서 양쪽 표가 모두 이 행 수 이하이면 우연으로 본다."""
-
 
 def _name_token_list(name: str) -> list[str]:
     parts = [p for p in _TOKEN_SPLIT_RE.split(name.lower()) if p]
@@ -140,37 +137,6 @@ def _semantic_name_similarity(
     ):
         return 0.85
     return 0.0
-
-
-def _table_name_affinity(child_name: str, parent_table: str) -> int:
-    """자식 키 이름의 고유 토큰과 부모 테이블명 토큰의 일치 정도(2=같음, 1=접두, 0=없음)."""
-    c_domain = _name_tokens(child_name) - _GENERIC_KEY_TOKENS
-    t_domain = _name_tokens(parent_table) - _GENERIC_KEY_TOKENS
-    if not c_domain or not t_domain:
-        return 0
-    if c_domain & t_domain:
-        return 2
-    for ct in c_domain:
-        for pt in t_domain:
-            if len(ct) >= 3 and len(pt) >= 3 and (pt.startswith(ct) or ct.startswith(pt)):
-                return 1
-    return 0
-
-
-def _fk_table_affinity(fk: CrossTableForeignKey) -> int:
-    child_name = fk.child_slot_name or fk.child_columns[0]
-    return _table_name_affinity(child_name, fk.parent_table)
-
-
-def _mixed_type_key_sql(expr: str) -> str:
-    """정수·문자 혼합 비교용 키 식: 정수 모양 문자열의 앞자리 0을 없앤다."""
-    raw = f"CAST({expr} AS VARCHAR)"
-    numeric = f"TRY_CAST({raw} AS BIGINT)"
-    return (
-        f"CASE WHEN regexp_full_match({raw}, '[+-]?[0-9]+') "
-        f"AND {numeric} IS NOT NULL THEN CAST({numeric} AS VARCHAR) "
-        f"ELSE {raw} END"
-    )
 
 
 def _discover_derivations(
@@ -439,7 +405,6 @@ def _discover_cross_table_fks(
 
     parents = _collect_parent_candidates(mctx, bundles)
     children = _collect_child_candidates(mctx, bundles)
-    row_counts = {bundle.source.table_id: bundle.source.row_count for bundle in bundles}
 
     raw_fks: list[CrossTableForeignKey] = []
 
@@ -503,64 +468,30 @@ def _discover_cross_table_fks(
             ):
                 continue
 
-            # 이름 근거 없는 직접 칼럼이 양쪽 모두 아주 작은 표에서 값만 겹치는
-            # 우연 관계를 막는다(규칙 문자열 슬롯은 구조적 근거가 있어 유지한다).
-            if (
-                child.slot_name is None
-                and name_sim <= 0.0
-                and row_counts[child.table_id] <= _CHANCE_FK_MAX_ROWS
-                and row_counts[parent.table_id] <= _CHANCE_FK_MAX_ROWS
-            ):
-                continue
-
             p_qcol = quote_identifier(parent.col_id)
-            parent_raw = f"p.{p_qcol}"
-            # 앞자리 0은 부모 키가 정수일 때만 없앤다. 적재는 자식 값을 부모 형으로 바꾸므로
-            # 글 부모 키 "001"에는 정수 1이 "1"로 들어가 이어지지 않는다.
-            if (
-                parent.physical_type is PhysicalType.INTEGER
-                and child.physical_type is not parent.physical_type
-            ):
-                child_key = _mixed_type_key_sql(child.sql_expr)
-                parent_key = _mixed_type_key_sql(parent_raw)
-            else:
-                child_key = f"CAST({child.sql_expr} AS VARCHAR)"
-                parent_key = f"CAST({parent_raw} AS VARCHAR)"
             row = mctx.connection.execute(
                 f"WITH child_vals AS ("
-                f"  SELECT {child_key} AS k, "
-                f"    CAST({child.sql_expr} AS VARCHAR) AS v "
+                f"  SELECT CAST({child.sql_expr} AS VARCHAR) AS v "
                 f"  FROM {child.table_id}.normalized AS c "
                 f"  WHERE {child.sql_expr} IS NOT NULL "
                 f"    AND CAST({child.sql_expr} AS VARCHAR) <> ''"
                 f"), parent_vals AS ("
-                f"  SELECT DISTINCT {parent_key} AS k, "
-                f"    CAST({parent_raw} AS VARCHAR) AS v "
+                f"  SELECT DISTINCT CAST(p.{p_qcol} AS VARCHAR) AS v "
                 f"  FROM {parent.table_id}.normalized AS p "
-                f"  WHERE {parent_raw} IS NOT NULL "
-                f"    AND CAST({parent_raw} AS VARCHAR) <> ''"
-                f"), parent_keys AS ("
-                f"  SELECT DISTINCT k FROM parent_vals"
+                f"  WHERE p.{p_qcol} IS NOT NULL "
+                f"    AND CAST(p.{p_qcol} AS VARCHAR) <> ''"
                 f") "
                 f"SELECT "
                 f"  COUNT(*) AS total_rows, "
-                f"  COALESCE(SUM(CASE WHEN pk.k IS NOT NULL "
+                f"  COALESCE(SUM(CASE WHEN pv.v IS NOT NULL "
                 f"    THEN 1 ELSE 0 END), 0) AS matched_rows, "
-                f"  COUNT(DISTINCT CASE WHEN pk.k IS NOT NULL THEN cv.v END) "
-                f"    AS matched_distinct, "
+                f"  COUNT(DISTINCT CASE WHEN pv.v IS NOT NULL THEN cv.v END) AS matched_distinct, "
                 f"  (SELECT COUNT(*) FROM parent_vals) AS parent_distinct, "
-                f"  COUNT(DISTINCT cv.v) AS child_distinct, "
-                f"  (SELECT COUNT(DISTINCT {_mixed_type_key_sql('v')}) FROM parent_vals) "
-                f"    AS parent_key_distinct, "
-                f"  (SELECT COUNT(*) FROM {parent.table_id}.normalized AS p "
-                f"   WHERE CAST({parent_raw} AS VARCHAR) <> '') AS parent_rows "
+                f"  COUNT(DISTINCT cv.v) AS child_distinct "
                 f"FROM child_vals AS cv "
-                f"LEFT JOIN parent_keys AS pk ON cv.k = pk.k"
+                f"LEFT JOIN parent_vals AS pv ON cv.v = pv.v"
             ).fetchone()
             if row is None or not isinstance(row[0], int) or row[0] == 0:
-                continue
-            # 정수와 글을 견줄 때, 저장되는 값이 겹치는 칼럼("001"과 "1")은 부모 키가 아니다.
-            if child.physical_type is not parent.physical_type and row[5] < row[6]:
                 continue
 
             total_rows = row[0]
@@ -660,7 +591,6 @@ def _discover_cross_table_fks(
             f.confidence,
             f.inclusion_rate,
             f.parent_coverage,
-            _fk_table_affinity(f),
             -len(f.parent_table),
             f.parent_table,
         ),
@@ -691,7 +621,6 @@ def _discover_cross_table_fks(
             f.confidence,
             f.inclusion_rate,
             f.parent_coverage,
-            _fk_table_affinity(f),
             -len(f.parent_table),
             f.child_table,
             f.parent_table,
