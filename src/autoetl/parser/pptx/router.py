@@ -513,6 +513,7 @@ def analyze_slide(
     page_num = slide.slide_number
     rep_headers = repeating_headers or set()
     rep_footers = repeating_footers or set()
+    max_hf_font = max(14.5, (deck_body_font_size or 14.0) * 1.15)
 
     # 1. 텍스트·머리글/바닥글·제목 분류 준비
     hf_ph_types = {"sldNum", "ftr", "dt", "hdr"}
@@ -553,6 +554,7 @@ def analyze_slide(
                 txt.isdigit()
                 or any(tok in txt.lower() for tok in ("confidential", "copyright", "©"))
             )
+            and all(p.font_size is None or p.font_size <= max_hf_font for p in sp.paragraphs)
         ):
             header_footer_shapes.append(sp)
             if clipped[3] <= sh * 0.08:
@@ -876,20 +878,29 @@ def analyze_slide(
         if not _CAPTION_RE.match(txt):
             continue
         srect = _clip_rect(sp.rect_pt, sw, sh)
+
+        def distance(
+            target: tuple[float, float, float, float],
+            caption: tuple[float, float, float, float] = srect,
+        ) -> float:
+            vertical = min(abs(caption[3] - target[1]), abs(caption[1] - target[3]))
+            horizontal = max(target[0] - caption[2], caption[0] - target[2], 0.0)
+            return vertical + horizontal
+
         # 가장 가까운 표 또는 시각 영역에 캡션 연결
         best_target: tuple[str, int, float] | None = None
         for t_idx, tbl in enumerate(tables):
             if tbl.caption:
                 continue
-            v_dist = min(abs(srect[3] - tbl.bbox.top), abs(srect[1] - tbl.bbox.bottom))
-            if v_dist <= 45.0 and (best_target is None or v_dist < best_target[2]):
-                best_target = ("table", t_idx, v_dist)
+            score = distance((tbl.bbox.x0, tbl.bbox.top, tbl.bbox.x1, tbl.bbox.bottom))
+            if score <= 45.0 and (best_target is None or score < best_target[2]):
+                best_target = ("table", t_idx, score)
         for v_idx, vis in enumerate(visuals):
             if vis.caption or vis.element_kind == ElementKind.SCANNED_PAGE:
                 continue
-            v_dist = min(abs(srect[3] - vis.bbox.top), abs(srect[1] - vis.bbox.bottom))
-            if v_dist <= 45.0 and (best_target is None or v_dist < best_target[2]):
-                best_target = ("visual", v_idx, v_dist)
+            score = distance((vis.bbox.x0, vis.bbox.top, vis.bbox.x1, vis.bbox.bottom))
+            if score <= 45.0 and (best_target is None or score < best_target[2]):
+                best_target = ("visual", v_idx, score)
         if best_target is not None:
             kind_t, target_idx, _ = best_target
             if kind_t == "table":

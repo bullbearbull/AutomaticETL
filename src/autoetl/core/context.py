@@ -132,13 +132,19 @@ class AnalysisContext:
                 columns_spec = ", ".join(
                     f"'{column.column_id}': 'VARCHAR'" for column in self.columns
                 )
-                self.connection.execute(
-                    f"CREATE TABLE {RAW_TABLE} AS SELECT * FROM read_csv(?, "
-                    f"header=false, skip={self.spec.skip_lines}, "
-                    f"columns={{{columns_spec}}}, "
-                    f"allow_quoted_nulls=false, delim='{self.spec.delimiter}')",
-                    [str(self.spec.load_path)],
-                )
+                if self.row_count == 0:
+                    column_definitions = ", ".join(
+                        f"{quote_identifier(column.column_id)} VARCHAR" for column in self.columns
+                    )
+                    self.connection.execute(f"CREATE TABLE {RAW_TABLE} ({column_definitions})")
+                else:
+                    self.connection.execute(
+                        f"CREATE TABLE {RAW_TABLE} AS SELECT * FROM read_csv(?, "
+                        f"header=false, skip={self.spec.skip_lines}, "
+                        f"columns={{{columns_spec}}}, "
+                        f"allow_quoted_nulls=false, delim='{self.spec.delimiter}')",
+                        [str(self.spec.load_path)],
+                    )
                 # 적재한 행 수와 감지한 행 수가 같은지 대조한다. 어긋나면 빈 줄
                 # 건너뛰기가 파일과 다르게 흘러 헤더가 데이터로 들어갔다는 뜻이다.
                 loaded = self.connection.execute(f"SELECT COUNT(*) FROM {RAW_TABLE}").fetchone()

@@ -254,8 +254,15 @@ class Pypdfium2PageRenderer:
                     width = int(bitmap.width)
                     height = int(bitmap.height)
                     raw = bytes(bitmap.buffer)
-                    rgba = bgra_to_rgba(raw)
-                    png = encode_png(rgba, width, height, channels=4)
+                    if len(raw) == width * height * 4:
+                        pixels = bgra_to_rgba(raw)
+                        channels = 4
+                    elif len(raw) == width * height * 3:
+                        pixels = _bgr_to_rgb(raw)
+                        channels = 3
+                    else:
+                        return None
+                    png = encode_png(pixels, width, height, channels=channels)
                     return EncodedImage(data=png, extension=".png", width=width, height=height)
                 finally:
                     bitmap.close()
@@ -349,6 +356,15 @@ class UnavailablePageRenderer:
         dpi: int = 150,
     ) -> EncodedImage | None:
         return None
+
+
+def _bgr_to_rgb(bgr: bytes) -> bytes:
+    """pypdfium2의 기본 BGR 바이트 배열을 RGB로 바꾼다."""
+    out = bytearray(len(bgr))
+    out[0::3] = bgr[2::3]
+    out[1::3] = bgr[1::3]
+    out[2::3] = bgr[0::3]
+    return bytes(out)
 
 
 def _read_png_dimensions(data: bytes) -> tuple[int | None, int | None]:

@@ -90,6 +90,14 @@ class CheckedRows:
 _QUOTE_IN_CELL_RE = re.compile(r'\\"|""|"')
 
 
+def _starts_with_double_quoted_field(lines: Sequence[str], delimiter: str) -> bool:
+    """작은따옴표 바깥에서 칸이 큰따옴표로 시작하는지 본다."""
+    field_start = rf"(?:^|(?<=[{re.escape(delimiter)}\r\n]))[ \t]*"
+    # 작은따옴표 칸은 통째로 건너뛰고(닫히지 않았으면 끝까지), 큰따옴표만 묶음으로 잡는다.
+    opening = re.compile(rf"""{field_start}(?:'(?:[^']|'')*'?|("))""")
+    return any(found.group(1) for found in opening.finditer("".join(lines)))
+
+
 def _with_doubled_quotes(lines: Iterator[str], delimiter: str) -> Iterator[str]:
     r"""큰따옴표로 묶은 칸 안의 `\"`를 표준 CSV의 `""`로 바꾼다. 묶지 않은 칸은 그대로 둔다."""
     opening = re.compile(f'(?:^|{re.escape(delimiter)})"')
@@ -177,14 +185,16 @@ def _cell_counts(spec: SourceSpec, reading: _Reading) -> list[int]:
     """행마다 칸이 몇 개인지 센다. 이 방법으로 읽을 파일이 아니면 빈 목록을 돌려준다.
 
     작은따옴표로 묶은 파일로 읽으면 큰따옴표는 보통 글자가 된다. 그러면 큰따옴표로 바르게 묶은
-    칸이 쉼표에서 나뉘고, 칸이 하나 모자란 줄은 그 때문에 칸 수가 맞아 보인다. 그래서 큰따옴표가
-    하나라도 있는 파일은 작은따옴표로 읽지 않는다.
+    칸이 쉼표에서 나뉘고, 칸이 하나 모자란 줄은 그 때문에 칸 수가 맞아 보인다. 그래서 큰따옴표로
+    시작하는 칸이 하나라도 있는 파일은 작은따옴표로 읽지 않는다.
     """
     counts: list[int] = []
     try:
         with closing(_records(spec, reading)) as records:
             for record in records:
-                if reading.quotechar == "'" and any('"' in line for line in record.lines):
+                if reading.quotechar == "'" and _starts_with_double_quoted_field(
+                    record.lines, spec.delimiter
+                ):
                     return []
                 counts.append(len(record.cells))
     except csv.Error:

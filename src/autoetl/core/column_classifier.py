@@ -84,7 +84,7 @@ _CODE_SEMANTIC_TYPES = frozenset(
 def detect_ordinal_order(distinct_values: Sequence[str]) -> list[str]:
     """고유 범주 값 집합이 알려진 서열 척도 또는 숫자 단계 패턴이면 정렬된 순서 목록을 반환한다."""
     cleaned = [v.strip() for v in distinct_values if v and v.strip()]
-    if len(cleaned) < 2 or len(cleaned) > 15:
+    if len(cleaned) < 2:
         return []
 
     lower_map = {v.lower(): v for v in cleaned}

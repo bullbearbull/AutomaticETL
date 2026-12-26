@@ -378,18 +378,25 @@ def format_excel_number(
 
 
 # 엑셀 `_xHHHH_` 문자 이스케이프(ECMA-376 ST_Xstring): 정확히 4자리 16진수, 대소문자 무관.
-_X_TEXT_ESCAPE_RE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+_X_TEXT_ESCAPE_RE = re.compile(
+    r"_x([Dd][89AaBb][0-9A-Fa-f]{2})__x([Dd][C-Fc-f][0-9A-Fa-f]{2})_|_x([0-9A-Fa-f]{4})_"
+)
 
 
 def _decode_x_text_escapes(text: str) -> str:
     """`_xHHHH_` 이스케이프를 해당 문자로 되돌린다(짝 없는 서로게이트는 그대로 둔다).
 
-    왼쪽에서 오른쪽으로 한 번만 훑으므로 `_x005F_x0041_`는 `_x0041_`로 풀리고,
-    풀려 나온 `_x0041_`을 다시 `A`로 풀지는 않는다.
+    인접한 상·하위 서로게이트 쌍은 한 보조 문자로 합친다. 왼쪽에서 오른쪽으로 한 번만
+    훑으므로 `_x005F_x0041_`는 `_x0041_`로 풀리고, 풀려 나온 `_x0041_`을 다시 `A`로
+    풀지는 않는다.
     """
 
     def _unescape(m: re.Match[str]) -> str:
-        code = int(m.group(1), 16)
+        if m.group(1) is not None and m.group(2) is not None:
+            high = int(m.group(1), 16)
+            low = int(m.group(2), 16)
+            return chr(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
+        code = int(m.group(3), 16)
         if 0xD800 <= code <= 0xDFFF:
             return m.group(0)
         return chr(code)

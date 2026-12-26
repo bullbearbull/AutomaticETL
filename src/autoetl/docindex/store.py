@@ -538,9 +538,19 @@ def _expand_query_terms(
     low_q = query.lower()
     seen = set(terms)
     expanded = list(terms)
+
+    def contains(item: str) -> bool:
+        text = item.strip().lower()
+        if not text:
+            return False
+        # 영문 동의어는 단어 중간이 아니라 경계에서만 일치시킨다.
+        if re.search(r"[0-9a-z]", text):
+            return re.search(rf"(?<![0-9a-z]){re.escape(text)}(?![0-9a-z])", low_q) is not None
+        return text in low_q
+
     for head, aliases in synonyms.items():
         group = [head, *aliases]
-        if any(item.strip() and item.strip().lower() in low_q for item in group):
+        if any(contains(item) for item in group):
             for item in group:
                 for tok in extract_query_terms(item):
                     if tok not in seen:
@@ -1120,10 +1130,13 @@ class DocumentIndex:
         timeline = _ProvisionTimeline(
             {pid: start for version in versions for pid, start in version.resolve_starts().items()}
         )
+        last_seen: dict[str, sqlite3.Row] = {}
         for i, version in enumerate(versions):
-            previous = versions[i - 1].provisions if i else {}
+            # 조항이 잠시 빠졌다가 다시 나오면 마지막으로 있던 조항과 연결한다.
+            previous = last_seen
             following = versions[i + 1] if i + 1 < len(versions) else None
             timeline.add_version(version, previous, following)
+            last_seen.update(version.provisions)
         timeline.mark_overlaps()
         self._conn.executemany(
             "UPDATE provisions SET previous_provision_id = ?, effective_start_date = ?, "
@@ -1638,13 +1651,14 @@ class DocumentIndex:
 
         # FTS5 결과가 비어 있으면 짧은 문자열/기호 질의를 위한 부분 일치 폴백
         stripped_query = query.strip()
-        if not rows and stripped_query:
+        literal_punctuation = any(char in stripped_query for char in "%_\\")
+        if stripped_query and (not rows or literal_punctuation):
             escaped_query = (
                 stripped_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             )
             like_pat = f"%{escaped_query}%"
             if doc_id is not None:
-                rows = self._conn.execute(
+                like_rows = self._conn.execute(
                     r"""
                     SELECT s.*, d.source_path, -0.5 AS rank_score
                     FROM sections s
@@ -1656,7 +1670,7 @@ class DocumentIndex:
                     (doc_id, like_pat, like_pat, fetch_k),
                 ).fetchall()
             else:
-                rows = self._conn.execute(
+                like_rows = self._conn.execute(
                     r"""
                     SELECT s.*, d.source_path, -0.5 AS rank_score
                     FROM sections s
@@ -1666,6 +1680,9 @@ class DocumentIndex:
                     """,
                     (like_pat, like_pat, fetch_k),
                 ).fetchall()
+            # %·_·\는 FTS 토큰에서 사라지므로 글자 일치가 있으면 그것을 우선한다.
+            if not rows or like_rows:
+                rows = like_rows
 
         use_floor_calibration = bool(rows) and all(
             round(max(0.0, -float(r["rank_score"])), 6) < _FTS5_BM25_FLOOR_THRESHOLD for r in rows

@@ -19,11 +19,13 @@ _ARTICLE_NUMBER = re.compile(r"^\s*제\s*([0-9]+)\s*조(?:\s*의\s*([0-9]+))?")
 _REFERENCE_NUMBER = re.compile(r"^제\s*[0-9]+\s*[조항호목]")
 _REFERENCE_SUFFIX = re.compile(
     r"^(?:에|에서|의|은|는|을|를|과|와|로|으로|까지|부터|및|또는|내지"
-    r"|(?:참조|참고)(?:한다|하다|했다)?)(?=\s|[.,!?。;]|$)"
+    r"|(?:참조|참고)(?:한다|하다|했다)?|라고)(?=\s|[.,!?。;]|$)"
 )
 _SUPPLEMENT_WORD = re.compile(r"부\s*칙")
 _SUPPLEMENT_NOTE = re.compile(r"\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015)")
-_ENFORCEMENT_CUE = re.compile(r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;]|$))")
+_ENFORCEMENT_CUE = re.compile(
+    r"(?<![가-힣])시행\s*한다(?=\s*(?:[.。!?;](?!['\"\u2019\u201d\u300d\u300f])|$))"
+)
 _NON_HEADING_KINDS = frozenset(
     {
         ElementKind.HEADER_FOOTER,

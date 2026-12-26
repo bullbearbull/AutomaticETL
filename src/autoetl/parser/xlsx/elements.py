@@ -757,7 +757,10 @@ def _segment_sheet_to_items(
                 band_by_row[r] = r_cells
 
         max_cols_in_row = max((len(rc) for rc in band_by_row.values()), default=0)
-        is_banner_band = max_cols_in_row <= 1
+        bordered_list = len(band_by_row) > 1 and all(
+            cv.has_border for rc in band_by_row.values() for cv in rc
+        )
+        is_banner_band = max_cols_in_row <= 1 and not bordered_list
 
         if is_banner_band:
             banner_lines = [rc[0].text for rc in band_by_row.values() if rc and rc[0].text]

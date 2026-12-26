@@ -445,7 +445,7 @@ def _discover_cross_table_fks(
                 child.is_unique
                 and child.slot_name is None
                 and (child.category is ColumnRoleCategory.INDEX or child.likely_surrogate_index)
-                and parent.likely_surrogate_index
+                and (parent.likely_surrogate_index or parent.category is ColumnRoleCategory.INDEX)
                 and name_sim == 0.0
             ):
                 continue

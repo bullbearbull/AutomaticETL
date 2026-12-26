@@ -366,6 +366,9 @@ class CfbFile:
 
 
 def _decode_ole_prop_string(raw: bytes, encoding: str) -> str:
+    """코드페이지 문자열을 디코딩한다. UTF-16은 문자 단위로 NUL을 자른다."""
+    if encoding.startswith("utf-16"):
+        return raw.decode(encoding, errors="replace").split("\x00", 1)[0].strip()
     trimmed = raw.split(b"\x00", 1)[0]
     if not trimmed:
         return ""
@@ -492,6 +495,7 @@ def extract_officeart_blips(
     seen_hashes: set[bytes] = set()
     pos = 0
     n = len(blob)
+    resume_pos = 0  # FBSE 안쪽 BLIP을 읽은 뒤 돌아갈 위치
 
     # 1. OfficeArt 레코드 헤더 순차 스캔 (Pictures 스트림은 연속 BLIP 레코드)
     while pos + 8 <= n and len(blips) < max_images:
@@ -525,14 +529,24 @@ def extract_officeart_blips(
                                 pixel_height=px_h,
                             )
                         )
-            pos = payload_end
+            pos = max(payload_end, resume_pos)
+            resume_pos = 0
             continue
+
+        # OfficeArtFBSE(0xF007): 36바이트 머리와 이름 뒤에 BLIP 레코드가 붙는다
+        if rec_type == 0xF007 and payload_end <= n and payload_start + 36 <= payload_end:
+            blip_pos = payload_start + 36 + blob[payload_start + 33]
+            if blip_pos + 8 <= payload_end:
+                resume_pos = payload_end
+                pos = blip_pos
+                continue
 
         # 컨테이너 레코드(ver == 0xF)는 내부로 진입, 그 외 정상 레코드는 건너뜀
         if (ver_inst & 0x0F) == 0x0F and rec_type >= 0xF000 and payload_end <= n:
             pos = payload_start
         elif 0xF000 <= rec_type <= 0xFFFF and payload_end <= n:
-            pos = payload_end
+            pos = max(payload_end, resume_pos)
+            resume_pos = 0
         else:
             break
 

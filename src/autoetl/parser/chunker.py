@@ -163,10 +163,10 @@ def _visual_to_chunk_text(
     include_placeholders: bool,
 ) -> str:
     """시각 영역을 RAG 검색용 텍스트로 변환한다."""
-    if region.vision_status == VisionStatus.COMPLETED and (
-        region.vision_markdown or region.vision_text
-    ):
-        body = (region.vision_markdown or region.vision_text or "").strip()
+    markdown = (region.vision_markdown or "").strip()
+    text = (region.vision_text or "").strip()
+    if region.vision_status == VisionStatus.COMPLETED and (markdown or text):
+        body = markdown or text
         if region.caption:
             return f"*{region.caption}*\n{body}"
         return body

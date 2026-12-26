@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from autoetl.parser.adapters import (
@@ -39,7 +40,13 @@ from autoetl.parser.image_io import (
 )
 from autoetl.parser.layout_detector import boxes_to_visual_regions
 from autoetl.parser.pptx.elements import RawPptxImage, RawSlideData, extract_slide_data
-from autoetl.parser.pptx.ooxml import PptxPackage, clamp, probe_image_dimensions
+from autoetl.parser.pptx.ooxml import (
+    CommentAuthor,
+    PptxPackage,
+    SlideRef,
+    clamp,
+    probe_image_dimensions,
+)
 from autoetl.parser.pptx.router import (
     AnalyzedSlide,
     analyze_slide,
@@ -393,6 +400,42 @@ def _run_vision_on_pptx_region(
     )
 
 
+def _drop_media_bytes(slide: RawSlideData) -> None:
+    """고르지 않은 슬라이드는 반복 판정에만 쓰므로 그림 바이트를 버린다."""
+    slide.images = [replace(image, raw_bytes=None) for image in slide.images]
+    slide.ole_objects = [
+        replace(ole, preview_image=replace(ole.preview_image, raw_bytes=None))
+        if ole.preview_image is not None
+        else ole
+        for ole in slide.ole_objects
+    ]
+
+
+def _read_all_slides(
+    pkg: PptxPackage,
+    slide_refs: list[SlideRef],
+    selected_set: set[int] | None,
+    size_pt: tuple[float, float],
+    comment_authors: dict[str, CommentAuthor],
+) -> list[RawSlideData]:
+    """모든 슬라이드를 읽되, 고르지 않은 것은 그림 바이트를 버린다."""
+    slides: list[RawSlideData] = []
+    for ref in slide_refs:
+        slide = extract_slide_data(
+            pkg,
+            slide_number=ref.slide_number,
+            slide_id=ref.slide_id,
+            part_path=ref.part_path,
+            width_pt=size_pt[0],
+            height_pt=size_pt[1],
+            comment_authors=comment_authors,
+        )
+        if selected_set is not None and ref.slide_number not in selected_set:
+            _drop_media_bytes(slide)
+        slides.append(slide)
+    return slides
+
+
 class PptxDocumentAdapter:
     """OOXML `.pptx` 심층 결정론 파서·라우터 어댑터."""
 
@@ -422,29 +465,25 @@ class PptxDocumentAdapter:
                     raise ParserInputError(
                         f"선택한 슬라이드 번호가 문서 범위(1~{total_slides})를 벗어났다: {invalid}"
                     )
-                selected_set = set(options.pages)
-                target_refs = [ref for ref in slide_refs if ref.slide_number in selected_set]
+                selected_set: set[int] | None = set(options.pages)
             else:
-                target_refs = slide_refs
+                selected_set = None
 
-            raw_slides: list[RawSlideData] = [
-                extract_slide_data(
-                    pkg,
-                    slide_number=ref.slide_number,
-                    slide_id=ref.slide_id,
-                    part_path=ref.part_path,
-                    width_pt=slide_w,
-                    height_pt=slide_h,
-                    comment_authors=comment_authors,
-                )
-                for ref in target_refs
+            all_slides = _read_all_slides(
+                pkg, slide_refs, selected_set, (slide_w, slide_h), comment_authors
+            )
+            raw_slides = [
+                slide
+                for slide in all_slides
+                if selected_set is None or slide.slide_number in selected_set
             ]
 
-        body_font = estimate_deck_body_font_size(raw_slides)
-        repeating_logos = find_repeating_pptx_logos(raw_slides)
+        # 페이지를 일부만 골라도 반복 로고·머리글 판정은 전체 슬라이드를 기준으로 한다.
+        body_font = estimate_deck_body_font_size(all_slides)
+        repeating_logos = find_repeating_pptx_logos(all_slides)
         if options.detect_running_headers_footers:
             repeating_headers, repeating_footers = find_repeating_pptx_headers_footers(
-                raw_slides,
+                all_slides,
                 deck_body_font_size=body_font,
             )
         else:
