@@ -52,7 +52,7 @@ export function usageText(usage: HistoryUsage): string {
 /** What went wrong with a history call, and whether the history does not work here (403·409). */
 export type HistoryStorageFailure =
   | { kind: 'forbidden' | 'conflict'; unavailable: true }
-  | { kind: 'network' | 'request' | 'server' | 'unknown'; unavailable: false };
+  | { kind: 'restarted' | 'network' | 'request' | 'server' | 'unknown'; unavailable: false };
 
 export type HistoryStorageFailureKind = HistoryStorageFailure['kind'];
 
@@ -65,6 +65,7 @@ export function historyStorageFailure(error: unknown): HistoryStorageFailure {
   }
   if (error.status === 403) return { kind: 'forbidden', unavailable: true };
   if (error.status === 409) return { kind: 'conflict', unavailable: true };
+  if (error.kind === 'restarted') return { kind: 'restarted', unavailable: false };
   if (error.kind === 'network') return { kind: 'network', unavailable: false };
   if (error.kind === 'server') return { kind: 'server', unavailable: false };
   return { kind: 'request', unavailable: false };
@@ -113,10 +114,16 @@ export function isPinnedVersion(group: HistoryNameGroup, versionId: string): boo
 /**
  * Whether "delete all" has anything to clear. The usage counts the stored
  * files too: a version whose original could not be removed leaves the list but
- * keeps its file, and only "delete all" can reclaim that space.
+ * keeps its file, and only "delete all" can reclaim that space. A list file
+ * that could not be read still holds file names, so it can be cleared too.
  */
 export function canClearAll(listing: HistoryListing, usage: HistoryUsage): boolean {
-  return countVersions(listing) > 0 || usage.file_count > 0 || usage.total_bytes > 0;
+  return (
+    countVersions(listing) > 0 ||
+    usage.file_count > 0 ||
+    usage.total_bytes > 0 ||
+    listing.broken_index_copies > 0
+  );
 }
 
 /** How many names hold a Set pin that points at a version it still has. */
@@ -156,11 +163,14 @@ export function deleteAllDialog(listing: HistoryListing, usage: HistoryUsage): D
     kind: 'all',
     content: {
       title: historyStorageCopy.deleteAll.title,
-      body: historyStorageCopy.deleteAll.body(
-        countVersions(listing),
-        listing.names.length,
-        sizeText,
-      ),
+      body:
+        listing.broken_index_copies > 0
+          ? historyStorageCopy.deleteAll.brokenListBody(countVersions(listing), sizeText)
+          : historyStorageCopy.deleteAll.body(
+              countVersions(listing),
+              listing.names.length,
+              sizeText,
+            ),
       pinNote: pinnedCount > 0 ? historyStorageCopy.deleteAll.pinnedNote(pinnedCount) : null,
       confirmLabel: historyStorageCopy.deleteAll.confirm,
     },

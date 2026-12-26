@@ -1,3 +1,4 @@
+import { secondsText } from '../../copy/common.ts';
 import { withParticle } from '../../lib/korean.ts';
 import type {
   DocumentTypeDetectionInfo,
@@ -14,11 +15,6 @@ import type { HitMatchInfo } from './highlight.ts';
  * (인덱스, 인덱싱, 쿼리, 질의, 섹션, 업로드, 다운로드) never appears in main UI
  * copy — use 검색 준비, 검색어, 목차 항목, 넣기, 저장하기 instead.
  */
-
-/** "1.2초", or "0.1초 미만" for a time that would read as nothing. */
-function secondsText(elapsedMs: number): string {
-  return elapsedMs < 100 ? '0.1초 미만' : `${(elapsedMs / 1000).toFixed(1)}초`;
-}
 
 export const startCopy = {
   title: '문서 내용 검색',

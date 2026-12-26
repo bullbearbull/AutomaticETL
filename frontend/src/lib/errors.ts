@@ -11,6 +11,8 @@ import type { FileTabId } from './tabFormats.ts';
 export type AppErrorKind =
   | 'network'
   | 'forbidden'
+  /** The server was started again after this page was opened (401). */
+  | 'restarted'
   | 'tooLarge'
   | 'unsupportedFile'
   | 'expired'
@@ -151,6 +153,9 @@ export function errorFromResponse(status: number, serverMessage: string): AppErr
   }
   if (status === 413 || startsWithAny(message, TOO_LARGE_PREFIXES)) {
     return new AppError({ kind: 'tooLarge', ...errorCopy.tooLarge, ...base });
+  }
+  if (status === 401) {
+    return new AppError({ kind: 'restarted', ...errorCopy.restarted, ...base });
   }
   if (status === 403) {
     return new AppError({ kind: 'forbidden', ...errorCopy.forbidden, ...base });

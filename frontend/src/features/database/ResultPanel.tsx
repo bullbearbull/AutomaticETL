@@ -387,7 +387,7 @@ export function ResultPanel({
       <div className={styles.root}>
         <header className={styles.header}>
           <h2 ref={headingRef} tabIndex={-1} className={styles.title}>
-            {resultCopy.errorTitle}
+            {error.kind === 'unsupportedFile' ? resultCopy.unsupportedTitle : resultCopy.errorTitle}
           </h2>
         </header>
         <UploadNotices

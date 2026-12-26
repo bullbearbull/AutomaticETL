@@ -125,6 +125,14 @@ def _assert_not_found(status: int, headers: dict[str, str], body: bytes) -> None
     assert json.loads(body.decode("utf-8")) == _NOT_FOUND_BODY
 
 
+def _assert_page_not_found(status: int, headers: dict[str, str], body: bytes) -> None:
+    assert status == 404
+    assert headers["content-type"] == "text/html; charset=utf-8"
+    text = body.decode("utf-8")
+    assert "이 주소에는 화면이 없어요" in text
+    assert '<a href="/">' in text
+
+
 def _assert_still_serving(port: int) -> None:
     status, _, body = _get(port, "/next/")
     assert status == 200
@@ -422,7 +430,23 @@ def test_classic_serves_app_html(next_server: LocalParserUiServer, path: str) ->
 @pytest.mark.parametrize("path", ["/classic/app.html", "/classicx"])
 def test_unknown_classic_paths_are_not_found(next_server: LocalParserUiServer, path: str) -> None:
     """예전 화면은 `/classic` 주소 하나로만 열리고 그 아래나 비슷한 주소는 404다."""
-    _assert_not_found(*_get(next_server.port, path))
+    _assert_page_not_found(*_get(next_server.port, path))
+
+
+@pytest.mark.parametrize("path", ["/nothing", "/extract", "/nothing?tab=1", "/apix"])
+def test_unknown_page_addresses_explain_and_link_home(
+    next_server: LocalParserUiServer, path: str
+) -> None:
+    """화면이 없는 주소는 요청 주소를 되돌려 적지 않는 안내 화면으로 404를 알린다."""
+    status, headers, body = _get(next_server.port, path)
+    _assert_page_not_found(status, headers, body)
+    assert path.encode("utf-8") not in body
+    _assert_still_serving(next_server.port)
+
+
+def test_unknown_api_addresses_stay_json(next_server: LocalParserUiServer) -> None:
+    """프로그램이 부르는 `/api/` 아래의 모르는 주소는 그대로 JSON 404다."""
+    _assert_not_found(*_get(next_server.port, "/api/nothing"))
 
 
 class _BuiltIndexRefs(HTMLParser):

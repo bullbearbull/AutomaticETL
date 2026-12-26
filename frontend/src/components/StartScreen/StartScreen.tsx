@@ -1,5 +1,6 @@
 import type { ReactNode, Ref } from 'react';
 import { fileStorageCopy } from '../../copy/fileHistory.ts';
+import { ErrorNotice, type ErrorNoticeContent } from '../ErrorNotice/ErrorNotice.tsx';
 import { FileDropZone } from '../FileDropZone/FileDropZone.tsx';
 import { StorageNote } from '../StorageNote/StorageNote.tsx';
 import styles from './StartScreen.module.css';
@@ -13,11 +14,20 @@ export interface StartScreenProps {
   copy: { title: string; lead: string; formats: string; limits: string };
   /** The 세부 설정 panel, shared with the workspace. */
   settings: ReactNode;
+  /** A problem to know about before adding files, shown above the drop zone. */
+  problem?: ErrorNoticeContent | null;
   /** Extra content between the drop zone and 세부 설정 (e.g. the DB purpose selector). */
   children?: ReactNode;
 }
 
-export function StartScreen({ headingRef, onFiles, copy, settings, children }: Readonly<StartScreenProps>) {
+export function StartScreen({
+  headingRef,
+  onFiles,
+  copy,
+  settings,
+  problem = null,
+  children,
+}: Readonly<StartScreenProps>) {
   return (
     <div className={styles.root}>
       <div className={styles.inner}>
@@ -27,6 +37,7 @@ export function StartScreen({ headingRef, onFiles, copy, settings, children }: R
           </h2>
           <p className={styles.lead}>{copy.lead}</p>
         </header>
+        {problem ? <ErrorNotice error={problem} /> : null}
         <div className={styles.drop}>
           <FileDropZone
             onFiles={onFiles}

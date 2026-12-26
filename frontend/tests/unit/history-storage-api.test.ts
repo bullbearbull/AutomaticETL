@@ -77,11 +77,18 @@ test('the listing keeps names, versions and pins and drops groups without a vers
   assert.equal(listing.names[0]?.versions[0]?.effective_start_set, true);
   assert.equal(listing.names[0]?.versions[0]?.effective_end_set, false);
 
-  assert.deepEqual(normalizeHistoryListing(null), { names: [], policy: 'latest' });
+  assert.deepEqual(normalizeHistoryListing(null), {
+    names: [],
+    policy: 'latest',
+    broken_index_copies: 0,
+  });
   assert.deepEqual(normalizeHistoryListing({ names: 'no', policy: 7 }), {
     names: [],
     policy: 'latest',
+    broken_index_copies: 0,
   });
+  assert.equal(normalizeHistoryListing({ broken_index_copies: 2 }).broken_index_copies, 2);
+  assert.equal(normalizeHistoryListing({ broken_index_copies: -1 }).broken_index_copies, 0);
 });
 
 test('fetchHistoryUsage reads GET /api/history/usage', async () => {

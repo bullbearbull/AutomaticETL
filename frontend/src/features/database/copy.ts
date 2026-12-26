@@ -1,3 +1,4 @@
+import { secondsText } from '../../copy/common.ts';
 import { withParticle } from '../../lib/korean.ts';
 import type { DbEngine, MaskingPolicy, OrphanPolicy, Purpose } from './api.ts';
 import { IDENTIFIER_MAX_BYTES, type TargetColumnProblem } from './overrides.ts';
@@ -148,6 +149,8 @@ export const resultCopy = {
   loadingTitle: '표를 살펴보는 중이에요',
   loadingBody: '열의 성격과 표끼리의 연결을 자동으로 찾고 있어요.',
   errorTitle: '표를 살펴보지 못했어요',
+  /** The title when the file's format, not its table, is what stopped the tab. */
+  unsupportedTitle: '이 탭에서 읽지 않는 파일 형식이에요',
   pickOtherFiles: '다른 파일 넣기',
   retryAnalyze: '다시 살펴보기',
   dismissNotice: '닫기',
@@ -411,7 +414,7 @@ export const statusText = {
   savingDb: (engine: DbEngine) =>
     engine === 'duckdb' ? 'DuckDB(.duckdb) 파일을 만들고 있어요' : 'SQLite(.sqlite) 파일을 만들고 있어요',
   ready: (tableCount: number, fkCount: number, elapsedSeconds: number) => {
-    const timeText = elapsedSeconds > 0 ? ` (${elapsedSeconds.toFixed(1)}초)` : '';
+    const timeText = elapsedSeconds > 0 ? ` (${secondsText(elapsedSeconds * 1000)})` : '';
     return fkCount > 0
       ? `표 ${tableCount}개와 연결 관계 ${fkCount}개를 찾았어요${timeText}`
       : `표 ${tableCount}개를 확인했어요${timeText}`;
@@ -515,7 +518,7 @@ export function formatDatabaseWarning(
   let text = raw
     .replace(/가리기\s*비밀\s*키/g, '비밀 키')
     .replace(/(?:마스킹|가리기)\s*키/g, '비밀 키')
-    .replace(/`autoetl key export <파일>`로 백업해 두세요\.?/g, '아래 버튼으로 비밀 키 백업 파일을 저장해 두세요.');
+    .replace(/`autoetl key export <파일>`로 백업해 두세요\.?/g, `[${maskingKeyCopy.backupButton}]를 눌러 백업해 두세요.`);
 
   if (displayNameMap && displayNameMap.size > 0) {
     text = text.replace(/'([^']+)'(?=\.)|\b(table_\d+)\b/g, (match, quoted?: string, bare?: string) => {
@@ -525,12 +528,36 @@ export function formatDatabaseWarning(
       return quoted !== undefined ? `'${mapped}'` : mapped;
     });
   }
-  return text.replace(
-    /^가린 값이 글 속에 든 열도 해시로 저장합니다\. '([^']+)'\.'([^']+)'$/,
-    (_match, table: string, column: string) =>
-      `${table}의 ${column} 열은 글 속에 가린 열의 값이 들어 있어, 글 전체를 알아볼 수 없게 바꿔 저장해요.`,
-  );
+  return text
+    .replace(
+      /^가린 값이 글 속에 든 열도 해시로 저장합니다\. '([^']+)'\.'([^']+)'$/,
+      (_match, table: string, column: string) =>
+        `${table}의 ${column} 열은 글 속에 가린 열의 값이 들어 있어, 글 전체를 알아볼 수 없게 바꿔 저장해요.`,
+    )
+    .replace(
+      /^연결된 키에 해시 정책을 적용합니다\. '([^']+)'\.'([^']+)'$/,
+      (_match, table: string, column: string) =>
+        `${table}의 ${column} 열은 이어진 표의 열과 값이 계속 맞도록, 그 열처럼 알아볼 수 없게 바꿔 저장해요.`,
+    )
+    .replace(
+      /^키 열 가리기 미적용 '([^']+)'\.'([^']+)'\. 키를 가리려면 hash 정책을 지정해 주세요\.$/,
+      (_match, table: string, column: string) =>
+        `${table}의 ${column} 열은 표의 대표 키이거나 다른 표와 잇는 열이라 일부만 가릴 수 없어서, 원래 값 그대로 저장해요. 가리려면 "${maskingCopy.hash.label}"를 골라 주세요.`,
+    );
 }
+
+/** The analysis's fixed sentences about a table's key column, in plain words. */
+const plainKeyReasons: Readonly<Record<string, string>> = {
+  '전수 유일성 100% · 결측 0건': '모든 행의 값이 서로 다르고 빈 칸이 없음',
+  '연속 수치·장문 텍스트 포함으로 감점': '소수나 긴 글이 들어 있어 행을 구분하기에 덜 알맞음',
+  '식별자 명명 신호 일치': '열 이름이 번호나 코드를 뜻함',
+  '상세(약한 개체) 테이블의 FK + 순번 복합 키': '이어진 표의 번호와 순번을 함께 써서 행을 구분함',
+  '연결(매핑/상세) 테이블의 복합 FK 키': '이어진 표들의 번호를 함께 써서 행을 구분함',
+  '유일성 100%·결측 0건을 만족하는 후보 키가 없어 서로게이트 키(IDENTITY) 추가를 권장':
+    '값이 모두 다르고 빈 칸도 없는 열이 없어서 일련번호 열을 새로 만들어요',
+  '유일 칼럼이 있으나 장문 텍스트·실수 등 불안정 유형이라 서로게이트 키 추가를 권장':
+    '값이 모두 다른 열이 있지만 긴 글이나 소수라서 일련번호 열을 새로 만들어요',
+};
 
 /**
  * Translates internal analysis jargon (`FK 탐색은 생략되었다`, `외래 키`, `결측`, etc.)
@@ -540,8 +567,13 @@ export function formatPlainDatabaseNote(
   raw: string,
   displayNameMap?: ReadonlyMap<string, string>,
 ): string {
+  const keyReason = Object.hasOwn(plainKeyReasons, raw) ? plainKeyReasons[raw] : undefined;
+  if (keyReason !== undefined) return keyReason;
   return formatDatabaseWarning(raw, displayNameMap)
-    .replace(/FK\s*탐색[은이]\s*생략되었다\.?/g, '표가 1개뿐이라 다른 표와의 연결은 찾지 않았어요.')
+    .replace(/^타 테이블 (\d+)곳에서 외래 키로 참조됨$/, '다른 표 $1곳이 이 열로 이어짐')
+    .replace(/^(\d+)칼럼 복합 키$/, '열 $1개를 함께 써서 행을 구분함')
+    .replace(/^안정적인 키 유형\([^)]*\)$/, '값의 모양이 행을 구분하기에 알맞음')
+    .replace(/(?:단일 테이블 입력이라 테이블 간 )?FK\s*탐색[은이]\s*생략되었다\.?/g, '표가 1개뿐이라 다른 표와의 연결은 찾지 않았어요.')
     .replace(/외래\s*키/g, '연결 열')
     .replace(/단일\s*칼럼\s*키/g, '한 열이 행을 구분함')
     .replace(/결측\s*없음/g, '빈 칸 없음')

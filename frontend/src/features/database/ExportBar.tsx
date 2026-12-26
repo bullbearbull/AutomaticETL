@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Details, Icon } from '../../components/index.ts';
+import { downloadFailedText } from '../../copy/common.ts';
 import { fetchDownloadFile, saveBlobAsFile, type AnalyzeResult, type DbEngine } from './api.ts';
 import { exportCopy } from './copy.ts';
 import type { InvalidTargetColumnInfo } from './overrides.ts';
@@ -204,7 +205,7 @@ export function ExportBar({
         show(exportCopy.zipMissing, false);
         return;
       case 'failed':
-        show(exportCopy.zipFailed, false);
+        show(downloadFailedText(outcome.status, exportCopy.zipFailed), false);
         return;
       default:
         return;

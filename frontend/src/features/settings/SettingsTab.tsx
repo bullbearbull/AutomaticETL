@@ -14,6 +14,7 @@ import {
   type HistoryPolicy,
   type HistoryPolicyModel,
 } from '../../lib/historyPolicy.ts';
+import { readableExtensions } from '../../lib/tabFormats.ts';
 import { clearTabMemory } from '../../lib/tabMemory.ts';
 import {
   checkTone,
@@ -373,7 +374,7 @@ export function ReportView({ report, onRefresh }: Readonly<{ report: DoctorRepor
 
       <p className={styles.summary}>
         {report.supported_extensions.length > 0
-          ? settingsCopy.extras.formats(report.supported_extensions.join(' · '))
+          ? settingsCopy.extras.formats(readableExtensions(report.supported_extensions).join(' · '))
           : settingsCopy.extras.formatsEmpty}
       </p>
 

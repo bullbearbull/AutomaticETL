@@ -10,10 +10,12 @@ import {
   Workspace,
   type AppTabStatus,
 } from '../../components/index.ts';
+import { downloadFailedText } from '../../copy/common.ts';
 import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { formatBytes, MAX_UPLOAD_BYTES, readFileAsBase64 } from '../../lib/files.ts';
 import {
   addHistoryFile,
+  brokenListNotice,
   fetchHistoryFile,
   fetchHistoryListing,
   filesGoneFromListing,
@@ -287,6 +289,8 @@ export default function DatabaseTab({
   const [pressSeq, setPressSeq] = useState(0);
   /** The listing's versions, for the applied period the rows show. */
   const [historyListing, setHistoryListing] = useState<readonly ListingHistoryVersion[]>([]);
+  /** Said on the start screen when the stored list itself could not be read. */
+  const [brokenList, setBrokenList] = useState<AppError | null>(null);
   /** Names whose versions are open in the list. */
   const [expandedNames, setExpandedNames] = useState<ReadonlySet<string>>(() => new Set());
   /** The last list change, read out by screen readers. */
@@ -503,6 +507,12 @@ export default function DatabaseTab({
       }),
   });
 
+  /** Puts the stored list's versions, or the news that it could not be read, on screen. */
+  const showListing = (listing: HistoryListing) => {
+    setHistoryListing(listingHistoryVersions(listing));
+    setBrokenList(brokenListNotice(listing));
+  };
+
   /**
    * Records that the server cannot keep history here (403/409) and shows the
    * short notice once; analysis continues with the files on screen.
@@ -527,7 +537,7 @@ export default function DatabaseTab({
     void fetchDatabaseHistoryListing()
       .then((listing) => {
         if (closedRef.current || seq !== historyPeriodsSeq.current) return;
-        setHistoryListing(listingHistoryVersions(listing));
+        showListing(listing);
       })
       .catch(() => {
         // The rows keep the periods they had; a later save or reopen retries.
@@ -726,7 +736,7 @@ export default function DatabaseTab({
       pins: pinsAfterListing(pinsFromListing(listing), historyBefore, answeredSince),
       policy: listing.policy,
     };
-    setHistoryListing(listingHistoryVersions(listing));
+    showListing(listing);
     setPinsRevision((value) => value + 1);
     // A list read after another tab saved a policy only changes the baseline;
     // the files and their analysis are already on screen.
@@ -1291,7 +1301,7 @@ export default function DatabaseTab({
     historyRef.current = next;
     pinAnswerSeq.current += 1;
     pinAnswers.current.set(name, pinAnswerSeq.current);
-    setHistoryListing(listingHistoryVersions(listing));
+    showListing(listing);
     setPinsRevision((value) => value + 1);
     if (missing.length > 0 || baselineIdsChanged(stateRef.current.files, before, next)) {
       analyzeForNewBaseline(true);
@@ -1822,7 +1832,7 @@ export default function DatabaseTab({
         filename: outcome.downloadFilename,
         editRevision: startEditRev,
       });
-      pushFeedback(exportCopy.dbDownloadFailed, false);
+      pushFeedback(downloadFailedText(dl.status, exportCopy.dbDownloadFailed), false);
     }
   };
 
@@ -1846,7 +1856,10 @@ export default function DatabaseTab({
       setMaskingKeyStatus({ exists: false, keyId: null, createdAt: null, hasPermissionWarning: false, unavailable: false });
       setKeyBackupFeedback({ text: maskingKeyCopy.backupMissing, ok: false });
     } else if (dl.type === 'failed') {
-      setKeyBackupFeedback({ text: dl.message || maskingKeyCopy.backupFailed, ok: false });
+      setKeyBackupFeedback({
+        text: downloadFailedText(dl.status, dl.message || maskingKeyCopy.backupFailed),
+        ok: false,
+      });
     }
   };
 
@@ -2069,7 +2082,7 @@ export default function DatabaseTab({
             filename: resolvedOutcome.downloadFilename,
             editRevision: expectedEditRevision,
           });
-          pushFeedback(exportCopy.dbDownloadFailed, false);
+          pushFeedback(downloadFailedText(dl.status, exportCopy.dbDownloadFailed), false);
         }
       } else {
         setDownloadState({ status: 'idle', filename: null, editRevision: null });
@@ -2457,6 +2470,7 @@ export default function DatabaseTab({
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
           copy={startCopy}
+          problem={brokenList}
           settings={settingsPanel}
         >
           <PurposeSelector value={state.settings.purpose} onChange={(purpose) => handleSettingsChange({ purpose })} />

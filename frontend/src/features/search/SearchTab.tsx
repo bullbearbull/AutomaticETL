@@ -14,6 +14,7 @@ import { AppError, isAppError, toAppError } from '../../lib/errors.ts';
 import { formatBytes, readFileAsBase64 } from '../../lib/files.ts';
 import {
   addHistoryFile,
+  brokenListNotice,
   fetchHistoryFile,
   fetchHistoryListing,
   filesGoneFromListing,
@@ -531,6 +532,8 @@ export default function SearchTab({
   // The same-name list: the stored versions' applied dates, which names are
   // open, the name whose Set waits for the server, and what to read out.
   const [historyListing, setHistoryListing] = useState<readonly ListingHistoryVersion[]>([]);
+  /** Said on the start screen when the stored list itself could not be read. */
+  const [brokenList, setBrokenList] = useState<AppError | null>(null);
   const [expandedNames, setExpandedNames] = useState<ReadonlySet<string>>(() => new Set());
   const [liveMessage, setLiveMessage] = useState<string | null>(null);
   const [setBusyName, setSetBusyName] = useState<string | null>(null);
@@ -902,6 +905,12 @@ export default function SearchTab({
     historySync.resume();
   }, [historySync, state.buildPhase, state.searching, savingProvisionDocId]);
 
+  /** Puts the stored list's versions, or the news that it could not be read, on screen. */
+  const showListing = (listing: HistoryListing) => {
+    setHistoryListing(listingHistoryVersions(listing));
+    setBrokenList(brokenListNotice(listing));
+  };
+
   /** Applies another history (pins or policy); a new baseline rebuilds the index. */
   const applyHistory = (history: HistoryState) => {
     const before = stateRef.current;
@@ -922,7 +931,7 @@ export default function SearchTab({
    * baseline rebuilds the index.
    */
   const applyStoredListing = (listing: HistoryListing, items: SearchFileItem[], askedAt: number) => {
-    setHistoryListing(listingHistoryVersions(listing));
+    showListing(listing);
     const before = stateRef.current;
     const answeredSince = new Set<string>();
     for (const [name, seq] of pinAnswers.current) {
@@ -966,7 +975,7 @@ export default function SearchTab({
   const refreshHistoryDates = () => {
     void fetchHistoryListing()
       .then((listing) => {
-        if (!closedRef.current) setHistoryListing(listingHistoryVersions(searchListing(listing)));
+        if (!closedRef.current) showListing(searchListing(listing));
       })
       .catch(() => {
         // The rows keep the dates they had.
@@ -2012,6 +2021,7 @@ export default function SearchTab({
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
           copy={startCopy}
+          problem={brokenList}
           settings={settingsPanel}
         />
       )}

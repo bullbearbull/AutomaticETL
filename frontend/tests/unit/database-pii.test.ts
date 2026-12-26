@@ -260,6 +260,21 @@ test('keyColumnsByTable finds own keys and links, skipping generated keys and sp
   assert.equal(keyColumnsByTable(null).size, 0);
 });
 
+test('a link to a column that is not the other table\'s key leaves its own column maskable', () => {
+  const analysis = linkedAnalysis();
+  const [link] = analysis.relations.foreignKeys;
+  assert.ok(link !== undefined);
+  // The DB the server saves holds no such link, so the column is an ordinary one.
+  link.parentColumns = ['이름'];
+  assert.equal(keyColumnsByTable(analysis).get('consults'), undefined);
+  const drafts = setOverrideDraft({}, 'consults', '전화번호', { masking: 'mask' });
+  const phone = extractPiiColumns(analysis, drafts).find(
+    (item) => item.table === 'consults' && item.sourceColumn === '전화번호',
+  );
+  assert.equal(phone?.keyKind, null);
+  assert.equal(phone?.effectiveMasking, 'mask');
+});
+
 test('mask on a key column counts as unchanged, while hash counts as protected', () => {
   assert.equal(appliedMasking('mask', 'primary'), 'none');
   assert.equal(appliedMasking('mask', 'link'), 'none');

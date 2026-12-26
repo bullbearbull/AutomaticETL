@@ -13,7 +13,11 @@ import {
 import {
   cardinalityLabel,
   databaseErrorCopy,
+  formatDatabaseWarning,
   formatPlainDatabaseNote,
+  maskingCopy,
+  maskingKeyCopy,
+  statusText,
 } from '../../src/features/database/copy.ts';
 import { errorCopy } from '../../src/copy/common.ts';
 import { AppError } from '../../src/lib/errors.ts';
@@ -462,10 +466,62 @@ test('formatPlainDatabaseNote replaces internal jargon and maps table_N to filen
     formatPlainDatabaseNote('structured_string · 해시화 · PII 권한 분리 · 외래 키'),
     '구조화된 코드 문자열 · 알아볼 수 없게 바꾸기 · 개인정보 보호 분리 · 연결 열',
   );
+  assert.equal(
+    formatPlainDatabaseNote('단일 테이블 입력이라 테이블 간 FK 탐색은 생략되었다.'),
+    '표가 1개뿐이라 다른 표와의 연결은 찾지 않았어요.',
+  );
   assert.equal(formatPlainDatabaseNote('외래키'), '연결 열');
   assert.equal(formatPlainDatabaseNote('외래  키'), '연결 열');
   assert.equal(formatPlainDatabaseNote('단일칼럼키'), '한 열이 행을 구분함');
   assert.equal(formatPlainDatabaseNote('단일 칼럼  키'), '한 열이 행을 구분함');
   assert.equal(formatPlainDatabaseNote('결측없음'), '빈 칸 없음');
   assert.equal(formatPlainDatabaseNote('결측  없음 · 결측'), '빈 칸 없음 · 빈 칸');
+});
+
+test('the reasons for a table key read as plain Korean', () => {
+  const internalWords = /유일성|결측|칼럼|복합|외래|서로게이트|IDENTITY|FK|명명|감점|유형/;
+  for (const reason of [
+    '전수 유일성 100% · 결측 0건',
+    '타 테이블 2곳에서 외래 키로 참조됨',
+    '안정적인 키 유형(integer)',
+    '연속 수치·장문 텍스트 포함으로 감점',
+    '식별자 명명 신호 일치',
+    '단일 칼럼 키',
+    '3칼럼 복합 키',
+    '상세(약한 개체) 테이블의 FK + 순번 복합 키',
+    '연결(매핑/상세) 테이블의 복합 FK 키',
+    '유일성 100%·결측 0건을 만족하는 후보 키가 없어 서로게이트 키(IDENTITY) 추가를 권장',
+    '유일 칼럼이 있으나 장문 텍스트·실수 등 불안정 유형이라 서로게이트 키 추가를 권장',
+  ]) {
+    assert.doesNotMatch(formatPlainDatabaseNote(reason), internalWords, reason);
+  }
+  assert.equal(formatPlainDatabaseNote('타 테이블 2곳에서 외래 키로 참조됨'), '다른 표 2곳이 이 열로 이어짐');
+  assert.equal(formatPlainDatabaseNote('3칼럼 복합 키'), '열 3개를 함께 써서 행을 구분함');
+  // A word that is also a property every object has is not a known reason.
+  assert.equal(formatPlainDatabaseNote('constructor'), 'constructor');
+});
+
+test('the notes on linked key columns name the file and the choice that hides them', () => {
+  const map = new Map([['table_2', '상담.csv']]);
+  const linked = formatDatabaseWarning("연결된 키에 해시 정책을 적용합니다. 'table_2'.'회원번호'", map);
+  assert.match(linked, /^상담\.csv의 회원번호 열은 .*알아볼 수 없게 바꿔 저장해요\.$/);
+  const kept = formatDatabaseWarning(
+    "키 열 가리기 미적용 'table_2'.'회원번호'. 키를 가리려면 hash 정책을 지정해 주세요.",
+    map,
+  );
+  assert.match(kept, /^상담\.csv의 회원번호 열은 .*원래 값 그대로 저장해요\./);
+  assert.ok(kept.includes(`"${maskingCopy.hash.label}"`));
+  assert.doesNotMatch(`${linked}${kept}`, /해시|hash|정책/);
+});
+
+test('the key backup note names the button that is on the screen', () => {
+  const text = formatDatabaseWarning('새 가리기 키를 만들었다. `autoetl key export <파일>`로 백업해 두세요.');
+  assert.ok(text.includes(`[${maskingKeyCopy.backupButton}]를 눌러 백업해 두세요.`));
+  assert.doesNotMatch(text, /autoetl key/);
+});
+
+test('the status line never shows an analysis as 0.0 seconds', () => {
+  assert.equal(statusText.ready(1, 0, 0.004), '표 1개를 확인했어요 (0.1초 미만)');
+  assert.equal(statusText.ready(2, 1, 1.24), '표 2개와 연결 관계 1개를 찾았어요 (1.2초)');
+  assert.equal(statusText.ready(1, 0, 0), '표 1개를 확인했어요');
 });

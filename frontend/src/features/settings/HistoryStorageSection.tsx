@@ -323,9 +323,11 @@ function ReadyContent({
       {unavailable !== null ? <ErrorNotice error={unavailableNotice(unavailable)} /> : null}
       {error !== null ? <ErrorNotice error={error} /> : null}
       <UsageSummary usage={usage} disabled={disabled} />
-      {total === 0 ? (
+      {listing.broken_index_copies > 0 ? <p className={styles.empty}>{copy.listBroken}</p> : null}
+      {total === 0 && listing.broken_index_copies === 0 ? (
         <p className={styles.empty}>{copy.empty}</p>
-      ) : (
+      ) : null}
+      {total === 0 ? null : (
         <div className={styles.groups}>
           {listing.names.map((group) => (
             <NameGroup

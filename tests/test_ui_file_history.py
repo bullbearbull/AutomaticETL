@@ -888,6 +888,27 @@ def test_delete_all_removes_broken_index_copies(tmp_path: Path) -> None:
     assert unrelated.read_bytes() == b"not part of the history"
 
 
+def test_list_counts_the_index_copies_set_aside(tmp_path: Path) -> None:
+    root = tmp_path / "history"
+    root.mkdir()
+    store = FileHistoryStore(root)
+    assert store.list()["broken_index_copies"] == 0
+
+    for count, payload in enumerate((b"{not json", b"[]"), start=1):
+        (root / "index.json").write_bytes(payload)
+        listing = store.list()
+        assert listing["names"] == []
+        assert listing["broken_index_copies"] == count
+    # `delete_all` never removes a folder, so a folder with such a name is not counted.
+    (root / "index.json.broken-folder").mkdir()
+    store.add("a.txt", b"one")
+    assert store.list()["broken_index_copies"] == 2
+
+    store.delete_all()
+
+    assert store.list()["broken_index_copies"] == 0
+
+
 def test_delete_all_ignores_broken_copy_deletion_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { downloadFailedText } from '../../src/copy/common.ts';
 import {
   AppError,
   errorFromResponse,
@@ -45,6 +46,17 @@ test('403 from the Host or Origin checks', () => {
     assert.equal(error.kind, 'forbidden');
     assert.ok(error.detail?.endsWith(raw));
   }
+});
+
+test('401 after a restart points to the new screen instead of pressing again', () => {
+  const error = errorFromResponse(401, '접근이 거부되었다.');
+  assert.equal(error.kind, 'restarted');
+  assert.match(error.how, /새로 열린 AutoETL 화면/);
+  assert.doesNotMatch(error.how, /다시 눌러/);
+  assert.equal(error.status, 401);
+  assert.equal(downloadFailedText(500, '받지 못했어요.'), '받지 못했어요.');
+  assert.equal(downloadFailedText(null, '받지 못했어요.'), '받지 못했어요.');
+  assert.ok(downloadFailedText(401, '받지 못했어요.').endsWith(error.how));
 });
 
 test('expired results, unreadable files, 5xx and other 4xx', () => {

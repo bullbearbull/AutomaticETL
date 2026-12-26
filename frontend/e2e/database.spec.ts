@@ -405,6 +405,10 @@ test('rejects legacy .xls locally with actionable guidance and keeps axe clean o
   const alert = panel.getByRole('region', { name: workspaceCopy.result, exact: true }).getByRole('alert');
   await expect(alert).toContainText(errorCopy.unsupportedFile.what);
   await expect(alert).toContainText(errorCopy.unsupportedFile.xlsWhy);
+  // The title is about the format: the tab never looked at a table here.
+  const result = panel.getByRole('region', { name: workspaceCopy.result, exact: true });
+  await expect(result.getByText(resultCopy.unsupportedTitle)).toBeVisible();
+  await expect(result.getByText(resultCopy.errorTitle)).toHaveCount(0);
   expect(
     pageLog.requests.slice(beforeRequests).filter((u) => u.includes('/api/analyze-tables')),
   ).toEqual([]);

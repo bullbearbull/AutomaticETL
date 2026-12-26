@@ -70,6 +70,13 @@ export const fileStorageCopy = {
   inList: `목록에서 빼도 이 PC의 기록은 남아서 다음에 열 때 다시 보여요. 지우려면 ${whereToDelete} 지워 주세요.`,
 } as const;
 
+/** Said when a tab opens empty because the stored list itself could not be read. */
+export const fileListBrokenCopy = {
+  what: '이 PC에 남긴 파일 기록을 불러오지 못했어요',
+  why: '기록 목록 파일이 깨져 있어서, 전에 넣은 파일을 다시 보여 줄 수 없어요.',
+  how: `필요한 파일을 다시 넣으면 기록도 새로 남겨요. 전에 남은 파일은 ${whereToDelete} 모두 지울 수 있어요.`,
+} as const;
+
 /** The text of the shared same-name list (`FileHistoryListCopy`), the same in every tab. */
 export const fileHistoryListCopy = {
   setUnavailableText: fileHistoryCopy.setUnavailable,

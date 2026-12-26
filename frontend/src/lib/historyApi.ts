@@ -7,6 +7,7 @@
  */
 import { getJson, postJson, type RequestOptions } from '../api/http.ts';
 import { errorCopy } from '../copy/common.ts';
+import { fileListBrokenCopy } from '../copy/fileHistory.ts';
 import { AppError } from './errors.ts';
 import { fileExtension } from './files.ts';
 import { TAB_EXTENSIONS, type FileTabId } from './tabFormats.ts';
@@ -35,6 +36,8 @@ export interface HistoryListing {
   /** Versions of each name, newest first, in the order the server stores them. */
   names: Array<{ name: string; versions: HistoryVersionInfo[]; pinned: string | null }>;
   policy: 'latest' | 'oldest';
+  /** True when the stored list could not be read and nothing has been kept since. */
+  listBroken?: boolean;
 }
 
 /**
@@ -78,6 +81,13 @@ export function isHistoryUnavailable(error: unknown): boolean {
   return error instanceof AppError && (error.status === 403 || error.status === 409);
 }
 
+/** The notice for a tab that opens empty because the stored list could not be read, else null. */
+export function brokenListNotice(listing: HistoryListing): AppError | null {
+  return listing.listBroken === true
+    ? new AppError({ kind: 'unreadable', ...fileListBrokenCopy })
+    : null;
+}
+
 function normalizeHistoryVersion(raw: unknown): HistoryVersionInfo | null {
   const body = rec(raw);
   const versionId = optStr(body.version_id);
@@ -101,7 +111,11 @@ function normalizeHistoryVersion(raw: unknown): HistoryVersionInfo | null {
 export function normalizeHistoryListing(raw: unknown): HistoryListing {
   const body = rec(raw);
   const names = Array.isArray(body.names) ? body.names : [];
+  const brokenCopies = body.broken_index_copies;
   return {
+    ...(names.length === 0 && typeof brokenCopies === 'number' && brokenCopies > 0
+      ? { listBroken: true }
+      : {}),
     names: names.map((entry) => {
       const group = rec(entry);
       const versions = Array.isArray(group.versions) ? group.versions : [];
