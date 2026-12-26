@@ -81,7 +81,7 @@ def test_reversed_crop_box_maps_like_ordered_box(
     flipped = PageCoordTransform(400.0, 620.0, 70.0, 60.0, rotation=rotation)
     ordered = PageCoordTransform(70.0, 60.0, 400.0, 620.0, rotation=rotation)
     corners = [(70.0, 60.0), (400.0, 620.0), (235.0, 340.0)]
-    assert (flipped.page_w, flipped.page_h) == expected_size
+    assert expected_size == (flipped.page_w, flipped.page_h)
     mapped = [flipped.point(*corner) for corner in corners]
     expected = [ordered.point(*corner) for corner in corners]
     assert mapped == expected
