@@ -141,6 +141,8 @@ def decode_pdf_image_stream(
 
     pixels = decoded_data if decoded_data is not None else raw_data
     cs = (color_space or "").upper()
+    if "INDEXED" in cs or "SEPARATION" in cs or "DEVICEN" in cs:
+        return None
     if "RGB" in cs and len(pixels) >= width * height * 3:
         png = encode_png(pixels, width, height, channels=3)
         return EncodedImage(data=png, extension=".png", width=width, height=height)

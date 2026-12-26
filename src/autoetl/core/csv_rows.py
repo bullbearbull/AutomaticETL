@@ -87,7 +87,7 @@ class CheckedRows:
     """엑셀이 끝 쉼표를 뺀 것으로 보고 모자란 끝 칸을 빈 칸으로 채운 줄."""
 
 
-_QUOTE_IN_CELL_RE = re.compile(r'\\"|""|"')
+_QUOTE_IN_CELL_RE = re.compile(r'\\\\|\\"|""|"')
 
 
 def _starts_with_double_quoted_field(lines: Sequence[str], delimiter: str) -> bool:

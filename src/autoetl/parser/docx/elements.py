@@ -613,6 +613,8 @@ def _extract_plain_text_from_container(root: ET.Element | None) -> str:
                 pieces.append(ch.text)
             elif ctag == "tab":
                 pieces.append("\t")
+            elif ctag == "noBreakHyphen":
+                pieces.append("-")
             elif ctag == "br":
                 pieces.append("\n")
             elif ctag in ("oMath", "oMathPara"):
@@ -998,7 +1000,7 @@ def _extract_drawing_items(
         shape_nodes = [el for el in g_data.iter() if local_name(el.tag) in ("wsp", "cxnSp")]
         txbx_texts: list[str] = []
         for txbx in txbx_contents:
-            for sub_p in txbx.findall(qn(NS_W, "p")):
+            for sub_p in _iter_unwrapped_children(txbx, {"p"}):
                 sub_items, _, _ = _extract_items_from_paragraph(
                     sub_p,
                     pkg=pkg,
@@ -1139,7 +1141,7 @@ def _extract_pict_or_object_items(
 
     # 3) VML 텍스트 상자(<v:textbox><w:txbxContent>)
     for txbx in elem.iter(qn(NS_W, "txbxContent")):
-        for sub_p in txbx.findall(qn(NS_W, "p")):
+        for sub_p in _iter_unwrapped_children(txbx, {"p"}):
             sub_items, _, _ = _extract_items_from_paragraph(
                 sub_p,
                 pkg=pkg,

@@ -259,6 +259,10 @@ def _detect_image_mime(data: bytes, extension: str | None = None) -> str:
         return "image/webp"
     if data.startswith((b"GIF87a", b"GIF89a")):
         return "image/gif"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    if data.startswith((b"II*\x00", b"MM\x00*")):
+        return "image/tiff"
     ext = (extension or "").lower().lstrip(".")
     if ext in ("jpg", "jpeg"):
         return "image/jpeg"
@@ -266,6 +270,10 @@ def _detect_image_mime(data: bytes, extension: str | None = None) -> str:
         return "image/webp"
     if ext == "gif":
         return "image/gif"
+    if ext == "bmp":
+        return "image/bmp"
+    if ext in ("tif", "tiff"):
+        return "image/tiff"
     return "image/png"
 
 

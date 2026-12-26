@@ -432,7 +432,8 @@ _BFRANGE_END = "endbfrange"
 _HEX_STRING = r"<\s*([0-9A-Fa-f][0-9A-Fa-f\s]*)>"
 _BFCHAR_PAIR_RE = re.compile(rf"{_HEX_STRING}\s*{_HEX_STRING}")
 _BFRANGE_ENTRY_RE = re.compile(rf"{_HEX_STRING}\s*{_HEX_STRING}\s*(?:{_HEX_STRING}|\[([^\]]+)\])")
-_HEX_TOKEN_RE = re.compile(_HEX_STRING)
+# 배열 원소의 빈 `< >`도 자리를 차지하므로 길이 0까지 찾는다.
+_HEX_TOKEN_RE = re.compile(r"<([0-9A-Fa-f\s]*)>")
 
 
 def _cmap_hex_int(hex_str: str) -> int:

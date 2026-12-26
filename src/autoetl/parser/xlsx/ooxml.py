@@ -559,7 +559,7 @@ class XlsxPackage:
         for el in root.iter():
             if local_name(el.tag) != "sheet":
                 continue
-            name = el.attrib.get("name", "").strip() or f"Sheet{idx + 1}"
+            name = _decode_x_text_escapes(el.attrib.get("name", "")).strip() or f"Sheet{idx + 1}"
             state = el.attrib.get("state", "visible").strip() or "visible"
             if state == "veryHidden":
                 continue

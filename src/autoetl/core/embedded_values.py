@@ -62,6 +62,7 @@ _IDENTIFYING_TYPES = frozenset(
 )
 
 _NOT_WORD = r"[^\p{L}\p{N}]+"
+_NOT_ASCII_WORD = r"[^a-z0-9]+"
 
 # `신청서.pdf`, `신청서.pdf (235KB)`, `신청서.pdf 외 2건`, `access.log.1`
 _FILE_NAME = r"\.(7z|[a-z][a-z0-9]{1,9})([.-][0-9]+)*(\s*\([^()]*\)|\s*외\s*[0-9]+\s*[건개])?$"
@@ -274,7 +275,7 @@ def _search(
             WHERE length(reading) >= size
         ),
         words AS (
-            SELECT id, text, unnest(string_split_regex(lower(text), '{_NOT_WORD}')) AS word
+            SELECT id, text, unnest(string_split_regex(lower(text), '{_NOT_ASCII_WORD}')) AS word
             FROM texts
         ),
         hits AS (

@@ -51,9 +51,11 @@ _MIN_COL_WIDTH = 6
 _MAX_COL_WIDTH = 60
 
 # XML 1.0에 그대로 쓸 수 없는 글자와 CR. 엑셀 방식(`_xHHHH_`)으로 바꿔 쓴다.
-_XML_UNSAFE_CHAR_RE = re.compile("[\x00-\x08\x0b\x0c\x0d\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_XML_UNSAFE_CHARS = "\x00-\x08\x0b\x0c\x0d\x0e-\x1f\ud800-\udfff\ufffe\uffff"
+_XML_UNSAFE_CHAR_RE = re.compile(f"[{_XML_UNSAFE_CHARS}]")
 # 원문에 이미 `_xHHHH_` 꼴이 있으면 엑셀이 글자 하나로 풀어 버리므로 앞의 `_`를 먼저 바꿔 둔다.
-_XML_ESCAPE_LOOKALIKE_RE = re.compile(r"_(?=x[0-9A-Fa-f]{4}_)")
+# 뒤에 제어 문자가 오면 그 문자가 `_xHHHH_`로 바뀌며 끝 `_`를 채우므로 그때도 앞의 `_`를 바꾼다.
+_XML_ESCAPE_LOOKALIKE_RE = re.compile(f"_(?=x[0-9A-Fa-f]{{4}}(?:_|[{_XML_UNSAFE_CHARS}]))")
 _SHEET_NAME_FORBIDDEN_RE = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
 _SHEET_NAME_MAX_CHARS = 31
 
@@ -126,9 +128,14 @@ def check_xlsx_sheet_limits(rows: Sequence[Sequence[XlsxCell]]) -> None:
                 raise XlsxLimitError(f"한 칸의 글이 엑셀 한도({XLSX_MAX_CELL_CHARS:,}자)를 넘는다.")
 
 
+def _escape_lookalike(text: str) -> str:
+    """원문의 `_xHHHH_` 꼴 글자를 엑셀이 풀지 않게 앞의 `_`를 바꾼다."""
+    return _XML_ESCAPE_LOOKALIKE_RE.sub("_x005F_", text)
+
+
 def _xml_text(text: str) -> str:
     """칸 글을 XML 본문에 넣을 수 있게 바꾼다."""
-    guarded = _XML_ESCAPE_LOOKALIKE_RE.sub("_x005F_", text)
+    guarded = _escape_lookalike(text)
     encoded = _XML_UNSAFE_CHAR_RE.sub(lambda m: f"_x{ord(m.group()):04X}_", guarded)
     return escape(encoded)
 
@@ -354,7 +361,8 @@ def write_xlsx_workbook(out_path: Path, sheets: Sequence[XlsxSheet]) -> None:
             f'<Override PartName="/xl/worksheets/sheet{number}.xml" '
             f'ContentType="{_CT_PREFIX}.worksheet+xml"/>'
         )
-        workbook.append(f'<sheet name={quoteattr(name)} sheetId="{number}" r:id="rId{number}"/>')
+        safe_name = quoteattr(_escape_lookalike(name))
+        workbook.append(f'<sheet name={safe_name} sheetId="{number}" r:id="rId{number}"/>')
         workbook_rels.append(
             f'<Relationship Id="rId{number}" Type="{_NS_REL}/worksheet" '
             f'Target="worksheets/sheet{number}.xml"/>'

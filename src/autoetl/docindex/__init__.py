@@ -12,6 +12,11 @@ from autoetl.docindex.contracts import (
     SectionNode,
     TableQueryResult,
 )
+from autoetl.docindex.provision_search import (
+    ProvisionSearchHit,
+    ProvisionSearchResult,
+    search_provisions,
+)
 from autoetl.docindex.reranker import (
     RECOMMENDED_RERANKER_MODELS,
     CrossEncoderReranker,
@@ -44,6 +49,8 @@ __all__ = [
     "IndexedTableInfo",
     "OnnxCrossEncoderReranker",
     "ProvisionDateEditResult",
+    "ProvisionSearchHit",
+    "ProvisionSearchResult",
     "SectionContent",
     "SectionNode",
     "TableQueryResult",
@@ -54,4 +61,5 @@ __all__ = [
     "extract_query_terms",
     "index_text_for_fts",
     "render_evidence_pack_markdown",
+    "search_provisions",
 ]

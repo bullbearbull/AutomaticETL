@@ -504,7 +504,7 @@ def extract_officeart_blips(
         payload_start = pos + 8
         payload_end = payload_start + rec_len
 
-        if rec_type in (0xF01D, 0xF01E, 0xF01F, 0xF029) and 17 < rec_len <= MAX_MEDIA_BYTES:
+        if rec_type in (0xF01D, 0xF01E, 0xF01F, 0xF029, 0xF02A) and 17 < rec_len <= MAX_MEDIA_BYTES:
             if payload_end > n:
                 break
             # 1-UID(17B) vs 2-UID(33B) BLIP 헤더 건너뛰기

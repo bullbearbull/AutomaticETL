@@ -301,6 +301,27 @@ def _extract_rect_from_xfrm(
     top = emu_to_pt(off.attrib.get("y"))
     w = max(0.0, emu_to_pt(ext.attrib.get("cx")))
     h = max(0.0, emu_to_pt(ext.attrib.get("cy")))
+    try:
+        angle = math.radians(float(xfrm.attrib.get("rot", "0")) / 60000.0)
+    except ValueError:
+        angle = 0.0
+    if angle:
+        # 회전은 도형 중심을 기준으로 시계 방향으로 퍼진다.
+        cos_a = 0.0 if abs(math.cos(angle)) < 1e-12 else math.cos(angle)
+        sin_a = 0.0 if abs(math.sin(angle)) < 1e-12 else math.sin(angle)
+        cx = x0 + w / 2.0
+        cy = top + h / 2.0
+        corners = [
+            (
+                cx + (px - cx) * cos_a - (py - cy) * sin_a,
+                cy + (px - cx) * sin_a + (py - cy) * cos_a,
+            )
+            for px, py in ((x0, top), (x0 + w, top), (x0 + w, top + h), (x0, top + h))
+        ]
+        x0 = min(px for px, _py in corners)
+        top = min(py for _px, py in corners)
+        w = max(px for px, _py in corners) - x0
+        h = max(py for _px, py in corners) - top
     return transform.map_rect(x0, top, x0 + w, top + h)
 
 
