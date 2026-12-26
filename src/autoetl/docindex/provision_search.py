@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from functools import partial
 from typing import Any, Literal
 
 from autoetl.docindex.store import DocumentIndex
@@ -16,9 +17,13 @@ from autoetl.docindex.tokenizer import extract_index_tokens, extract_query_terms
 
 _ARTICLE_QUERY_RE = re.compile(r"제?\s*(\d+)\s*조(?:\s*의\s*(\d+))?(?:\s*제?\s*(\d+)\s*항)?")
 # '12조원', '1조 5천억'은 금액이다. '제'를 붙였거나 '원칙'처럼 이어지면 조항 번호로 본다.
-_AMOUNT_RE = re.compile(
-    r"(?<!제)(?<!제 )(?<![\d,.])\d[\d,.]*\s*조\s*(?:\d[\d,]*\s*[천백십]?\s*억|[천백십]\s*억|"
-    r"(?:원|달러|유로|위안|엔)(?=[^가-힣]|$|[은는이가을를의에과와도씩짜대]|규모|이상|이하|정도|가량|어치))"
+_AMOUNT_HEAD = r"(?<!제)(?<!제 )(?<![\d,.])\d[\d,.]*\s*조\s*"
+_AMOUNT_RES = (
+    re.compile(_AMOUNT_HEAD + r"(?:\d[\d,]*\s*[천백십]?|[천백십])\s*억"),
+    re.compile(
+        _AMOUNT_HEAD + r"(?:원|달러|유로|위안|엔)"
+        r"(?=[^가-힣]|$|[은는이가을를의에과와도씩짜대]|규모|이상|이하|정도|가량|어치)"
+    ),
 )
 _ARTICLE_LABEL_RE = re.compile(r"제?\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
 _PARAGRAPH_LABEL_RE = re.compile(r"제?\s*(\d+)\s*항")
@@ -124,17 +129,12 @@ def _expand_terms(query: str, synonyms: Mapping[str, Sequence[str]] | None) -> l
     if not synonyms or not query.strip():
         return terms
     low_q = query.lower()
-    seen = set(terms)
     expanded = list(terms)
     for head, aliases in synonyms.items():
         group = [head, *aliases]
         if any(item.strip() and item.strip().lower() in low_q for item in group):
-            for item in group:
-                for token in extract_query_terms(item):
-                    if token not in seen:
-                        seen.add(token)
-                        expanded.append(token)
-    return expanded
+            expanded.extend(token for item in group for token in extract_query_terms(item))
+    return list(dict.fromkeys(expanded))
 
 
 def _article_key(label: str) -> tuple[int, int] | None:
@@ -151,7 +151,7 @@ def _paragraph_number(label: str) -> int | None:
 
 def _article_matches(query: str) -> list[re.Match[str]]:
     """질의에서 조항 번호를 찾는다. 금액의 '조'는 뺀다."""
-    amounts = [match.span() for match in _AMOUNT_RE.finditer(query)]
+    amounts = [match.span() for pattern in _AMOUNT_RES for match in pattern.finditer(query)]
     return [
         match
         for match in _ARTICLE_QUERY_RE.finditer(query)
@@ -283,6 +283,150 @@ def _result(
     )
 
 
+def _scope_stats(
+    conn: sqlite3.Connection, as_of: str, doc_id: str | None
+) -> tuple[int, int, str | None, str | None]:
+    """조회 범위의 전체 수, 그날 유효한 수, 가장 이른 시행일, 가장 늦은 종료일."""
+    params: list[Any] = [as_of, as_of]
+    if doc_id is not None:
+        params.append(doc_id)
+    stats = conn.execute(
+        "SELECT COUNT(*), "
+        "COALESCE(SUM(CASE WHEN effective_start_date <= ? AND effective_end_date >= ? "
+        "THEN 1 ELSE 0 END), 0), "
+        "MIN(effective_start_date), MAX(effective_end_date) "
+        f"FROM provisions{' WHERE doc_id = ?' if doc_id is not None else ''}",
+        params,
+    ).fetchone()
+    assert stats is not None
+    earliest = str(stats[2]) if stats[2] is not None else None
+    latest = str(stats[3]) if stats[3] is not None else None
+    return int(stats[0]), int(stats[1]), earliest, latest
+
+
+def _valid_rows(conn: sqlite3.Connection, as_of: str, doc_id: str | None) -> list[sqlite3.Row]:
+    """그날 유효한 조항."""
+    conditions = ["p.effective_start_date <= ?", "p.effective_end_date >= ?"]
+    params: list[Any] = [as_of, as_of]
+    if doc_id is not None:
+        conditions.append("p.doc_id = ?")
+        params.append(doc_id)
+    return conn.execute(
+        "SELECT p.provision_id, p.doc_id, d.source_path, d.title AS document_title, "
+        "p.kind, p.label, p.title, p.text, "
+        "p.effective_start_date, p.effective_end_date, p.start_source, p.end_source, "
+        "p.needs_review, p.parent_id "
+        "FROM provisions p JOIN documents d ON d.doc_id = p.doc_id "
+        "WHERE " + " AND ".join(conditions),
+        params,
+    ).fetchall()
+
+
+def _with_any_term(rows: list[sqlite3.Row], terms: Sequence[str]) -> list[sqlite3.Row]:
+    """영문·숫자 검색어는 토큰을 나누기 전에 글자가 있는 후보만 남긴다.
+
+    SQLite의 lower()는 호환 문자를 맞추지 않으므로 여기서 거른다.
+    """
+    if not any(_ASCII_TERM_RE.search(term) for term in terms):
+        return rows
+    return [
+        row
+        for row in rows
+        if (folded := _folded(f"{row['label']} {row['title']} {row['text']}"))
+        and any(term in folded for term in terms)
+    ]
+
+
+def _exact_target(
+    row: sqlite3.Row,
+    reference: _ArticleReference,
+    terms: Sequence[str],
+    parents: Mapping[str, _Parent],
+) -> bool | None:
+    """조항 번호를 물었을 때 이 조항을 볼지 정한다. 보지 않으면 None, 번호가 꼭 맞으면 True."""
+    article = _article_for(str(row["provision_id"]), parents)
+    if article != (reference.number, reference.supplement):
+        return None
+    if reference.paragraph is not None:
+        matches = (
+            row["kind"] == "항" and _paragraph_number(str(row["label"])) == reference.paragraph
+        )
+        return True if matches else None
+    exact = bool(row["kind"] == "조")
+    return exact if terms or exact else None
+
+
+_Scored = tuple[float, str, str, str, sqlite3.Row, list[str]]
+
+
+def _score_row(
+    row: sqlite3.Row,
+    terms: Sequence[str],
+    reference: _ArticleReference | None,
+    parents: Mapping[str, _Parent],
+) -> _Scored | None:
+    exact_target = False
+    if reference is not None:
+        target = _exact_target(row, reference, terms, parents)
+        if target is None:
+            return None
+        exact_target = target
+    heading = f"{row['label']} {row['title']}"
+    if exact_target:
+        heading += f" {row['document_title']}"
+    matched, title_hits, text_hits = _match_terms(terms, heading, str(row["text"]))
+    if terms and not matched:
+        return None
+    term_count = max(len(terms), 1)
+    lexical_score = 4.0 * title_hits / term_count + text_hits / term_count if terms else 0.0
+    score = 1.0 + lexical_score if exact_target else lexical_score
+    return (
+        round(score, 6),
+        str(row["effective_start_date"]),
+        str(row["doc_id"]),
+        str(row["provision_id"]),
+        row,
+        matched,
+    )
+
+
+def _ranked(
+    rows: Sequence[sqlite3.Row],
+    terms: Sequence[str],
+    reference: _ArticleReference | None,
+    parents: Mapping[str, _Parent],
+) -> list[_Scored]:
+    """점수를 매기고, 아랫단계가 걸린 조항의 윗단계를 뺀 뒤 순서대로 놓는다."""
+    scored = [
+        item for row in rows if (item := _score_row(row, terms, reference, parents)) is not None
+    ]
+    suppressed = {parent.provision_id for item in scored for parent in _ancestors(item[3], parents)}
+    scored = [item for item in scored if item[3] not in suppressed]
+    scored.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
+    return scored
+
+
+def _hit(item: _Scored, parents: Mapping[str, _Parent]) -> ProvisionSearchHit:
+    score, _start, _doc, provision_id, row, matched = item
+    return ProvisionSearchHit(
+        provision_id=provision_id,
+        doc_id=str(row["doc_id"]),
+        source_path=str(row["source_path"]),
+        kind=str(row["kind"]),
+        label=str(row["label"]),
+        title=str(row["title"]),
+        parent_labels=[parent.label for parent in _ancestors(provision_id, parents)],
+        text=str(row["text"]),
+        effective_start_date=str(row["effective_start_date"]),
+        effective_end_date=str(row["effective_end_date"]),
+        start_source=str(row["start_source"]),
+        end_source=str(row["end_source"]),
+        needs_review=bool(row["needs_review"]),
+        score=score,
+        matched_terms=matched,
+    )
+
+
 def search_provisions(
     index: DocumentIndex,
     query: str,
@@ -296,185 +440,9 @@ def search_provisions(
     started = time.perf_counter()
     as_of = _validate_as_of(as_of)
     conn = index._conn
-    scope_sql = " WHERE doc_id = ?" if doc_id is not None else ""
-    stats_params: list[Any] = [as_of, as_of]
-    if doc_id is not None:
-        stats_params.append(doc_id)
-    stats = conn.execute(
-        "SELECT COUNT(*), "
-        "COALESCE(SUM(CASE WHEN effective_start_date <= ? AND effective_end_date >= ? "
-        "THEN 1 ELSE 0 END), 0), "
-        "MIN(effective_start_date), MAX(effective_end_date) "
-        f"FROM provisions{scope_sql}",
-        stats_params,
-    ).fetchone()
-    assert stats is not None
-    total = int(stats[0])
-    valid = int(stats[1])
-    earliest = str(stats[2]) if stats[2] is not None else None
-    latest = str(stats[3]) if stats[3] is not None else None
-    if total == 0:
-        return _result(
-            query=query,
-            as_of=as_of,
-            started=started,
-            total=0,
-            valid=0,
-            earliest=earliest,
-            latest=latest,
-            reason="no_provisions",
-            message="조회 범위에 조항을 가진 문서가 없습니다.",
-        )
-    if valid == 0:
-        return _result(
-            query=query,
-            as_of=as_of,
-            started=started,
-            total=total,
-            valid=0,
-            earliest=earliest,
-            latest=latest,
-            reason="no_valid_version",
-            message=(
-                f"{as_of}에 유효한 조항 버전이 없습니다. "
-                f"(가장 이른 시행일: {earliest}, 가장 늦은 종료일: {latest})"
-            ),
-        )
-
-    article_matches = _article_matches(query)
-    reference = _query_article_reference(article_matches)
-    lexical_query = _without_spans(query, article_matches)
-    terms = _expand_terms(lexical_query, synonyms)
-    if not terms and reference is None:
-        return _result(
-            query=query,
-            as_of=as_of,
-            started=started,
-            total=total,
-            valid=valid,
-            earliest=earliest,
-            latest=latest,
-            reason="no_match",
-            message=f"{as_of}에 유효한 조항 중 질의와 일치하는 조항이 없습니다.",
-        )
-
-    conditions = [
-        "p.effective_start_date <= ?",
-        "p.effective_end_date >= ?",
-    ]
-    params: list[Any] = [as_of, as_of]
-    if doc_id is not None:
-        conditions.append("p.doc_id = ?")
-        params.append(doc_id)
-    rows = conn.execute(
-        "SELECT p.provision_id, p.doc_id, d.source_path, d.title AS document_title, "
-        "p.kind, p.label, p.title, p.text, "
-        "p.effective_start_date, p.effective_end_date, p.start_source, p.end_source, "
-        "p.needs_review, p.parent_id "
-        "FROM provisions p JOIN documents d ON d.doc_id = p.doc_id "
-        "WHERE " + " AND ".join(conditions),
-        params,
-    ).fetchall()
-    if reference is None and any(_ASCII_TERM_RE.search(term) for term in terms):
-        # 영문·숫자 검색어는 토큰을 나누기 전에 글자가 있는 후보만 남긴다. SQLite의 lower()는
-        # 호환 문자를 맞추지 않으므로 여기서 거른다.
-        rows = [
-            row
-            for row in rows
-            if (folded := _folded(f"{row['label']} {row['title']} {row['text']}"))
-            and any(term in folded for term in terms)
-        ]
-    parents = (
-        _load_parents(conn, doc_id)
-        if reference is not None or any(row["parent_id"] is not None for row in rows)
-        else {}
-    )
-
-    scored: list[tuple[float, str, str, str, sqlite3.Row, list[str]]] = []
-    term_count = max(len(terms), 1)
-    for row in rows:
-        provision_id = str(row["provision_id"])
-        if reference is not None:
-            if _article_for(provision_id, parents) != (reference.number, reference.supplement):
-                continue
-            exact_target = False
-            if reference.paragraph is not None:
-                exact_target = (
-                    row["kind"] == "항"
-                    and _paragraph_number(str(row["label"])) == reference.paragraph
-                )
-                if not exact_target:
-                    continue
-            else:
-                exact_target = row["kind"] == "조"
-                if not terms and not exact_target:
-                    continue
-        else:
-            exact_target = False
-
-        heading = f"{row['label']} {row['title']}"
-        if exact_target:
-            heading += f" {row['document_title']}"
-        matched, title_hits, text_hits = _match_terms(terms, heading, str(row["text"]))
-        if terms and not matched:
-            continue
-        lexical_score = 4.0 * title_hits / term_count + text_hits / term_count if terms else 0.0
-        score = 1.0 + lexical_score if exact_target else lexical_score
-        scored.append(
-            (
-                round(score, 6),
-                str(row["effective_start_date"]),
-                str(row["doc_id"]),
-                provision_id,
-                row,
-                matched,
-            )
-        )
-
-    matched_ids = {item[3] for item in scored}
-    suppressed: set[str] = set()
-    for provision_id in matched_ids:
-        suppressed.update(parent.provision_id for parent in _ancestors(provision_id, parents))
-    scored = [item for item in scored if item[3] not in suppressed]
-    scored.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
-
-    hits: list[ProvisionSearchHit] = []
-    for score, _start, _doc, provision_id, row, matched in scored[: max(0, int(top_k))]:
-        parent_labels = [parent.label for parent in _ancestors(provision_id, parents)]
-        hits.append(
-            ProvisionSearchHit(
-                provision_id=provision_id,
-                doc_id=str(row["doc_id"]),
-                source_path=str(row["source_path"]),
-                kind=str(row["kind"]),
-                label=str(row["label"]),
-                title=str(row["title"]),
-                parent_labels=parent_labels,
-                text=str(row["text"]),
-                effective_start_date=str(row["effective_start_date"]),
-                effective_end_date=str(row["effective_end_date"]),
-                start_source=str(row["start_source"]),
-                end_source=str(row["end_source"]),
-                needs_review=bool(row["needs_review"]),
-                score=score,
-                matched_terms=matched,
-            )
-        )
-
-    if hits:
-        return _result(
-            query=query,
-            as_of=as_of,
-            started=started,
-            total=total,
-            valid=valid,
-            earliest=earliest,
-            latest=latest,
-            reason="ok",
-            message="",
-            hits=hits,
-        )
-    return _result(
+    total, valid, earliest, latest = _scope_stats(conn, as_of, doc_id)
+    finish = partial(
+        _result,
         query=query,
         as_of=as_of,
         started=started,
@@ -482,9 +450,35 @@ def search_provisions(
         valid=valid,
         earliest=earliest,
         latest=latest,
-        reason="no_match",
-        message=f"{as_of}에 유효한 조항 중 질의와 일치하는 조항이 없습니다.",
     )
+    if total == 0:
+        return finish(reason="no_provisions", message="조회 범위에 조항을 가진 문서가 없습니다.")
+    if valid == 0:
+        return finish(
+            reason="no_valid_version",
+            message=(
+                f"{as_of}에 유효한 조항 버전이 없습니다. "
+                f"(가장 이른 시행일: {earliest}, 가장 늦은 종료일: {latest})"
+            ),
+        )
+
+    no_match = f"{as_of}에 유효한 조항 중 질의와 일치하는 조항이 없습니다."
+    article_matches = _article_matches(query)
+    reference = _query_article_reference(article_matches)
+    terms = _expand_terms(_without_spans(query, article_matches), synonyms)
+    if not terms and reference is None:
+        return finish(reason="no_match", message=no_match)
+
+    rows = _valid_rows(conn, as_of, doc_id)
+    if reference is None:
+        rows = _with_any_term(rows, terms)
+    needs_parents = reference is not None or any(row["parent_id"] is not None for row in rows)
+    parents = _load_parents(conn, doc_id) if needs_parents else {}
+    scored = _ranked(rows, terms, reference, parents)
+    hits = [_hit(item, parents) for item in scored[: max(0, int(top_k))]]
+    if hits:
+        return finish(reason="ok", message="", hits=hits)
+    return finish(reason="no_match", message=no_match)
 
 
 __all__ = ["ProvisionSearchHit", "ProvisionSearchResult", "search_provisions"]

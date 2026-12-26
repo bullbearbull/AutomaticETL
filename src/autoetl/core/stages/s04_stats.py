@@ -229,6 +229,61 @@ def _utc_iso(value: object) -> str:
     return _naive_iso(value) + "+00:00"
 
 
+def _temporal_bounds(
+    ctx: AnalysisContext, view: str, quoted: str, phys: PhysicalType
+) -> tuple[str, str] | None:
+    """가장 이른 시점과 늦은 시점의 ISO 8601 표기. 값이 없으면 None."""
+    zoned = phys is PhysicalType.TIMESTAMPTZ
+    if zoned:
+        query = (
+            f"SELECT CAST(MIN(CAST({quoted} AS TIMESTAMPTZ)) AT TIME ZONE 'UTC' AS VARCHAR), "
+            f"CAST(MAX(CAST({quoted} AS TIMESTAMPTZ)) AT TIME ZONE 'UTC' AS VARCHAR) "
+            f"FROM {view} WHERE {quoted} IS NOT NULL"
+        )
+    else:
+        query = f"SELECT MIN({quoted}), MAX({quoted}) FROM {view} WHERE {quoted} IS NOT NULL"
+    row = ctx.connection.execute(query).fetchone()
+    if row is None or row[0] is None or row[1] is None:
+        return None
+    to_iso = _utc_iso if zoned else _to_iso_str
+    return to_iso(row[0]), to_iso(row[1])
+
+
+def _temporal_gaps(
+    ctx: AnalysisContext, view: str, quoted: str, phys: PhysicalType
+) -> tuple[str | None, int, str]:
+    """지배 주기, 결측 구간 수, 가장 긴 결측 구간."""
+    cast_type = "TIMESTAMPTZ" if phys is PhysicalType.TIMESTAMPTZ else "TIMESTAMP"
+    # 정렬된 고유 시점 간 양의 차분(마이크로초)으로 지배 주기와 결측 구간 계산
+    diffs = ctx.connection.execute(
+        f"WITH ordered AS ("
+        f"  SELECT DISTINCT EPOCH_US(CAST({quoted} AS {cast_type})) AS us "
+        f"  FROM {view} WHERE {quoted} IS NOT NULL ORDER BY us LIMIT 5000"
+        f"), deltas AS ("
+        f"  SELECT prev_us, us, us - prev_us AS diff_us "
+        f"  FROM (SELECT us, LAG(us) OVER (ORDER BY us) AS prev_us FROM ordered) "
+        f"  WHERE prev_us IS NOT NULL AND us > prev_us"
+        f") SELECT CAST(make_timestamp(prev_us) AS VARCHAR), "
+        f"CAST(make_timestamp(us) AS VARCHAR), diff_us "
+        f"FROM deltas ORDER BY diff_us ASC"
+    ).fetchall()
+    if not diffs:
+        return None, 0, "없음"
+    # 간격 수가 짝수면 가운데 두 간격의 평균이 중앙값이다.
+    middle = diffs[(len(diffs) - 1) // 2 : len(diffs) // 2 + 1]
+    median_us = sum(_safe_int(row[2]) for row in middle) / len(middle)
+    median_s = median_us / 1_000_000
+    if median_s <= 0:
+        return None, 0, "없음"
+    frequency = _format_duration_label(median_s)
+    gaps = [d for d in diffs if _safe_int(d[2]) > median_us * 2.5]
+    if not gaps:
+        return frequency, 0, "없음"
+    worst = max(gaps, key=lambda d: _safe_int(d[2]))
+    to_iso = _utc_iso if phys is PhysicalType.TIMESTAMPTZ else _naive_iso
+    return frequency, len(gaps), f"{to_iso(worst[0])} ~ {to_iso(worst[1])}"
+
+
 def _compute_temporal_stats(
     ctx: AnalysisContext,
     view: str,
@@ -236,63 +291,15 @@ def _compute_temporal_stats(
     phys: PhysicalType,
 ) -> TemporalStats | None:
     quoted = quote_identifier(col_id)
-    if phys is PhysicalType.TIMESTAMPTZ:
-        row = ctx.connection.execute(
-            f"SELECT CAST(MIN(CAST({quoted} AS TIMESTAMPTZ)) AT TIME ZONE 'UTC' AS VARCHAR), "
-            f"CAST(MAX(CAST({quoted} AS TIMESTAMPTZ)) AT TIME ZONE 'UTC' AS VARCHAR), "
-            f"COUNT({quoted}) FROM {view} WHERE {quoted} IS NOT NULL"
-        ).fetchone()
-        if row is None or row[0] is None or row[1] is None:
-            return None
-        min_iso = _utc_iso(row[0])
-        max_iso = _utc_iso(row[1])
-    else:
-        row = ctx.connection.execute(
-            f"SELECT MIN({quoted}), MAX({quoted}), COUNT({quoted}) "
-            f"FROM {view} WHERE {quoted} IS NOT NULL"
-        ).fetchone()
-        if row is None or row[0] is None or row[1] is None:
-            return None
-        min_iso = _to_iso_str(row[0])
-        max_iso = _to_iso_str(row[1])
-
-    dominant_freq: str | None = None
-    gap_count = 0
-    longest_gap = "없음"
-
-    if phys is not PhysicalType.TIME:
-        cast_type = "TIMESTAMPTZ" if phys is PhysicalType.TIMESTAMPTZ else "TIMESTAMP"
-        # 정렬된 고유 시점 간 양의 차분(마이크로초)으로 지배 주기와 결측 구간 계산
-        diffs = ctx.connection.execute(
-            f"WITH ordered AS ("
-            f"  SELECT DISTINCT EPOCH_US(CAST({quoted} AS {cast_type})) AS us "
-            f"  FROM {view} WHERE {quoted} IS NOT NULL ORDER BY us LIMIT 5000"
-            f"), deltas AS ("
-            f"  SELECT prev_us, us, us - prev_us AS diff_us "
-            f"  FROM (SELECT us, LAG(us) OVER (ORDER BY us) AS prev_us FROM ordered) "
-            f"  WHERE prev_us IS NOT NULL AND us > prev_us"
-            f") SELECT CAST(make_timestamp(prev_us) AS VARCHAR), "
-            f"CAST(make_timestamp(us) AS VARCHAR), diff_us "
-            f"FROM deltas ORDER BY diff_us ASC"
-        ).fetchall()
-        if diffs:
-            # 간격 수가 짝수면 가운데 두 간격의 평균이 중앙값이다.
-            middle = diffs[(len(diffs) - 1) // 2 : len(diffs) // 2 + 1]
-            median_us = sum(_safe_int(row[2]) for row in middle) / len(middle)
-            median_s = median_us / 1_000_000
-            if median_s > 0:
-                dominant_freq = _format_duration_label(median_s)
-                threshold_us = median_us * 2.5
-                gaps = [d for d in diffs if _safe_int(d[2]) > threshold_us]
-                gap_count = len(gaps)
-                if gaps:
-                    worst = max(gaps, key=lambda d: _safe_int(d[2]))
-                    to_iso = _utc_iso if phys is PhysicalType.TIMESTAMPTZ else _naive_iso
-                    longest_gap = f"{to_iso(worst[0])} ~ {to_iso(worst[1])}"
-
+    bounds = _temporal_bounds(ctx, view, quoted, phys)
+    if bounds is None:
+        return None
+    dominant_freq, gap_count, longest_gap = (
+        (None, 0, "없음") if phys is PhysicalType.TIME else _temporal_gaps(ctx, view, quoted, phys)
+    )
     return TemporalStats(
-        minimum=min_iso,
-        maximum=max_iso,
+        minimum=bounds[0],
+        maximum=bounds[1],
         dominant_frequency=dominant_freq,
         gaps=GapSummary(count=gap_count, longest=longest_gap),
         seasonality=SeasonalitySummary(detected=False, period=None, method="acf"),
