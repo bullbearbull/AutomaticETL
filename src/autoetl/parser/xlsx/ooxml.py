@@ -570,7 +570,12 @@ class XlsxPackage:
                     rid = v
                     break
             rel = rels.get(rid)
-            if rel is None or not self.has_part(rel.target):
+            if (
+                rel is None
+                or rel.is_external
+                or not rel.rel_type.endswith("/worksheet")
+                or not self.has_part(rel.target)
+            ):
                 continue
             # 차트시트(xl/chartsheets/...)가 아닌 일반 워크시트 우선 포함
             idx += 1

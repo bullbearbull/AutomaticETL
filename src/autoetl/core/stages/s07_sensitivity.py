@@ -24,6 +24,7 @@ from autoetl.contracts import (
     TypeAssignment,
 )
 from autoetl.core.context import RAW_TABLE, AnalysisContext, quote_identifier
+from autoetl.core.header_rows import names_personal_data
 from autoetl.core.ip_addresses import is_ip_address
 from autoetl.core.personal_values import address_share, name_share
 from autoetl.core.stages.s00_ingest import deduplicate_source_names
@@ -677,6 +678,16 @@ def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
     if _strip_required_field_mark(low).endswith(_PERSON_NAME_NON_NAME_SUFFIXES):
         return False
     return not name_matches(tokenized_name, _PERSON_NAME_NON_NAME_TOKENS)
+
+
+def is_personal_title(title: str) -> bool:
+    """제목만 보고 이름, 생년월일, 연락처, 주소 같은 개인정보 열로 볼 수 있는가."""
+    tokenized = _CAMEL_WORD_BOUNDARY_RE.sub("_", title)
+    return (
+        _is_person_name_column(title, tokenized)
+        or names_personal_data(title)
+        or _titled(title, _ADDRESS_HINTS)
+    )
 
 
 def _identity_number_share(tokenized_name: str, samples: Sequence[str]) -> float:

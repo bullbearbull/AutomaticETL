@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
+import errno
 import json
+import os
 import re
+import stat
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -88,6 +93,37 @@ class ExportManifest:
     chunk_count: int = 0
     tables_xlsx: Path | None = None
     xlsx_skipped_table_ids: tuple[str, ...] = ()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """같은 폴더의 임시 파일에 다 쓴 뒤 이름을 바꾸어 반쯤 쓴 파일을 남기지 않는다.
+
+    `mkstemp`는 임시 파일을 소유자만 읽게 만들어 결과 파일의 권한이 바뀌므로 쓰지 않는다.
+    이미 있는 파일을 바꿀 때는 좁혀 둔 권한이 풀리지 않게 그 권한을 그대로 옮긴다.
+    """
+    # 링크는 따라가 대상에 쓰고, 쓰기를 막아 둔 파일은 바꾸지 않는다(`write_text`와 같다).
+    if path.is_symlink():
+        path = Path(os.path.realpath(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode: int | None = None
+    with contextlib.suppress(FileNotFoundError):
+        mode = stat.S_IMODE(path.stat().st_mode)
+    if mode is not None and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+    temp_name = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        with temp_name.open("x", encoding="utf-8") as fh:
+            # 내용을 쓰기 전에 권한을 맞춘다. Windows의 chmod는 읽기 전용 표시만 바꾼다.
+            if mode is not None and os.name == "posix":
+                os.chmod(temp_name, mode)
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_name)
+        raise
 
 
 def _escape_md_cell(value: str) -> str:
@@ -697,7 +733,7 @@ def export_parse_bundle(
     crop_paths = tuple(Path(v.crop_path) for v in doc.visual_regions if v.crop_path is not None)
 
     # 번들 소속 표시인 parsed.json은 맨 마지막에 쓴다(함수 주석 참조).
-    parsed_json.write_text(parsed_json_text, encoding="utf-8")
+    _atomic_write_text(parsed_json, parsed_json_text)
 
     return ExportManifest(
         out_dir=out_dir,

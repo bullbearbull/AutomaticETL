@@ -23,6 +23,7 @@ from autoetl.parser.contracts import (
 from autoetl.parser.exporters import (
     _ORDERED_LIST_PREFIX_RE,
     _escape_md_cell,
+    _longest_backtick_run,
     render_table_markdown,
 )
 
@@ -432,7 +433,8 @@ def chunk_document(
             ):
                 text_val = f"- {text_val}"
             elif blk.kind == ElementKind.FORMULA_OR_CODE:
-                text_val = f"```\n{text_val}\n```"
+                fence = "`" * max(3, _longest_backtick_run(text_val) + 1)
+                text_val = f"{fence}\n{text_val}\n{fence}"
             _append_prose(text_val, page_num=p_num, kind=blk.kind)
 
         # 블록에 매핑되지 않은 잔여 표 보완

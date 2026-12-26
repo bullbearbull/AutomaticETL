@@ -26,10 +26,18 @@ _AMOUNT_RES = (
 )
 _ARTICLE_LABEL_RE = re.compile(r"제?\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
 _PARAGRAPH_LABEL_RE = re.compile(r"제?\s*(\d+)\s*항")
-# 질의의 '제5조의2 제3항'. 항은 없어도 된다.
+_ITEM_LABEL_RE = re.compile(r"제?\s*(\d+)\s*호")
+# 질의의 '제5조의2 제3항 제1호'. 항과 호는 없어도 된다.
 _ARTICLE_QUERY_RE = re.compile(
-    _ARTICLE_LABEL_RE.pattern + r"(?:\s*" + _PARAGRAPH_LABEL_RE.pattern + ")?"
+    _ARTICLE_LABEL_RE.pattern
+    + r"(?:\s*"
+    + _PARAGRAPH_LABEL_RE.pattern
+    + r")?(?:\s*"
+    + _ITEM_LABEL_RE.pattern
+    + ")?"
 )
+# 조항 번호를 지운 뒤 남는 범위말은 찾는 말이 아니다.
+_CONNECTOR_TERMS = frozenset({"부터", "까지", "내지"})
 _ASCII_TERM_RE = re.compile(r"[0-9a-z]")
 
 
@@ -119,6 +127,8 @@ class _ArticleReference:
     number: int
     supplement: int = 0
     paragraph: int | None = None
+    item: int | None = None
+    in_supplement: bool = False
 
 
 def _validate_as_of(as_of: str) -> str:
@@ -156,6 +166,11 @@ def _paragraph_number(label: str) -> int | None:
     return int(match.group(1)) if match is not None else None
 
 
+def _item_number(label: str) -> int | None:
+    match = _ITEM_LABEL_RE.fullmatch(label.strip())
+    return int(match.group(1)) if match is not None else None
+
+
 def _article_matches(query: str) -> list[re.Match[str]]:
     """질의에서 조항 번호를 찾는다. 금액의 '조'는 뺀다."""
     amounts = [match.span() for pattern in _AMOUNT_RES for match in pattern.finditer(query)]
@@ -172,12 +187,35 @@ def _without_spans(query: str, matches: Sequence[re.Match[str]]) -> str:
     return query
 
 
-def _query_article_reference(matches: Sequence[re.Match[str]]) -> _ArticleReference | None:
+def _query_article_reference(
+    query: str, matches: Sequence[re.Match[str]]
+) -> _ArticleReference | None:
+    """첫 조항 번호를 읽는다. 바로 앞에 '부칙'이 있으면 부칙의 조항이다."""
     if not matches:
         return None
     match = matches[0]
     paragraph = int(match.group(3)) if match.group(3) is not None else None
-    return _ArticleReference(int(match.group(1)), int(match.group(2) or 0), paragraph)
+    item = int(match.group(4)) if match.group(4) is not None else None
+    in_supplement = query[: match.start()].rstrip().endswith("부칙")
+    return _ArticleReference(
+        int(match.group(1)), int(match.group(2) or 0), paragraph, item, in_supplement
+    )
+
+
+def _query_terms(
+    query: str,
+    matches: Sequence[re.Match[str]],
+    reference: _ArticleReference | None,
+    synonyms: Mapping[str, Sequence[str]] | None,
+) -> list[str]:
+    """조항 번호를 뺀 나머지에서 찾는 말을 고른다."""
+    rest = _without_spans(query, matches)
+    if reference is not None and reference.in_supplement:
+        rest = rest.replace("부칙", " ", 1)
+    terms = _expand_terms(rest, synonyms)
+    if reference is None:
+        return terms
+    return [term for term in terms if term not in _CONNECTOR_TERMS]
 
 
 def _ancestors(provision_id: str, parents: Mapping[str, _Parent]) -> list[_Parent]:
@@ -223,6 +261,12 @@ def _article_for(provision_id: str, parents: Mapping[str, _Parent]) -> tuple[int
             return _article_key(row.label)
         current = row.parent_id
     return None
+
+
+def _in_supplement(provision_id: str, parents: Mapping[str, _Parent]) -> bool:
+    if provision_id in parents and parents[provision_id].kind == "부칙":
+        return True
+    return any(parent.kind == "부칙" for parent in _ancestors(provision_id, parents))
 
 
 def _folded(text: str) -> str:
@@ -344,6 +388,17 @@ def _with_any_term(rows: list[_Row], terms: Sequence[str]) -> list[_Row]:
     ]
 
 
+def _is_item_target(
+    row: _Row, reference: _ArticleReference, parents: Mapping[str, _Parent]
+) -> bool:
+    """물은 호인지 본다. 항까지 물었으면 윗단계 항의 번호도 맞아야 한다."""
+    if row["kind"] != "호" or _item_number(str(row["label"])) != reference.item:
+        return False
+    if reference.paragraph is None or row["parent_id"] is None:
+        return True
+    return _paragraph_number(parents[str(row["parent_id"])].label) == reference.paragraph
+
+
 def _exact_target(
     row: _Row,
     reference: _ArticleReference,
@@ -354,6 +409,10 @@ def _exact_target(
     article = _article_for(str(row["provision_id"]), parents)
     if article != (reference.number, reference.supplement):
         return None
+    if reference.in_supplement and not _in_supplement(str(row["provision_id"]), parents):
+        return None
+    if reference.item is not None:
+        return True if _is_item_target(row, reference, parents) else None
     if reference.paragraph is not None:
         matches = (
             row["kind"] == "항" and _paragraph_number(str(row["label"])) == reference.paragraph
@@ -471,8 +530,8 @@ def search_provisions(
 
     no_match = f"{as_of}에 유효한 조항 중 질의와 일치하는 조항이 없습니다."
     article_matches = _article_matches(query)
-    reference = _query_article_reference(article_matches)
-    terms = _expand_terms(_without_spans(query, article_matches), synonyms)
+    reference = _query_article_reference(query, article_matches)
+    terms = _query_terms(query, article_matches, reference, synonyms)
     if not terms and reference is None:
         return finish(reason="no_match", message=no_match)
 

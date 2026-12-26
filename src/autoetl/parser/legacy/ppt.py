@@ -423,6 +423,19 @@ def _slide_text_placeholder(*, is_title: bool, is_subtitle: bool) -> tuple[float
     return 12.0, None
 
 
+def _notes_id_ref(ppt_doc: bytes, offset: int | None) -> int | None:
+    """슬라이드의 `SlideAtom.notesIdRef`. 슬라이드를 읽을 수 없으면 `None`."""
+    if offset is None or offset + 8 > len(ppt_doc):
+        return None
+    _ver, rtype, length = struct.unpack_from("<HHI", ppt_doc, offset)
+    if rtype != _RT_SLIDE or offset + 8 + length > len(ppt_doc):
+        return None
+    for _av, _ai, art, aps, ape in _iter_ppt_records(ppt_doc, offset + 8, offset + 8 + length):
+        if art == _RT_SLIDE_ATOM and ape - aps >= 20:
+            return int(struct.unpack_from("<I", ppt_doc, aps + 16)[0])
+    return None
+
+
 def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo]:
     """MS-PPT 바이너리 CFB에서 슬라이드 단위 IR(`RawSlideData`)과 요약 메타데이터를 추출한다."""
     if cfb.has_stream("EncryptedSummary"):
@@ -454,9 +467,8 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
     slide_w = _DEFAULT_SLIDE_W
     slide_h = _DEFAULT_SLIDE_H
     slide_entries: list[tuple[int, int, list[tuple[int, str]]]] = []
-    notes_by_slide_id: dict[int, list[str]] = {}
+    notes_by_notes_id: dict[int, list[str]] = {}
     global_slide_hf: dict[str, str] = {}
-    notes_hf: dict[str, str] = {}
 
     if doc_range is not None:
         for _ver, inst, rtype, ps, pe in _iter_ppt_records(ppt_doc, doc_range[0], doc_range[1]):
@@ -465,12 +477,8 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
                 if 1000 <= sx <= 30000 and 1000 <= sy <= 30000:
                     slide_w = round(sx / 8.0, 2)
                     slide_h = round(sy / 8.0, 2)
-            elif rtype == _RT_HEADERS_FOOTERS:
-                hf_parsed = _parse_headers_footers_container(ppt_doc, ps, pe)
-                if inst == 3:
-                    global_slide_hf.update(hf_parsed)
-                elif inst == 4:
-                    notes_hf.update(hf_parsed)
+            elif rtype == _RT_HEADERS_FOOTERS and inst == 3:
+                global_slide_hf.update(_parse_headers_footers_container(ppt_doc, ps, pe))
             elif rtype == _RT_SLIDE_LIST_WITH_TEXT and inst in (0, 2):
                 cur_persist_ref = -1
                 cur_slide_id = -1
@@ -483,7 +491,7 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
                         return
                     if is_notes:
                         if cur_slide_id > 0 and cur_texts:
-                            notes_by_slide_id.setdefault(cur_slide_id, []).extend(
+                            notes_by_notes_id.setdefault(cur_slide_id, []).extend(
                                 t for _, t in cur_texts
                             )
                     else:
@@ -512,10 +520,16 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
             slide_entries.append((-1, 0, fallback_texts))
 
     slides: list[RawSlideData] = []
+    claimed_notes_ids = {
+        ref
+        for persist_ref, _, _ in slide_entries
+        if (ref := _notes_id_ref(ppt_doc, persist_map.get(persist_ref)))
+    }
+
     for s_idx, (persist_ref, slide_id, slwt_texts) in enumerate(slide_entries, start=1):
         combined: list[tuple[int, str]] = list(slwt_texts)
         seen_norm = Counter(" ".join(t.split()) for _, t in combined)
-        notes_texts: list[str] = list(notes_by_slide_id.get(slide_id, ()))
+        notes_texts: list[str] = []
         slide_tables: list[RawPptxTable] = []
         slide_hf: dict[str, str] = dict(global_slide_hf)
 
@@ -547,16 +561,15 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
                         elif norm:
                             combined.append((t_type, txt))
                     for _av, _ai, art, aps, ape in _iter_ppt_records(ppt_doc, s_start, s_end):
-                        if art == _RT_SLIDE_ATOM and ape - aps >= 20:
-                            notes_id = int(struct.unpack_from("<I", ppt_doc, aps + 16)[0])
-                            if notes_id in notes_by_slide_id and not notes_texts:
-                                notes_texts.extend(notes_by_slide_id[notes_id])
-                        elif art == _RT_HEADERS_FOOTERS:
+                        if art == _RT_HEADERS_FOOTERS:
                             slide_hf.update(_parse_headers_footers_container(ppt_doc, aps, ape))
 
-        if not slide_hf and notes_hf:
-            for k, v in notes_hf.items():
-                slide_hf.setdefault(k, v)
+        notes_ref = _notes_id_ref(ppt_doc, persist_map.get(persist_ref))
+        if notes_ref:
+            notes_texts.extend(notes_by_notes_id.get(notes_ref, ()))
+        elif slide_id not in claimed_notes_ids:
+            # notesIdRef를 적지 않는 파일이나 깨진 슬라이드는 번호가 같은 노트를 붙인다.
+            notes_texts.extend(notes_by_notes_id.get(slide_id, ()))
 
         shapes: list[RawPptxShape] = []
         y_cursor = 36.0

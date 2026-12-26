@@ -180,7 +180,7 @@ def _fetch_non_missing_strings(
     rows = ctx.connection.execute(
         f"SELECT {quoted} FROM {RAW_TABLE} "
         f"WHERE {quoted} IS NOT NULL "
-        f"AND NOT regexp_matches({quoted}, '^\\s*$') "
+        f"AND NOT regexp_matches({quoted}, '^[\\s\\p{{Z}}]*$') "
         f"AND {quoted} NOT IN ({markers_sql}) "
         f"LIMIT {limit}"
     ).fetchall()

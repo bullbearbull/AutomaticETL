@@ -209,7 +209,11 @@ def _coalesce(parts: list[TextPart]) -> tuple[TextPart, ...]:
 
 
 def _keep_same(part: TextPart) -> bool:
-    return len(part.text.strip()) > 10 or _HARD_SAME_RE.search(part.text) is not None
+    return (
+        len(part.text.strip()) > 10
+        or _HARD_SAME_RE.search(part.text) is not None
+        or bool(_important_kinds(part.text))
+    )
 
 
 def _collapse(parts: list[TextPart]) -> list[TextPart]:

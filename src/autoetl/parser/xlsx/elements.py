@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -31,10 +32,12 @@ from autoetl.parser.pptx.elements import (
 )
 from autoetl.parser.pptx.ooxml import (
     MAX_MEDIA_BYTES,
+    NS_MC,
     PptxPackage,
     local_name,
     make_bbox,
     probe_image_dimensions,
+    qn,
 )
 from autoetl.parser.xlsx.ooxml import (
     XlsxCoreMetadata,
@@ -296,6 +299,37 @@ def _extract_sheet_comments(pkg: XlsxPackage, sheet_part: str) -> list[DocxComme
     return comments
 
 
+def _is_readable_shape(shape: ET.Element, d_rels: Mapping[str, object]) -> bool:
+    """연결된 파일이 있는 그림이나 차트인가."""
+    if local_name(shape.tag) == "chart":
+        return any(local_name(k) == "id" and v in d_rels for k, v in shape.attrib.items())
+    return any(
+        local_name(k) == "embed" and v in d_rels
+        for sub in shape.iter()
+        if local_name(sub.tag) == "blip"
+        for k, v in sub.attrib.items()
+    )
+
+
+def _drawing_shapes(parent: ET.Element, d_rels: Mapping[str, object]) -> Iterator[ET.Element]:
+    """`pic`·`chart` 요소를 차례로 낸다. `AlternateContent`는 한 분기만 읽는다."""
+    for shape in parent:
+        if shape.tag == qn(NS_MC, "AlternateContent"):
+            found: list[ET.Element] = []
+            for branch in (
+                *shape.findall(qn(NS_MC, "Choice")),
+                *shape.findall(qn(NS_MC, "Fallback")),
+            ):
+                found = list(_drawing_shapes(branch, d_rels))
+                if any(_is_readable_shape(item, d_rels) for item in found):
+                    break
+            yield from found
+        elif local_name(shape.tag) in ("pic", "chart"):
+            yield shape
+        else:
+            yield from _drawing_shapes(shape, d_rels)
+
+
 def _extract_sheet_drawings(
     pkg: XlsxPackage,
     sheet_part: str,
@@ -315,7 +349,9 @@ def _extract_sheet_drawings(
             continue
         d_rels = pkg.read_rels(drawing_part)
 
-        for el in root.iter():
+        # AlternateContent의 Choice와 Fallback은 같은 그림이므로 한 분기만 읽는다.
+        # 고른 분기에서 읽을 그림이 없으면(지원하지 않는 도형 등) 다음 분기를 본다.
+        for el in _drawing_shapes(root, d_rels):
             tag = local_name(el.tag)
             if tag == "pic":
                 name = ""
@@ -819,6 +855,54 @@ def _segment_sheet_to_items(
                 else:
                     local_caption = first_cells[0].text
                 table_rows = table_rows[1:]
+
+        # 완전히 빈 열로 나뉜 좌우 표는 따로 읽어 서로 다른 표를 섞지 않는다.
+        used_cols = {cv.col for r in table_rows for cv in band_by_row.get(r, [])}
+        for r0, c0, r1, c1 in merges:
+            if r0 <= table_rows[-1] and r1 >= table_rows[0]:
+                used_cols.update(range(c0, c1 + 1))
+        column_groups: list[list[int]] = []
+        for col in sorted(used_cols):
+            if not column_groups or col != column_groups[-1][-1] + 1:
+                column_groups.append([col])
+            else:
+                column_groups[-1].append(col)
+        # 빈 열은 한 표 안의 칸 띄우기로도 쓰므로, 같은 머리글이 되풀이될 때만 나눈다.
+        head = {cv.col: cv.text.strip() for cv in band_by_row.get(table_rows[0], [])}
+        group_heads = {tuple(head.get(col, "") for col in group) for group in column_groups}
+        if (
+            len(column_groups) > 1
+            and len(group_heads) == 1
+            and all(
+                len(group) >= 2 and all(head.get(col) for col in group) for group in column_groups
+            )
+        ):
+            for group_index, group in enumerate(column_groups):
+                group_cols = set(group)
+                group_cells = {
+                    key: cv
+                    for key, cv in cells.items()
+                    if key[0] in table_rows and key[1] in group_cols
+                }
+                group_merges = [
+                    merge
+                    for merge in merges
+                    if merge[1] in group_cols
+                    and merge[3] in group_cols
+                    and merge[0] <= table_rows[-1]
+                    and merge[2] >= table_rows[0]
+                ]
+                group_item = _build_band_table(
+                    table_rows,
+                    group_cells,
+                    group_merges,
+                    sheet_index=sheet.sheet_index,
+                    seq_counter=seq_counter,
+                    caption=local_caption if group_index == 0 else None,
+                )
+                if group_item is not None:
+                    items.append(group_item)
+            continue
 
         tbl_item = _build_band_table(
             table_rows,

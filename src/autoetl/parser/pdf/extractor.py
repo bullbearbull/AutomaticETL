@@ -425,6 +425,34 @@ def _stitch_dotted_lines(
     return reconstructed
 
 
+def _line_is_covered_by_stitched(
+    line: RawVectorLine,
+    stitched: list[RawVectorLine],
+    *,
+    horizontal: bool,
+) -> bool:
+    """짧은 원래 선분이 복원된 점선 안에 포함되는지 본다."""
+    for full in stitched:
+        if horizontal:
+            if (
+                abs(line.top - line.bottom) <= 0.6
+                and abs(line.top - full.top) <= 0.8
+                and line.x0 >= full.x0 - 0.1
+                and line.x1 <= full.x1 + 0.1
+                and line.x1 - line.x0 < 8.0
+            ):
+                return True
+        elif (
+            abs(line.x0 - line.x1) <= 0.6
+            and abs(line.x0 - full.x0) <= 0.8
+            and line.top >= full.top - 0.1
+            and line.bottom <= full.bottom + 0.1
+            and line.bottom - line.top < 8.0
+        ):
+            return True
+    return False
+
+
 def _deduplicate_shadow_spans(spans: list[RawTextSpan]) -> list[RawTextSpan]:
     """그림자·의사 볼드(faux-bold)로 동일 좌표에 중복 출력된 텍스트 스팬을 1개로 정리한다."""
     if len(spans) < 2:
@@ -1276,9 +1304,23 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
     )
 
     if tiny_h_dots:
-        lines.extend(_stitch_dotted_lines(tiny_h_dots, is_horizontal=True))
+        stitched_h = _stitch_dotted_lines(tiny_h_dots, is_horizontal=True)
+        if stitched_h:
+            lines = [
+                line
+                for line in lines
+                if not _line_is_covered_by_stitched(line, stitched_h, horizontal=True)
+            ]
+            lines.extend(stitched_h)
     if tiny_v_dots:
-        lines.extend(_stitch_dotted_lines(tiny_v_dots, is_horizontal=False))
+        stitched_v = _stitch_dotted_lines(tiny_v_dots, is_horizontal=False)
+        if stitched_v:
+            lines = [
+                line
+                for line in lines
+                if not _line_is_covered_by_stitched(line, stitched_v, horizontal=False)
+            ]
+            lines.extend(stitched_v)
     spans = _deduplicate_shadow_spans(spans)
 
     return RawPageData(

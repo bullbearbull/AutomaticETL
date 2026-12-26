@@ -22,9 +22,12 @@ if TYPE_CHECKING:
 _OPENING_LINES = 8
 _ASCII_DIGITS = re.compile(r"[0-9]+")
 _DATE_TEXT = (
-    r"(?<![0-9])(?:[0-9]{4}\s*년\s*[0-9]{1,2}\s*월\s*[0-9]{1,2}\s*일"
-    r"|[0-9]{4}\s*\.\s*[0-9]{1,2}\s*\.\s*[0-9]{1,2}\s*\.?"
-    r"|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2})(?![0-9])"
+    r"(?<![0-9\uff10-\uff19])(?:[0-9\uff10-\uff19]{4}\s*년\s*"
+    r"[0-9\uff10-\uff19]{1,2}\s*월\s*[0-9\uff10-\uff19]{1,2}\s*일"
+    r"|[0-9\uff10-\uff19]{4}\s*[.\uff0e]\s*[0-9\uff10-\uff19]{1,2}\s*[.\uff0e]\s*"
+    r"[0-9\uff10-\uff19]{1,2}\s*[.\uff0e]?"
+    r"|[0-9\uff10-\uff19]{4}[-\uff0d][0-9\uff10-\uff19]{1,2}"
+    r"[-\uff0d][0-9\uff10-\uff19]{1,2})(?![0-9\uff10-\uff19])"
 )
 _ARTICLE_FORM = r"제\s*{digits}\s*조(?:\s*의\s*{digits})?"
 _ARTICLE = re.compile(_ARTICLE_FORM.format(digits=_ASCII_DIGITS.pattern))
@@ -47,7 +50,8 @@ _QUOTE_OPENERS = re.compile(f"[{re.escape(''.join(_QUOTE_PAIRS))}]")
 _ASCII_ALNUM = frozenset(ascii_letters + digits)
 _TARGET_TEXT = (
     rf"{_ARTICLE_TEXT}(?:\s*부터\s*{_ARTICLE_TEXT}\s*까지"
-    rf"|(?:\s*(?:및|와|과|·|,)\s*{_ARTICLE_TEXT})*)"
+    rf"|\s*내지\s*{_ARTICLE_TEXT}(?:\s*까지)?"
+    rf"|(?:\s*(?:및|와|과|또는|·|,)\s*{_ARTICLE_TEXT})*)"
 )
 _TARGETS = "targets"
 _RULE_PREFIX = (
@@ -60,13 +64,13 @@ _RULE_PREFIX = (
 _RULE_END = r"(?=[ \t]*(?:[.。!?;]|$))"
 _START_RULE = re.compile(
     rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})|(?P<same>공포한\s*날|공포\s*일)"
-    rf"|공포\s*후\s*(?P<count>[0-9]+)\s*(?P<unit>년|개월|일)\s*(?:이|가)?\s*"
+    rf"|공포\s*후\s*(?P<count>[0-9\uff10-\uff19]+)\s*(?P<unit>년|개월|일)\s*(?:이|가)?\s*"
     rf"(?:경과한|지난)\s*날)\s*부터\s*시행(?:한다|합니다){_RULE_END}",
     re.MULTILINE,
 )
 _END_RULE = re.compile(
     rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})\s*까지\s*효력을\s*가진다"
-    rf"|시행일\s*부터\s*(?P<years>[0-9]+)\s*년\s*간(?:\s*효력을\s*가진다)?){_RULE_END}",
+    rf"|시행일\s*부터\s*(?P<years>[0-9\uff10-\uff19]+)\s*년\s*간(?:\s*효력을\s*가진다)?){_RULE_END}",
     re.MULTILINE,
 )
 _GENERAL_START = re.compile(
@@ -102,8 +106,9 @@ class ProvisionDates:
 def _date_from_text(text: str | None) -> date | None:
     if not text:
         return None
+    normalized = unicodedata.normalize("NFKC", text)
     try:
-        year, month, day = (int(part) for part in _ASCII_DIGITS.findall(text))
+        year, month, day = (int(part) for part in _ASCII_DIGITS.findall(normalized))
         return date(year, month, day)
     except ValueError:
         return None
@@ -274,19 +279,21 @@ def _opening_start(lines: Sequence[str]) -> tuple[date | None, bool, str | None]
                 (_date_from_text(match.group("date")), match.group())
             )
     # Effective and application dates describe applicability more directly than revision dates.
+    unresolved = False
     for label in ("시행일", "적용일", "개정일"):
         dates = findings[label]
         if any(value is not None for value, _ in dates):
-            return _resolve_dates(dates)
+            value, review, evidence = _resolve_dates(dates)
+            return value, review or unresolved, evidence
+        unresolved = unresolved or any(value is None for value, _ in dates)
     return _resolve_dates(finding for dates in findings.values() for finding in dates)
 
 
 def detect_document_start(document: DocumentInput, doc_type: DocumentType) -> DocumentStart:
     """Read a document-wide commencement clause or the general document's opening date."""
-    lines = document_lines(document, include_code=False)
+    lines = _unquoted_lines(document_lines(document, include_code=False))
     value, review, evidence = None, False, None
     if doc_type == "provision":
-        lines = _unquoted_lines(lines)
         body, supplement = _body_and_supplement(lines)
         promulgation = _promulgation_date(lines)
         value, review, evidence = _resolve_starts(
@@ -418,7 +425,7 @@ def _by_article(
             _ASCII_DIGITS.sub(lambda number: number[0].lstrip("0") or "0", article.group())
             for article in _ARTICLE.finditer(re.sub(r"\s+", "", target_text))
         ]
-        if "부터" in target_text:
+        if "부터" in target_text or "내지" in target_text:
             left, right = (_article_order(label) for label in targets)
             if left > right:
                 reversed_endpoints.update(targets)

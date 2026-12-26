@@ -51,7 +51,7 @@ def pattern_mask(value: str) -> str:
     """값 하나를 형태 마스크로 바꾼다(원문 글자는 남지 않는다)."""
 
     def mask_char(ch: str) -> str:
-        if ch.isascii() and ch.isdigit():
+        if ch.isdecimal():
             return "9"
         if ch.isascii() and ch.isalpha():
             return "A" if ch.isupper() else "a"
@@ -110,7 +110,7 @@ def _exact_or_approx_unique(
 def _missing_predicate(column_id: str, markers: Collection[str]) -> tuple[str, list[str]]:
     """결측 판정 SQL 조각과 매개변수를 만든다. 마커는 값 전체 일치다."""
     quoted = quote_identifier(column_id)
-    clauses = [f"{quoted} IS NULL", f"regexp_matches({quoted}, '^\\s*$')"]
+    clauses = [f"{quoted} IS NULL", f"regexp_matches({quoted}, '^[\\s\\p{{Z}}]*$')"]
     parameters: list[str] = []
     for marker in sorted(markers):
         clauses.append(f"{quoted} = ?")
@@ -216,6 +216,8 @@ def run(
         unique_count, approximated = _unique_count(
             ctx.connection, RAW_TABLE, column_id, predicate, base_parameters
         )
+        # 근사값은 실제 값 수보다 크게 나올 수 있다.
+        unique_count = min(unique_count, count)
 
         notes: list[str] = []
         if approximated:

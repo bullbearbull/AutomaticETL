@@ -44,6 +44,13 @@ from autoetl.parser.pptx.adapter import (
 )
 
 
+def _is_docx_note_block(block: DocumentBlock) -> bool:
+    """각주·미주·주석처럼 본문 뒤에 붙는 블록인지 본다."""
+    return (
+        block.block_id.endswith("_comments") or "_fn" in block.block_id or "_en" in block.block_id
+    )
+
+
 def _apply_layout_detection_to_docx_page(
     item: AnalyzedDocxPage,
     *,
@@ -113,12 +120,8 @@ def _apply_layout_detection_to_docx_page(
         for v in new_visuals
     ]
 
-    trailing_blocks = [
-        b
-        for b in non_visual_blocks
-        if b.block_id.endswith("_comments") or "_fn" in b.block_id or "_en" in b.block_id
-    ]
-    other_blocks = [b for b in non_visual_blocks if b not in trailing_blocks]
+    trailing_blocks = [b for b in non_visual_blocks if _is_docx_note_block(b)]
+    other_blocks = [b for b in non_visual_blocks if not _is_docx_note_block(b)]
     combined_blocks = [
         blk.model_copy(update={"reading_order": idx})
         for idx, blk in enumerate([*other_blocks, *new_vis_blocks, *trailing_blocks], 1)
@@ -304,6 +307,8 @@ class DocxDocumentAdapter:
             ):
                 decoded_layout_page = decode_png(item.layout_page_image_bytes)
 
+            # 각주·미주·주석은 그림의 앞뒤 본문 문맥으로 쓰지 않는다.
+            context_blocks = [b for b in item.blocks if not _is_docx_note_block(b)]
             processed_visuals: list[VisualRegion] = []
             vis_map: dict[str, VisualRegion] = {}
             for vis in item.visuals:
@@ -318,7 +323,7 @@ class DocxDocumentAdapter:
                     decoded_layout_page=decoded_layout_page,
                     layout_crop_rect=layout_rect,
                 )
-                ctx_before, ctx_after = _find_surrounding_slide_context(vis_cropped, item.blocks)
+                ctx_before, ctx_after = _find_surrounding_slide_context(vis_cropped, context_blocks)
                 vis_final = _run_vision_on_pptx_region(
                     vis_cropped,
                     encoded_img,
