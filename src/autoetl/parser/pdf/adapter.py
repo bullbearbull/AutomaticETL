@@ -328,9 +328,10 @@ def _extract_crop_for_visual(
     renderer: PageRenderer,
     layout_decoded_page: DecodedImage | None = None,
     layout_crop_rect: tuple[int, int, int, int] | None = None,
+    need_image: bool = False,
 ) -> tuple[VisualRegion, EncodedImage | None]:
     """시각 영역의 크롭 이미지를 추출(레이아웃 부분 크롭 → 내장 스트림 → 페이지 렌더러)한다."""
-    if not options.extract_crops:
+    if not options.extract_crops and not need_image:
         return region.model_copy(update={"crop_status": CropStatus.SKIPPED}), None
 
     encoded: EncodedImage | None = None
@@ -373,10 +374,12 @@ def _extract_crop_for_visual(
 
     crop_path_str: str | None = None
     status = CropStatus.EMBEDDED_EXTRACTED if via_embedded else CropStatus.SAVED
-    if options.crop_dir is not None:
+    if options.extract_crops and options.crop_dir is not None:
         saved = save_encoded_image(encoded, options.crop_dir, region.region_id)
         crop_path_str = saved.as_posix()
         status = CropStatus.SAVED
+    elif not options.extract_crops and not via_embedded:
+        status = CropStatus.SKIPPED
 
     updated = region.model_copy(
         update={
@@ -1081,6 +1084,9 @@ class PdfDocumentAdapter:
         all_tables: list[ExtractedTable] = []
         all_visuals: list[VisualRegion] = []
         doc_warnings: list[str] = []
+        need_vision_image = vision_adapter is not None and not isinstance(
+            vision_adapter, NoopVisionAdapter
+        )
 
         for item in analyzed_pages:
             doc_warnings.extend(f"p.{item.raw.page}: {w}" for w in item.route.warnings)
@@ -1088,7 +1094,7 @@ class PdfDocumentAdapter:
             # 레이아웃 세분화 페이지라면 전체 PNG를 페이지당 1회만 디코딩해 부분 크롭에 재사용한다.
             decoded_layout_page: DecodedImage | None = None
             if (
-                options.extract_crops
+                (options.extract_crops or need_vision_image)
                 and item.layout_crop_rects
                 and item.layout_page_image is not None
                 and item.layout_page_image.extension == ".png"
@@ -1107,6 +1113,7 @@ class PdfDocumentAdapter:
                     renderer=renderer,
                     layout_decoded_page=decoded_layout_page,
                     layout_crop_rect=layout_rect,
+                    need_image=need_vision_image,
                 )
                 ctx_before, ctx_after = _find_surrounding_context(
                     vis_cropped, item.layout_res.text_blocks

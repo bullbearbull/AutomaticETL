@@ -80,8 +80,9 @@ _LAW_ALIAS_DEFINITION = re.compile(
 )
 _WORD = re.compile(r"[0-9A-Za-z가-힣]+")
 _BARE_LAW_WINDOW = 64
-_CURRENT_LAW_PREFIX = re.compile(r"(?:^|\s)이\s+$")
+_CURRENT_LAW_PREFIX = re.compile(r"(?:^|[^0-9A-Za-z가-힣])이\s+$")
 _SAME_LAW_PREFIX = re.compile(r"같은\s+$")
+_PAREN_SAME_LAW = re.compile(r"\s*\(\s*같은\s*법\s+")
 
 
 @dataclass(frozen=True)
@@ -633,7 +634,7 @@ class _ReferenceIndex:
         start = self.resolve(first, origin, law, previous)
         if last is None:
             return [start]
-        if _EXPLICIT_SCOPE.match(last):
+        if _EXPLICIT_SCOPE.match(last) or _FROM_HERE.match(last):
             law = None
         left = start.target
         end = self.resolve(last, left or origin, law, start)
@@ -675,7 +676,9 @@ def _continues_previous(
         return False
     bridge = normalized[previous_end : match.start()]
     return bool(
-        _REFERENCE_CONNECTOR.fullmatch(bridge) or _SAME_ARTICLE_PREFIX.match(match["first"])
+        _REFERENCE_CONNECTOR.fullmatch(bridge)
+        or _PAREN_SAME_LAW.fullmatch(bridge)
+        or _SAME_ARTICLE_PREFIX.match(match["first"])
     )
 
 

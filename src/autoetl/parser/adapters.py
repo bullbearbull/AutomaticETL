@@ -236,8 +236,9 @@ class Pypdfium2PageRenderer:
         if self._pdfium is None:
             return None
         scale = dpi / 72.0
-        doc = self._pdfium.PdfDocument(str(source_path))
+        doc: Any = None
         try:
+            doc = self._pdfium.PdfDocument(str(source_path))
             page = doc[page_number - 1]
             try:
                 page_w, page_h = page.get_size()
@@ -271,7 +272,8 @@ class Pypdfium2PageRenderer:
         except Exception:
             return None
         finally:
-            doc.close()
+            if doc is not None:
+                doc.close()
 
 
 class PdftoppmPageRenderer:

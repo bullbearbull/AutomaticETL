@@ -50,6 +50,32 @@ def _safe_float(val: object, default: float = 0.0) -> float:
         return default
 
 
+def _safe_int(val: object) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        return 0
+    return val
+
+
+def _decimal_digits_sql(quoted: str) -> str:
+    """값의 VARCHAR 표기에서 소수 자릿수를 세는 SQL 식(지수 표기 포함)."""
+    text = f"lower(CAST({quoted} AS VARCHAR))"
+    mantissa = f"SPLIT_PART({text}, 'e', 1)"
+    exponent = f"TRY_CAST(SPLIT_PART({text}, 'e', 2) AS INTEGER)"
+    mantissa_scale = (
+        f"CASE WHEN POSITION('.' IN {mantissa}) > 0 "
+        f"THEN LENGTH(RTRIM(SPLIT_PART({mantissa}, '.', 2), '0')) ELSE 0 END"
+    )
+    plain_scale = (
+        f"CASE WHEN POSITION('.' IN {text}) > 0 "
+        f"THEN LENGTH(RTRIM(SPLIT_PART({text}, '.', 2), '0')) ELSE 0 END"
+    )
+    return (
+        f"CASE WHEN POSITION('e' IN {text}) > 0 "
+        f"THEN GREATEST(0, {mantissa_scale} - COALESCE({exponent}, 0)) "
+        f"ELSE {plain_scale} END"
+    )
+
+
 def _compute_numeric_stats(
     ctx: AnalysisContext,
     view: str,
@@ -57,6 +83,7 @@ def _compute_numeric_stats(
     assignment: TypeAssignment,
 ) -> NumericStats | None:
     quoted = quote_identifier(col_id)
+    finite = f"isfinite(CAST({quoted} AS DOUBLE))"
     row = ctx.connection.execute(
         f"SELECT COUNT({quoted}), AVG(CAST({quoted} AS DOUBLE)), "
         f"STDDEV_POP(CAST({quoted} AS DOUBLE)), "
@@ -64,7 +91,7 @@ def _compute_numeric_stats(
         f"QUANTILE_CONT(CAST({quoted} AS DOUBLE), 0.25), "
         f"QUANTILE_CONT(CAST({quoted} AS DOUBLE), 0.50), "
         f"QUANTILE_CONT(CAST({quoted} AS DOUBLE), 0.75) "
-        f"FROM {view} WHERE {quoted} IS NOT NULL"
+        f"FROM {view} WHERE {quoted} IS NOT NULL AND {finite}"
     ).fetchone()
     if row is None or not isinstance(row[0], int) or row[0] == 0:
         return None
@@ -83,7 +110,7 @@ def _compute_numeric_stats(
     if std > 0.0 and n >= 3:
         skew_row = ctx.connection.execute(
             f"SELECT AVG(POWER((CAST({quoted} AS DOUBLE) - ?) / ?, 3)) "
-            f"FROM {view} WHERE {quoted} IS NOT NULL",
+            f"FROM {view} WHERE {quoted} IS NOT NULL AND {finite}",
             [mean, std],
         ).fetchone()
         if skew_row is not None:
@@ -94,7 +121,7 @@ def _compute_numeric_stats(
     high_bound = p75 + 1.5 * iqr
     out_row = ctx.connection.execute(
         f"SELECT COUNT(*) FROM {view} "
-        f"WHERE {quoted} IS NOT NULL "
+        f"WHERE {quoted} IS NOT NULL AND {finite} "
         f"AND (CAST({quoted} AS DOUBLE) < ? OR CAST({quoted} AS DOUBLE) > ?)",
         [low_bound, high_bound],
     ).fetchone()
@@ -107,9 +134,8 @@ def _compute_numeric_stats(
         max_dec = 0
     elif max_dec == 0 and assignment.physical_type in {PhysicalType.DECIMAL, PhysicalType.FLOAT}:
         dec_row = ctx.connection.execute(
-            f"SELECT MAX(CASE WHEN POSITION('.' IN CAST({quoted} AS VARCHAR)) > 0 "
-            f"THEN LENGTH(RTRIM(SPLIT_PART(CAST({quoted} AS VARCHAR), '.', 2), '0')) ELSE 0 END) "
-            f"FROM {view} WHERE {quoted} IS NOT NULL"
+            f"SELECT MAX({_decimal_digits_sql(quoted)}) "
+            f"FROM {view} WHERE {quoted} IS NOT NULL AND {finite}"
         ).fetchone()
         if dec_row is not None and isinstance(dec_row[0], int) and dec_row[0] > 0:
             max_dec = dec_row[0]
@@ -193,6 +219,16 @@ def _to_iso_str(val: object) -> str:
     return str(val)
 
 
+def _naive_iso(value: object) -> str:
+    """make_timestamp 문자열의 날짜·시각 구분자를 ISO 8601 T로 바꾼다."""
+    return str(value).replace(" ", "T", 1)
+
+
+def _utc_iso(value: object) -> str:
+    """UTC로 맞춘 타임스탬프 문자열에 ISO 8601 오프셋을 붙인다."""
+    return _naive_iso(value) + "+00:00"
+
+
 def _compute_temporal_stats(
     ctx: AnalysisContext,
     view: str,
@@ -200,43 +236,59 @@ def _compute_temporal_stats(
     phys: PhysicalType,
 ) -> TemporalStats | None:
     quoted = quote_identifier(col_id)
-    row = ctx.connection.execute(
-        f"SELECT MIN({quoted}), MAX({quoted}), COUNT({quoted}) "
-        f"FROM {view} WHERE {quoted} IS NOT NULL"
-    ).fetchone()
-    if row is None or row[0] is None or row[1] is None:
-        return None
-    min_iso = _to_iso_str(row[0])
-    max_iso = _to_iso_str(row[1])
+    if phys is PhysicalType.TIMESTAMPTZ:
+        row = ctx.connection.execute(
+            f"SELECT CAST(MIN(CAST({quoted} AS TIMESTAMPTZ)) AT TIME ZONE 'UTC' AS VARCHAR), "
+            f"CAST(MAX(CAST({quoted} AS TIMESTAMPTZ)) AT TIME ZONE 'UTC' AS VARCHAR), "
+            f"COUNT({quoted}) FROM {view} WHERE {quoted} IS NOT NULL"
+        ).fetchone()
+        if row is None or row[0] is None or row[1] is None:
+            return None
+        min_iso = _utc_iso(row[0])
+        max_iso = _utc_iso(row[1])
+    else:
+        row = ctx.connection.execute(
+            f"SELECT MIN({quoted}), MAX({quoted}), COUNT({quoted}) "
+            f"FROM {view} WHERE {quoted} IS NOT NULL"
+        ).fetchone()
+        if row is None or row[0] is None or row[1] is None:
+            return None
+        min_iso = _to_iso_str(row[0])
+        max_iso = _to_iso_str(row[1])
 
     dominant_freq: str | None = None
     gap_count = 0
     longest_gap = "없음"
 
     if phys is not PhysicalType.TIME:
-        # 정렬된 고유 시점 간 양의 차분(초)으로 지배 주기와 결측 구간 계산
+        cast_type = "TIMESTAMPTZ" if phys is PhysicalType.TIMESTAMPTZ else "TIMESTAMP"
+        # 정렬된 고유 시점 간 양의 차분(마이크로초)으로 지배 주기와 결측 구간 계산
         diffs = ctx.connection.execute(
             f"WITH ordered AS ("
-            f"  SELECT DISTINCT CAST({quoted} AS TIMESTAMP) AS ts "
-            f"  FROM {view} WHERE {quoted} IS NOT NULL ORDER BY ts LIMIT 5000"
+            f"  SELECT DISTINCT EPOCH_US(CAST({quoted} AS {cast_type})) AS us "
+            f"  FROM {view} WHERE {quoted} IS NOT NULL ORDER BY us LIMIT 5000"
             f"), deltas AS ("
-            f"  SELECT prev_ts, ts, EPOCH(ts) - EPOCH(prev_ts) AS diff_s "
-            f"  FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS prev_ts FROM ordered) "
-            f"  WHERE prev_ts IS NOT NULL AND EPOCH(ts) > EPOCH(prev_ts)"
-            f") SELECT prev_ts, ts, diff_s FROM deltas ORDER BY diff_s ASC"
+            f"  SELECT prev_us, us, us - prev_us AS diff_us "
+            f"  FROM (SELECT us, LAG(us) OVER (ORDER BY us) AS prev_us FROM ordered) "
+            f"  WHERE prev_us IS NOT NULL AND us > prev_us"
+            f") SELECT CAST(make_timestamp(prev_us) AS VARCHAR), "
+            f"CAST(make_timestamp(us) AS VARCHAR), diff_us "
+            f"FROM deltas ORDER BY diff_us ASC"
         ).fetchall()
         if diffs:
             # 간격 수가 짝수면 가운데 두 간격의 평균이 중앙값이다.
             middle = diffs[(len(diffs) - 1) // 2 : len(diffs) // 2 + 1]
-            median_s = sum(_safe_float(row[2]) for row in middle) / len(middle)
+            median_us = sum(_safe_int(row[2]) for row in middle) / len(middle)
+            median_s = median_us / 1_000_000
             if median_s > 0:
                 dominant_freq = _format_duration_label(median_s)
-                threshold = median_s * 2.5
-                gaps = [d for d in diffs if _safe_float(d[2]) > threshold]
+                threshold_us = median_us * 2.5
+                gaps = [d for d in diffs if _safe_int(d[2]) > threshold_us]
                 gap_count = len(gaps)
                 if gaps:
-                    worst = max(gaps, key=lambda d: _safe_float(d[2]))
-                    longest_gap = f"{_to_iso_str(worst[0])} ~ {_to_iso_str(worst[1])}"
+                    worst = max(gaps, key=lambda d: _safe_int(d[2]))
+                    to_iso = _utc_iso if phys is PhysicalType.TIMESTAMPTZ else _naive_iso
+                    longest_gap = f"{to_iso(worst[0])} ~ {to_iso(worst[1])}"
 
     return TemporalStats(
         minimum=min_iso,

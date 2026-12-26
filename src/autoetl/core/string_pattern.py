@@ -133,18 +133,12 @@ def _classify_slot_values(
                 r"[0-9]{4}",
             )
         # 2자리 월(01~12): 고유값 2종 구분코드(01/02 등) 오인 방지를 위해 3종 이상 요구
-        if (
-            min_l == 2
-            and max_l == 2
-            and n_uniq >= 3
-            and all(1 <= int(v) <= 12 for v in non_empty)
-            and zero_padded
-        ):
+        if min_l == 2 and max_l == 2 and n_uniq >= 3 and all(1 <= int(v) <= 12 for v in non_empty):
             return (
                 "month",
                 ColumnRoleCategory.DISCRETE_NUMERIC,
                 PhysicalType.INTEGER,
-                True,
+                zero_padded,
                 r"[0-9]{2}",
             )
         # 제로패딩 순번 / 고정폭 숫자 코드
@@ -237,7 +231,7 @@ def _build_decomposition_from_token_rows(
     aligned = [toks for toks in tokenized_rows if len(toks) == dom_len]
 
     # 공백 구분자 기반의 자유 문장 오탐 차단
-    if delimiter_hint == " " and dom_len > 9:
+    if delimiter_hint is not None and delimiter_hint.isspace() and dom_len > 9:
         return None
 
     segments: list[StringSegment] = []
@@ -315,7 +309,7 @@ def _build_decomposition_from_token_rows(
 
     # 자유 문장·인명 방어: 공백 구분자에 고정어가 전혀 없으면
     # 숫자/날짜 슬롯이나 저카디널리티 계층 슬롯이 있는 경우에만 규칙 문자열로 인정
-    if delimiter_hint == " " and non_delim_literal_count == 0:
+    if delimiter_hint is not None and delimiter_hint.isspace() and non_delim_literal_count == 0:
         avg_len = sum(len(v) for v in raw_values) / len(raw_values)
         if avg_len > 18 or slot_count >= 4:
             return None
@@ -532,7 +526,7 @@ def analyze_string_pattern(values: Sequence[str]) -> StringPatternDecomposition 
 
     규칙성이 뚜렷하지 않은 자유 텍스트·상수 컬럼·단순 단어는 `None`을 반환한다.
     """
-    cleaned = [v.strip() for v in values if v and v.strip()]
+    cleaned = [v for v in values if v and v.strip()]
     if len(cleaned) < MIN_SAMPLE_VALUES or len(set(cleaned)) < MIN_DISTINCT_VALUES:
         return None
 
