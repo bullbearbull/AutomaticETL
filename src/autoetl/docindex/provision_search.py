@@ -15,7 +15,6 @@ from typing import Any, Literal
 from autoetl.docindex.store import DocumentIndex
 from autoetl.docindex.tokenizer import extract_index_tokens, extract_query_terms
 
-_ARTICLE_QUERY_RE = re.compile(r"제?\s*(\d+)\s*조(?:\s*의\s*(\d+))?(?:\s*제?\s*(\d+)\s*항)?")
 # '12조원', '1조 5천억'은 금액이다. '제'를 붙였거나 '원칙'처럼 이어지면 조항 번호로 본다.
 _AMOUNT_HEAD = r"(?<!제)(?<!제 )(?<![\d,.])\d[\d,.]*\s*조\s*"
 _AMOUNT_RES = (
@@ -27,7 +26,15 @@ _AMOUNT_RES = (
 )
 _ARTICLE_LABEL_RE = re.compile(r"제?\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
 _PARAGRAPH_LABEL_RE = re.compile(r"제?\s*(\d+)\s*항")
+# 질의의 '제5조의2 제3항'. 항은 없어도 된다.
+_ARTICLE_QUERY_RE = re.compile(
+    _ARTICLE_LABEL_RE.pattern + r"(?:\s*" + _PARAGRAPH_LABEL_RE.pattern + ")?"
+)
 _ASCII_TERM_RE = re.compile(r"[0-9a-z]")
+
+
+# 칸 이름으로 읽는 sqlite3.Row. 검사기가 순번으로만 읽는 열로 보지 않게 Any로 둔다.
+_Row = Any
 
 
 @dataclass(frozen=True)
@@ -304,7 +311,7 @@ def _scope_stats(
     return int(stats[0]), int(stats[1]), earliest, latest
 
 
-def _valid_rows(conn: sqlite3.Connection, as_of: str, doc_id: str | None) -> list[sqlite3.Row]:
+def _valid_rows(conn: sqlite3.Connection, as_of: str, doc_id: str | None) -> list[_Row]:
     """그날 유효한 조항."""
     conditions = ["p.effective_start_date <= ?", "p.effective_end_date >= ?"]
     params: list[Any] = [as_of, as_of]
@@ -322,7 +329,7 @@ def _valid_rows(conn: sqlite3.Connection, as_of: str, doc_id: str | None) -> lis
     ).fetchall()
 
 
-def _with_any_term(rows: list[sqlite3.Row], terms: Sequence[str]) -> list[sqlite3.Row]:
+def _with_any_term(rows: list[_Row], terms: Sequence[str]) -> list[_Row]:
     """영문·숫자 검색어는 토큰을 나누기 전에 글자가 있는 후보만 남긴다.
 
     SQLite의 lower()는 호환 문자를 맞추지 않으므로 여기서 거른다.
@@ -338,7 +345,7 @@ def _with_any_term(rows: list[sqlite3.Row], terms: Sequence[str]) -> list[sqlite
 
 
 def _exact_target(
-    row: sqlite3.Row,
+    row: _Row,
     reference: _ArticleReference,
     terms: Sequence[str],
     parents: Mapping[str, _Parent],
@@ -356,11 +363,11 @@ def _exact_target(
     return exact if terms or exact else None
 
 
-_Scored = tuple[float, str, str, str, sqlite3.Row, list[str]]
+_Scored = tuple[float, str, str, str, _Row, list[str]]
 
 
 def _score_row(
-    row: sqlite3.Row,
+    row: _Row,
     terms: Sequence[str],
     reference: _ArticleReference | None,
     parents: Mapping[str, _Parent],
@@ -391,7 +398,7 @@ def _score_row(
 
 
 def _ranked(
-    rows: Sequence[sqlite3.Row],
+    rows: Sequence[_Row],
     terms: Sequence[str],
     reference: _ArticleReference | None,
     parents: Mapping[str, _Parent],
