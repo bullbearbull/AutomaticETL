@@ -923,3 +923,80 @@ def test_docindex_synonyms_tiny_corpus_score_and_zero_candidate_transparency(
     # 4. CLI --synonyms 플래그도 동일하게 동작 검증
     rc = main(["query", str(db_path), "휴가 등록", "--synonyms", "휴가=연차,등록=신청"])
     assert rc == 0
+
+
+def test_dispatch_names_a_missing_or_wrong_argument() -> None:
+    """디스패처는 없는 인자도 KeyError 대신 이름이 적힌 ParserInputError로 막는다."""
+    with DocumentToolkit(":memory:") as kit:
+        with pytest.raises(ParserInputError, match="query"):
+            kit.dispatch("search_documents", {"top_k": 3})
+        with pytest.raises(ParserInputError, match="query"):
+            kit.dispatch("search_documents", {"query": 7})
+        with pytest.raises(ParserInputError, match="top_k"):
+            kit.dispatch("search_documents", {"query": "출장비", "top_k": "세"})
+        with pytest.raises(ParserInputError, match="synonyms"):
+            kit.dispatch("search_documents", {"query": "출장비", "synonyms": ["여비"]})
+        with pytest.raises(ParserInputError, match="synonyms"):
+            kit.dispatch("search_documents", {"query": "출장비", "synonyms": {"출장비": [7]}})
+        with pytest.raises(ParserInputError, match="section_id"):
+            kit.dispatch("read_section", {})
+        with pytest.raises(ParserInputError, match="table_uid"):
+            kit.dispatch("query_table", {})
+        with pytest.raises(ParserInputError, match="sql"):
+            kit.dispatch("query_table", {"table_uid": "d:p1_t1", "sql": 3})
+        with pytest.raises(ParserInputError, match="doc_id"):
+            kit.dispatch("get_outline", {"doc_id": 1})
+
+
+def test_dispatch_defaults_top_k_and_forwards_synonyms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """디스패처는 top_k를 비워도 기본 5개로 두고 synonyms를 검색에 넘긴다."""
+    seen: dict[str, Any] = {}
+
+    def fake_search(self: DocumentToolkit, query: str, **kwargs: Any) -> dict[str, Any]:
+        seen.clear()
+        seen["query"] = query
+        seen.update(kwargs)
+        return {"hits": []}
+
+    monkeypatch.setattr(DocumentToolkit, "search_documents", fake_search)
+    with DocumentToolkit(":memory:") as kit:
+        assert kit.dispatch("search_documents", {"query": "출장비"}) == {"hits": []}
+        assert seen["top_k"] == 5
+        kit.dispatch("search_documents", {"query": "출장비", "top_k": None})
+        assert seen["top_k"] == 5
+        kit.dispatch("search_documents", {"query": "출장비", "top_k": "7"})
+        assert seen["top_k"] == 7
+        kit.dispatch(
+            "search_documents",
+            {"query": "출장비", "synonyms": {"출장비": ["여비"], "교통비": "유류비"}},
+        )
+        assert seen["synonyms"] == {"출장비": ["여비"], "교통비": ["유류비"]}
+
+
+def test_search_documents_schema_lists_synonyms() -> None:
+    """스펙에 없는 인자는 에이전트가 쓸 수 없으므로 synonyms도 함께 올린다."""
+    schema = next(
+        tool for tool in DocumentToolkit.tool_schemas() if tool["name"] == "search_documents"
+    )
+    assert "synonyms" in schema["parameters"]["properties"]
+
+
+def test_index_folder_shows_the_error_text_and_skips_office_leftovers(tmp_path: Path) -> None:
+    """폴더 인덱싱은 깨진 파일의 글을 같이 적고 오피스 잔해는 아예 읽지 않는다."""
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "broken.docx").write_bytes(b"not a zip container")
+    (folder / "~$보고.docx").write_bytes(b"office leftover")
+    (folder / ".~lock.보고.docx").write_bytes(b"office leftover")
+    _write_rich_korean_docx(folder / "ok.docx")
+
+    summary = build_document_index(folder, tmp_path / "idx.sqlite")
+    joined = "\n".join(summary.warnings)
+
+    assert summary.documents_indexed == 1
+    assert "broken.docx: 인덱싱 건너뜀 (ParserInputError:" in joined
+    assert "유효한 DOCX" in joined
+    assert "~$" not in joined
+    assert ".~lock." not in joined

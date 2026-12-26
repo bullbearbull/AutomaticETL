@@ -428,14 +428,20 @@ _BFCHAR_BEGIN = "beginbfchar"
 _BFCHAR_END = "endbfchar"
 _BFRANGE_BEGIN = "beginbfrange"
 _BFRANGE_END = "endbfrange"
-_BFCHAR_PAIR_RE = re.compile(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
-_BFRANGE_ENTRY_RE = re.compile(
-    r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])"
-)
-_HEX_TOKEN_RE = re.compile(r"<([0-9A-Fa-f]+)>")
+# PDF 16진수 문자열 안에는 공백이 올 수 있다. 숫자가 하나도 없는 `< >`는 잇는 값이 아니다.
+_HEX_STRING = r"<\s*([0-9A-Fa-f][0-9A-Fa-f\s]*)>"
+_BFCHAR_PAIR_RE = re.compile(rf"{_HEX_STRING}\s*{_HEX_STRING}")
+_BFRANGE_ENTRY_RE = re.compile(rf"{_HEX_STRING}\s*{_HEX_STRING}\s*(?:{_HEX_STRING}|\[([^\]]+)\])")
+_HEX_TOKEN_RE = re.compile(_HEX_STRING)
+
+
+def _cmap_hex_int(hex_str: str) -> int:
+    """PDF 16진수 문자열의 공백을 무시하고 정수로 바꾼다."""
+    return int("".join(hex_str.split()), 16)
 
 
 def _decode_cmap_hex(hex_str: str) -> str | None:
+    hex_str = "".join(hex_str.split())
     if not hex_str or len(hex_str) % 2 != 0:
         return None
     try:
@@ -511,6 +517,8 @@ def _extract_type0_unicode_widths(font_dict: Any) -> dict[str, float] | None:
         if not hasattr(tu, "get_data"):
             return None
         cmap_text = bytes(tu.get_data()).decode("latin-1", errors="ignore")
+        # CMap 주석의 예시 매핑·마커는 실제 폭 표에 포함하지 않는다.
+        cmap_text = "\n".join(line.split("%", 1)[0] for line in cmap_text.splitlines())
 
         uni_widths: dict[str, float] = {}
         for _, _, _, _, block in _cmap_block_matches(cmap_text, _BFCHAR_BEGIN, _BFCHAR_END):
@@ -518,15 +526,15 @@ def _extract_type0_unicode_widths(font_dict: Any) -> dict[str, float] | None:
                 ch = _decode_cmap_hex(uni_hex)
                 if ch is None or len(ch) != 1:
                     continue
-                cid = int(cid_hex, 16)
+                cid = _cmap_hex_int(cid_hex)
                 w_em = cid_widths.get(cid, default_w) / 1000.0
                 if w_em > 0.0:
                     uni_widths.setdefault(ch, w_em)
 
         for _, _, _, _, block in _cmap_block_matches(cmap_text, _BFRANGE_BEGIN, _BFRANGE_END):
             for lo_hex, hi_hex, dst_hex, arr_body in _BFRANGE_ENTRY_RE.findall(block):
-                lo = int(lo_hex, 16)
-                hi = int(hi_hex, 16)
+                lo = _cmap_hex_int(lo_hex)
+                hi = _cmap_hex_int(hi_hex)
                 if hi < lo or (hi - lo) > 4096:
                     continue
                 if dst_hex:

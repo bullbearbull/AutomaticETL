@@ -274,3 +274,45 @@ def test_supplement_article_citation_is_not_a_heading() -> None:
 
     assert result.doc_type == "general"
     assert not result.has_supplement
+
+
+@pytest.mark.parametrize(
+    "heading,title,label",
+    [
+        ("제1조[목적]", "목적", "제1조"),
+        ("제1조【목적】", "목적", "제1조"),
+        ("제１조［목적］", "목적", "제1조"),  # noqa: RUF001
+        ("제１조（목적）", "목적", "제1조"),  # noqa: RUF001
+        ("제03조의２　【  절차(예시)  】", "절차(예시)", "제3조의2"),  # noqa: RUF001
+        ("제5조 [내용 [안내]]", "내용 [안내]", "제5조"),
+        ("제6조【내용【안내】】", "내용【안내】", "제6조"),
+    ],
+)
+def test_article_heading_bracket_titles_keep_source_offset(
+    heading: str, title: str, label: str
+) -> None:
+    import unicodedata
+
+    from autoetl.docindex.doc_type import article_heading
+
+    line = heading + " 모형에 관한 규칙이다."
+    result = article_heading(line, unicodedata.normalize("NFKC", line))
+    assert result == (label, title, len(heading))
+    assert line[result[2] :] == " 모형에 관한 규칙이다."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "제3조에 따라 보관한다.",
+        "제3조[목적]에 따라 보관한다.",
+        "제3조【목적】를 참고한다.",
+        "제3조［목적］에 따라 보관한다.",  # noqa: RUF001
+    ],
+)
+def test_article_heading_bracket_citations_stay_nonheadings(line: str) -> None:
+    import unicodedata
+
+    from autoetl.docindex.doc_type import article_heading
+
+    assert article_heading(line, unicodedata.normalize("NFKC", line)) is None

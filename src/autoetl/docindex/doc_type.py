@@ -107,14 +107,18 @@ def source_offset(line: str, normalized: str, end: int) -> int:
 def _article_title(line: str, start: int) -> tuple[str, int]:
     rest = line[start:]
     stripped = rest.lstrip()
-    if not stripped or unicodedata.normalize("NFKC", stripped[0]) != "(":
+    if not stripped:
+        return "", start
+    opening = unicodedata.normalize("NFKC", stripped[0])
+    closing = {"(": ")", "[": "]", "【": "】"}.get(opening)
+    if closing is None:
         return "", start
     depth = 0
     for index, char in enumerate(stripped):
         normalized = unicodedata.normalize("NFKC", char)
-        if normalized == "(":
+        if normalized == opening:
             depth += 1
-        elif normalized == ")":
+        elif normalized == closing:
             depth -= 1
             if depth == 0:
                 return stripped[1:index].strip(), start + len(rest) - len(stripped) + index + 1
@@ -137,7 +141,7 @@ def article_heading(line: str, normalized: str) -> tuple[str, str, int] | None:
 
     # A directly attached particle or hierarchical suffix belongs to a citation.
     tail = normalized[article.end() :]
-    if tail and not (tail[0].isspace() or tail.startswith("(")):
+    if tail and not (tail[0].isspace() or tail.startswith(("(", "[", "【"))):
         return None
 
     number_end = source_offset(line, normalized, article.end())

@@ -463,3 +463,14 @@ def test_cross_encoder_protocol_runtime_check() -> None:
 
     assert isinstance(_Stub(), CrossEncoderReranker)
     assert not isinstance(object(), CrossEncoderReranker)
+
+
+def test_slice_windows_picks_the_same_part_whatever_the_question_shape() -> None:
+    """물음이 길어지거나 물음표가 붙어도 같은 부분을 고른다(검색과 같은 어휘 사용)."""
+    text = "나" * 1600 + "출장비 정산은 영수증을 붙인다" + "나" * 600
+    picked = [
+        _slice_windows(text, query=query, max_chars=200, stride=200, max_windows=2)
+        for query in ("출장비", "출장비?", "출장비가 얼마인가요?")
+    ]
+    assert picked[0] == picked[1] == picked[2]
+    assert any("출장비 정산은" in window for window in picked[0])

@@ -183,6 +183,12 @@ def twips_to_pt(value: float | int | str | None, default: float = 0.0) -> float:
         return default
 
 
+def toggle_is_on(element: ET.Element) -> bool:
+    """켜고 끄는 요소(`w:vanish`, `w:isLgl` 등)가 켜졌는지. 값이 없으면 켜진 것이다."""
+    raw = (element.attrib.get(qn(NS_W, "val")) or element.attrib.get("val") or "1").strip().lower()
+    return raw not in ("0", "false", "off")
+
+
 def half_pt_to_pt(value: float | int | str | None) -> float | None:
     """WordprocessingML 반포인트(`w:sz`, 1/2 pt)를 포인트(pt)로 변환한다."""
     if value is None:
@@ -456,6 +462,8 @@ class ListLevelFormat:
     num_fmt: str  # "bullet", "decimal", "lowerLetter", "upperRoman", "none", ...
     lvl_text: str = ""
     start: int = 1
+    is_lgl: bool = False
+    has_lvl_text: bool = False
 
     @property
     def is_ordered(self) -> bool:
@@ -535,6 +543,8 @@ class NumberingCatalog:
                                 num_fmt=base_fmt.num_fmt,
                                 lvl_text=base_fmt.lvl_text,
                                 start=so_val,
+                                is_lgl=base_fmt.is_lgl,
+                                has_lvl_text=base_fmt.has_lvl_text,
                             )
 
         return cls(num_map)
@@ -559,7 +569,7 @@ def _parse_lvl_format(lvl_el: ET.Element) -> tuple[int, ListLevelFormat] | None:
     )
     txt_el = lvl_el.find(qn(NS_W, "lvlText"))
     lvl_text = (
-        (txt_el.attrib.get(qn(NS_W, "val")) or txt_el.attrib.get("val") or "").strip()
+        (txt_el.attrib.get(qn(NS_W, "val")) or txt_el.attrib.get("val") or "")
         if txt_el is not None
         else ""
     )
@@ -570,7 +580,15 @@ def _parse_lvl_format(lvl_el: ET.Element) -> tuple[int, ListLevelFormat] | None:
         if raw_start is not None:
             with contextlib.suppress(ValueError):
                 start_val = int(raw_start)
-    return ilvl, ListLevelFormat(num_fmt=num_fmt, lvl_text=lvl_text, start=start_val)
+    lgl_el = lvl_el.find(qn(NS_W, "isLgl"))
+    is_lgl = lgl_el is not None and toggle_is_on(lgl_el)
+    return ilvl, ListLevelFormat(
+        num_fmt=num_fmt,
+        lvl_text=lvl_text,
+        start=start_val,
+        is_lgl=is_lgl,
+        has_lvl_text=txt_el is not None,
+    )
 
 
 def _extract_rpr_font_size(rpr: ET.Element | None) -> float | None:

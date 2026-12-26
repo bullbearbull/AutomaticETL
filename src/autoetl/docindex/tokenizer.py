@@ -8,8 +8,10 @@ SQLite FTS5 BM25로 빠르고 결정론적으로 검색할 수 있게 한다.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 _WORD_RE = re.compile(r"[0-9A-Za-z가-힣]+(?:[-_./][0-9A-Za-z가-힣]+)*")
+_ASCII_RUN_RE = re.compile(r"[0-9a-z]+")
 _HANGUL_RUN_RE = re.compile(r"[가-힣]{2,}")
 _STOPWORDS = frozenset(
     {
@@ -46,16 +48,24 @@ def extract_index_tokens(text: str) -> list[str]:
     if not text:
         return []
     tokens: list[str] = []
-    for match in _WORD_RE.finditer(text.lower()):
+    normalized = unicodedata.normalize("NFKC", text).lower()
+    for match in _WORD_RE.finditer(normalized):
         raw = match.group(0)
         if len(raw) == 1 and raw in _STOPWORDS:
             continue
         tokens.append(raw)
+        word_parts = {raw}
         # 하이픈·점·슬래시로 이어진 코드/식별자는 하위 조각도 함께 색인
         if any(sep in raw for sep in ("-", "_", ".", "/")):
             for part in re.split(r"[-_./]+", raw):
-                if len(part) >= 2 and part != raw:
+                if len(part) >= 2 and part not in word_parts:
                     tokens.append(part)
+                    word_parts.add(part)
+        # 한글 바로 옆에 붙은 영문·숫자 구간도 질의에서 찾을 수 있게 함께 색인
+        for part in _ASCII_RUN_RE.findall(raw):
+            if len(part) >= 2 and part not in word_parts:
+                tokens.append(part)
+                word_parts.add(part)
         # 한글 연속 구간은 2-gram을 함께 색인해 조사/복합명사 부분 매칭 지원
         for h_run in _HANGUL_RUN_RE.findall(raw):
             n = len(h_run)

@@ -35,12 +35,17 @@ _LEVEL = {
     kind: level
     for level, kind in enumerate(("부칙", "편", "장", "절", "관", "조", "항", "호", "목"))
 }
-_KOREAN_ITEMS = "가나다라마바사아자차카타파하"
+_KOREAN_ITEMS = "가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허"
 _ARTICLE = r"제\s*[0-9]+\s*조(?:\s*의\s*[0-9]+)?"
 _PARAGRAPH = r"제\s*[0-9]+\s*항"
 _NUMBER = r"제\s*[0-9]+\s*호"
-_SUBITEM = rf"[{_KOREAN_ITEMS}]\s*목"
-_SAME = r"(?:같은|이)\s+조"
+# "저 목표", "더 목적에"처럼 목으로 시작하는 다른 낱말은 뺀다.
+_SUBITEM = rf"[{_KOREAN_ITEMS}]\s*목(?!록|적|표|소리|차)"
+# 동조·본조·전조는 붙여 쓴 말만 받고, 뒤에 조사나 번호가 아닌 글자가 오면 다른 낱말로 본다.
+_SAME = (
+    r"(?:(?:같은|이)\s+조|(?:동|본|전)조"
+    r"(?=$|[^가-힣]|제|의|에|를|은|는|와|과|도|부터|까지|내지|및))"
+)
 _PREVIOUS = r"전\s*항"
 _SCOPE = r"(?:본\s*칙|부\s*칙)"
 _CATEGORY_HEAD = re.compile(r"^\s*(제\s*[0-9]+\s*([편장절관]))(?=\s|$)")
@@ -60,9 +65,23 @@ _REFERENCE = re.compile(
     rf"(?:「(?P<law>[^」\n]+)」\s*(?:의\s*)?|(?<![0-9A-Za-z가-힣]))"
     rf"(?P<first>{_CITATION})(?:\s*부터\s*(?P<last>{_CITATION})\s*까지)?"
 )
-_CITATION_TOKEN = re.compile(rf"{_ARTICLE}|{_PARAGRAPH}|{_NUMBER}|{_SUBITEM}|같은조|이조|전항")
+_CITATION_TOKEN = re.compile(
+    rf"{_ARTICLE}|{_PARAGRAPH}|{_NUMBER}|{_SUBITEM}|같은조|동조|본조|이조|전조|전항"
+)
 _EXPLICIT_SCOPE = re.compile(_SCOPE)
-_REFERENCE_CONNECTOR = re.compile(r"\s*(?:(?:[,、·\u119e및와과]|또는|내지)\s*)+")
+_REFERENCE_CONNECTOR = re.compile(
+    r"\s*(?:(?:[,、·\u119e및와과]|또는|내지|같은\s*법|본문|단서|전단|후단)\s*)+"
+)
+_SAME_ARTICLE_PREFIX = re.compile(r"(?:같은|동)\s*조")
+_FROM_HERE = re.compile(r"[본이전]\s*조|전\s*항")
+_LAW_ALIAS_DEFINITION = re.compile(
+    r"「(?P<law>[^」\n]+)」\s*\(\s*이하\s*[\"“']?"
+    r"(?P<alias>[^\"”'\s)]+)[\"”']?\s*이라\s*한다\s*\)"
+)
+_WORD = re.compile(r"[0-9A-Za-z가-힣]+")
+_BARE_LAW_WINDOW = 64
+_CURRENT_LAW_PREFIX = re.compile(r"(?:^|\s)이\s+$")
+_SAME_LAW_PREFIX = re.compile(r"같은\s+$")
 
 
 @dataclass(frozen=True)
@@ -373,6 +392,36 @@ def _provision_body(provision: Provision) -> str:
     return "\n".join(parts)
 
 
+def _law_aliases(provisions: Sequence[Provision]) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for provision in provisions:
+        normalized = unicodedata.normalize("NFKC", _provision_body(provision))
+        for match in _LAW_ALIAS_DEFINITION.finditer(normalized):
+            aliases[match["alias"]] = match["law"]
+    return aliases
+
+
+def _bare_law_before(text: str, start: int, aliases: dict[str, str]) -> tuple[str | None, bool]:
+    # 바로 앞 낱말만 보면 된다. 본문 전체를 자르면 긴 조문에서 참조 수의 제곱으로 느려진다.
+    window = text[max(0, start - _BARE_LAW_WINDOW) : start]
+    prefix = window.rstrip()
+    # 끝에서부터 읽는다. 앞에서부터 찾으면 낱말마다 끝까지 다시 본다.
+    found = _WORD.match(prefix[::-1]) if prefix != window else None
+    if found is None or re.search("[0-9]", found[0]):
+        return None, False
+    before = prefix[: -len(found[0])]
+    alias = prefix[len(before) :]
+    if alias == "법":
+        if _CURRENT_LAW_PREFIX.search(before):
+            return None, True
+        if _SAME_LAW_PREFIX.search(before):
+            return None, False
+        return aliases.get(alias, alias), False
+    if alias in aliases:
+        return aliases[alias], False
+    return None, False
+
+
 @dataclass(frozen=True)
 class _CitationAnchor:
     label: str
@@ -454,6 +503,15 @@ class _ReferenceIndex:
             None,
         )
 
+    def _preceding_article(self, origin: Provision) -> Provision | None:
+        article = self.ancestor(origin, "조")
+        if article is None:
+            return None
+        return next(
+            (item for item in reversed(self.groups[self.group(article)]) if item.seq < article.seq),
+            None,
+        )
+
     def _article_anchor(self, target: Provision | None) -> _CitationAnchor | None:
         article = self.ancestor(target, "조") if target is not None else None
         return _CitationAnchor(article.label, article) if article is not None else None
@@ -470,9 +528,18 @@ class _ReferenceIndex:
     def _relative_anchor(self, token: str, origin: Provision) -> _CitationAnchor:
         if token == "전항":
             target = self._preceding_paragraph(origin)
+        elif token == "전조":
+            target = self._preceding_article(origin)
         else:
             target = self.ancestor(origin, "조")
-        label = {"같은조": "같은 조", "이조": "이 조", "전항": "전항"}[token]
+        label = {
+            "같은조": "같은 조",
+            "동조": "동조",
+            "본조": "본조",
+            "이조": "이 조",
+            "전조": "전조",
+            "전항": "전항",
+        }[token]
         return _CitationAnchor(self.full_labels[target.seq] if target else label, target)
 
     def _implicit_anchor(self, token: str, origin: Provision) -> _CitationAnchor:
@@ -523,8 +590,15 @@ class _ReferenceIndex:
         if "조" in first and first.startswith("제"):
             article = anchor = _CitationAnchor(first, self.article(first, origin, scope))
             tokens = tokens[1:]
-        elif first in {"같은조", "이조", "전항"}:
-            anchor = self._relative_anchor(first, origin)
+        elif first in {"같은조", "동조", "본조", "이조", "전조", "전항"}:
+            if (
+                first in {"같은조", "동조"}
+                and previous is not None
+                and previous.article is not None
+            ):
+                anchor = previous.article
+            else:
+                anchor = self._relative_anchor(first, origin)
             article = self._article_anchor(anchor.target)
             tokens = tokens[1:]
         elif (
@@ -588,20 +662,39 @@ def _source_match(body: str, normalized: str, match: re.Match[str], group: str |
     return body[source_offset(body, normalized, start) : source_offset(body, normalized, end)]
 
 
+def _continues_previous(
+    normalized: str, previous: _ResolvedCitation, previous_end: int, match: re.Match[str]
+) -> bool:
+    """앞 참조에 이어진 참조인지. `같은 조`·`동조`는 떨어져 있어도 앞 참조를 가리킨다.
+
+    `본조`·`이 조`·`전조`·`전항`은 다른 법의 조 뒤에 나와도 지금 문서를 가리킨다.
+    """
+    if match["law"] is not None or _EXPLICIT_SCOPE.match(match["first"]):
+        return False
+    if previous.law is not None and _FROM_HERE.match(match["first"]):
+        return False
+    bridge = normalized[previous_end : match.start()]
+    return bool(
+        _REFERENCE_CONNECTOR.fullmatch(bridge) or _SAME_ARTICLE_PREFIX.match(match["first"])
+    )
+
+
 def _references_for_provision(
-    index: _ReferenceIndex, provision: Provision
+    index: _ReferenceIndex, provision: Provision, law_aliases: dict[str, str]
 ) -> Iterator[ProvisionReference]:
     body = _provision_body(provision)
     normalized = unicodedata.normalize("NFKC", body)
     previous: _ResolvedCitation | None = None
     previous_end = 0
     for match in _REFERENCE.finditer(normalized):
-        coordinated = _REFERENCE_CONNECTOR.fullmatch(normalized, previous_end, match.start())
-        if not coordinated or match["law"] is not None or _EXPLICIT_SCOPE.match(match["first"]):
+        bare_law, current_document = _bare_law_before(normalized, match.start(), law_aliases)
+        if previous is not None and (
+            current_document or not _continues_previous(normalized, previous, previous_end, match)
+        ):
             previous = None
-        law = previous.law if previous is not None else None
-        if match["law"] is not None:
-            law = _source_match(body, normalized, match, "law")
+        inherited = previous.law if previous is not None else None
+        named = _source_match(body, normalized, match, "law") if match["law"] else bare_law
+        law = named or inherited
         endpoints = index.endpoints(match["first"], match["last"], provision, law, previous)
         raw = _source_match(body, normalized, match, 0)
         for target in endpoints:
@@ -619,10 +712,11 @@ def _references_for_provision(
 def find_provision_references(provisions: Sequence[Provision]) -> list[ProvisionReference]:
     """같은 문서의 조항·상대 참조·범위와 법 이름을 붙인 외부 참조를 찾는다."""
     index = _ReferenceIndex(provisions)
+    law_aliases = _law_aliases(provisions)
     return [
         reference
         for provision in index.provisions
-        for reference in _references_for_provision(index, provision)
+        for reference in _references_for_provision(index, provision, law_aliases)
     ]
 
 

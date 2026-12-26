@@ -257,6 +257,24 @@ class _StagedTable:
     extra_temp_file: Path | None = None
 
 
+def _edge_breaks_to_spaces(value: str) -> str:
+    """셀 안의 줄바꿈은 그대로 두고, 앞뒤 끝에 붙은 줄바꿈만 빈칸으로 바꾼다.
+
+    `Y`나 `2024년 3월 1일` 뒤에 줄바꿈이 붙은 칸도 예·아니오나 날짜로 읽어야 한다.
+    형식을 정하는 SQL의 `trim`은 빈칸만 떼고 줄바꿈은 남긴다.
+    """
+    body = value.strip()
+    if not body or body == value:
+        return value
+    start = value.index(body)
+    end = start + len(body)
+    return f"{_breaks_to_spaces(value[:start])}{body}{_breaks_to_spaces(value[end:])}"
+
+
+def _breaks_to_spaces(value: str) -> str:
+    return value.replace("\r", " ").replace("\n", " ")
+
+
 def _write_rows_to_temp_csv(
     temp_dir: Path,
     filename: str,
@@ -275,7 +293,7 @@ def _write_rows_to_temp_csv(
         writer.writerow(clean_headers)
         for row in rows:
             padded = [
-                compose_hangul(row[i] if i < len(row) else "").replace("\r", " ").replace("\n", " ")
+                _edge_breaks_to_spaces(compose_hangul(row[i])) if i < len(row) else ""
                 for i in range(n_cols)
             ]
             writer.writerow(padded)

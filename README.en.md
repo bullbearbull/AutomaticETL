@@ -32,12 +32,12 @@ Everything runs on your own PC by default. When reading documents, only regions 
 
 ## At a Glance
 
-A local document parser and ETL tool that runs in a single Python process.  
+A document parser and ETL tool that runs locally on your own computer.  
 Deterministic code extracts digital text and native tables from PDF, Microsoft Office, and Korean Hancom (HWP/HWPX) documents first, and only routes cropped visual regions (scanned pages, charts, diagrams, formulas) to optional AI models (ONNX layout detection + OCR/VLM).
 
 | Feature | Input | Output |
 | --- | --- | --- |
-| **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV/XLSX, RAG chunks, routing report |
+| **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV files, one Excel workbook with a sheet per table, RAG chunks, routing report |
 | **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL |
 | **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents |
 
@@ -149,16 +149,16 @@ Writing to `--out ./etl_plan` produces 6 files:
 ```text
 etl_plan/
 ├── ddl.sql              # sqlglot-verified PostgreSQL CREATE TABLE + INDEX statements
-├── load_plan.json       # topological load order, UPSERT/WATERMARK/APPEND policies & column transforms
+├── load_plan.json       # topological load order, UPSERT/WATERMARK/APPEND policies, column transforms & extraction expressions
 ├── relations.json       # internal FDs/correlations/derivations/hierarchies, cross-table FKs & PK scores
 ├── analysis_bundle.json # complete typed analysis contract JSON
 ├── erd.mmd              # Mermaid erDiagram
-└── analysis_report.md   # full analysis report in Markdown
+└── analysis_report.md   # Korean-language Markdown report on column classification, missing values, string-pattern decomposition and the load plan
 ```
 
 None of these 6 files, nor the `--format json` / `report` output, contains individual values from personal-information columns (columns detected by S7 or confirmed for masking/hashing): top values, min/max, date ranges and string-pattern literals are omitted. Column names, classifications, counts and rates are kept. Exception: `mask` is not applied to primary- or foreign-key columns (a warning tells you to use `hash` instead), so such a key column keeps its values in these files unless S7 also detected it. Use `hash` to hide a key.
 
-Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback. For programs that read the result, [the format document](docs/loaded-database-format.md) (in Korean) explains every table and column, with example queries.
+Loading via `autoetl load` or the Web UI **Save to DB** tab automatically creates 4 default management/lineage tables (`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`) and attaches per-row audit columns (`_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at`) for full load-time tracking, dataset IDs, dataset kind classification, column dictionary, duplicate-file skipping, schema drift detection, quarantine isolation, and safe batch rollback. For programs that read the result, [the format document](docs/loaded-database-format.md) (in Korean) explains every table and column, with example queries.
 
 In a CSV file, cells that contain a comma or a line break must be in double quotes. A row whose number of cells differs from the header row is not saved, because its values could land in the wrong columns; the result tells you which line of the file it is. Fix that line in a text editor. If you open the file in a spreadsheet and save it again, every line gets the same number of cells: the values stay in the wrong columns, and the bad line can no longer be found. If you have the original Excel file (`.xlsx`), you can load that instead of the CSV.
 
@@ -304,6 +304,23 @@ autoetl ui
 
 Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only and rejects processing requests (POST) sent from other sites.
 
+When you start the server, the browser opens an address containing the access token for this run (`/?token=…`). After you log in, the token is stored in a browser session cookie, so as long as you keep the browser open, you can also open addresses without a token (`http://127.0.0.1:8765/`, `…/classic`). If you restart the browser or restart the server with a new token, you will see an access instructions page instead of the web screen. Open the `?token=…` address printed in the terminal again.
+
+When you use the frontend development server (`npm run dev`) to call the API, use the same token in both terminals. The access token must be at least 16 characters long and may contain only uppercase and lowercase English letters, digits, `-` and `_`.
+
+```bash
+# Terminal 1: start the server (keep this terminal open)
+autoetl ui
+```
+
+```bash
+# Terminal 2: copy the value after `?token=` in the address printed in Terminal 1, then start the development server
+export AUTOETL_UI_TOKEN="<token-printed-in-the-terminal>"
+cd frontend && npm run dev
+```
+
+If you want to choose the token in advance, run `export AUTOETL_UI_TOKEN=…` with the same value in both terminals before starting the respective servers.
+
 Every tab follows the same **Add → Review & adjust → Export** steps. Each tab has its own address (`http://127.0.0.1:8765/#extract`, `#database`, `#search`, `#settings`), and the browser asks before a reload or close while files or results are on screen. The preview address `/next/` opens the same screen. The screen text is in Korean.
 
 Files you add on the screen are kept on this PC in `autoetl/history/` under your user configuration folder: `~/.config/autoetl/history/` on Linux, `~/Library/Application Support/autoetl/history/` on macOS and `%APPDATA%\autoetl\history\` on Windows. Set `AUTOETL_HISTORY_DIR` to use another folder. Adding a file with the same name again keeps both, listed by the time you added them, and you can pin the version to use. Delete one or all of them in the settings tab.
@@ -312,7 +329,7 @@ Files you add on the screen are kept on this PC in `autoetl/history/` under your
 | --- | --- | --- |
 | **Extract text & tables** (문서 글·표 추출) | PDF · Hangul (HWP, HWPX) · Word (DOC, DOCX) · PowerPoint (PPT, PPTX) · Excel (XLSX) | See body text, tables and figures and how each page was read, copy a table for pasting into Excel, save the result as a ZIP (including table CSVs and the Excel workbook) |
 | **Build a DB from Excel/CSV** (엑셀·CSV로 DB 만들기) | Several CSV · TSV · Excel (XLSX) files | Pick a purpose (service, statistics/analysis, or archive), review column roles, table links and columns that look like personal data, then save a design ZIP or a SQLite (`.sqlite`) / DuckDB (`.duckdb`) file. Mask or hash personal columns, and save a backup of this PC's secret key here |
-| **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, list the articles of laws and rules with their effective dates, search with synonyms, and optionally use a local reranker model |
+| **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, list the articles of laws and rules with their periods of effectiveness (start and end dates), search with synonyms, and optionally use a local reranker model |
 | **Settings** (설정) | – | See which features work on this PC and which programs are worth installing, and delete files kept on this PC |
 
 **Earlier screen** (`http://127.0.0.1:8765/classic`)  
@@ -328,10 +345,10 @@ Index parsed bundles (`parsed.json`) or raw documents into a single SQLite file 
 ```bash
 # Default 0MB mode: SQLite FTS5 + outline tree + DuckDB table SQL
 autoetl index ./docs --out ./doc_index.sqlite
-autoetl query ./doc_index.sqlite "encryption retention policy"
+autoetl query ./doc_index.sqlite "personal data encryption retention"
 
 # Optional ultra-lightweight CPU ONNX Cross-Encoder reranker (~280MB INT8, returns full original text)
-autoetl query ./doc_index.sqlite "encryption retention policy" \
+autoetl query ./doc_index.sqlite "personal data encryption retention" \
   --reranker onnx --reranker-model ./models/jina_v2_int8/onnx/model_int8.onnx --format json
 ```
 
@@ -350,7 +367,7 @@ print(etl.load_plan.selected_candidate_id, etl.load_plan.ddl_sql)
 # VectorDB-free original-text document index & 5 agent/MCP tools
 autoetl.build_document_index("./docs", "./doc_index.sqlite")
 with autoetl.DocumentToolkit("./doc_index.sqlite") as kit:
-    evidence = kit.search_documents("encryption retention policy", top_k=5)
+    evidence = kit.search_documents("personal data encryption retention", top_k=5)
     tools_schema = kit.tool_schemas()  # drop directly into OpenAI / MCP / custom agents
 
 # Document parsing & chunking
@@ -386,11 +403,11 @@ Aside from `pypdf` for PDFs and [`rhwp-python`](https://github.com/DanMeon/rhwp-
 | `.docx` | Pure-Python OOXML parser | Styles, multi-level lists, track changes, OMML math, tables, footnotes, comments |
 | `.pptx` | Pure-Python OOXML parser | Layouts, grouped shapes, tables, charts, embedded Excel, speaker notes |
 | `.xlsx` | Streaming OOXML parser | Sheets, merged cells, multi-row headers, date/number formats, comments, charts |
-| `.hwpx` | **`rhwp` (`rhwp-python`, MIT)** + layout/VLM adapters | Rust IR, merged tables, Hancom equations, footnotes/endnotes, native PNG rendering |
-| `.hwp` | **`rhwp` (`rhwp-python`, MIT)** + CFB security guards | HWP 5.0 text, merged tables, equations, footnotes, `BinData`, native PNG rendering (blocks encrypted/DRM) |
+| `.hwpx` | **`rhwp` (`rhwp-python`, MIT)** + layout/VLM adapters | Rust IR, merged tables, Hancom equations, footnotes/endnotes, headers and footers, native PNG rendering |
+| `.hwp` | **`rhwp` (`rhwp-python`, MIT)** + CFB security guards | HWP 5.0 text, merged tables, equations, footnotes, `BinData`, native PNG rendering (blocks encrypted, DRM-protected and distribution-restricted HWP files) |
 | `.doc`, `.ppt` | Pure-Python OLE2 parser (+ LibreOffice upgrade) | Uses `soffice` automatically when installed; falls back to built-in parser otherwise |
 
-Pass `--include-comments` to include review comments / hidden notes. Encrypted or DRM-protected files are rejected with a clear error rather than bypassed, and logs/errors never include raw document text or cell values.
+Pass `--include-comments` to include review comments / hidden notes. Encrypted, DRM-protected or distribution-restricted files are rejected with a clear error rather than bypassed, and logs/errors never include raw document text or cell values.
 
 ---
 

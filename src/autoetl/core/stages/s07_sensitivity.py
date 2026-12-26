@@ -726,7 +726,13 @@ def _fetch_column_sample(ctx: AnalysisContext, column_id: str) -> list[str]:
         f"LIMIT {SAMPLE_LIMIT}",
         [_NON_WHITESPACE_SQL_PATTERN],
     ).fetchall()
-    return [str(r[0]).strip() for r in rows if r[0] is not None]
+    # 칸 안에서 줄을 바꿔 적은 카드 번호·주소도 한 줄로 적은 것과 같게 본다.
+    return [_on_one_line(str(r[0])) for r in rows if r[0] is not None]
+
+
+def _on_one_line(value: str) -> str:
+    """줄마다 앞뒤 공백을 떼고 빈칸 하나로 잇는다."""
+    return " ".join(line.strip() for line in value.strip().splitlines())
 
 
 def _classify_column(

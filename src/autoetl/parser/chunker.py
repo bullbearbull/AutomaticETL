@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import re
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +20,11 @@ from autoetl.parser.contracts import (
     VisionStatus,
     VisualRegion,
 )
-from autoetl.parser.exporters import _escape_md_cell, render_table_markdown
+from autoetl.parser.exporters import (
+    _ORDERED_LIST_PREFIX_RE,
+    _escape_md_cell,
+    render_table_markdown,
+)
 
 
 @dataclass(frozen=True)
@@ -53,10 +59,38 @@ def estimate_token_count(text: str) -> int:
     return max(1, est)
 
 
+_NUMBER_RE = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")
+
+
+def _number_around(numbers: list[tuple[int, int]], boundary: int) -> tuple[int, int] | None:
+    """경계가 숫자 한가운데에 놓이면 그 숫자의 시작과 끝을 돌려준다."""
+    index = bisect_left(numbers, (boundary, 0)) - 1
+    if index >= 0 and boundary < numbers[index][1]:
+        return numbers[index]
+    return None
+
+
+def _natural_cut(text: str, start: int, end: int, max_chars: int) -> int:
+    """문단/줄바꿈 -> 문장 끝 -> 공백 순으로 자연 경계를 찾는다. 없으면 `end` 그대로."""
+    for sep in ("\n\n", "\n", ". ", "다. ", "요. ", "? ", "! ", " "):
+        pos = text.rfind(sep, start + max_chars // 2, end)
+        if pos > start:
+            return pos + len(sep)
+    return end
+
+
 def _split_long_prose(text: str, max_chars: int, overlap_chars: int) -> list[str]:
-    """단일 초대형 문단을 줄바꿈·문장·공백 경계 우선으로 오버랩 분할한다."""
+    """단일 초대형 문단을 줄바꿈·문장·공백 경계 우선으로 오버랩 분할한다.
+
+    한 조각에 들어가는 숫자(`1,234,567`, `3.14`)는 중간에서 자르지 않는다.
+    """
     if len(text) <= max_chars:
         return [text]
+    numbers = [
+        match.span()
+        for match in _NUMBER_RE.finditer(text)
+        if match.end() - match.start() <= max_chars
+    ]
     chunks: list[str] = []
     start = 0
     n = len(text)
@@ -64,22 +98,20 @@ def _split_long_prose(text: str, max_chars: int, overlap_chars: int) -> list[str
     while start < n:
         end = min(n, start + max_chars)
         if end < n:
-            # 문단/줄바꿈 -> 문장 끝 -> 공백 순으로 자연 경계 탐색
-            cut = -1
-            for sep in ("\n\n", "\n", ". ", "다. ", "요. ", "? ", "! ", " "):
-                pos = text.rfind(sep, start + max_chars // 2, end)
-                if pos > start:
-                    cut = pos + len(sep)
-                    break
-            if cut > start:
-                end = cut
+            end = _natural_cut(text, start, end, max_chars)
+            number = _number_around(numbers, end)
+            if number is not None and number[0] > start:
+                end = number[0]
         piece = text[start:end].strip()
         if piece:
             chunks.append(piece)
         if end >= n:
             break
-        next_start = max(start + 1, end - safe_overlap)
-        start = next_start
+        start = max(start + 1, end - safe_overlap)
+        # 겹치는 부분도 숫자 중간에서 시작하지 않는다.
+        number = _number_around(numbers, start)
+        if number is not None:
+            start = number[1]
     return chunks
 
 
@@ -260,7 +292,7 @@ def chunk_document(
         for entry in surviving:
             entry.represented = True
 
-    def _flush_buffer(*, keep_overlap: bool = False) -> None:
+    def _flush_buffer(*, keep_overlap: bool = False, max_overlap: int | None = None) -> None:
         nonlocal buf_segments, buf_pages, buf_kinds, buf_table_ids, buf_vis_ids, buf_section
         if not buf_segments:
             return
@@ -275,9 +307,12 @@ def chunk_document(
             t_ids=list(buf_table_ids),
             v_ids=list(buf_vis_ids),
         )
+        overlap_limit = (
+            overlap_chars if max_overlap is None else min(overlap_chars, max(0, max_overlap))
+        )
         tail_overlap = ""
-        if keep_overlap and overlap_chars > 0 and len(joined) > overlap_chars:
-            tail_raw = joined[-overlap_chars:]
+        if keep_overlap and overlap_limit > 0 and len(joined) > overlap_limit:
+            tail_raw = joined[-overlap_limit:]
             sp = tail_raw.find(" ")
             tail_overlap = tail_raw[sp + 1 :].strip() if 0 <= sp < len(tail_raw) // 2 else tail_raw
         buf_segments = [tail_overlap] if tail_overlap else []
@@ -319,7 +354,8 @@ def chunk_document(
 
         cur_len = sum(len(s) for s in buf_segments) + max(0, len(buf_segments) - 1) * 2
         if buf_segments and cur_len + 2 + len(cleaned) > eff_max:
-            _flush_buffer(keep_overlap=True)
+            available_overlap = max(0, eff_max - len(cleaned) - 2)
+            _flush_buffer(keep_overlap=True, max_overlap=available_overlap)
 
         if not buf_segments:
             buf_section = sec_path
@@ -391,7 +427,9 @@ def chunk_document(
             text_val = blk.text.strip()
             if not text_val:
                 continue
-            if blk.kind == ElementKind.LIST_ITEM and not text_val.startswith(("-", "*", "•")):
+            if blk.kind == ElementKind.LIST_ITEM and not (
+                _ORDERED_LIST_PREFIX_RE.match(text_val) or text_val.startswith(("-", "*", "•"))
+            ):
                 text_val = f"- {text_val}"
             elif blk.kind == ElementKind.FORMULA_OR_CODE:
                 text_val = f"```\n{text_val}\n```"

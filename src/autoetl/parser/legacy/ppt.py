@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import struct
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from autoetl.parser.adapters import (
@@ -513,7 +514,7 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
     slides: list[RawSlideData] = []
     for s_idx, (persist_ref, slide_id, slwt_texts) in enumerate(slide_entries, start=1):
         combined: list[tuple[int, str]] = list(slwt_texts)
-        seen_norm = {" ".join(t.split()) for _, t in combined}
+        seen_norm = Counter(" ".join(t.split()) for _, t in combined)
         notes_texts: list[str] = list(notes_by_slide_id.get(slide_id, ()))
         slide_tables: list[RawPptxTable] = []
         slide_hf: dict[str, str] = dict(global_slide_hf)
@@ -541,8 +542,9 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
                     )
                     for t_type, txt in extra_texts:
                         norm = " ".join(txt.split())
-                        if norm and norm not in seen_norm:
-                            seen_norm.add(norm)
+                        if norm and seen_norm[norm] > 0:
+                            seen_norm[norm] -= 1
+                        elif norm:
                             combined.append((t_type, txt))
                     for _av, _ai, art, aps, ape in _iter_ppt_records(ppt_doc, s_start, s_end):
                         if art == _RT_SLIDE_ATOM and ape - aps >= 20:

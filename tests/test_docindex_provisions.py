@@ -793,3 +793,186 @@ def test_coordinated_subitems_keep_the_cited_number_across_scopes(
     assert [
         (ref.target_label, ref.target_seq) for ref in find_provision_references(provisions)
     ] == [(f"제1조제1항{label}", seq) for label, seq in targets]
+
+
+def test_relative_article_words_use_the_previous_current_or_previous_article() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(준비)",
+            "제2조(정리)",
+            "① 둘째 조 첫째 항.",
+            "② 둘째 조 둘째 항.",
+            "③ 둘째 조 셋째 항.",
+            "제3조(실행) 제2조제1항에도 불구하고 같은 조 제2항, 동조 제3항 및 본조 제4항을 따른다.",
+            "① 셋째 조 첫째 항.",
+            "② 셋째 조 둘째 항.",
+            "③ 셋째 조 셋째 항.",
+            "④ 셋째 조 넷째 항.",
+            "제4조(확인) 전조 제1항을 따른다.",
+        ]
+    )
+
+    references = find_provision_references(provisions)
+
+    assert [
+        (ref.raw_text, ref.target_label, ref.target_seq)
+        for ref in references
+        if ref.from_seq in {6, 11}
+    ] == [
+        ("제2조제1항", "제2조제1항", 3),
+        ("같은 조 제2항", "제2조제2항", 4),
+        ("동조 제3항", "제2조제3항", 5),
+        ("본조 제4항", "제3조제4항", 10),
+        ("전조 제1항", "제3조제1항", 7),
+    ]
+
+
+def test_same_law_connector_keeps_the_named_external_law() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(준비)",
+            "제2조(실행) 「민법」 제3조 및 같은 법 제1조를 따른다.",
+        ]
+    )
+
+    assert [
+        (ref.raw_text, ref.target_label, ref.target_seq, ref.external_law)
+        for ref in find_provision_references(provisions)
+    ] == [
+        ("「민법」 제3조", "제3조", None, "민법"),
+        ("제1조", "제1조", None, "민법"),
+    ]
+
+
+@pytest.mark.parametrize("suffix", ["본문", "단서", "전단", "후단"])
+def test_provision_part_words_do_not_end_an_external_law_list(suffix: str) -> None:
+    citation = f"「민사집행법」 제288조제1항, 제288조제2항 {suffix}, 제1조 및 제293조를 따른다."
+    provisions = parse_provisions(["제1조(실행) " + citation])
+
+    assert [
+        (ref.raw_text, ref.target_seq, ref.external_law)
+        for ref in find_provision_references(provisions)
+    ] == [
+        ("「민사집행법」 제288조제1항", None, "민사집행법"),
+        ("제288조제2항", None, "민사집행법"),
+        ("제1조", None, "민사집행법"),
+        ("제293조", None, "민사집행법"),
+    ]
+
+
+def test_defined_law_alias_is_used_but_this_law_stays_internal() -> None:
+    provisions = parse_provisions(
+        [
+            '제1조(목적) 이 영은 「시험법」(이하 "법"이라 한다)에서 위임한 사항을 정한다.',
+            "제2조(적용) 법 제1조 및 이 법 제2조를 따른다.",
+        ]
+    )
+
+    assert [
+        (ref.raw_text, ref.target_seq, ref.external_law)
+        for ref in find_provision_references(provisions)
+    ] == [
+        ("제1조", None, "시험법"),
+        ("제2조", 2, None),
+    ]
+
+
+def test_undefined_law_alias_has_no_target_and_lookalike_words_are_not_aliases() -> None:
+    provisions = parse_provisions(
+        [
+            "제1조(준비)",
+            "제2조(실행) 법 제1조 및 이 법 제2조를 따른다.",
+            "제3조(확인) 협동조합 제1조, 기본조사 제2조, 민법 제3조 및 방법 제4조를 확인한다.",
+        ]
+    )
+
+    references = find_provision_references(provisions)
+
+    assert (references[0].raw_text, references[0].target_seq, references[0].external_law) == (
+        "제1조",
+        None,
+        "법",
+    )
+    assert (references[1].raw_text, references[1].target_seq, references[1].external_law) == (
+        "제2조",
+        2,
+        None,
+    )
+    assert all(ref.external_law is None for ref in references[2:])
+
+
+def test_subitems_continue_after_ha_and_ordinary_text_is_not_an_item() -> None:
+    item_chars = "가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허"
+    lines = ["제1조(목록)"] + [f"{char}. {char} 항목." for char in item_chars]
+    lines += ["거목을 참조한다.", "일반 문장은 목으로 만들지 않는다."]
+
+    provisions = parse_provisions(lines)
+    references = find_provision_references(provisions)
+
+    assert [item.label for item in provisions if item.kind == "목"] == [
+        f"{char}목" for char in item_chars
+    ]
+    assert provisions[-1].text.splitlines()[-2:] == lines[-2:]
+    assert any(
+        ref.raw_text == "거목" and ref.target_label == "제1조거목" and ref.target_seq is not None
+        for ref in references
+    )
+    assert parse_provisions(["일반 문장은 목으로 만들지 않는다."]) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "작업 전 조치를 끝낸다.",
+        "본 조합은 조합원을 위한다.",
+        "해당 동 조합에 알린다.",
+        "전조등을 켠다.",
+        "결과에 동조하지 않는다.",
+    ],
+)
+def test_ordinary_words_are_not_relative_articles(text: str) -> None:
+    provisions = parse_provisions(["제1조(준비)", "제2조(실행) " + text])
+
+    assert find_provision_references(provisions) == []
+
+
+def test_words_that_start_like_a_subitem_are_not_references() -> None:
+    provisions = parse_provisions(
+        ["제1조(준비)", "제2조(실행) 저 목표와 더 목적에 맞는 일, 가 목록과 너 목소리를 본다."]
+    )
+
+    assert find_provision_references(provisions) == []
+
+
+def test_law_name_is_found_in_a_long_provision() -> None:
+    line = "법 제1조 및 이 법 제2조를 따른다. " * 200
+    provisions = parse_provisions(["제1조(준비)", "제2조(실행) " + line])
+
+    references = find_provision_references(provisions)
+
+    assert [(ref.target_seq, ref.external_law) for ref in references] == [
+        (None, "법"),
+        (2, None),
+    ] * 200
+
+
+@pytest.mark.parametrize(
+    ("words", "label"),
+    [
+        ("본조 제1항", "제3조제1항"),
+        ("이 조 제1항", "제3조제1항"),
+        ("전조 제1항", "제2조제1항"),
+        ("전항", "제3조제1항"),
+    ],
+)
+def test_words_for_this_document_do_not_inherit_another_law(words: str, label: str) -> None:
+    provisions = parse_provisions(
+        "제1조(목적) 목적을 정한다.\n제2조(정의) ① 뜻을 정한다.\n"
+        f"제3조(적용) ① 모두에게 적용한다.\n② 「민법」 제1조 및 {words}을 따른다.\n"
+    )
+
+    outside, inside = find_provision_references(provisions)
+
+    assert (outside.target_label, outside.external_law) == ("제1조", "민법")
+    assert (inside.target_label, inside.external_law) == (label, None)
+    assert inside.target_seq is not None

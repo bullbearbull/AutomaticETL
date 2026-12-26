@@ -41,6 +41,34 @@ def test_ascii_letters_are_lowercased() -> None:
     assert extract_index_tokens("CustomerName") == ["customername"]
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("API연동", ["api연동", "api", "연동"]),
+        ("2026년", ["2026년", "2026"]),
+        ("100만원", ["100만원", "100", "만원"]),
+        ("A연", ["a연"]),
+    ],
+)
+def test_ascii_runs_next_to_hangul_are_indexed(raw: str, expected: list[str]) -> None:
+    assert extract_index_tokens(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["ABC123", "\uff21\uff22\uff23\uff11\uff12\uff13"])
+def test_nfkc_normalizes_fullwidth_ascii(raw: str) -> None:
+    assert extract_index_tokens(raw) == ["abc123"]
+    assert extract_query_terms(raw) == ["abc123"]
+
+
+def test_nfkc_normalizes_fullwidth_ascii_next_to_hangul() -> None:
+    assert extract_index_tokens("\uff21\uff30\uff29연동") == ["api연동", "api", "연동"]
+    assert extract_query_terms("\uff21\uff30\uff29") == ["api"]
+
+
+def test_ascii_run_is_not_added_twice_for_a_code_word() -> None:
+    assert extract_index_tokens("API-2026") == ["api-2026", "api", "2026"]
+
+
 def test_single_letter_stopword_is_dropped() -> None:
     tokens = extract_index_tokens("의 매출")
     assert "의" not in tokens

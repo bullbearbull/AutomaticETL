@@ -723,3 +723,78 @@ def test_code_blocks_cannot_supply_promulgation_expiry_or_article_exceptions() -
     assert detect_document_end(document, start) == ("2033-12-31", False)
     assert (dates["제1조"].start_date, dates["제1조"].end_date) == ("2031-03-01", "2033-12-31")
     assert dates["제1조"].needs_review is False
+
+
+@pytest.mark.parametrize(
+    ("promulgation", "wording", "expected"),
+    [
+        ("2026. 1. 15.", "공포 후 1년이 경과한 날부터 시행한다.", "2027-01-16"),
+        ("2024. 2. 29.", "공포 후 1년이 경과한 날부터 시행한다.", "2025-03-01"),
+        ("2024. 2. 29.", "공포 후 4년이 경과한 날부터 시행한다.", "2028-03-01"),
+        ("2026. 1. 15.", "공포 후 3개월이 지난 날부터 시행한다.", "2026-04-16"),
+    ],
+)
+def test_document_start_from_years_and_jinan_wording(
+    promulgation: str, wording: str, expected: str
+) -> None:
+    document = [
+        f"공포일: {promulgation}",
+        "부칙",
+        f"이 법은 {wording}",
+    ]
+
+    start = detect_document_start(document, "provision")
+
+    assert start.start_date == expected
+    assert start.needs_review is False
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "이 영은",
+        "이 시행규칙은",
+        "이 정관은",
+        "이 지침은",
+        "이 내규는",
+        "이 약관은",
+        "이 고시는",
+        "이 훈령은",
+        "이 예규는",
+        "이 세칙은",
+        "본 규정은",
+    ],
+)
+def test_document_start_additional_subjects(subject: str) -> None:
+    document = [f"{subject} 2026년 1월 1일부터 시행한다."]
+
+    start = detect_document_start(document, "provision")
+
+    assert start.start_date == "2026-01-01"
+    assert start.needs_review is False
+
+
+def test_one_article_with_its_own_date_is_not_the_document_start() -> None:
+    document = ["이 고시의 제5조는 2026년 1월 1일부터 시행한다."]
+
+    assert detect_document_start(document, "provision").start_date is None
+
+
+def test_document_start_polite_ending() -> None:
+    document = ["이 규정은 2026년 1월 1일부터 시행합니다."]
+
+    start = detect_document_start(document, "provision")
+
+    assert start.start_date == "2026-01-01"
+    assert start.needs_review is False
+
+
+def test_document_start_ignores_quoted_new_wording() -> None:
+    document = [
+        "가상 규정",
+        '예시: "이 지침은 2026년 1월 1일부터 시행합니다."',
+    ]
+
+    start = detect_document_start(document, "provision")
+
+    assert start.start_date is None

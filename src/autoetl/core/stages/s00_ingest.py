@@ -449,8 +449,8 @@ def _choose_delimiter(load_path: Path, path: Path) -> str:
     표본은 물리 줄 단위로 제한하되 CSV 레코드 단위로 읽어 인용된 줄바꿈을
     보존한다. 빈 레코드는 행 수를 셀 때와 마찬가지로 제외한다. 표본이 줄 수
     한도에서 끊겨 마지막 레코드가 잘렸으면 그 레코드는 세지 않는다.
-    줄 단위로 다시 센 후보가 있으면 인용부호가 필드 경계에 있는지도 본다.
-    실제 초과 필드가 있는 구분자와 인용부호를 어긋나게 읽는 구분자를 구별하기 위해서다.
+    인용부호가 필드 경계에 있는지도 본다. 실제 초과 필드가 있는 구분자와
+    인용부호를 어긋나게 읽는 구분자를 구별하기 위해서다.
     """
     with _open_text(load_path) as source:
         sample = list(itertools.islice(source, DELIMITER_SAMPLE_LINES))
@@ -466,19 +466,18 @@ def _choose_delimiter(load_path: Path, path: Path) -> str:
         raise _csv_input_error(path, None, exc) from exc
 
     check_quotes = any(not record_ok for _, _, record_ok in candidates)
-    best: tuple[int, int, float, int, int] | None = None
+    best: tuple[float, ...] | None = None
     chosen = DELIMITER_CANDIDATES[0]
     for priority, (delimiter, counts, _) in enumerate(candidates):
         if not counts:
             continue
         modal_count, hits = Counter(counts).most_common(1)[0]
-        score = (
-            int(not check_quotes or _sample_quotes_are_aligned(sample, delimiter)),
-            int(modal_count > 1),
-            hits / len(counts),
-            modal_count,
-            -priority,
-        )
+        aligned = int(_sample_quotes_are_aligned(sample, delimiter))
+        score: tuple[float, ...]
+        if check_quotes:
+            score = (aligned, int(modal_count > 1), hits / len(counts), modal_count, -priority)
+        else:
+            score = (int(modal_count > 1), hits / len(counts), aligned, modal_count, -priority)
         if best is None or score > best:
             best = score
             chosen = delimiter

@@ -38,6 +38,12 @@ from autoetl.parser.xlsx_writer import (
 if TYPE_CHECKING:
     from autoetl.parser.chunker import ChunkOptions
 
+#: 줄 시작에 늘 글머리로 보는 기호.
+_BULLET_GLYPHS = "•▪▫■□●○◦◆◇▶▷▸▹►"
+#: -, *, ·는 뒤에 공백이 따라야 글머리로 본다. 그러지 않으면 값의 일부(-5%, *표시)다.
+#: 한글이 바로 붙은 -(`-추진 배경`)는 빼기 부호일 수 없으므로 글머리로 본다.
+_SIGN_BULLET_RE = re.compile(r"[-*·] |-(?=[가-힣])")
+
 _ORDERED_LIST_PREFIX_RE = re.compile(
     r"^(?:\d+(?:\.\d+)*[.)]|[a-zA-Z][.)]|[ivxlcdmIVXLCDM]+\.|[가-하ㄱ-ㅎ][.)]|\(\d+\))\s+"
 )
@@ -176,6 +182,22 @@ def _render_visual_block_markdown(
     return "\n".join(lines)
 
 
+def _without_bullet(text: str) -> str:
+    """글머리 표시를 뺀 나머지를 돌려준다. 표시가 겹치면 계속 뺀다."""
+    rest = text
+    while rest:
+        if rest[0] in _BULLET_GLYPHS or _SIGN_BULLET_RE.match(rest):
+            rest = rest[1:].lstrip(" ")
+        else:
+            return rest
+    return rest
+
+
+def _longest_backtick_run(text: str) -> int:
+    """본문에 잇따라 나온 역따옴표의 가장 긴 길이. 코드 블록 겹을 이보다 길게 만든다."""
+    return max((len(run) for run in re.findall(r"`+", text)), default=0)
+
+
 def render_document_markdown(
     doc: ParsedDocument,
     *,
@@ -261,11 +283,12 @@ def render_document_markdown(
                 elif _ORDERED_LIST_PREFIX_RE.match(stripped):
                     parts.append(stripped)
                 else:
-                    text = stripped.lstrip("•▪▫■□●○◦◆◇▶▷▸▹►·-* ").strip()
+                    text = _without_bullet(stripped)
                     parts.append(f"- {text or stripped}")
                 prev_was_list = True
             elif blk.kind == ElementKind.FORMULA_OR_CODE:
-                parts.extend(("```text", blk.text, "```", ""))
+                fence = "`" * max(3, _longest_backtick_run(blk.text) + 1)
+                parts.extend((f"{fence}text", blk.text, fence, ""))
             elif blk.kind == ElementKind.CAPTION:
                 if blk.text in linked_captions:
                     continue
@@ -309,7 +332,7 @@ def render_routing_report_markdown(plan: RoutingPlan) -> str:
         f"| 형식 | `{doc.format.value}` |",
         f"| 크기 | {doc.file_size_bytes:,} bytes |",
         f"| 전체 / 분석 페이지 | {s.total_pages} / {s.analyzed_pages} |",
-        f"| 제목 메타데이터 | {doc.title or '-'} |",
+        f"| 제목 메타데이터 | {_escape_md_cell(doc.title or '-')} |",
         f"| 목차(Outline) | {outline_desc} |",
         f"| 추정 본문 글꼴 크기 | {body_font_desc} |",
         f"| 반복 머리글 / 바닥글 | {hf_desc} |",

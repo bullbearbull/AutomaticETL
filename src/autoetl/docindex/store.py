@@ -1788,6 +1788,22 @@ class DocumentIndex:
         )
 
 
+#: 오피스 프로그램이 파일을 열 때 만들다 남기는 이름 접두어. 인덱싱에서 늘 뺀다.
+_LEFTOVER_PREFIXES = ("~$", ".~lock.")
+
+
+def _is_leftover(name: str) -> bool:
+    """오피스 프로그램이 남긴 잠금·임시 파일 이름인지 본다."""
+    return name.startswith(_LEFTOVER_PREFIXES)
+
+
+def _skip_reason(exc: Exception) -> str:
+    """건너뛴 사정. 입력 오류는 그 글을 함께 적고, 다른 오류는 형식만 적는다."""
+    if isinstance(exc, ParserInputError):
+        return f"{type(exc).__name__}: {exc}"
+    return type(exc).__name__
+
+
 def _discover_index_inputs(
     inputs: Sequence[str | Path],
     *,
@@ -1820,7 +1836,7 @@ def _discover_index_inputs(
                     found.append(pj)
         else:
             for f in iterator:
-                if f.is_file() and f.suffix.lower() in doc_exts:
+                if f.is_file() and not _is_leftover(f.name) and f.suffix.lower() in doc_exts:
                     rp = f.resolve()
                     if rp not in seen:
                         seen.add(rp)
@@ -1864,7 +1880,7 @@ def _finalize_document_analyses(
                 )
             analyses[doc_id] = analysis
         except Exception as exc:
-            warnings.append(f"{filename}: 인덱싱 건너뜀 ({type(exc).__name__})")
+            warnings.append(f"{filename}: 인덱싱 건너뜀 ({_skip_reason(exc)})")
     return analyses
 
 
@@ -1911,7 +1927,7 @@ def build_document_index(
                 if include_analysis and did_index:
                     pending[doc_id] = (fpath.name, _analyse_indexed_document(parsed, doc_type))
             except Exception as exc:
-                warnings.append(f"{fpath.name}: 인덱싱 건너뜀 ({type(exc).__name__})")
+                warnings.append(f"{fpath.name}: 인덱싱 건너뜀 ({_skip_reason(exc)})")
         analyses = _finalize_document_analyses(idx, pending, warnings)
 
     return IndexBuildSummary(

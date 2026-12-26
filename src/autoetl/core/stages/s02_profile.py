@@ -56,7 +56,13 @@ def pattern_mask(value: str) -> str:
         if ch.isascii() and ch.isalpha():
             return "A" if ch.isupper() else "a"
         code = ord(ch)
-        if 0xAC00 <= code <= 0xD7A3 or 0x1100 <= code <= 0x11FF:  # 한글 음절·자모
+        if (
+            0xAC00 <= code <= 0xD7A3
+            or 0x1100 <= code <= 0x11FF
+            or 0x3130 <= code <= 0x318F
+            or 0xA960 <= code <= 0xA97F
+            or 0xD7B0 <= code <= 0xD7FF
+        ):  # 한글 음절·자모(호환·확장 포함)
             return "가"
         if ch.isspace():
             return ch

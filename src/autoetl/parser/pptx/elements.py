@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import math
 import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
+from decimal import Decimal, DecimalException
 
 from autoetl.parser.contracts import ExtractedTable, ParseStrategy, TableCell
 from autoetl.parser.pptx.ooxml import (
@@ -145,6 +147,7 @@ class RawPptxParagraph:
     level: int = 0
     is_bullet: bool = False
     is_numbered: bool = False
+    number_marker: str = ""
     font_size: float | None = None
     is_bold: bool = False
     is_italic: bool = False
@@ -309,11 +312,28 @@ def _format_chart_number(raw: str) -> str:
         val = float(cleaned)
     except ValueError:
         return cleaned
-    if val != val:  # NaN
-        return ""
-    if abs(val - round(val)) < 1e-9 and abs(val) < 1e15:
-        return str(round(val))
-    return f"{val:.6g}"
+    if not math.isfinite(val):
+        return cleaned
+    try:
+        number = Decimal(cleaned)
+    except DecimalException:
+        return cleaned
+    if val == 0:
+        return "0"
+
+    normalized = number.normalize()
+    significant_digits = len(normalized.as_tuple().digits)
+    # float로 변환됐다가 16~17자리 잔차가 붙은 값만 15자리 표현으로 정리한다.
+    if 16 <= significant_digits <= 17 and ("." in cleaned or "e" in cleaned.lower()):
+        candidate = Decimal(f"{val:.15g}").normalize()
+        candidate_digits = len(candidate.as_tuple().digits)
+        if (
+            candidate_digits <= 13
+            and significant_digits - candidate_digits >= 3
+            and math.isclose(float(candidate), val, rel_tol=1e-14, abs_tol=0.0)
+        ):
+            normalized = candidate
+    return format(normalized, "f")
 
 
 def _extract_math_text(elem: ET.Element) -> str:
@@ -322,6 +342,91 @@ def _extract_math_text(elem: ET.Element) -> str:
         if local_name(node.tag) == "t" and node.text:
             parts.append(node.text)
     return "".join(parts).strip()
+
+
+def _format_alpha(num: int) -> str:
+    value = max(1, num)
+    out = ""
+    while value:
+        value, rem = divmod(value - 1, 26)
+        out = chr(ord("a") + rem) + out
+    return out
+
+
+_ROMAN_PAIRS: tuple[tuple[int, str], ...] = (
+    (1000, "m"),
+    (900, "cm"),
+    (500, "d"),
+    (400, "cd"),
+    (100, "c"),
+    (90, "xc"),
+    (50, "l"),
+    (40, "xl"),
+    (10, "x"),
+    (9, "ix"),
+    (5, "v"),
+    (4, "iv"),
+    (1, "i"),
+)
+
+
+def _int_to_roman(num: int) -> str:
+    if num <= 0:
+        return str(num)
+    n = min(num, 3999)
+    out: list[str] = []
+    for val, sym in _ROMAN_PAIRS:
+        while n >= val:
+            out.append(sym)
+            n -= val
+    return "".join(out)
+
+
+def _format_auto_number(num: int, number_type: str) -> str:
+    """PowerPoint 자동 번호 형식을 마커 문자열로 바꾼다."""
+    if number_type in ("circleNumDbPlain", "circleNumWdWhitePlain"):
+        return chr(0x2460 + num - 1) if 1 <= num <= 20 else str(num)
+    bases = {
+        "arabic": str(num),
+        "alphaLc": _format_alpha(num),
+        "alphaUc": _format_alpha(num).upper(),
+        "romanLc": _int_to_roman(max(1, num)),
+        "romanUc": _int_to_roman(max(1, num)).upper(),
+    }
+    for base, value in bases.items():
+        for suffix, ending in (("Period", "."), ("ParenR", ")"), ("ParenBoth", ")"), ("Plain", "")):
+            if number_type == base + suffix:
+                return f"({value}{ending}" if suffix == "ParenBoth" else f"{value}{ending}"
+    return f"{num}."
+
+
+def _own_bullet(ppr: ET.Element | None) -> ET.Element | None:
+    """문단에 직접 적힌 글머리 요소. 여럿이면 없음 > 번호 > 기호 순으로 고른다."""
+    if ppr is None:
+        return None
+    for name in ("buNone", "buAutoNum", "buChar", "buBlip"):
+        if (bullet := ppr.find(qn(NS_A, name))) is not None:
+            return bullet
+    return None
+
+
+def _list_style_numbers(lst_style: ET.Element | None) -> dict[int, ET.Element]:
+    """글상자 `lstStyle`에서 자동 번호를 쓰는 레벨과 그 번호 요소."""
+    numbers: dict[int, ET.Element] = {}
+    if lst_style is not None:
+        for level in range(9):
+            bullet = _own_bullet(lst_style.find(qn(NS_A, f"lvl{level + 1}pPr")))
+            if bullet is not None and local_name(bullet.tag) == "buAutoNum":
+                numbers[level] = bullet
+    return numbers
+
+
+def _auto_number_format(auto: ET.Element) -> tuple[str, int]:
+    """`buAutoNum`의 번호 형식과 시작 번호."""
+    start = 1
+    with contextlib.suppress(ValueError):
+        start = max(0, int(auto.attrib.get("startAt", "1")))
+    return auto.attrib.get("type", "arabicPeriod"), start
 
 
 def _extract_paragraphs_from_txbody(
@@ -343,14 +448,13 @@ def _extract_paragraphs_from_txbody(
                 if def_rpr is not None and "sz" in def_rpr.attrib:
                     with contextlib.suppress(ValueError):
                         lvl_fonts[lvl_idx - 1] = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
+    lvl_numbers = _list_style_numbers(lst_style)
 
     paragraphs: list[RawPptxParagraph] = []
+    counters: dict[int, tuple[tuple[str, int], int]] = {}
     for p_el in tx_body.findall(qn(NS_A, "p")):
         ppr = p_el.find(qn(NS_A, "pPr"))
         level = 0
-        is_bullet = False
-        is_numbered = False
-        explicit_no_bullet = False
         p_def_font: float | None = None
 
         if ppr is not None:
@@ -358,19 +462,17 @@ def _extract_paragraphs_from_txbody(
                 level = max(0, int(ppr.attrib.get("lvl", "0")))
             except ValueError:
                 level = 0
-            if ppr.find(qn(NS_A, "buNone")) is not None:
-                explicit_no_bullet = True
-            elif ppr.find(qn(NS_A, "buAutoNum")) is not None:
-                is_bullet = True
-                is_numbered = True
-            elif (
-                ppr.find(qn(NS_A, "buChar")) is not None or ppr.find(qn(NS_A, "buBlip")) is not None
-            ):
-                is_bullet = True
             def_rpr = ppr.find(qn(NS_A, "defRPr"))
             if def_rpr is not None and "sz" in def_rpr.attrib:
                 with contextlib.suppress(ValueError):
                     p_def_font = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
+
+        bullet = _own_bullet(ppr)
+        if bullet is None:
+            bullet = lvl_numbers.get(level)
+        bullet_kind = local_name(bullet.tag) if bullet is not None else ""
+        explicit_no_bullet = bullet_kind == "buNone"
+        is_bullet = bullet_kind in ("buAutoNum", "buChar", "buBlip")
 
         pieces: list[str] = []
         run_fonts: list[float] = []
@@ -443,6 +545,19 @@ def _extract_paragraphs_from_txbody(
         else:
             eff_font = default_font_size
 
+        for deeper_level in [active for active in counters if active > level]:
+            del counters[deeper_level]
+        number_marker = ""
+        is_numbered = bullet is not None and bullet_kind == "buAutoNum"
+        if bullet is not None and is_numbered:
+            signature = _auto_number_format(bullet)
+            previous = counters.get(level)
+            value = previous[1] + 1 if previous and previous[0] == signature else signature[1]
+            counters[level] = (signature, value)
+            number_marker = _format_auto_number(value, signature[0])
+        else:
+            counters.pop(level, None)
+
         is_bold = total_chars > 0 and (bold_chars / total_chars) >= 0.65
         is_italic = total_chars > 0 and (italic_chars / total_chars) >= 0.65
         paragraphs.append(
@@ -451,6 +566,7 @@ def _extract_paragraphs_from_txbody(
                 level=level,
                 is_bullet=is_bullet,
                 is_numbered=is_numbered,
+                number_marker=number_marker,
                 font_size=eff_font,
                 is_bold=is_bold,
                 is_italic=is_italic,
