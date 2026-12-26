@@ -388,6 +388,46 @@ def test_synonyms_and_title_weighting(tmp_path: Path) -> None:
         assert expanded.hits[0].label == "제1조"
 
 
+def test_amounts_in_jo_are_not_article_numbers(tmp_path: Path) -> None:
+    lines = [
+        "제1조(예산) 연간 예산은 12조원이다. 사업비는 1조 5천억이다.",
+        "제12조(원칙) 지출은 승인을 받는다.",
+        "부칙",
+        "이 규정은 2025-01-01부터 시행한다.",
+    ]
+    with DocumentIndex(tmp_path / "amount.db") as index:
+        index.index_parsed_document(
+            _document("예산.pdf", "\n".join(lines)),
+            doc_type="provision",
+            version_insert_date_ms=_date_ms("2025-01-01"),
+        )
+        for query in ("12조원", "예산 12조원", "1조 5천억"):
+            hits = search_provisions(index, query, as_of="2025-06-01").hits
+            assert "제1조" in [hit.label for hit in hits], query
+        for query in ("12조", "제12조 원칙", "12조 원칙"):
+            hits = search_provisions(index, query, as_of="2025-06-01").hits
+            assert [hit.label for hit in hits] == ["제12조"], query
+
+
+@pytest.mark.parametrize("query", ["ABC", "abc"])
+def test_compatibility_characters_match(tmp_path: Path, query: str) -> None:
+    lines = [
+        "제1조(대상) \uff21\uff22\uff23 장비를 다룬다.",
+        "제2조(기타) 다른 내용이다.",
+        "부칙",
+        "이 규정은 2025-01-01부터 시행한다.",
+    ]
+    with DocumentIndex(tmp_path / "wide.db") as index:
+        index.index_parsed_document(
+            _document("장비.pdf", "\n".join(lines)),
+            doc_type="provision",
+            version_insert_date_ms=_date_ms("2025-01-01"),
+        )
+        hits = search_provisions(index, query, as_of="2025-06-01").hits
+
+    assert [hit.label for hit in hits] == ["제1조"]
+
+
 def test_performance_200_versions_300_articles() -> None:
     with DocumentIndex(":memory:") as index:
         documents: list[tuple[Any, ...]] = []

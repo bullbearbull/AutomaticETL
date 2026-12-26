@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -14,6 +15,11 @@ from autoetl.docindex.store import DocumentIndex
 from autoetl.docindex.tokenizer import extract_index_tokens, extract_query_terms
 
 _ARTICLE_QUERY_RE = re.compile(r"제?\s*(\d+)\s*조(?:\s*의\s*(\d+))?(?:\s*제?\s*(\d+)\s*항)?")
+# '12조원', '1조 5천억'은 금액이다. '제'를 붙였거나 '원칙'처럼 이어지면 조항 번호로 본다.
+_AMOUNT_RE = re.compile(
+    r"(?<!제)(?<!제 )(?<![\d,.])\d[\d,.]*\s*조\s*(?:\d[\d,]*\s*[천백십]?\s*억|[천백십]\s*억|"
+    r"(?:원|달러|유로|위안|엔)(?=[^가-힣]|$|[은는이가을를의에과와도씩짜대]|규모|이상|이하|정도|가량|어치))"
+)
 _ARTICLE_LABEL_RE = re.compile(r"제?\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
 _PARAGRAPH_LABEL_RE = re.compile(r"제?\s*(\d+)\s*항")
 _ASCII_TERM_RE = re.compile(r"[0-9a-z]")
@@ -143,10 +149,26 @@ def _paragraph_number(label: str) -> int | None:
     return int(match.group(1)) if match is not None else None
 
 
-def _query_article_reference(query: str) -> _ArticleReference | None:
-    match = _ARTICLE_QUERY_RE.search(query)
-    if match is None:
+def _article_matches(query: str) -> list[re.Match[str]]:
+    """질의에서 조항 번호를 찾는다. 금액의 '조'는 뺀다."""
+    amounts = [match.span() for match in _AMOUNT_RE.finditer(query)]
+    return [
+        match
+        for match in _ARTICLE_QUERY_RE.finditer(query)
+        if not any(start <= match.start(1) < end for start, end in amounts)
+    ]
+
+
+def _without_spans(query: str, matches: Sequence[re.Match[str]]) -> str:
+    for match in reversed(matches):
+        query = f"{query[: match.start()]} {query[match.end() :]}"
+    return query
+
+
+def _query_article_reference(matches: Sequence[re.Match[str]]) -> _ArticleReference | None:
+    if not matches:
         return None
+    match = matches[0]
     paragraph = int(match.group(3)) if match.group(3) is not None else None
     return _ArticleReference(int(match.group(1)), int(match.group(2) or 0), paragraph)
 
@@ -154,7 +176,8 @@ def _query_article_reference(query: str) -> _ArticleReference | None:
 def _ancestors(provision_id: str, parents: Mapping[str, _Parent]) -> list[_Parent]:
     chain: list[_Parent] = []
     seen: set[str] = set()
-    current = parents[provision_id].parent_id
+    row = parents.get(provision_id)
+    current = row.parent_id if row is not None else None
     while current is not None and current not in seen:
         seen.add(current)
         parent = parents.get(current)
@@ -164,6 +187,23 @@ def _ancestors(provision_id: str, parents: Mapping[str, _Parent]) -> list[_Paren
         current = parent.parent_id
     chain.reverse()
     return chain
+
+
+def _load_parents(conn: sqlite3.Connection, doc_id: str | None) -> dict[str, _Parent]:
+    parent_rows = conn.execute(
+        "SELECT provision_id, parent_id, kind, label FROM provisions"
+        + (" WHERE doc_id = ?" if doc_id is not None else ""),
+        (doc_id,) if doc_id is not None else (),
+    ).fetchall()
+    return {
+        str(row["provision_id"]): _Parent(
+            str(row["provision_id"]),
+            str(row["parent_id"]) if row["parent_id"] is not None else None,
+            str(row["kind"]),
+            str(row["label"]),
+        )
+        for row in parent_rows
+    }
 
 
 def _article_for(provision_id: str, parents: Mapping[str, _Parent]) -> tuple[int, int] | None:
@@ -178,14 +218,19 @@ def _article_for(provision_id: str, parents: Mapping[str, _Parent]) -> tuple[int
     return None
 
 
+def _folded(text: str) -> str:
+    """색인 토큰과 같은 방식으로 호환 문자와 대소문자를 맞춘다."""
+    return unicodedata.normalize("NFKC", text).lower()
+
+
 def _match_terms(terms: Sequence[str], heading: str, text: str) -> tuple[list[str], int, int]:
     heading_tokens: set[str] | None = None
     text_tokens: set[str] | None = None
     matched: list[str] = []
     title_hits = 0
     text_hits = 0
-    low_heading = heading.lower()
-    low_text = text.lower()
+    low_heading = _folded(heading)
+    low_text = _folded(text)
     for term in terms:
         if _ASCII_TERM_RE.search(term):
             if heading_tokens is None or text_tokens is None:
@@ -296,8 +341,9 @@ def search_provisions(
             ),
         )
 
-    reference = _query_article_reference(query)
-    lexical_query = _ARTICLE_QUERY_RE.sub(" ", query) if reference is not None else query
+    article_matches = _article_matches(query)
+    reference = _query_article_reference(article_matches)
+    lexical_query = _without_spans(query, article_matches)
     terms = _expand_terms(lexical_query, synonyms)
     if not terms and reference is None:
         return _result(
@@ -312,20 +358,6 @@ def search_provisions(
             message=f"{as_of}에 유효한 조항 중 질의와 일치하는 조항이 없습니다.",
         )
 
-    parent_rows = conn.execute(
-        "SELECT provision_id, parent_id, kind, label FROM provisions" + scope_sql,
-        (doc_id,) if doc_id is not None else (),
-    ).fetchall()
-    parents = {
-        str(row["provision_id"]): _Parent(
-            str(row["provision_id"]),
-            str(row["parent_id"]) if row["parent_id"] is not None else None,
-            str(row["kind"]),
-            str(row["label"]),
-        )
-        for row in parent_rows
-    }
-
     conditions = [
         "p.effective_start_date <= ?",
         "p.effective_end_date >= ?",
@@ -334,16 +366,6 @@ def search_provisions(
     if doc_id is not None:
         conditions.append("p.doc_id = ?")
         params.append(doc_id)
-    if terms and reference is None:
-        term_conditions: list[str] = []
-        for term in terms[:32]:
-            term_conditions.append(
-                "(instr(lower(p.label), ?) > 0 OR instr(lower(p.title), ?) > 0 "
-                "OR instr(lower(p.text), ?) > 0)"
-            )
-            params.extend((term, term, term))
-        conditions.append("(" + " OR ".join(term_conditions) + ")")
-
     rows = conn.execute(
         "SELECT p.provision_id, p.doc_id, d.source_path, d.title AS document_title, "
         "p.kind, p.label, p.title, p.text, "
@@ -353,6 +375,20 @@ def search_provisions(
         "WHERE " + " AND ".join(conditions),
         params,
     ).fetchall()
+    if reference is None and any(_ASCII_TERM_RE.search(term) for term in terms):
+        # 영문·숫자 검색어는 토큰을 나누기 전에 글자가 있는 후보만 남긴다. SQLite의 lower()는
+        # 호환 문자를 맞추지 않으므로 여기서 거른다.
+        rows = [
+            row
+            for row in rows
+            if (folded := _folded(f"{row['label']} {row['title']} {row['text']}"))
+            and any(term in folded for term in terms)
+        ]
+    parents = (
+        _load_parents(conn, doc_id)
+        if reference is not None or any(row["parent_id"] is not None for row in rows)
+        else {}
+    )
 
     scored: list[tuple[float, str, str, str, sqlite3.Row, list[str]]] = []
     term_count = max(len(terms), 1)
