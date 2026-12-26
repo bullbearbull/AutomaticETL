@@ -133,6 +133,15 @@ def _clean_doc_fields(text: str) -> str:
     return "".join(out)
 
 
+def _slice_utf16(text: str, start_cp: int, end_cp: int) -> str:
+    """UTF-16 코드 단위(ccp) 구간을 문자열에서 잘라낸다."""
+    raw = text.encode("utf-16le")
+    part = raw[max(0, start_cp) * 2 : max(0, end_cp) * 2]
+    if len(part) % 2 == 1:
+        part = part[:-1]
+    return part.decode("utf-16le", errors="replace")
+
+
 def _decode_piece_table(word_doc: bytes, table_stm: bytes, fc_clx: int, lcb_clx: int) -> str:
     """`Table` 스트림의 `Clx` → `Pcdt`(`PlcPcd`) 피스 테이블로 전체 문서 문자 스트림을 복원한다."""
     if lcb_clx <= 0 or fc_clx + lcb_clx > len(table_stm):
@@ -468,20 +477,33 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
     fc_clx, lcb_clx = struct.unpack_from("<II", word_doc, clx_pair_off)
     full_text = _decode_piece_table(word_doc, table_stm, fc_clx, lcb_clx)
 
+    def _fclcb(pair_idx: int) -> tuple[int, int]:
+        off = fclcb_base + pair_idx * 8
+        if pair_idx >= cb_fclcb or off + 8 > len(word_doc):
+            return 0, 0
+        return struct.unpack_from("<II", word_doc, off)
+
     # 서브문서 경계 분할 (ccpText -> ccpFtn -> ccpHdd -> ccpMcr -> ccpAtn -> ccpEdn -> ccpTxbx)
+    # ccp는 16비트 코드 단위이므로 비BMP 문자(이모지 등)가 있어도 밀리지 않게 바이트로 자른다
+
+    def _sub_doc(start_cp: int, count_cp: int) -> str:
+        if count_cp <= 0:
+            return ""
+        return _slice_utf16(full_text, start_cp, start_cp + count_cp)
+
     pos = 0
-    body_text = full_text[pos : pos + ccp_text] if ccp_text > 0 else full_text
+    body_text = _sub_doc(pos, ccp_text) if ccp_text > 0 else full_text
     pos += ccp_text
-    ftn_text = full_text[pos : pos + ccp_ftn] if ccp_ftn > 0 else ""
+    ftn_text = _sub_doc(pos, ccp_ftn)
     pos += ccp_ftn
-    hdd_text = full_text[pos : pos + ccp_hdd] if ccp_hdd > 0 else ""
+    hdd_text = _sub_doc(pos, ccp_hdd)
     pos += ccp_hdd
     pos += _lw(6)  # ccpMcr (macro)
-    atn_text = full_text[pos : pos + ccp_atn] if ccp_atn > 0 else ""
+    atn_text = _sub_doc(pos, ccp_atn)
     pos += ccp_atn
-    edn_text = full_text[pos : pos + ccp_edn] if ccp_edn > 0 else ""
+    edn_text = _sub_doc(pos, ccp_edn)
     pos += ccp_edn
-    txbx_text = full_text[pos : pos + ccp_txbx] if ccp_txbx > 0 else ""
+    txbx_text = _sub_doc(pos, ccp_txbx)
 
     seq_counter = [0]
     segments = _parse_doc_body_stream(body_text, seq_counter)
@@ -520,23 +542,69 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
             )
         )
 
-    headers_list = _split_nonempty_chunks(hdd_text)[:4]
+    headers_list: list[str] = []
+    footers_list: list[str] = []
+    fc_plcf_hdd, lcb_plcf_hdd = _fclcb(11)
+    if ccp_hdd > 0 and lcb_plcf_hdd >= 12 and fc_plcf_hdd + lcb_plcf_hdd <= len(table_stm):
+        hdd_cps = struct.unpack_from(f"<{lcb_plcf_hdd // 4}I", table_stm, fc_plcf_hdd)
+        # 앞 6개 스토리는 각주/미주 구분선이고, 그 뒤 6개씩이 섹션별 머리글·바닥글이다
+        # 묶음 순서: 짝수 머리글, 홀수 머리글, 짝수 바닥글, 홀수 바닥글, 첫 쪽 머리글, 첫 쪽 바닥글
+        for story_i in range(6, len(hdd_cps) - 2):
+            group_i = (story_i - 6) % 6
+            start_cp = hdd_cps[story_i]
+            end_cp = hdd_cps[story_i + 1]
+            if end_cp <= start_cp:
+                continue
+            story = _slice_utf16(hdd_text, start_cp, end_cp)
+            if story.endswith("\r"):
+                story = story[:-1]  # 끝의 가드 문단 표시는 스토리 내용이 아니다
+            target = headers_list if group_i in (0, 1, 4) else footers_list
+            for ln in _split_nonempty_chunks(story):
+                if ln not in target:
+                    target.append(ln)
+        headers_list = headers_list[:4]
+        footers_list = footers_list[:4]
+    else:
+        headers_list = _split_nonempty_chunks(hdd_text)[:4]
     footnotes_list = [
         (str(i + 1), ln) for i, ln in enumerate(_split_nonempty_chunks(ftn_text, deduplicate=False))
     ]
     endnotes_list = [
         (str(i + 1), ln) for i, ln in enumerate(_split_nonempty_chunks(edn_text, deduplicate=False))
     ]
-    comments_list = [
-        DocxCommentEntry(
-            comment_id=str(i + 1),
-            author="DOC 검토 주석",
-            initials="",
-            date="",
-            text=ln,
-        )
-        for i, ln in enumerate(_split_nonempty_chunks(atn_text, deduplicate=False))
-    ]
+    comments_list: list[DocxCommentEntry] = []
+    fc_plcfand_txt, lcb_plcfand_txt = _fclcb(5)
+    if ccp_atn > 0 and lcb_plcfand_txt >= 12 and fc_plcfand_txt + lcb_plcfand_txt <= len(table_stm):
+        and_cps = struct.unpack_from(f"<{lcb_plcfand_txt // 4}I", table_stm, fc_plcfand_txt)
+        # 구간 하나가 주석 하나다(문단이 여러 개여도 같은 주석으로 묶는다)
+        for i in range(len(and_cps) - 2):
+            start_cp, end_cp = and_cps[i], and_cps[i + 1]
+            if end_cp <= start_cp:
+                continue
+            lines = _split_nonempty_chunks(
+                _slice_utf16(atn_text, start_cp, end_cp), deduplicate=False
+            )
+            if lines:
+                comments_list.append(
+                    DocxCommentEntry(
+                        comment_id=str(len(comments_list) + 1),
+                        author="DOC 검토 주석",
+                        initials="",
+                        date="",
+                        text="\n".join(lines),
+                    )
+                )
+    else:
+        comments_list = [
+            DocxCommentEntry(
+                comment_id=str(i + 1),
+                author="DOC 검토 주석",
+                initials="",
+                date="",
+                text=ln,
+            )
+            for i, ln in enumerate(_split_nonempty_chunks(atn_text, deduplicate=False))
+        ]
 
     pages: list[RawDocxPage] = []
     usable_h = _DEFAULT_PAGE_H - 144.0
@@ -553,6 +621,7 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
             column_count=1,
             column_space_pt=18.0,
             headers=list(headers_list),
+            footers=list(footers_list),
         )
         pages.append(pg)
         return pg

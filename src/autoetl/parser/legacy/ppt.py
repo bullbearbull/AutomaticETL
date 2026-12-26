@@ -454,9 +454,8 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
     slide_w = _DEFAULT_SLIDE_W
     slide_h = _DEFAULT_SLIDE_H
     slide_entries: list[tuple[int, int, list[tuple[int, str]]]] = []
-    notes_by_slide_id: dict[int, list[str]] = {}
+    notes_by_notes_id: dict[int, list[str]] = {}
     global_slide_hf: dict[str, str] = {}
-    notes_hf: dict[str, str] = {}
 
     if doc_range is not None:
         for _ver, inst, rtype, ps, pe in _iter_ppt_records(ppt_doc, doc_range[0], doc_range[1]):
@@ -465,12 +464,8 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
                 if 1000 <= sx <= 30000 and 1000 <= sy <= 30000:
                     slide_w = round(sx / 8.0, 2)
                     slide_h = round(sy / 8.0, 2)
-            elif rtype == _RT_HEADERS_FOOTERS:
-                hf_parsed = _parse_headers_footers_container(ppt_doc, ps, pe)
-                if inst == 3:
-                    global_slide_hf.update(hf_parsed)
-                elif inst == 4:
-                    notes_hf.update(hf_parsed)
+            elif rtype == _RT_HEADERS_FOOTERS and inst == 3:
+                global_slide_hf.update(_parse_headers_footers_container(ppt_doc, ps, pe))
             elif rtype == _RT_SLIDE_LIST_WITH_TEXT and inst in (0, 2):
                 cur_persist_ref = -1
                 cur_slide_id = -1
@@ -483,7 +478,7 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
                         return
                     if is_notes:
                         if cur_slide_id > 0 and cur_texts:
-                            notes_by_slide_id.setdefault(cur_slide_id, []).extend(
+                            notes_by_notes_id.setdefault(cur_slide_id, []).extend(
                                 t for _, t in cur_texts
                             )
                     else:
@@ -515,7 +510,7 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
     for s_idx, (persist_ref, slide_id, slwt_texts) in enumerate(slide_entries, start=1):
         combined: list[tuple[int, str]] = list(slwt_texts)
         seen_norm = Counter(" ".join(t.split()) for _, t in combined)
-        notes_texts: list[str] = list(notes_by_slide_id.get(slide_id, ()))
+        notes_texts: list[str] = []
         slide_tables: list[RawPptxTable] = []
         slide_hf: dict[str, str] = dict(global_slide_hf)
 
@@ -549,14 +544,10 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
                     for _av, _ai, art, aps, ape in _iter_ppt_records(ppt_doc, s_start, s_end):
                         if art == _RT_SLIDE_ATOM and ape - aps >= 20:
                             notes_id = int(struct.unpack_from("<I", ppt_doc, aps + 16)[0])
-                            if notes_id in notes_by_slide_id and not notes_texts:
-                                notes_texts.extend(notes_by_slide_id[notes_id])
+                            if notes_id in notes_by_notes_id and not notes_texts:
+                                notes_texts.extend(notes_by_notes_id[notes_id])
                         elif art == _RT_HEADERS_FOOTERS:
                             slide_hf.update(_parse_headers_footers_container(ppt_doc, aps, ape))
-
-        if not slide_hf and notes_hf:
-            for k, v in notes_hf.items():
-                slide_hf.setdefault(k, v)
 
         shapes: list[RawPptxShape] = []
         y_cursor = 36.0

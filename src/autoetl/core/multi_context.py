@@ -346,6 +346,7 @@ def _stage_xlsx_tables(
         raise InputError(f"XLSX 파일을 읽지 못했다({xlsx_path.name}): {exc}") from exc
 
     file_sha = doc.document.sha256
+    warnings.extend(doc.warnings)
     staged: list[_StagedTable] = []
     idx = counter_start
 
@@ -362,17 +363,20 @@ def _stage_xlsx_tables(
             continue
 
         for t_idx, tbl in enumerate(non_empty_tables):
+            suffix_label = f"_{t_idx + 1}" if len(non_empty_tables) > 1 else ""
+            display = f"{xlsx_path.name}::{sheet_title}{suffix_label}"
             titles, rows, title_rows = _titles_and_rows(tbl)
+            if not rows:
+                warnings.append(f"{display} 표에 데이터 행이 없어 건너뛰었다.")
+                continue
             headers = column_names(titles)
             untitled = mostly_untitled(titles, rows)
-            suffix_label = f"_{t_idx + 1}" if len(non_empty_tables) > 1 else ""
             raw_table_name = (
                 f"{sheet_title}{suffix_label}"
                 if single_file_mode
                 else f"{xlsx_path.stem}_{sheet_title}{suffix_label}"
             )
-            display = f"{xlsx_path.name}::{sheet_title}{suffix_label}"
-            csv_path, size_bytes = _write_rows_to_temp_csv(
+            csv_path, _ = _write_rows_to_temp_csv(
                 temp_dir,
                 f"staged_xlsx_{idx}.csv",
                 headers,
@@ -392,7 +396,7 @@ def _stage_xlsx_tables(
                     for i, h in enumerate(headers)
                 ],
                 row_count=len(rows),
-                size_bytes=size_bytes,
+                size_bytes=doc.document.file_size_bytes,
                 applied_normalizations=["xlsx_sheet_extracted"],
                 warnings=title_row_warnings(display, title_rows, untitled),
                 upper_titles=[found[1:] for found in titles],

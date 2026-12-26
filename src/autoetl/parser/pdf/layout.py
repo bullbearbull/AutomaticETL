@@ -267,6 +267,8 @@ class _HfZoneIndex:
     # 서명 → {페이지: {페이지 가장자리로부터의 거리}}
     header_positions: dict[str, dict[int, set[float]]]
     footer_positions: dict[str, dict[int, set[float]]]
+    alternating_headers: frozenset[str]
+    alternating_footers: frozenset[str]
     # 같은 영역 안에서 여러 줄에 걸쳐 반복되는, 숫자만 다른 표 행 서명
     row_pattern_headers: frozenset[str]
     row_pattern_footers: frozenset[str]
@@ -281,7 +283,10 @@ class _HfZoneIndex:
         return positions.get(signature, {})
 
     def is_repeated(self, signature: str, *, top: bool) -> bool:
-        return len(self._positions(signature, top=top)) >= self.threshold
+        alternating = self.alternating_headers if top else self.alternating_footers
+        return len(self._positions(signature, top=top)) >= self.threshold or (
+            signature in alternating
+        )
 
     def is_row_pattern(self, signature: str, *, top: bool) -> bool:
         row_patterns = self.row_pattern_headers if top else self.row_pattern_footers
@@ -312,7 +317,10 @@ class _HfZoneIndex:
             for anchors in self._positions(signature, top=top).values()
             if any(abs(anchor - anchor_y) <= tolerance for anchor in anchors)
         )
-        return pages_at_y >= self.threshold
+        if pages_at_y >= self.threshold:
+            return True
+        alternating = self.alternating_headers if top else self.alternating_footers
+        return signature in alternating and pages_at_y >= 2
 
 
 def in_top_page_number_zone(top: float, page_height: float) -> bool:
@@ -410,6 +418,30 @@ def _collect_row_pattern_signatures(
     return frozenset(patterns)
 
 
+def _find_alternating_signatures(
+    positions: dict[str, dict[int, set[float]]],
+    threshold: int,
+    tolerance: float,
+) -> frozenset[str]:
+    """홀수·짝수 페이지에서 번갈아 같은 높이에 나타나는 머리글/바닥글 서명을 찾는다."""
+    page_counts = {signature: len(pages) for signature, pages in positions.items()}
+    candidates = [signature for signature, count in page_counts.items() if count >= 2]
+    alternating: set[str] = set()
+    for idx, first in enumerate(candidates):
+        first_pages = positions[first]
+        first_anchors = [y for anchors in first_pages.values() for y in anchors]
+        for second in candidates[idx + 1 :]:
+            second_pages = positions[second]
+            if first_pages.keys() & second_pages.keys():
+                continue
+            if page_counts[first] + page_counts[second] < threshold:
+                continue
+            second_anchors = [y for anchors in second_pages.values() for y in anchors]
+            if any(abs(a - b) <= tolerance for a in first_anchors for b in second_anchors):
+                alternating.update((first, second))
+    return frozenset(alternating)
+
+
 def _index_hf_zones(pages: list[RawPageData]) -> _HfZoneIndex:
     """모든 페이지의 상·하단 영역 줄과 서명 위치를 한 번에 모은다."""
     threshold = max(2, int(len(pages) * 0.6)) if len(pages) >= 3 else 9999
@@ -454,12 +486,25 @@ def _index_hf_zones(pages: list[RawPageData]) -> _HfZoneIndex:
         signature for signature, n_pages in body_page_counts.items() if n_pages >= body_threshold
     )
 
+    position_tolerance = max(
+        _HF_SAME_POSITION_MIN_PT,
+        max((page.height for page in pages), default=0.0) * _HF_SAME_POSITION_RATIO,
+    )
+    alternating_headers = _find_alternating_signatures(
+        header_positions, threshold, position_tolerance
+    )
+    alternating_footers = _find_alternating_signatures(
+        footer_positions, threshold, position_tolerance
+    )
+
     return _HfZoneIndex(
         threshold=threshold,
         top_lines=top_lines,
         bottom_lines=bottom_lines,
         header_positions=header_positions,
         footer_positions=footer_positions,
+        alternating_headers=alternating_headers,
+        alternating_footers=alternating_footers,
         row_pattern_headers=_collect_row_pattern_signatures(top_lines, body_signature_counts),
         row_pattern_footers=_collect_row_pattern_signatures(bottom_lines, body_signature_counts),
         body_signature_counts=body_signature_counts,
@@ -713,10 +758,44 @@ def _split_into_reading_groups(
             continue
 
         gutters = _find_vertical_gutters_in_band(band_lines, page_w, body_font_size)
+        head_banners: list[TextLine] = []
+        tail_banners: list[TextLine] = []
+        column_lines = band_lines
+        # 두 단 사이를 가로지르며 위·아래로 떨어진 줄은 배너로 떼어 다단 탐지를 지킨다.
+        band_mid_x = (min(ln.x0 for ln in band_lines) + max(ln.x1 for ln in band_lines)) / 2.0
+        crossing = [
+            ln for ln in band_lines if ln.x0 < band_mid_x - 2.0 and ln.x1 > band_mid_x + 2.0
+        ]
+        if 0 < len(crossing) < len(band_lines):
+            crossing_set = set(crossing)
+            others = [ln for ln in band_lines if ln not in crossing_set]
+            min_y = min(ln.y_center for ln in others)
+            max_y = max(ln.y_center for ln in others)
+            head = sorted(
+                (ln for ln in crossing if ln.y_center < min_y),
+                key=lambda ln: (ln.top, ln.x0),
+            )
+            tail = sorted(
+                (ln for ln in crossing if ln.y_center > max_y),
+                key=lambda ln: (ln.top, ln.x0),
+            )
+            if head or tail:
+                banner_set = set(head) | set(tail)
+                without_banners = [ln for ln in band_lines if ln not in banner_set]
+                split_gutters = _find_vertical_gutters_in_band(
+                    without_banners, page_w, body_font_size
+                )
+                if split_gutters:
+                    gutters = split_gutters
+                    column_lines = without_banners
+                    head_banners = head
+                    tail_banners = tail
         if not gutters:
             raw_groups.append((False, 0, band_lines))
             continue
 
+        if head_banners:
+            raw_groups.append((False, 0, head_banners))
         n_cols = len(gutters) + 1
         max_cols = max(max_cols, n_cols)
         for g in gutters:
@@ -724,7 +803,7 @@ def _split_into_reading_groups(
                 detected_gutters.append(g)
 
         col_buckets: list[list[TextLine]] = [[] for _ in range(n_cols)]
-        for ln in band_lines:
+        for ln in column_lines:
             cx = (ln.x0 + ln.x1) / 2.0
             col_idx = 0
             for g in gutters:
@@ -736,6 +815,8 @@ def _split_into_reading_groups(
             if bucket:
                 bucket.sort(key=lambda ln: (ln.top, ln.x0))
                 raw_groups.append((True, ci, bucket))
+        if tail_banners:
+            raw_groups.append((False, 0, tail_banners))
 
     # 연속된 단일 컬럼 구간을 병합해 문단의 마지막 짧은 줄이 깨지지 않게 유지
     reading_groups: list[tuple[int, list[TextLine]]] = []

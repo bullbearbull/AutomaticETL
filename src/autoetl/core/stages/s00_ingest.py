@@ -402,7 +402,7 @@ def _sample_field_counts(
     """
     try:
         lines = [*sample, ""] if may_be_cut else sample
-        counts = [len(row) for row in csv.reader(lines, delimiter=delimiter)]
+        counts = [len(row) for row in csv.reader(lines, delimiter=delimiter, skipinitialspace=True)]
         if may_be_cut:
             last = counts.pop()
             if last and not any(counts):
@@ -410,7 +410,10 @@ def _sample_field_counts(
         return [count for count in counts if count], True
     except csv.Error:
         counts = [
-            len(row) for line in sample for row in csv.reader([line], delimiter=delimiter) if row
+            len(row)
+            for line in sample
+            for row in csv.reader([line], delimiter=delimiter, skipinitialspace=True)
+            if row
         ]
         return counts, False
 
@@ -437,13 +440,21 @@ def _sample_quotes_are_aligned(sample: list[str], delimiter: str) -> bool:
                     return False
                 quoted = True
                 field_start = False
+            elif field_start and char == " ":
+                pass
             else:
                 field_start = char in (delimiter, "\r", "\n")
             index += 1
     return True
 
 
-def _choose_delimiter(load_path: Path, path: Path) -> str:
+def _has_spaced_quotes(sample: list[str], delimiter: str) -> bool:
+    """필드 첫머리 빈칸 뒤에 큰따옴표를 둔 파일인가."""
+    pattern = re.compile(f'(?:^|{re.escape(delimiter)}) +"')
+    return any(pattern.search(line) for line in sample)
+
+
+def _choose_delimiter(load_path: Path, path: Path) -> tuple[str, list[str]]:
     """표본의 필드 수 일관성으로 구분자 후보를 고른다.
 
     표본은 물리 줄 단위로 제한하되 CSV 레코드 단위로 읽어 인용된 줄바꿈을
@@ -455,7 +466,7 @@ def _choose_delimiter(load_path: Path, path: Path) -> str:
     with _open_text(load_path) as source:
         sample = list(itertools.islice(source, DELIMITER_SAMPLE_LINES))
     if not sample:
-        return DELIMITER_CANDIDATES[0]
+        return DELIMITER_CANDIDATES[0], sample
     sample_is_full = len(sample) == DELIMITER_SAMPLE_LINES
     candidates: list[tuple[str, list[int], bool]] = []
     try:
@@ -481,7 +492,7 @@ def _choose_delimiter(load_path: Path, path: Path) -> str:
         if best is None or score > best:
             best = score
             chosen = delimiter
-    return chosen
+    return chosen, sample
 
 
 def _profile_kind(value: str) -> str:
@@ -548,7 +559,9 @@ def _digit_range_contains(data_rows: list[list[str]], index: int, digits: int) -
 def _rows_below(sample_rows: list[list[str]], count: int) -> list[list[str]]:
     """위쪽 `count`행이 헤더일 때 데이터가 확실한 행. 쪽마다 되풀이한 헤더는 뺀다."""
     top = sample_rows[:count]
-    below = sample_rows[HEADER_SCAN_LIMIT:] or sample_rows[count:]
+    below = sample_rows[HEADER_SCAN_LIMIT:]
+    if len(below) < MIN_HEADER_EVIDENCE:
+        below = sample_rows[count:]
     return [row for row in below if row not in top]
 
 
@@ -693,7 +706,7 @@ def column_names(titles: Sequence[Sequence[str]]) -> list[str]:
 
 
 def _scan_records(
-    path: Path, load_path: Path, delimiter: str
+    path: Path, load_path: Path, delimiter: str, *, skipinitialspace: bool = False
 ) -> tuple[list[list[str]], list[int], Counter[int], int]:
     """한 번의 스트리밍 순회로 표본·줄 위치·폭 분포·총 행 수를 모은다.
 
@@ -710,7 +723,7 @@ def _scan_records(
     last_line = 0
     try:
         with _open_text(load_path) as source:
-            reader = csv.reader(source, delimiter=delimiter)
+            reader = csv.reader(source, delimiter=delimiter, skipinitialspace=skipinitialspace)
             for row in reader:
                 last_line = reader.line_num
                 if not row:
@@ -732,10 +745,14 @@ def probe_source(path: Path) -> SourceSpec:
     """
     encoding, load_path, converted, warnings = _detect_encoding(path)
     try:
-        delimiter = _choose_delimiter(load_path, path)
+        delimiter, sample = _choose_delimiter(load_path, path)
         if delimiter not in DELIMITER_CANDIDATES:
             raise InputError(f"지원하지 않는 구분자다({path}).")
         sample_rows, sample_lines, widths, total = _scan_records(path, load_path, delimiter)
+        if _has_spaced_quotes(sample, delimiter):
+            spaced = _scan_records(path, load_path, delimiter, skipinitialspace=True)
+            if (spaced[3], spaced[1]) != (total, sample_lines):
+                sample_rows, sample_lines, widths, total = spaced
         if total == 0:
             raise InputError(f"빈 CSV: {path}")
         width, hits = widths.most_common(1)[0]
@@ -743,8 +760,10 @@ def probe_source(path: Path) -> SourceSpec:
             consistency = hits / total
             warnings.append(f"필드 수가 일관되지 않다(최빈 {width}칸, 일치 비율 {consistency:.3f})")
         # 프로파일은 헤더 검사 구간 뒤의 행으로 한다(검사 구간 행이 프로파일을
-        # 오염시키지 않게). 표본이 검사 구간보다 짧으면 첫 행만 빼고 쓴다.
-        profile_rows = sample_rows[HEADER_SCAN_LIMIT:] or sample_rows[1:]
+        # 오염시키지 않게). 표본이 검사 구간보다 짧으면 마지막 행만 쓴다.
+        profile_rows = sample_rows[HEADER_SCAN_LIMIT:]
+        if not profile_rows and len(sample_rows) > 1:
+            profile_rows = sample_rows[-1:]
         first_title, numeric_header = 0, False
         if lower := find_lower_titles(sample_rows):
             first_title, header_rows = lower
