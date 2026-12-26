@@ -56,7 +56,7 @@ def test_hidden_slides_keep_pdf_page_numbers_aligned(
             arg.split("=", 1)[1] for arg in cmd if arg.startswith("-env:UserInstallation=")
         )
         profile_dir = Path(unquote(urlparse(profile_uri).path))
-        config = (profile_dir / "registrymodifications.xcu").read_text(encoding="utf-8")
+        config = (profile_dir / "user" / "registrymodifications.xcu").read_text(encoding="utf-8")
         page_count = 3 if "ExportHiddenSlides" in config and "<value>true</value>" in config else 2
         (out_dir / f"{source.stem}.pdf").write_text(f"pages={page_count}", encoding="ascii")
         return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
