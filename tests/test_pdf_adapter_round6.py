@@ -154,7 +154,8 @@ def test_captioned_table_on_next_page_is_not_continuation(tmp_path: Path) -> Non
     doc = parse_document(path, options=ParseOptions(extract_crops=False))
 
     table = doc.pages[1].tables[0]
-    assert table.caption is not None and "Table 2" in table.caption
+    assert table.caption is not None
+    assert "Table 2" in table.caption
     assert table.continued_from_table_id is None
     assert table.headers == ["Name", "Role", "City"]
     assert [row[0] for row in table.rows] == ["Ana", "Ben"]

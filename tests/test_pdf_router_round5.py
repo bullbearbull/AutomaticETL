@@ -30,7 +30,8 @@ def test_page_with_only_running_header_and_footer_is_blank(tmp_path: Path) -> No
     doc = parse_document(path, options=ParseOptions(extract_crops=False))
     last = doc.pages[3]
 
-    assert last.header_footer_blocks and last.blocks == []
+    assert last.header_footer_blocks
+    assert last.blocks == []
     assert last.route.category == PageCategory.BLANK
     assert last.route.primary_strategy == ParseStrategy.SKIP_DECORATIVE
 

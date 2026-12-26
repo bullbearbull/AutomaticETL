@@ -29,7 +29,8 @@ def test_rule_with_a_slot_of_a_thousand_letters_is_read_and_widened() -> None:
         for value in values:
             found = re.search(rule.regex, value)
             wide_found = re.search(wide.regex, value)
-            assert found is not None and wide_found is not None
+            assert found is not None
+            assert wide_found is not None
             pieces.append(found[rule.group])
             wide_pieces.append(wide_found[wide.group])
         assert wide_pieces == pieces

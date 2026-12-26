@@ -1511,9 +1511,8 @@ def _extract_segmented_paragraph(
                 elif ftype == "separate":
                     if field_instr_stack:
                         field_instr_stack[-1] = False
-                elif ftype == "end":
-                    if field_instr_stack:
-                        field_instr_stack.pop()
+                elif ftype == "end" and field_instr_stack:
+                    field_instr_stack.pop()
                 continue
             if ctag in ("instrText", "delInstrText") or (
                 field_instr_stack and field_instr_stack[-1]

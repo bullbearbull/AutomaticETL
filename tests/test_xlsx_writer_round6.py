@@ -49,8 +49,9 @@ def test_invalid_number_value_is_rejected_before_writing(tmp_path: Path, value: 
     write_xlsx_workbook(out, [XlsxSheet("s", [[XlsxText("이전")]])])
     before = out.read_bytes()
 
+    sheets = [XlsxSheet("s", [[XlsxNumber(value, "0")]])]
     with pytest.raises(ValueError, match="숫자"):
-        write_xlsx_workbook(out, [XlsxSheet("s", [[XlsxNumber(value, "0")]])])
+        write_xlsx_workbook(out, sheets)
 
     assert out.read_bytes() == before
 
@@ -60,8 +61,9 @@ def test_invalid_number_format_is_rejected_before_writing(tmp_path: Path, format
     """빈 숫자 서식이나 XML에 쓸 수 없는 서식은 파일을 만들기 전에 거절한다."""
     out = tmp_path / "book.xlsx"
 
+    sheets = [XlsxSheet("s", [[XlsxNumber("1", format_code)]])]
     with pytest.raises(ValueError, match="서식"):
-        write_xlsx_workbook(out, [XlsxSheet("s", [[XlsxNumber("1", format_code)]])])
+        write_xlsx_workbook(out, sheets)
 
     assert not out.exists()
 

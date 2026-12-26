@@ -80,10 +80,12 @@ def test_reversed_crop_box_maps_like_ordered_box(rotation: int, size: tuple[floa
     ordered = PageCoordTransform(70.0, 60.0, 400.0, 620.0, rotation=rotation)
     corners = [(70.0, 60.0), (400.0, 620.0), (235.0, 340.0)]
     assert (flipped.page_w, flipped.page_h) == size
-    assert [flipped.point(*corner) for corner in corners] == [
-        ordered.point(*corner) for corner in corners
-    ]
-    assert flipped.rect_from_points(corners) == ordered.rect_from_points(corners)
+    mapped = [flipped.point(*corner) for corner in corners]
+    expected = [ordered.point(*corner) for corner in corners]
+    assert mapped == expected
+    mapped_rect = flipped.rect_from_points(corners)
+    expected_rect = ordered.rect_from_points(corners)
+    assert mapped_rect == expected_rect
 
 
 def test_reversed_mediabox_page_is_not_a_one_point_slip() -> None:

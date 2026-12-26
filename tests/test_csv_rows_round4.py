@@ -39,8 +39,9 @@ def test_quote_closed_by_next_row_stops_load_even_when_cell_count_matches(
     lines[6] = '6,이름6,"메모6",비고6'
     lines[12] = "12,이름12,급함, 연락,비고12"
 
+    path = _write(tmp_path, lines)
     with pytest.raises(InputError, match="6번째 줄에서 연 따옴표"):
-        _checked(_write(tmp_path, lines))
+        _checked(path)
 
 
 def test_quote_opened_in_an_early_cell_stops_load_when_it_swallows_rows(
@@ -55,8 +56,9 @@ def test_quote_opened_in_an_early_cell_stops_load_when_it_swallows_rows(
     lines[10] = '110,이름10,010-0010,"메모10",비고10'
     lines[12] = "112,이름12,010-0012,급함, 연락,비고12"
 
+    path = _write(tmp_path, lines)
     with pytest.raises(InputError, match="6번째 줄에서 연 따옴표"):
-        _checked(_write(tmp_path, lines))
+        _checked(path)
 
 
 def test_two_line_text_with_a_word_after_the_quote_sets_only_that_row_aside(
@@ -109,5 +111,6 @@ def test_whole_rows_inside_a_broken_quote_stop_the_load(tmp_path: Path) -> None:
     lines[5] = '"5,이름5,메모5'
     lines[7] = '7,이름7" 끝,메모7'
 
+    path = _write(tmp_path, lines)
     with pytest.raises(InputError, match="6번째 줄에서 연 따옴표"):
-        _checked(_write(tmp_path, lines))
+        _checked(path)
