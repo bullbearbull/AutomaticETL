@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from pathlib import Path
@@ -144,6 +145,10 @@ def test_resume_reparses_bundle_with_skipped_page_warning(
     payload = json.loads(parsed_path.read_text(encoding="utf-8"))
     payload["warnings"] = [*payload.get("warnings", []), extra_warning]
     parsed_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    mark_path = parsed_path.parent / ".bundle_complete.json"
+    mark = json.loads(mark_path.read_text(encoding="utf-8"))
+    mark["files"]["parsed.json"] = hashlib.sha256(parsed_path.read_bytes()).hexdigest()
+    mark_path.write_text(json.dumps(mark, ensure_ascii=False), encoding="utf-8")
 
     second = parse_batch(in_dir, out_dir, workers=1, resume=True)
     by_rel = {it.relative_path: it for it in second.items}

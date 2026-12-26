@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
@@ -22,6 +24,7 @@ from autoetl.parser.adapters import (
 )
 from autoetl.parser.chunker import ChunkOptions
 from autoetl.parser.exporters import (
+    _atomic_write_text,
     _escape_md_cell,
     is_bundle_tables_workbook,
     render_routing_report_markdown,
@@ -84,6 +87,148 @@ def _file_sha256(path: Path) -> tuple[str, int]:
             h.update(buf)
             size += len(buf)
     return h.hexdigest(), size
+
+
+_BUNDLE_MARK_NAME = ".bundle_complete.json"
+_BUNDLE_MARK_VERSION = 1
+
+
+def _options_signature(
+    options: ParseOptions | None,
+    chunk_options: ChunkOptions | None,
+    *,
+    include_chunks: bool,
+    plan_only: bool,
+) -> str:
+    """결과를 바꾸는 옵션만 안전하게 해시한다."""
+    opts = options or ParseOptions()
+    payload = {
+        "version": _BUNDLE_MARK_VERSION,
+        "plan_only": plan_only,
+        "include_chunks": include_chunks,
+        "parse": {
+            "pages": opts.pages,
+            "extract_crops": opts.extract_crops,
+            "crop_dir": opts.crop_dir.as_posix() if opts.crop_dir is not None else None,
+            "render_dpi": opts.render_dpi,
+            "detect_borderless_tables": opts.detect_borderless_tables,
+            "detect_running_headers_footers": opts.detect_running_headers_footers,
+            "include_header_footer_in_markdown": opts.include_header_footer_in_markdown,
+            "layout_detect_all_pages": opts.layout_detect_all_pages,
+            "include_speaker_notes": opts.include_speaker_notes,
+            "include_comments": opts.include_comments,
+        },
+        "chunk": asdict(chunk_options or ChunkOptions()) if include_chunks else None,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _is_atomic_temp(path: Path) -> bool:
+    return path.name.startswith(".") and path.name.endswith(".tmp")
+
+
+def _bundle_file_hashes(doc_out: Path) -> dict[str, str]:
+    """완료 표시를 제외한 번들 파일의 해시를 모은다."""
+    files: dict[str, str] = {}
+    for path in sorted(doc_out.rglob("*"), key=lambda p: p.relative_to(doc_out).as_posix()):
+        if not path.is_file() or path.is_symlink() or _is_atomic_temp(path):
+            continue
+        rel = path.relative_to(doc_out).as_posix()
+        if rel == _BUNDLE_MARK_NAME:
+            continue
+        digest, _ = _file_sha256(path)
+        files[rel] = digest
+    return files
+
+
+def _mark_bundle(
+    doc_out: Path,
+    *,
+    file_sha: str,
+    file_size: int,
+    options_signature: str,
+    include_chunks: bool,
+    plan_only: bool,
+) -> None:
+    """모든 산출물 뒤에 완료 표시를 마지막으로 쓴다."""
+    payload = {
+        "version": _BUNDLE_MARK_VERSION,
+        "input_sha256": file_sha,
+        "input_size": file_size,
+        "options": options_signature,
+        "include_chunks": include_chunks,
+        "plan_only": plan_only,
+        "files": _bundle_file_hashes(doc_out),
+    }
+    _atomic_write_text(
+        doc_out / _BUNDLE_MARK_NAME,
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+    )
+
+
+def _clear_bundle_mark(doc_out: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        (doc_out / _BUNDLE_MARK_NAME).unlink()
+
+
+def _bundle_mark_matches(
+    doc_out: Path,
+    *,
+    file_sha: str,
+    file_size: int,
+    options_signature: str,
+    include_chunks: bool,
+    plan_only: bool,
+) -> bool:
+    """입력·옵션·산출물 해시가 모두 같을 때만 완료된 번들로 본다."""
+    try:
+        payload = json.loads((doc_out / _BUNDLE_MARK_NAME).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict) or payload.get("version") != _BUNDLE_MARK_VERSION:
+        return False
+    if payload.get("input_sha256") != file_sha or payload.get("input_size") != file_size:
+        return False
+    if payload.get("options") != options_signature:
+        return False
+    if payload.get("include_chunks") is not include_chunks:
+        return False
+    if payload.get("plan_only") is not plan_only:
+        return False
+    files = payload.get("files")
+    if not isinstance(files, dict) or not files:
+        return False
+    required = {"routing_report.json" if plan_only else "parsed.json"}
+    if plan_only:
+        required.add("routing_report.md")
+    else:
+        required.update({"document.md", "routing_report.md"})
+        if include_chunks:
+            required.add("chunks.jsonl")
+    if not required.issubset(files):
+        return False
+    root = doc_out.resolve()
+    for rel, expected in files.items():
+        if not isinstance(rel, str) or not isinstance(expected, str) or rel == _BUNDLE_MARK_NAME:
+            return False
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts or _is_atomic_temp(rel_path):
+            return False
+        candidate = doc_out / rel_path
+        try:
+            candidate.resolve().relative_to(root)
+        except (OSError, ValueError):
+            return False
+        if not candidate.is_file():
+            return False
+        try:
+            digest, _ = _file_sha256(candidate)
+        except OSError:
+            return False
+        if digest != expected:
+            return False
+    return True
 
 
 def _is_temp_office_file(name: str) -> bool:
@@ -151,13 +296,19 @@ def _try_resume_cached_item(
     out_dir: Path,
     include_chunks: bool,
     plan_only: bool,
+    options_signature: str,
 ) -> BatchItemResult | None:
-    """기존 출력 번들의 `sha256`이 입력 파일과 일치하면 재파싱을 건너뛴다."""
+    """완료 표시의 입력·옵션·산출물 해시가 일치하면 재파싱을 건너뛴다."""
+    if not _bundle_mark_matches(
+        doc_out,
+        file_sha=file_sha,
+        file_size=file_size,
+        options_signature=options_signature,
+        include_chunks=include_chunks,
+        plan_only=plan_only,
+    ):
+        return None
     meta_file = doc_out / ("routing_report.json" if plan_only else "parsed.json")
-    if not meta_file.is_file():
-        return None
-    if not plan_only and include_chunks and not (doc_out / "chunks.jsonl").is_file():
-        return None
     try:
         payload = json.loads(meta_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -281,6 +432,12 @@ def parse_batch(
     )
     dst_root.mkdir(parents=True, exist_ok=True)
     t_batch_start = time.perf_counter()
+    resume_signature = _options_signature(
+        options,
+        chunk_options,
+        include_chunks=include_chunks,
+        plan_only=plan_only,
+    )
 
     rel_paths = [path.relative_to(src_root) for path in files]
     default_dirs = {rel.as_posix(): _doc_bundle_dir(dst_root, rel) for rel in rel_paths}
@@ -322,10 +479,12 @@ def parse_batch(
                 out_dir=dst_root,
                 include_chunks=include_chunks,
                 plan_only=plan_only,
+                options_signature=resume_signature,
             )
             if cached is not None:
                 return cached
 
+        _clear_bundle_mark(doc_out)
         try:
             if plan_only:
                 plan = inspect_document(
@@ -335,13 +494,21 @@ def parse_batch(
                     page_renderer=page_renderer,
                 )
                 doc_out.mkdir(parents=True, exist_ok=True)
-                (doc_out / "routing_report.json").write_text(
+                _atomic_write_text(
+                    doc_out / "routing_report.json",
                     plan.model_dump_json(indent=2) + "\n",
-                    encoding="utf-8",
                 )
-                (doc_out / "routing_report.md").write_text(
+                _atomic_write_text(
+                    doc_out / "routing_report.md",
                     render_routing_report_markdown(plan),
-                    encoding="utf-8",
+                )
+                _mark_bundle(
+                    doc_out,
+                    file_sha=file_sha,
+                    file_size=file_size,
+                    options_signature=resume_signature,
+                    include_chunks=include_chunks,
+                    plan_only=True,
                 )
                 return BatchItemResult(
                     relative_path=rel_posix,
@@ -366,6 +533,14 @@ def parse_batch(
                 layout_detector=layout_detector,
                 include_chunks=include_chunks,
                 chunk_options=chunk_options,
+            )
+            _mark_bundle(
+                doc_out,
+                file_sha=file_sha,
+                file_size=file_size,
+                options_signature=resume_signature,
+                include_chunks=include_chunks,
+                plan_only=False,
             )
             return BatchItemResult(
                 relative_path=rel_posix,
@@ -426,9 +601,9 @@ def parse_batch(
                         if ln.strip():
                             merged_lines.append(ln)
         all_chunks_path = dst_root / "all_chunks.jsonl"
-        all_chunks_path.write_text(
+        _atomic_write_text(
+            all_chunks_path,
             ("\n".join(merged_lines) + "\n") if merged_lines else "",
-            encoding="utf-8",
         )
         all_chunks_rel = all_chunks_path.relative_to(dst_root).as_posix()
 
@@ -456,13 +631,13 @@ def parse_batch(
         items=results,
     )
 
-    (dst_root / "batch_manifest.json").write_text(
+    _atomic_write_text(
+        dst_root / "batch_manifest.json",
         manifest.model_dump_json(indent=2) + "\n",
-        encoding="utf-8",
     )
-    (dst_root / "batch_summary.md").write_text(
+    _atomic_write_text(
+        dst_root / "batch_summary.md",
         render_batch_summary_markdown(manifest),
-        encoding="utf-8",
     )
     return manifest
 

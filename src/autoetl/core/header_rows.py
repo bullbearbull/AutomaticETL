@@ -74,6 +74,8 @@ _ENGLISH_WORD_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+")
 _DIGITS_RE = re.compile(r"\d+")
 _NUMBER_OR_AT_RE = re.compile(r"[\d@]")
 _YEAR_RE = re.compile(r"(?:19|20)\d{2}")
+_YEAR_PREFIX_RE = re.compile(r"^(?:19|20)\d{2}년?\s*")
+_FULL_DATE_RE = re.compile(r"(?:19|20)\d{2}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}\.?")
 _NUMBERED_TITLE_RE = re.compile(r"(?:Unnamed: |Column|Field|col_|열|필드)\d+")
 """다른 프로그램이 제목 없는 열에 붙인 이름."""
 _LONGEST_NUMBER_TITLE = 8
@@ -140,9 +142,10 @@ def _names_measure(text: str) -> bool:
     """날짜·숫자 열의 제목으로 쓰는 말('납기일', '판매 금액(원)', 'ORDER_DT')이나 단위인가."""
     if _bare(text) in _UNITS:
         return True
-    if _DIGITS_RE.search(text):
+    measure_text = _YEAR_PREFIX_RE.sub("", text, count=1)
+    if _DIGITS_RE.search(measure_text):
         return False  # '24시간'은 값이다.
-    compact, before, last = _title_parts(text)
+    compact, before, last = _title_parts(measure_text)
     if compact.endswith(_MEASURE_TITLE_ENDINGS):
         return True
     if _DATE_TITLE_RE.fullmatch(compact):
@@ -226,6 +229,11 @@ def _is_code_value(text: str) -> bool:
 
 def _is_year(text: str) -> bool:
     return _YEAR_RE.fullmatch(text) is not None
+
+
+def _is_full_date(text: str) -> bool:
+    """연·월·일을 적은 글인가."""
+    return _FULL_DATE_RE.fullmatch(text) is not None
 
 
 def _is_year_title(text: str, index: int, data_rows: Sequence[Sequence[str]]) -> bool:
@@ -318,7 +326,9 @@ def names_columns(
     values = [
         text
         for index, text in cells.items()
-        if _is_value(text) and not _is_year_title(text, index, data_rows)
+        if _is_value(text)
+        and not _is_year_title(text, index, data_rows)
+        and not _is_full_date(text)
     ]
     others = [line for line in above if not _is_note(line, columns)]
     personal = sum(map(_names_personal_data, words))

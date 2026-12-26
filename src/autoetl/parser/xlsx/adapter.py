@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from autoetl.parser.adapters import (
     NoopLayoutDetector,
+    NoopVisionAdapter,
     PageLayoutDetector,
     PageRenderer,
     ParseOptions,
@@ -13,6 +15,7 @@ from autoetl.parser.adapters import (
     VisionParserAdapter,
 )
 from autoetl.parser.contracts import (
+    CropStatus,
     DocumentMetadata,
     ExtractedTable,
     ParsedDocument,
@@ -169,12 +172,20 @@ class XlsxDocumentAdapter:
         all_tables: list[ExtractedTable] = []
         all_visuals: list[VisualRegion] = []
         doc_warnings: list[str] = list(extract_warnings)
+        vision_active = vision_adapter is not None and not isinstance(
+            vision_adapter, NoopVisionAdapter
+        )
+        crop_options = (
+            replace(options, extract_crops=True, crop_dir=None)
+            if vision_active and not options.extract_crops
+            else options
+        )
 
         for item in analyzed_pages:
             doc_warnings.extend(f"p.{item.raw.page_number}: {w}" for w in item.route.warnings)
             decoded_layout_page: DecodedImage | None = None
             if (
-                options.extract_crops
+                (options.extract_crops or vision_active)
                 and item.layout_crop_rects
                 and item.layout_page_image_bytes is not None
                 and item.layout_page_image_ext == ".png"
@@ -190,11 +201,15 @@ class XlsxDocumentAdapter:
                     source_path,
                     vis,
                     emb_img,
-                    options=options,
+                    options=crop_options,
                     renderer=page_renderer,
                     decoded_layout_page=decoded_layout_page,
                     layout_crop_rect=layout_rect,
                 )
+                if not options.extract_crops:
+                    vis_cropped = vis_cropped.model_copy(
+                        update={"crop_status": CropStatus.SKIPPED, "crop_path": None}
+                    )
                 ctx_before, ctx_after = _find_surrounding_slide_context(vis_cropped, item.blocks)
                 vis_final = _run_vision_on_pptx_region(
                     vis_cropped,

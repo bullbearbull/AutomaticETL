@@ -48,6 +48,14 @@ def build_page_route_decision(
 
     visual_boxes = [(v.bbox.x0, v.bbox.top, v.bbox.x1, v.bbox.bottom) for v in visuals]
     visual_area_ratio = round(clamp(union_area(visual_boxes) / page_area, 0.0, 1.0), 4)
+    vector_diagram_boxes = [
+        (v.bbox.x0, v.bbox.top, v.bbox.x1, v.bbox.bottom)
+        for v in visuals
+        if v.element_kind == ElementKind.VECTOR_DIAGRAM
+    ]
+    vector_diagram_area_ratio = round(
+        clamp(union_area(vector_diagram_boxes) / page_area, 0.0, 1.0), 4
+    )
 
     effective_col_count = (
         layout_res.column_count
@@ -129,7 +137,7 @@ def build_page_route_decision(
             f"표 텍스트 비중 {table_span_ratio:.0%}) → 표 중심 페이지"
         )
     elif has_vector_diagrams and (
-        visual_area_ratio >= 0.25
+        vector_diagram_area_ratio >= 0.25
         or (metrics.non_table_vector_count >= 12 and metrics.usable_char_count < 350)
     ):
         category = PageCategory.VECTOR_DIAGRAM_HEAVY
@@ -137,7 +145,7 @@ def build_page_route_decision(
         confidence = 0.86
         reasons.append(
             f"표 외부 벡터 도형 {metrics.non_table_vector_count}개, "
-            f"도식 영역 면적 {visual_area_ratio:.0%} → 벡터 도식/차트 중심 페이지"
+            f"도식 영역 면적 {vector_diagram_area_ratio:.0%} → 벡터 도식/차트 중심 페이지"
         )
     elif metrics.aspect_ratio >= 1.15 and (
         (metrics.median_font_size is not None and metrics.median_font_size >= 14.0)

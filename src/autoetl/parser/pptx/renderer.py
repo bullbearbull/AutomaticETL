@@ -179,6 +179,15 @@ class LibreOfficePptxRenderer:
         profile_dir = base_dir / f"profile_{idx}"
         out_dir.mkdir(parents=True, exist_ok=True)
         profile_dir.mkdir(parents=True, exist_ok=True)
+        # 숨긴 슬라이드도 PDF에 포함해 원본 슬라이드 번호와 PDF 쪽 번호를 맞춘다.
+        (profile_dir / "registrymodifications.xcu").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<oor:items xmlns:oor="http://openoffice.org/2001/registry">'
+            '<item oor:path="/org.openoffice.Office.Common/Filter/PDF/Export">'
+            '<prop oor:name="ExportHiddenSlides" oor:op="fuse"><value>true</value></prop>'
+            "</item></oor:items>",
+            encoding="utf-8",
+        )
 
         cmd = [
             self._binary,
