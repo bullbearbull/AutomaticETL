@@ -282,14 +282,6 @@ def _search(
             SELECT p.id, p.text, v.source, v.value FROM pieces p
             JOIN anywhere v ON v.grouped = p.grouped AND v.size = p.size
                 AND v.value = substr(p.reading, p.start, p.size)
-            WHERE v.grouped
-                OR NOT regexp_full_match(v.value, '[a-z0-9]+')
-                OR regexp_matches(
-                    lower(p.text),
-                    '(^|[^a-z0-9])'
-                    || regexp_replace(v.value, '(.)', '\\1[^a-z0-9]*', 'g')
-                    || '($|[^a-z0-9])'
-                )
             UNION
             SELECT w.id, w.text, v.source, v.value FROM words w
             JOIN whole_word v ON v.value = w.word
