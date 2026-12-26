@@ -140,7 +140,12 @@ def _bundle_file_hashes(doc_out: Path) -> dict[str, str]:
         rel = path.relative_to(doc_out).as_posix()
         if rel == _BUNDLE_MARK_NAME:
             continue
-        digest, _ = _file_sha256(path)
+        # 번들에 섞인 읽을 수 없는 파일은 우리 산출물이 아니므로 표시에서 뺀다.
+        # 산출물이 빠지면 필수 파일이 모자라 다음 실행에서 다시 파싱한다.
+        try:
+            digest, _ = _file_sha256(path)
+        except OSError:
+            continue
         files[rel] = digest
     return files
 
@@ -493,8 +498,9 @@ def parse_batch(
             if cached is not None:
                 return cached
 
-        _clear_bundle_mark(doc_out)
         try:
+            # 표시를 지우지 못하면 이 파일 하나만 실패로 남기고 배치는 이어 간다.
+            _clear_bundle_mark(doc_out)
             if plan_only:
                 plan = inspect_document(
                     path,

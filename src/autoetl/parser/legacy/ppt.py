@@ -423,6 +423,19 @@ def _slide_text_placeholder(*, is_title: bool, is_subtitle: bool) -> tuple[float
     return 12.0, None
 
 
+def _notes_id_ref(ppt_doc: bytes, offset: int | None) -> int | None:
+    """슬라이드의 `SlideAtom.notesIdRef`. 슬라이드를 읽을 수 없으면 `None`."""
+    if offset is None or offset + 8 > len(ppt_doc):
+        return None
+    _ver, rtype, length = struct.unpack_from("<HHI", ppt_doc, offset)
+    if rtype != _RT_SLIDE or offset + 8 + length > len(ppt_doc):
+        return None
+    for _av, _ai, art, aps, ape in _iter_ppt_records(ppt_doc, offset + 8, offset + 8 + length):
+        if art == _RT_SLIDE_ATOM and ape - aps >= 20:
+            return int(struct.unpack_from("<I", ppt_doc, aps + 16)[0])
+    return None
+
+
 def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo]:
     """MS-PPT 바이너리 CFB에서 슬라이드 단위 IR(`RawSlideData`)과 요약 메타데이터를 추출한다."""
     if cfb.has_stream("EncryptedSummary"):
@@ -507,6 +520,12 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
             slide_entries.append((-1, 0, fallback_texts))
 
     slides: list[RawSlideData] = []
+    claimed_notes_ids = {
+        ref
+        for persist_ref, _, _ in slide_entries
+        if (ref := _notes_id_ref(ppt_doc, persist_map.get(persist_ref)))
+    }
+
     for s_idx, (persist_ref, slide_id, slwt_texts) in enumerate(slide_entries, start=1):
         combined: list[tuple[int, str]] = list(slwt_texts)
         seen_norm = Counter(" ".join(t.split()) for _, t in combined)
@@ -542,12 +561,15 @@ def extract_ppt_slides(cfb: CfbFile) -> tuple[list[RawSlideData], OleSummaryInfo
                         elif norm:
                             combined.append((t_type, txt))
                     for _av, _ai, art, aps, ape in _iter_ppt_records(ppt_doc, s_start, s_end):
-                        if art == _RT_SLIDE_ATOM and ape - aps >= 20:
-                            notes_id = int(struct.unpack_from("<I", ppt_doc, aps + 16)[0])
-                            if notes_id in notes_by_notes_id and not notes_texts:
-                                notes_texts.extend(notes_by_notes_id[notes_id])
-                        elif art == _RT_HEADERS_FOOTERS:
+                        if art == _RT_HEADERS_FOOTERS:
                             slide_hf.update(_parse_headers_footers_container(ppt_doc, aps, ape))
+
+        notes_ref = _notes_id_ref(ppt_doc, persist_map.get(persist_ref))
+        if notes_ref:
+            notes_texts.extend(notes_by_notes_id.get(notes_ref, ()))
+        elif slide_id not in claimed_notes_ids:
+            # notesIdRef를 적지 않는 파일이나 깨진 슬라이드는 번호가 같은 노트를 붙인다.
+            notes_texts.extend(notes_by_notes_id.get(slide_id, ()))
 
         shapes: list[RawPptxShape] = []
         y_cursor = 36.0

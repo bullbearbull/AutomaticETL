@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping, Sequence
+from datetime import date
 from itertools import pairwise
 
 _UNDECIDED_WORDS = frozenset(
@@ -234,8 +235,15 @@ def _is_year(text: str) -> bool:
 
 
 def is_full_date(text: str) -> bool:
-    """연·월·일을 적은 글인가."""
-    return _FULL_DATE_RE.fullmatch(text) is not None
+    """연·월·일을 적은 글인가. 달력에 없는 날은 날짜로 보지 않는다."""
+    if _FULL_DATE_RE.fullmatch(text) is None:
+        return False
+    year, month, day = (int(part) for part in re.findall(r"\d+", text))
+    try:
+        date(year, month, day)
+    except ValueError:
+        return False
+    return True
 
 
 def _is_year_title(text: str, index: int, data_rows: Sequence[Sequence[str]]) -> bool:

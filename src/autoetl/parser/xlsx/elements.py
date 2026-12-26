@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -32,11 +32,12 @@ from autoetl.parser.pptx.elements import (
 )
 from autoetl.parser.pptx.ooxml import (
     MAX_MEDIA_BYTES,
+    NS_MC,
     PptxPackage,
-    iter_children_resolving_mc,
     local_name,
     make_bbox,
     probe_image_dimensions,
+    qn,
 )
 from autoetl.parser.xlsx.ooxml import (
     XlsxCoreMetadata,
@@ -298,6 +299,37 @@ def _extract_sheet_comments(pkg: XlsxPackage, sheet_part: str) -> list[DocxComme
     return comments
 
 
+def _is_readable_shape(shape: ET.Element, d_rels: Mapping[str, object]) -> bool:
+    """연결된 파일이 있는 그림이나 차트인가."""
+    if local_name(shape.tag) == "chart":
+        return any(local_name(k) == "id" and v in d_rels for k, v in shape.attrib.items())
+    return any(
+        local_name(k) == "embed" and v in d_rels
+        for sub in shape.iter()
+        if local_name(sub.tag) == "blip"
+        for k, v in sub.attrib.items()
+    )
+
+
+def _drawing_shapes(parent: ET.Element, d_rels: Mapping[str, object]) -> Iterator[ET.Element]:
+    """`pic`·`chart` 요소를 차례로 낸다. `AlternateContent`는 한 분기만 읽는다."""
+    for shape in parent:
+        if shape.tag == qn(NS_MC, "AlternateContent"):
+            found: list[ET.Element] = []
+            for branch in (
+                *shape.findall(qn(NS_MC, "Choice")),
+                *shape.findall(qn(NS_MC, "Fallback")),
+            ):
+                found = list(_drawing_shapes(branch, d_rels))
+                if any(_is_readable_shape(item, d_rels) for item in found):
+                    break
+            yield from found
+        elif local_name(shape.tag) in ("pic", "chart"):
+            yield shape
+        else:
+            yield from _drawing_shapes(shape, d_rels)
+
+
 def _extract_sheet_drawings(
     pkg: XlsxPackage,
     sheet_part: str,
@@ -318,14 +350,8 @@ def _extract_sheet_drawings(
         d_rels = pkg.read_rels(drawing_part)
 
         # AlternateContent의 Choice와 Fallback은 같은 그림이므로 한 분기만 읽는다.
-        def _drawing_shapes(parent: ET.Element) -> Iterator[ET.Element]:
-            for shape in iter_children_resolving_mc(parent):
-                if local_name(shape.tag) in ("pic", "chart"):
-                    yield shape
-                else:
-                    yield from _drawing_shapes(shape)
-
-        for el in _drawing_shapes(root):
+        # 고른 분기에서 읽을 그림이 없으면(지원하지 않는 도형 등) 다음 분기를 본다.
+        for el in _drawing_shapes(root, d_rels):
             tag = local_name(el.tag)
             if tag == "pic":
                 name = ""

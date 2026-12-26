@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import errno
 import json
 import os
 import re
@@ -100,10 +101,15 @@ def _atomic_write_text(path: Path, text: str) -> None:
     `mkstemp`는 임시 파일을 소유자만 읽게 만들어 결과 파일의 권한이 바뀌므로 쓰지 않는다.
     이미 있는 파일을 바꿀 때는 좁혀 둔 권한이 풀리지 않게 그 권한을 그대로 옮긴다.
     """
+    # 링크는 따라가 대상에 쓰고, 쓰기를 막아 둔 파일은 바꾸지 않는다(`write_text`와 같다).
+    if path.is_symlink():
+        path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     mode: int | None = None
     with contextlib.suppress(FileNotFoundError):
         mode = stat.S_IMODE(path.stat().st_mode)
+    if mode is not None and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
     temp_name = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     try:
         with temp_name.open("x", encoding="utf-8") as fh:

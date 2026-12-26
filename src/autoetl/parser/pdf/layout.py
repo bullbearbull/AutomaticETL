@@ -432,7 +432,10 @@ def _find_alternating_signatures(
         first_anchors = [y for anchors in first_pages.values() for y in anchors]
         for second in candidates[idx + 1 :]:
             second_pages = positions[second]
-            if first_pages.keys() & second_pages.keys():
+            # 번갈아 찍는 머리글은 한쪽이 홀수 쪽에만, 다른 쪽이 짝수 쪽에만 있다.
+            first_parity = {page % 2 for page in first_pages}
+            second_parity = {page % 2 for page in second_pages}
+            if len(first_parity) != 1 or len(second_parity) != 1 or first_parity == second_parity:
                 continue
             if page_counts[first] + page_counts[second] < threshold:
                 continue

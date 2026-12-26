@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import struct
 import tempfile
+from itertools import pairwise
 from pathlib import Path
 
 from autoetl.parser.adapters import (
@@ -140,6 +141,18 @@ def _slice_utf16(text: str, start_cp: int, end_cp: int) -> str:
     if len(part) % 2 == 1:
         part = part[:-1]
     return part.decode("utf-16le", errors="replace")
+
+
+def _story_cps(table_stm: bytes, fc: int, lcb: int, ccp: int) -> tuple[int, ...] | None:
+    """구간 경계(CP) 목록. 뒤로 가거나 하위 문서를 벗어나면 믿지 않고 `None`."""
+    if lcb < 12 or fc + lcb > len(table_stm):
+        return None
+    cps = struct.unpack_from(f"<{lcb // 4}I", table_stm, fc)
+    # 마지막 값은 쓰지 않는 자리라 검사에서 뺀다.
+    used = cps[:-1]
+    if used[-1] > ccp or any(a > b for a, b in pairwise(used)):
+        return None
+    return cps
 
 
 def _decode_piece_table(word_doc: bytes, table_stm: bytes, fc_clx: int, lcb_clx: int) -> str:
@@ -545,8 +558,8 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
     headers_list: list[str] = []
     footers_list: list[str] = []
     fc_plcf_hdd, lcb_plcf_hdd = _fclcb(11)
-    if ccp_hdd > 0 and lcb_plcf_hdd >= 12 and fc_plcf_hdd + lcb_plcf_hdd <= len(table_stm):
-        hdd_cps = struct.unpack_from(f"<{lcb_plcf_hdd // 4}I", table_stm, fc_plcf_hdd)
+    hdd_cps = _story_cps(table_stm, fc_plcf_hdd, lcb_plcf_hdd, ccp_hdd) if ccp_hdd > 0 else None
+    if hdd_cps is not None:
         # 앞 6개 스토리는 각주/미주 구분선이고, 그 뒤 6개씩이 섹션별 머리글·바닥글이다
         # 묶음 순서: 짝수 머리글, 홀수 머리글, 짝수 바닥글, 홀수 바닥글, 첫 쪽 머리글, 첫 쪽 바닥글
         for story_i in range(6, len(hdd_cps) - 2):
@@ -574,8 +587,10 @@ def extract_doc_pages(cfb: CfbFile) -> tuple[list[RawDocxPage], OleSummaryInfo]:
     ]
     comments_list: list[DocxCommentEntry] = []
     fc_plcfand_txt, lcb_plcfand_txt = _fclcb(5)
-    if ccp_atn > 0 and lcb_plcfand_txt >= 12 and fc_plcfand_txt + lcb_plcfand_txt <= len(table_stm):
-        and_cps = struct.unpack_from(f"<{lcb_plcfand_txt // 4}I", table_stm, fc_plcfand_txt)
+    and_cps = (
+        _story_cps(table_stm, fc_plcfand_txt, lcb_plcfand_txt, ccp_atn) if ccp_atn > 0 else None
+    )
+    if and_cps is not None:
         # 구간 하나가 주석 하나다(문단이 여러 개여도 같은 주석으로 묶는다)
         for i in range(len(and_cps) - 2):
             start_cp, end_cp = and_cps[i], and_cps[i + 1]
