@@ -73,6 +73,7 @@ _DEEPSEEK_REF_CLOSE = "<|/ref|>"
 _DEEPSEEK_DET_OPEN = "<|det|>"
 _DEEPSEEK_DET_CLOSE = "<|/det|>"
 _DEEPSEEK_STRAY_TAG_RE = re.compile(r"<\|/?(?:ref|det|grounding)\|>")
+_CUT_DET_TAIL_RE = re.compile(r"[\s0-9,.\[\]\-]*\Z")
 
 
 def _marker_positions(text: str, marker: str) -> list[int]:
@@ -175,6 +176,24 @@ def _strip_deepseek_grounding_tags(text: str) -> str:
     return "".join(result)
 
 
+def _drop_cut_det_fragment(text: str) -> str:
+    """답이 잘려 끝에 남은, 닫히지 않은 `<|det|>` 좌표 조각을 라벨째 잘라 낸다."""
+    det_open = text.rfind(_DEEPSEEK_DET_OPEN)
+    if det_open < 0 or text.find(_DEEPSEEK_DET_CLOSE, det_open + len(_DEEPSEEK_DET_OPEN)) >= 0:
+        return text
+    # 좌표 숫자만 남은 꼬리는 잘린 답으로 보고, 뒤에 본문이 이어지면 건드리지 않는다.
+    if _CUT_DET_TAIL_RE.fullmatch(text, det_open + len(_DEEPSEEK_DET_OPEN)) is None:
+        return text
+    ref_open = text.rfind(_DEEPSEEK_REF_OPEN, 0, det_open)
+    if ref_open >= 0:
+        ref_close = text.find(_DEEPSEEK_REF_CLOSE, ref_open + len(_DEEPSEEK_REF_OPEN))
+        if ref_close >= 0:
+            after_ref = ref_close + len(_DEEPSEEK_REF_CLOSE)
+            if after_ref <= det_open and not text[after_ref:det_open].strip():
+                return text[:ref_open]
+    return text[:det_open]
+
+
 def resolve_prompt_preset(
     preset: VisionPromptPreset | str = VisionPromptPreset.AUTO,
     *,
@@ -211,6 +230,7 @@ def _clean_vlm_output(content: str, preset: VisionPromptPreset) -> str:
     cleaned = content.strip()
     if preset is VisionPromptPreset.DEEPSEEK_OCR:
         cleaned = _strip_deepseek_grounding_tags(cleaned)
+        cleaned = _drop_cut_det_fragment(cleaned)
         cleaned = _DEEPSEEK_STRAY_TAG_RE.sub("", cleaned)
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned
@@ -263,6 +283,8 @@ def _detect_image_mime(data: bytes, extension: str | None = None) -> str:
         return "image/bmp"
     if data.startswith((b"II*\x00", b"MM\x00*")):
         return "image/tiff"
+    if data.startswith((b"\x00\x00\x00\x0cjP  \r\n\x87\n", b"\xff\x4f\xff\x51")):
+        return "image/jp2"
     ext = (extension or "").lower().lstrip(".")
     if ext in ("jpg", "jpeg"):
         return "image/jpeg"
@@ -274,6 +296,8 @@ def _detect_image_mime(data: bytes, extension: str | None = None) -> str:
         return "image/bmp"
     if ext in ("tif", "tiff"):
         return "image/tiff"
+    if ext == "jp2":
+        return "image/jp2"
     return "image/png"
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -362,12 +363,16 @@ def _extract_crop_for_visual(
     if encoded is None:
         if renderer.available:
             crop_bbox = None if region.element_kind == ElementKind.SCANNED_PAGE else region.bbox
-            encoded = renderer.render_region(
-                source_path,
-                region.page,
-                crop_bbox,
-                dpi=options.render_dpi,
-            )
+            try:
+                encoded = renderer.render_region(
+                    source_path,
+                    region.page,
+                    crop_bbox,
+                    dpi=options.render_dpi,
+                )
+            except Exception:
+                # 렌더러가 실패해도 문서 전체를 잃지 않고 이 영역만 실패로 남긴다.
+                return region.model_copy(update={"crop_status": CropStatus.FAILED}), None
             if encoded is None:
                 return region.model_copy(update={"crop_status": CropStatus.FAILED}), None
         else:
@@ -496,6 +501,16 @@ def _first_table_row(table: ExtractedTable) -> list[str]:
     return []
 
 
+_CONTINUED_CAPTION_RE = re.compile(r"계속|이어서|continued|\bcont(?:'d\b|\.|\b)", re.IGNORECASE)
+
+
+def _starts_new_table(caption: str | None, previous: str | None) -> bool:
+    """이어진다는 말이 없고 앞 표와도 다른 캡션이 붙었으면 새 표다."""
+    if not caption or _CONTINUED_CAPTION_RE.search(caption):
+        return False
+    return caption.strip() != (previous or "").strip()
+
+
 def _link_cross_page_tables(analyzed: list[_AnalyzedPage]) -> list[_AnalyzedPage]:
     """연속된 페이지에 걸쳐 이어지는 표를 탐지해 헤더를 상속하고 첫 데이터 행 오인을 막는다."""
     if len(analyzed) < 2:
@@ -518,6 +533,8 @@ def _link_cross_page_tables(analyzed: list[_AnalyzedPage]) -> list[_AnalyzedPage
         if prev_tbl.bbox.norm_bottom < 0.70 or cur_tbl.bbox.norm_top > 0.20:
             continue
         if cur_tbl.col_count != prev_tbl.col_count or cur_tbl.col_count < 2:
+            continue
+        if _starts_new_table(cur_tbl.caption, prev_tbl.caption):
             continue
         if (
             abs(cur_tbl.bbox.x0 - prev_tbl.bbox.x0) > 18.0
@@ -609,12 +626,16 @@ def _resolve_full_page_image_for_layout(
         return embedded_encoded
 
     if renderer.available:
-        rendered = renderer.render_region(
-            source_path,
-            item.raw.page,
-            None,
-            dpi=options.render_dpi,
-        )
+        try:
+            rendered = renderer.render_region(
+                source_path,
+                item.raw.page,
+                None,
+                dpi=options.render_dpi,
+            )
+        except Exception:
+            # 렌더러가 실패하면 내장 이미지로 물러나고, 없으면 탐지를 건너뛴다.
+            rendered = None
         if rendered is not None:
             return rendered
 
@@ -660,7 +681,11 @@ def _apply_layout_detection_to_page(
         page_width_pt=item.raw.width,
         page_height_pt=item.raw.height,
     )
-    boxes = layout_detector.detect(det_input)
+    try:
+        boxes = layout_detector.detect(det_input)
+    except Exception:
+        # 탐지기가 실패한 페이지는 결정론 분석 결과를 그대로 둔다.
+        return item
     if not boxes:
         return item
 

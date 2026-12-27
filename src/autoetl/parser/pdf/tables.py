@@ -1404,7 +1404,8 @@ def _header_digit_guard_boxes(
         if boxes:
             prev = boxes[-1]
             prev_cy = (prev[1] + prev[3]) / 2.0
-            if abs(cy - prev_cy) <= 6.0 and box[0] <= prev[2] + 30.0:
+            gap = max(box[0], prev[0]) - min(box[2], prev[2])
+            if abs(cy - prev_cy) <= 6.0 and gap <= 30.0:
                 boxes[-1] = (
                     min(prev[0], box[0]),
                     min(prev[1], box[1]),
@@ -1527,15 +1528,36 @@ def _split_rule_group_by_provenance(
 
 
 def _is_blank_break(
-    group: list[_HSeg], ref: _HSeg, seg: _HSeg, spans: list[RawTextSpan] | None
+    group: list[_HSeg],
+    ref: _HSeg,
+    seg: _HSeg,
+    spans: list[RawTextSpan] | None,
+    cand_lines: list[_HSeg],
 ) -> bool:
-    """`ref`와 `seg` 사이가 그룹의 보통 행 간격보다 크게 벌어지고 글자도 없는지 본다."""
+    """`ref`와 `seg` 사이가 그룹의 보통 행 간격보다 크게 벌어지고 표 폭 안에 글자가 없는지 본다.
+
+    `seg` 아래에 선이 더 있어 다음 표가 될 수 있으면, `seg` 바로 위 24pt(머리글 탐색 범위)
+    안에서 윗선보다 `seg`에 훨씬 가까운 글자는 다음 표의 머리글로 보아 빈 간격을 막지 않는다.
+    """
     if len(group) < 2:
         return False
     gaps = sorted(below.y - above.y for above, below in pairwise(group))
     if seg.y - ref.y <= max(36.0, gaps[len(gaps) // 2] * 1.8):
         return False
-    return not any(ref.y < span.y_center < seg.y for span in spans or ())
+    x0 = max(ref.x0, seg.x0) - 6.0
+    x1 = min(ref.x1, seg.x1) + 6.0
+    has_next_rule = any(
+        line.y > seg.y and min(line.x1, seg.x1) > max(line.x0, seg.x0) for line in cand_lines
+    )
+    band = 24.0 if has_next_rule else 0.0
+    return not any(
+        x0 <= span.x_center <= x1
+        and ref.y < span.y_center < seg.y
+        and not (
+            seg.y - span.y_center <= band and seg.y - span.y_center < (span.y_center - ref.y) / 2.0
+        )
+        for span in spans or ()
+    )
 
 
 def _group_horizontal_rules(
@@ -1584,7 +1606,7 @@ def _group_horizontal_rules(
             min_len = min(seg.length, ref.length)
             if ov >= min_len * 0.7 and 8.0 <= seg.y - ref.y <= max_gap:
                 both_ruled = seg_source is None and recoverable.get(ref) is None
-                if both_ruled and _is_blank_break(grp, ref, seg, spans):
+                if both_ruled and _is_blank_break(grp, ref, seg, spans, cand_lines):
                     closed_groups.add(group_idx)
                     break
                 grp.append(seg)

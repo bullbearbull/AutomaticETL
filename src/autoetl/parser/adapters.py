@@ -214,7 +214,8 @@ class Pypdfium2PageRenderer:
         self._pdfium: Any = None
         try:
             self._pdfium = importlib.import_module("pypdfium2")
-        except ImportError:
+        except (ImportError, OSError):
+            # 네이티브 라이브러리가 깨져 있어도 다른 렌더러로 폴백한다.
             self._pdfium = None
 
     @property
@@ -233,7 +234,7 @@ class Pypdfium2PageRenderer:
         *,
         dpi: int = 150,
     ) -> EncodedImage | None:
-        if self._pdfium is None:
+        if self._pdfium is None or page_number < 1:
             return None
         scale = dpi / 72.0
         doc: Any = None
@@ -242,6 +243,11 @@ class Pypdfium2PageRenderer:
             page = doc[page_number - 1]
             try:
                 page_w, page_h = page.get_size()
+                if bbox is not None and (
+                    bbox.x1 <= 0.0 or bbox.x0 >= page_w or bbox.bottom <= 0.0 or bbox.top >= page_h
+                ):
+                    # 페이지 밖 영역을 전체 페이지로 바꿔 주지 않는다.
+                    return None
                 crop = (0.0, 0.0, 0.0, 0.0)
                 if bbox is not None:
                     left = max(0.0, min(bbox.x0, page_w))
@@ -298,7 +304,10 @@ class PdftoppmPageRenderer:
         *,
         dpi: int = 150,
     ) -> EncodedImage | None:
-        if self._binary is None:
+        if self._binary is None or page_number < 1:
+            return None
+        if bbox is not None and (bbox.x1 <= 0.0 or bbox.bottom <= 0.0):
+            # 페이지 왼쪽·위쪽 밖에 있는 영역은 렌더링하지 않는다.
             return None
         scale = dpi / 72.0
         with tempfile.TemporaryDirectory(prefix="autoetl_crop_") as tmp_str:
@@ -315,10 +324,13 @@ class PdftoppmPageRenderer:
                 "-singlefile",
             ]
             if bbox is not None and bbox.width >= 4.0 and bbox.height >= 4.0:
-                x_px = max(0, round(bbox.x0 * scale))
-                y_px = max(0, round(bbox.top * scale))
-                w_px = max(1, round(bbox.width * scale))
-                h_px = max(1, round(bbox.height * scale))
+                # 페이지 밖으로 나간 만큼 폭·높이를 줄여 반대쪽 경계를 지킨다.
+                visible_x0 = max(0.0, bbox.x0)
+                visible_top = max(0.0, bbox.top)
+                x_px = round(visible_x0 * scale)
+                y_px = round(visible_top * scale)
+                w_px = max(1, round((bbox.x1 - visible_x0) * scale))
+                h_px = max(1, round((bbox.bottom - visible_top) * scale))
                 cmd.extend(["-x", str(x_px), "-y", str(y_px), "-W", str(w_px), "-H", str(h_px)])
             cmd.extend([str(source_path), str(prefix)])
             try:

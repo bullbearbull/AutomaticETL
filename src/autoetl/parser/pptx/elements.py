@@ -99,21 +99,31 @@ _BULLET_PREFIXES = ("•", "▪", "▫", "■", "□", "●", "○", "◦", "◆
 
 @dataclass(frozen=True)
 class GroupTransform:
-    """중첩 `<p:grpSp>` 내부 좌표를 슬라이드 전역 좌표(pt)로 투영하는 아핀 스케일·이동 변환."""
+    """중첩 `<p:grpSp>` 내부 좌표를 슬라이드 전역 좌표(pt)로 투영하는 아핀 변환.
 
-    sx: float = 1.0
-    sy: float = 1.0
+    점 `(x, y)`는 `(a*x + c*y + tx, b*x + d*y + ty)`로 옮겨진다.
+    """
+
+    a: float = 1.0
+    b: float = 0.0
+    c: float = 0.0
+    d: float = 1.0
     tx: float = 0.0
     ty: float = 0.0
 
     def map_rect(
         self, x0: float, top: float, x1: float, bottom: float
     ) -> tuple[float, float, float, float]:
-        wx0 = self.tx + x0 * self.sx
-        wtop = self.ty + top * self.sy
-        wx1 = self.tx + x1 * self.sx
-        wbot = self.ty + bottom * self.sy
-        return (min(wx0, wx1), min(wtop, wbot), max(wx0, wx1), max(wtop, wbot))
+        corners = [
+            (self.a * px + self.c * py + self.tx, self.b * px + self.d * py + self.ty)
+            for px, py in ((x0, top), (x1, top), (x1, bottom), (x0, bottom))
+        ]
+        return (
+            min(px for px, _py in corners),
+            min(py for _px, py in corners),
+            max(px for px, _py in corners),
+            max(py for _px, py in corners),
+        )
 
     def compose_group(
         self,
@@ -126,16 +136,38 @@ class GroupTransform:
         ch_off_y: float,
         ch_ext_w: float,
         ch_ext_h: float,
+        rot_deg: float = 0.0,
+        flip_h: bool = False,
+        flip_v: bool = False,
     ) -> GroupTransform:
+        # 뒤집힌 그룹은 자식 좌표가 그룹 틀 안에서 거울처럼 옮겨진다.
         local_sx = (ext_w / ch_ext_w) if ch_ext_w > 1e-6 else 1.0
         local_sy = (ext_h / ch_ext_h) if ch_ext_h > 1e-6 else 1.0
-        local_tx = off_x - ch_off_x * local_sx
-        local_ty = off_y - ch_off_y * local_sy
+        if flip_h:
+            local_sx = -local_sx
+        if flip_v:
+            local_sy = -local_sy
+        local_tx = off_x - ch_off_x * local_sx + (ext_w if flip_h else 0.0)
+        local_ty = off_y - ch_off_y * local_sy + (ext_h if flip_v else 0.0)
+        # 회전은 그룹 틀의 중심을 기준으로 시계 방향으로 돈다.
+        angle = math.radians(rot_deg)
+        cos_a = 0.0 if abs(math.cos(angle)) < 1e-12 else math.cos(angle)
+        sin_a = 0.0 if abs(math.sin(angle)) < 1e-12 else math.sin(angle)
+        center_x = off_x + ext_w / 2.0
+        center_y = off_y + ext_h / 2.0
+        la = cos_a * local_sx
+        lb = sin_a * local_sx
+        lc = -sin_a * local_sy
+        ld = cos_a * local_sy
+        ltx = center_x + cos_a * (local_tx - center_x) - sin_a * (local_ty - center_y)
+        lty = center_y + sin_a * (local_tx - center_x) + cos_a * (local_ty - center_y)
         return GroupTransform(
-            sx=self.sx * local_sx,
-            sy=self.sy * local_sy,
-            tx=self.tx + self.sx * local_tx,
-            ty=self.ty + self.sy * local_ty,
+            a=self.a * la + self.c * lb,
+            b=self.b * la + self.d * lb,
+            c=self.a * lc + self.c * ld,
+            d=self.b * lc + self.d * ld,
+            tx=self.a * ltx + self.c * lty + self.tx,
+            ty=self.b * ltx + self.d * lty + self.ty,
         )
 
 
@@ -762,8 +794,30 @@ def _extract_native_table(
     )
 
 
+# 엑셀 시트의 행 수. 이보다 큰 `ptCount`는 깨진 값으로 본다(빈 칸을 그만큼 만들면 메모리가 찬다).
+_MAX_CHART_POINTS = 1_048_576
+
+
+def _bounded_pt_count(count: int) -> int:
+    return count if 0 <= count <= _MAX_CHART_POINTS else 0
+
+
+def _chart_pt_count(src: ET.Element) -> int:
+    """캐시의 `ptCount`가 알리는 전체 점 개수. 없거나 읽을 수 없으면 0이다."""
+    count_el = src.find(qn(NS_C, "ptCount"))
+    if count_el is None:
+        return 0
+    try:
+        return _bounded_pt_count(int(count_el.attrib.get("val", "0")))
+    except ValueError:
+        return 0
+
+
 def _read_chart_cache(ref_parent: ET.Element | None) -> list[str]:
-    """`<c:cat>`·`<c:val>`·`<c:xVal>`·`<c:yVal>` 안의 strCache/numCache/multiLvlStrRef를 읽는다."""
+    """`<c:cat>`·`<c:val>`·`<c:xVal>`·`<c:yVal>` 안의 strCache/numCache/multiLvlStrRef를 읽는다.
+
+    값이 빈 점은 캐시에 점 자체가 없을 수 있어 `ptCount`만큼 빈 문자열로 채운다.
+    """
     if ref_parent is None:
         return []
 
@@ -776,7 +830,9 @@ def _read_chart_cache(ref_parent: ET.Element | None) -> list[str]:
             if lvls:
                 pt_maps: list[dict[int, str]] = []
                 max_idx = -1
+                pt_count = 0
                 for lvl in lvls:
+                    pt_count = max(pt_count, _chart_pt_count(lvl))
                     pmap: dict[int, str] = {}
                     for pt in lvl.findall(qn(NS_C, "pt")):
                         v = pt.find(qn(NS_C, "v"))
@@ -784,14 +840,15 @@ def _read_chart_cache(ref_parent: ET.Element | None) -> list[str]:
                             idx = int(pt.attrib.get("idx", "-1"))
                         except ValueError:
                             continue
-                        if idx >= 0 and v is not None and v.text:
-                            pmap[idx] = v.text.strip()
+                        if idx >= 0:
+                            pmap[idx] = v.text.strip() if (v is not None and v.text) else ""
                             max_idx = max(max_idx, idx)
                     pt_maps.append(pmap)
-                if max_idx >= 0:
+                length = max(pt_count, max_idx + 1)
+                if length > 0:
                     out: list[str] = []
-                    for i in range(max_idx + 1):
-                        parts = [m[i] for m in reversed(pt_maps) if i in m]
+                    for i in range(length):
+                        parts = [m[i] for m in reversed(pt_maps) if m.get(i)]
                         out.append(" / ".join(parts))
                     return out
 
@@ -821,8 +878,9 @@ def _read_chart_cache(ref_parent: ET.Element | None) -> list[str]:
             raw_v = v.text if (v is not None and v.text) else ""
             pts[idx] = _format_chart_number(raw_v) if is_num else raw_v.strip()
             max_idx = max(max_idx, idx)
-        if max_idx >= 0:
-            return [pts.get(i, "") for i in range(max_idx + 1)]
+        length = max(_chart_pt_count(src), max_idx + 1)
+        if length > 0:
+            return [pts.get(i, "") for i in range(length)]
     return []
 
 
@@ -898,7 +956,12 @@ def _extract_native_chart(
 
             if cat_vals and len(cat_vals) > len(categories):
                 categories = cat_vals
-            if y_vals:
+            # 값이 전부 비어 캐시가 없어도 시리즈 자체는 표의 열로 남긴다.
+            if (
+                y_vals
+                or ser.find(qn(NS_C, "val")) is not None
+                or ser.find(qn(NS_C, "yVal")) is not None
+            ):
                 series_names.append(s_name)
                 series_values.append(y_vals)
 
@@ -974,7 +1037,11 @@ def _read_chartex_dim(dim_el: ET.Element, *, is_numeric: bool) -> list[str]:
         return []
     pt_maps: list[dict[int, str]] = []
     max_idx = -1
+    pt_count = 0
     for lvl in lvls:
+        # 값이 빈 점은 점 자체가 없을 수 있어 ptCount만큼 빈 문자열로 채운다.
+        with contextlib.suppress(ValueError):
+            pt_count = max(pt_count, _bounded_pt_count(int(lvl.attrib.get("ptCount", "0"))))
         pmap: dict[int, str] = {}
         for pt in lvl.findall(qn(NS_CX, "pt")):
             try:
@@ -987,12 +1054,13 @@ def _read_chartex_dim(dim_el: ET.Element, *, is_numeric: bool) -> list[str]:
             pmap[idx] = _format_chart_number(raw_v) if is_numeric else raw_v
             max_idx = max(max_idx, idx)
         pt_maps.append(pmap)
-    if max_idx < 0:
+    length = max(pt_count, max_idx + 1)
+    if length <= 0:
         return []
     if len(pt_maps) == 1:
-        return [pt_maps[0].get(i, "") for i in range(max_idx + 1)]
+        return [pt_maps[0].get(i, "") for i in range(length)]
     out: list[str] = []
-    for i in range(max_idx + 1):
+    for i in range(length):
         parts = [m[i] for m in reversed(pt_maps) if m.get(i)]
         out.append(" / ".join(parts))
     return out
@@ -1638,17 +1706,29 @@ def _extract_slide_comments(
                     )
                 )
 
-            replies_by_parent: dict[tuple[str, str], list[RawPptxComment]] = {}
+            replies_by_parent: dict[
+                tuple[str, str], list[tuple[tuple[str, str], RawPptxComment]]
+            ] = {}
             roots_list: list[tuple[tuple[str, str], RawPptxComment]] = []
             known_keys = {k for k, _, _ in raw_items}
             for key, pkey, item in raw_items:
-                if pkey is not None and pkey in known_keys:
-                    replies_by_parent.setdefault(pkey, []).append(item)
+                if pkey is not None and pkey in known_keys and pkey != key:
+                    replies_by_parent.setdefault(pkey, []).append((key, item))
                 else:
                     roots_list.append((key, item))
-            for key, root_item in roots_list:
-                comments.append(root_item)
-                comments.extend(replies_by_parent.get(key, ()))
+
+            # 답글에 달린 답글까지 깊이 우선으로 이어 붙인다.
+            # 부모 연결이 고리를 이뤄 닿지 못한 주석도 뒤에 이어서 버리지 않는다.
+            emitted: set[int] = set()
+            stack = [(key, item) for key, _pkey, item in reversed(raw_items)]
+            stack.extend(reversed(roots_list))
+            while stack:
+                key, item = stack.pop()
+                if id(item) in emitted:
+                    continue
+                emitted.add(id(item))
+                comments.append(item)
+                stack.extend(reversed(replies_by_parent.get(key, ())))
         else:
             # Office 365 현대 스레드 주석(<p188:cm> / <p188:replyLst>)
             for cm in root:
@@ -1729,6 +1809,10 @@ def _walk_sp_tree(
                     and ch_off is not None
                     and ch_ext is not None
                 ):
+                    try:
+                        rot_deg = float(xfrm.attrib.get("rot", "0")) / 60000.0
+                    except ValueError:
+                        rot_deg = 0.0
                     next_tf = transform.compose_group(
                         off_x=emu_to_pt(off.attrib.get("x")),
                         off_y=emu_to_pt(off.attrib.get("y")),
@@ -1738,6 +1822,9 @@ def _walk_sp_tree(
                         ch_off_y=emu_to_pt(ch_off.attrib.get("y")),
                         ch_ext_w=emu_to_pt(ch_ext.attrib.get("cx")),
                         ch_ext_h=emu_to_pt(ch_ext.attrib.get("cy")),
+                        rot_deg=rot_deg,
+                        flip_h=xfrm.attrib.get("flipH") in ("1", "true", "True"),
+                        flip_v=xfrm.attrib.get("flipV") in ("1", "true", "True"),
                     )
             _walk_sp_tree(
                 elem,

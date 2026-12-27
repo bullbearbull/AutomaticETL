@@ -25,7 +25,7 @@ _KINDS = {
 }
 _DELIMITERS = "-_/:.| "
 
-_SLOT_RE = re.compile(r"(\()?(\[[^]]+\])(\+|\{[1-9]\d{0,2}(?:,\d{1,3})?\})(\))?", re.ASCII)
+_SLOT_RE = re.compile(r"(\()?(\[[^]]+\])(\+|\{[1-9]\d*(?:,\d+)?\})(\))?", re.ASCII)
 _RUNS = {letters: re.compile(f"{letters}+") for letters in _SINGLE}
 _MARK_RE = re.compile(r"\\[^0-9A-Za-z]|[^\\()\[\]{}?*+|^$.]", re.DOTALL)
 _GROUP_RE = re.compile(r"\d{1,2}", re.ASCII)

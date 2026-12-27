@@ -141,7 +141,8 @@ def decode_pdf_image_stream(
 
     pixels = decoded_data if decoded_data is not None else raw_data
     cs = (color_space or "").upper()
-    if "INDEXED" in cs or "SEPARATION" in cs or "DEVICEN" in cs:
+    # Lab은 3채널이지만 RGB가 아니라 원시 값을 RGB로 저장하면 색이 뒤바뀐다.
+    if "INDEXED" in cs or "SEPARATION" in cs or "DEVICEN" in cs or "LAB" in cs:
         return None
     if "RGB" in cs and len(pixels) >= width * height * 3:
         png = encode_png(pixels, width, height, channels=3)

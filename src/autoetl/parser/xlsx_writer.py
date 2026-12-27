@@ -15,6 +15,7 @@ import unicodedata
 import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
@@ -56,8 +57,15 @@ _XML_UNSAFE_CHAR_RE = re.compile(f"[{_XML_UNSAFE_CHARS}]")
 # 원문에 이미 `_xHHHH_` 꼴이 있으면 엑셀이 글자 하나로 풀어 버리므로 앞의 `_`를 먼저 바꿔 둔다.
 # 뒤에 제어 문자가 오면 그 문자가 `_xHHHH_`로 바뀌며 끝 `_`를 채우므로 그때도 앞의 `_`를 바꾼다.
 _XML_ESCAPE_LOOKALIKE_RE = re.compile(f"_(?=x[0-9A-Fa-f]{{4}}(?:_|[{_XML_UNSAFE_CHARS}]))")
-_SHEET_NAME_FORBIDDEN_RE = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
+_SHEET_NAME_FORBIDDEN_RE = re.compile(r"[\[\]:*?/\\\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]")
 _SHEET_NAME_MAX_CHARS = 31
+
+# 숫자 칸 값은 쉼표 없는 10진수 글만 받는다. 엑셀이 담을 수 있는 크기를 넘으면
+# 파일이 깨지거나 0으로 바뀌므로 쓰기 전에 거절한다.
+_NUMBER_VALUE_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+_XLSX_MAX_NUMBER = Decimal("9.99999999999999E+307")
+_XLSX_MIN_POSITIVE_NUMBER = Decimal("2.2250738585072014E-308")
+_FORMAT_UNSAFE_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]")
 
 
 class XlsxLimitError(ValueError):
@@ -116,6 +124,17 @@ def _truncate_utf16(text: str, limit: int) -> str:
     return text
 
 
+def _check_number_cell(cell: XlsxNumber) -> None:
+    """숫자 칸의 값과 서식이 엑셀 파일에 그대로 담을 수 있는지 본다."""
+    if _NUMBER_VALUE_RE.fullmatch(cell.value) is None:
+        raise ValueError("숫자 칸의 값이 10진수 글이 아니다.")
+    number = Decimal(cell.value)
+    if abs(number) > _XLSX_MAX_NUMBER or (number != 0 and abs(number) < _XLSX_MIN_POSITIVE_NUMBER):
+        raise XlsxLimitError("숫자 칸의 값이 엑셀이 담을 수 있는 크기를 벗어난다.")
+    if not cell.format_code or _FORMAT_UNSAFE_CHAR_RE.search(cell.format_code):
+        raise ValueError("숫자 칸의 서식이 비었거나 XML에 쓸 수 없는 글자를 담고 있다.")
+
+
 def check_xlsx_sheet_limits(rows: Sequence[Sequence[XlsxCell]]) -> None:
     """`rows`가 엑셀 시트 한도 안에 들어가는지 본다. 넘으면 `XlsxLimitError`를 낸다."""
     if len(rows) > XLSX_MAX_ROWS:
@@ -126,6 +145,8 @@ def check_xlsx_sheet_limits(rows: Sequence[Sequence[XlsxCell]]) -> None:
         for cell in row:
             if isinstance(cell, XlsxText) and _utf16_length(cell.text) > XLSX_MAX_CELL_CHARS:
                 raise XlsxLimitError(f"한 칸의 글이 엑셀 한도({XLSX_MAX_CELL_CHARS:,}자)를 넘는다.")
+            elif isinstance(cell, XlsxNumber):
+                _check_number_cell(cell)
 
 
 def _escape_lookalike(text: str) -> str:
@@ -410,6 +431,14 @@ def write_xlsx_workbook(out_path: Path, sheets: Sequence[XlsxSheet]) -> None:
             # 서식과 글 목록은 시트를 다 쓴 뒤에야 내용이 정해진다.
             zf.writestr(_zip_entry("xl/styles.xml"), styles.to_xml())
             zf.writestr(_zip_entry("xl/sharedStrings.xml"), strings.to_xml())
+        # 기존 파일을 바꾸는 경우 그 권한을 그대로 옮긴다. 임시 파일의 기본 권한으로
+        # 바꾸면 사용자가 좁혀 둔 권한이 조용히 넓어진다.
+        try:
+            existing_mode = out_path.stat().st_mode & 0o7777
+        except FileNotFoundError:
+            pass
+        else:
+            tmp_path.chmod(existing_mode)
         os.replace(tmp_path, out_path)
     except BaseException:
         if created:

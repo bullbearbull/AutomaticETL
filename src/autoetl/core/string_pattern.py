@@ -439,7 +439,9 @@ def _try_fixed_width_strategy(values: Sequence[str]) -> _CandidateDecomposition 
 
     # 1) 순수 숫자 고정폭 코드의 YYYYMMDD / YYYYMM 접두사 + 순번 우선 분해
     #    (같은 달 표본에서 앞 7자리 '2026040'이 상수로 과적합되는 것을 방지한다.)
-    if dom_len >= 10 and all(_ASCII_DIGITS_RE.fullmatch(v) for v in same_len):
+    #    한 건에 글자가 섞였더라도(5%까지) 날짜 접두사 분해는 그대로 시도한다.
+    digit_ratio = sum(1 for v in same_len if _ASCII_DIGITS_RE.fullmatch(v)) / len(same_len)
+    if dom_len >= 10 and digit_ratio >= 0.95:
         if sum(_is_valid_yyyymmdd(v[:8]) for v in same_len) / len(same_len) >= 0.95:
             tok_rows = [[v[:8], v[8:]] if len(v) == dom_len else [v] for v in values]
             cand = _build_decomposition_from_token_rows(

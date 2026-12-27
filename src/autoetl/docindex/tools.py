@@ -7,6 +7,7 @@ LangGraph·MCP·OpenAI Tool Calling·Anthropic Tool Use·사내 자체 봇 등 �
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,33 @@ def _optional_text(args: Mapping[str, Any], name: str) -> str | None:
         return None
     if not isinstance(value, str):
         raise ParserInputError(f"문서 도구 인자는 문자열이어야 합니다: '{name}'")
-    return value
+    return value.strip() or None
+
+
+def _arguments(arguments: Mapping[str, Any] | str | None) -> Mapping[str, Any]:
+    """도구 호출 인자를 사전으로 맞춘다. JSON 문자열로 온 인자도 그대로 받는다."""
+    if arguments is None:
+        return {}
+    if isinstance(arguments, str):
+        if not arguments.strip():
+            return {}
+        try:
+            parsed = json.loads(arguments)
+        except ValueError:
+            raise ParserInputError("문서 도구 인자는 JSON 객체여야 합니다: 'arguments'") from None
+        if parsed is None:
+            return {}
+        arguments = parsed
+    if not isinstance(arguments, Mapping):
+        raise ParserInputError("문서 도구 인자는 객체여야 합니다: 'arguments'")
+    return arguments
+
+
+def _check_argument_names(args: Mapping[str, Any], allowed: set[str]) -> None:
+    """모르는 인자 이름은 오타일 수 있으므로 조용히 버리지 않고 이름을 적어 막는다."""
+    for name in args:
+        if name not in allowed:
+            raise ParserInputError(f"문서 도구에 없는 인자 이름이다: '{name}'")
 
 
 def _top_k(args: Mapping[str, Any]) -> int:
@@ -96,6 +123,21 @@ class DocumentToolkit:
     def __exit__(self, *args: object) -> None:
         self.close()
 
+    def _known_doc_id(self, doc_id: str | None) -> str | None:
+        """빈 doc_id는 제한 없음으로 보고, 없는 문서는 빈 결과 대신 오류로 알린다."""
+        if doc_id is None:
+            return None
+        if not isinstance(doc_id, str):
+            raise ParserInputError("문서 도구 인자는 문자열이어야 합니다: 'doc_id'")
+        cleaned = doc_id.strip()
+        if not cleaned:
+            return None
+        if all(doc.doc_id != cleaned for doc in self._index.list_documents()):
+            raise ParserInputError(
+                f"문서 도구 인자 doc_id에 해당하는 문서를 찾을 수 없다: '{cleaned}'"
+            )
+        return cleaned
+
     def search_documents(
         self,
         query: str,
@@ -108,7 +150,7 @@ class DocumentToolkit:
         pack = self._index.search(
             query,
             top_k=max(1, min(20, int(top_k))),
-            doc_id=doc_id,
+            doc_id=self._known_doc_id(doc_id),
             reranker=self._reranker,
             synonyms=synonyms,
         )
@@ -116,6 +158,7 @@ class DocumentToolkit:
 
     def get_outline(self, *, doc_id: str | None = None) -> dict[str, Any]:
         """인덱싱된 문서 목록과 제목 계층 목차(Outline Tree)를 반환한다."""
+        doc_id = self._known_doc_id(doc_id)
         docs = self._index.list_documents()
         if doc_id is not None:
             docs = [d for d in docs if d.doc_id == doc_id]
@@ -132,7 +175,7 @@ class DocumentToolkit:
 
     def list_tables(self, *, doc_id: str | None = None) -> dict[str, Any]:
         """문서들에서 추출되어 SQL 조회가 가능한 표 목록(헤더·행/열 수)을 반환한다."""
-        tables = self._index.list_tables(doc_id=doc_id)
+        tables = self._index.list_tables(doc_id=self._known_doc_id(doc_id))
         return {"tables": [t.model_dump(mode="json") for t in tables]}
 
     def query_table(
@@ -259,10 +302,13 @@ class DocumentToolkit:
             },
         ]
 
-    def dispatch(self, tool_name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    def dispatch(
+        self, tool_name: str, arguments: Mapping[str, Any] | str | None = None
+    ) -> dict[str, Any]:
         """에이전트 도구 호출 `(tool_name, arguments)`을 단일 진입점으로 실행한다."""
-        args = arguments or {}
+        args = _arguments(arguments)
         if tool_name == "search_documents":
+            _check_argument_names(args, {"query", "top_k", "doc_id", "synonyms"})
             return self.search_documents(
                 query=_required_text(args, "query"),
                 top_k=_top_k(args),
@@ -270,12 +316,16 @@ class DocumentToolkit:
                 synonyms=_synonyms(args),
             )
         if tool_name == "get_outline":
+            _check_argument_names(args, {"doc_id"})
             return self.get_outline(doc_id=_optional_text(args, "doc_id"))
         if tool_name == "read_section":
+            _check_argument_names(args, {"section_id"})
             return self.read_section(section_id=_required_text(args, "section_id"))
         if tool_name == "list_tables":
+            _check_argument_names(args, {"doc_id"})
             return self.list_tables(doc_id=_optional_text(args, "doc_id"))
         if tool_name == "query_table":
+            _check_argument_names(args, {"table_uid", "sql"})
             sql = args.get("sql")
             if sql is not None and not isinstance(sql, str):
                 raise ParserInputError("문서 도구 인자는 문자열이어야 합니다: 'sql'")

@@ -194,6 +194,12 @@ class PageCoordTransform:
         crop_y1: float,
         rotation: int = 0,
     ) -> None:
+        # 두 짝이 뒤바뀐 박스도 있다(예: [오른쪽 위 왼쪽 아래]). 원점을 낮은 값으로
+        # 맞춰야 너비가 1pt로 굳지 않고 자리값도 음수로 나가지 않는다.
+        if crop_x1 < crop_x0:
+            crop_x0, crop_x1 = crop_x1, crop_x0
+        if crop_y1 < crop_y0:
+            crop_y0, crop_y1 = crop_y1, crop_y0
         self.crop_x0 = crop_x0
         self.crop_y0 = crop_y0
         self.raw_w = max(1.0, crop_x1 - crop_x0)

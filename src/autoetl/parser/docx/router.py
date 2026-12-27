@@ -60,12 +60,15 @@ _CAPTION_NUMBER_RE = re.compile(r"\d+", re.ASCII)
 
 
 def _caption_match(text: str) -> re.Match[str] | None:
-    """캡션 번호 뒤에 한글이 붙어 이어지면 일반 문장으로 본다."""
+    """번호에 한글이 붙어 있거나 영문 소문자가 이어지면 일반 문장으로 본다."""
     match = _CAPTION_RE.match(text)
     if match is None:
         return None
     rest = text[match.end() :]
     if rest and "가" <= rest[0] <= "힣":
+        return None
+    following = rest.lstrip()
+    if following and "a" <= following[0] <= "z":
         return None
     return match
 
@@ -157,7 +160,7 @@ def _compute_column_gutters(page: RawDocxPage) -> list[float]:
     if page.column_count < 2:
         return []
     usable_w = max(120.0, page.width_pt - page.margin_left_pt - page.margin_right_pt)
-    n_cols = min(4, page.column_count)
+    n_cols = min(6, page.column_count)
     total_space = page.column_space_pt * (n_cols - 1)
     col_w = max(40.0, (usable_w - total_space) / n_cols)
     gutters: list[float] = []
@@ -363,6 +366,10 @@ def analyze_docx_page(
         def _is_table_target(it: RawDocxBodyItem) -> bool:
             return isinstance(it, (RawDocxTableItem, RawPptxChart))
 
+        def _is_table_number_target(it: RawDocxBodyItem) -> bool:
+            """표 번호를 셀 때는 차트가 아닌 일반 표만 센다."""
+            return isinstance(it, RawDocxTableItem)
+
         def _is_figure_target(it: RawDocxBodyItem) -> bool:
             return isinstance(
                 it,
@@ -410,19 +417,22 @@ def analyze_docx_page(
                 # 표 캡션은 표 상단을 우선하지만, 두 표 사이에서는 번호로 방향을 정한다.
                 cands = _adjacent_indices(idx, 1) + _adjacent_indices(idx, -1)
                 pred = _is_table_target
+                number_pred = _is_table_number_target
             elif _FIGURE_CAPTION_RE.match(s_txt):
                 # 그림·도식 캡션은 그림 하단을 우선하되, 두 그림 사이에서는 번호를 본다.
                 cands = _adjacent_indices(idx, -1) + _adjacent_indices(idx, 1)
                 pred = _is_figure_target
+                number_pred = pred
             else:
                 cands = _adjacent_indices(idx, 1) + _adjacent_indices(idx, -1)
                 pred = _is_any_target
+                number_pred = pred
 
             if len(cands) == 2 and all(pred(page.items[pos]) for pos in cands):
                 number = _caption_number(s_txt)
                 if number is not None:
-                    first_ordinal = _target_ordinal(cands[0], pred)
-                    second_ordinal = _target_ordinal(cands[1], pred)
+                    first_ordinal = _target_ordinal(cands[0], number_pred)
+                    second_ordinal = _target_ordinal(cands[1], number_pred)
                     if number == second_ordinal and number != first_ordinal:
                         cands.reverse()
 

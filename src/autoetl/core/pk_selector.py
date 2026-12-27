@@ -20,6 +20,7 @@ from autoetl.contracts import (
 )
 
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
+_SEPARATOR_RE = re.compile(r"[\W_]+")
 _KEY_NAME_RE = re.compile(
     r"(^|_)(id|pk|key|code|cd|no|num|seq|uuid|guid|번호|코드|식별자)$",
     re.IGNORECASE,
@@ -34,38 +35,78 @@ _SINGULAR_FORMS = {
     "aches": "ache",
     "alias": "alias",
     "aliases": "alias",
+    "analyses": "analysis",
+    "analysis": "analysis",
     "apaches": "apache",
+    "appendices": "appendix",
     "avalanches": "avalanche",
     "axes": "axe",
+    "axis": "axis",
     "backaches": "backache",
+    "basis": "basis",
+    "bonus": "bonus",
+    "buses": "bus",
     "caches": "cache",
+    "campus": "campus",
+    "census": "census",
     "cliches": "cliche",
     "cookies": "cookie",
+    "corpus": "corpus",
+    "crises": "crisis",
+    "crisis": "crisis",
+    "diagnoses": "diagnosis",
+    "diagnosis": "diagnosis",
     "dies": "die",
     "earaches": "earache",
+    "focus": "focus",
+    "gases": "gas",
     "headaches": "headache",
     "heartaches": "heartache",
+    "hypotheses": "hypothesis",
+    "hypothesis": "hypothesis",
+    "indices": "index",
+    "lenses": "lens",
     "lies": "lie",
+    "matrices": "matrix",
     "moustaches": "moustache",
     "movies": "movie",
     "mustaches": "mustache",
+    "news": "news",
     "niches": "niche",
+    "oases": "oasis",
+    "oasis": "oasis",
     "panaches": "panache",
+    "parentheses": "parenthesis",
+    "parenthesis": "parenthesis",
     "pies": "pie",
     "quiches": "quiche",
     "quizzes": "quiz",
+    "radius": "radius",
+    "series": "series",
+    "species": "species",
     "status": "status",
     "statuses": "status",
     "stomachaches": "stomachache",
+    "syntheses": "synthesis",
+    "synthesis": "synthesis",
+    "theses": "thesis",
+    "thesis": "thesis",
     "ties": "tie",
     "toothaches": "toothache",
     "tranches": "tranche",
+    "vertices": "vertex",
+    "virus": "virus",
     "zombies": "zombie",
 }
 
 
-def _to_snake(name: str) -> str:
+def _split_camel(name: str) -> str:
     return _CAMEL_RE.sub(r"\1_\2", name.strip()).lower()
+
+
+def _to_snake(name: str) -> str:
+    """띄어쓰기·기호까지 `_`로 모은다. 테이블 이름과 맞춰 볼 때만 쓴다."""
+    return _SEPARATOR_RE.sub("_", _split_camel(name)).strip("_")
 
 
 def singularize(word: str) -> str:
@@ -73,6 +114,9 @@ def singularize(word: str) -> str:
     prefix, separator, last_word = w.rpartition("_")
     if last_word in _SINGULAR_FORMS:
         return prefix + separator + _SINGULAR_FORMS[last_word]
+    # analysis, basis처럼 `sis`로 끝나는 말은 단수다. apis, uris는 여기 걸리지 않는다.
+    if w.endswith("sis"):
+        return w
     if w.endswith("ies") and len(w) > 4:
         return w[:-3] + "y"
     if w.endswith(("sses", "xes", "ches", "shes", "zzes")):
@@ -114,8 +158,8 @@ def _score_candidate_key(
         reasons.append("2칼럼 복합 키")
         c0, c1 = candidate.columns[0], candidate.columns[1]
         is_weak_entity = (
-            c0 in outgoing_fk_cols and _SEQ_DISCRIMINATOR_RE.search(_to_snake(c1)) is not None
-        ) or (c1 in outgoing_fk_cols and _SEQ_DISCRIMINATOR_RE.search(_to_snake(c0)) is not None)
+            c0 in outgoing_fk_cols and _SEQ_DISCRIMINATOR_RE.search(_split_camel(c1)) is not None
+        ) or (c1 in outgoing_fk_cols and _SEQ_DISCRIMINATOR_RE.search(_split_camel(c0)) is not None)
         if is_weak_entity:
             score += 12.0
             reasons.append("상세(약한 개체) 테이블의 FK + 순번 복합 키")
@@ -180,7 +224,9 @@ def _score_candidate_key(
             "id",
         }:
             name_hits += 2
-        elif _KEY_NAME_RE.search(snake) is not None:
+        # 여기에 띄어쓰기나 한글 뒤 `번호`까지 받으면 전화번호가 이름 대신 키가 되어
+        # 가려지는 열이 달라진다.
+        elif _KEY_NAME_RE.search(_split_camel(col)) is not None:
             name_hits += 1
     if name_hits > 0:
         bonus = min(15.0, name_hits * 6.0)

@@ -12,6 +12,8 @@ import unicodedata
 
 _WORD_RE = re.compile(r"[0-9A-Za-z가-힣]+(?:[-_./][0-9A-Za-z가-힣]+)*")
 _ASCII_RUN_RE = re.compile(r"[0-9a-z]+")
+_DECIMAL_PREFIX_RE = re.compile(r"([0-9]+)\.([0-9]+)")
+_THOUSANDS_RE = re.compile(r"(?<![0-9,.])[0-9]{1,3}(?:,[0-9]{3})+(?![0-9]|,[0-9])")
 _HANGUL_RUN_RE = re.compile(r"[가-힣]{2,}")
 _STOPWORDS = frozenset(
     {
@@ -55,14 +57,29 @@ def extract_index_tokens(text: str) -> list[str]:
             continue
         tokens.append(raw)
         word_parts = {raw}
+        # 소수 뒤에 단위가 붙으면 소수 전체를 색인하고 소수 부분만 떼지 않는다.
+        decimal = _DECIMAL_PREFIX_RE.match(raw)
+        has_unit = (
+            decimal is not None and decimal.end() < len(raw) and raw[decimal.end()] not in "-_./"
+        )
+        fraction_start = decimal.start(2) if has_unit and decimal is not None else -1
+        if has_unit and decimal is not None:
+            tokens.append(decimal.group(0))
+            word_parts.add(decimal.group(0))
         # 하이픈·점·슬래시로 이어진 코드/식별자는 하위 조각도 함께 색인
         if any(sep in raw for sep in ("-", "_", ".", "/")):
-            for part in re.split(r"[-_./]+", raw):
+            for part_match in re.finditer(r"[^_./-]+", raw):
+                part = part_match.group(0)
+                if part_match.start() == fraction_start:
+                    continue
                 if len(part) >= 2 and part not in word_parts:
                     tokens.append(part)
                     word_parts.add(part)
         # 한글 바로 옆에 붙은 영문·숫자 구간도 질의에서 찾을 수 있게 함께 색인
-        for part in _ASCII_RUN_RE.findall(raw):
+        for part_match in _ASCII_RUN_RE.finditer(raw):
+            part = part_match.group(0)
+            if part_match.start() == fraction_start:
+                continue
             if len(part) >= 2 and part not in word_parts:
                 tokens.append(part)
                 word_parts.add(part)
@@ -72,6 +89,11 @@ def extract_index_tokens(text: str) -> list[str]:
             if n >= 2:
                 for i in range(n - 1):
                     tokens.append(h_run[i : i + 2])
+    # `1,000`은 `1000`으로도 찾게 붙인 수를 더한다. 원래 토큰은 먼저 만든 색인과 맞게 남긴다.
+    for number in _THOUSANDS_RE.findall(normalized):
+        joined = number.replace(",", "")
+        if joined not in tokens:
+            tokens.append(joined)
     return tokens
 
 
