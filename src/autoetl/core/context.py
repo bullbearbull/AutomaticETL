@@ -29,6 +29,7 @@ AnalysisContext 하나가 파이프라인 실행 전체의 입력 상태를 뜻�
 
 from __future__ import annotations
 
+import csv
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -152,10 +153,7 @@ class AnalysisContext:
                         # 그럴 때만 strict_mode=false로 한 번 더 읽는다. 이때
                         # 감지기는 이스케이프를 ''로 골라 ""를 풀지 않으므로
                         # quote·escape를 csv 모듈처럼 못 박는다.
-                        self.connection.execute(
-                            load_query + ", strict_mode=false, quote='\"', escape='\"')",
-                            [str(self.spec.load_path)],
-                        )
+                        self._load_mixed_newlines(load_query)
                     if len(self.columns) == 1:
                         # 한 열 파일은 DuckDB가 빈 줄을 값이 NULL인 행으로 읽는다.
                         # probe는 빈 줄을 데이터 행으로 세지 않으므로 지운다
@@ -186,6 +184,42 @@ class AnalysisContext:
         except BaseException:
             self.close()
             raise
+
+    def _load_mixed_newlines(self, load_query: str) -> None:
+        """strict_mode를 끄고 읽되, 읽은 칸이 csv 모듈과 하나라도 다르면 멈춘다.
+
+        strict_mode=false는 컬럼 수보다 많은 칸을 말없이 버리고, `\\r`만 쓴 줄 뒤의
+        첫 글자를 먹기도 한다. 그런 파일은 값이 빠진 채 적재하지 않는다.
+        """
+        self.connection.execute(
+            load_query + ", strict_mode=false, quote='\"', escape='\"')",
+            [str(self.spec.load_path)],
+        )
+        if not any(self._matches_csv_reading(spaced=spaced) for spaced in (False, True)):
+            raise InputError(
+                f"입력 CSV를 적재하지 못했다({self.input_path}). 이유: "
+                "행마다 컬럼 수가 다르거나 읽을 수 없는 형식이다."
+            )
+
+    def _matches_csv_reading(self, *, spaced: bool) -> bool:
+        """적재한 표가 csv 모듈로 읽은 데이터 행과 칸까지 같은가."""
+        query = f"SELECT * FROM {RAW_TABLE}"
+        if len(self.columns) == 1:
+            # 한 열 파일의 빈 줄은 NULL 행으로 읽힌다. csv 모듈은 빈 줄을 세지 않는다.
+            query += f" WHERE {quote_identifier(self.columns[0].column_id)} IS NOT NULL"
+        loaded = self.connection.execute(query)
+        with open(self.spec.load_path, encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle, delimiter=self.spec.delimiter, skipinitialspace=spaced)
+            try:
+                for record in reader:
+                    if not record or reader.line_num <= self.spec.skip_lines:
+                        continue
+                    row = loaded.fetchone()
+                    if row is None or [value or "" for value in row] != record:
+                        return False
+            except csv.Error:
+                return False
+        return loaded.fetchone() is None
 
     @staticmethod
     def _validate_spec(spec: SourceSpec, input_path: Path) -> None:

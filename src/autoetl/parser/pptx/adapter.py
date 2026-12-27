@@ -271,7 +271,10 @@ def _extract_crop_for_pptx_visual(
 
     encoded: EncodedImage | None = None
     via_embedded = False
-    allow_embedded = not _is_composite_scan_region(region)
+    # 여러 조각 스캔은 슬라이드 전체를 그릴 수 있으면 한 조각을 대신 쓰지 않는다.
+    renders_whole = (
+        _is_composite_scan_region(region) and renderer is not None and renderer.available
+    )
 
     if layout_crop_rect is not None and decoded_layout_page is not None:
         encoded = crop_decoded_image(decoded_layout_page, *layout_crop_rect)
@@ -286,7 +289,7 @@ def _extract_crop_for_pptx_visual(
     # 표준 래스터 이미지(PNG/JPG 등)는 렌더러 없이 원본 바이트 즉시 사용
     if (
         encoded is None
-        and allow_embedded
+        and not renders_whole
         and is_direct_raster
         and embedded_img is not None
         and embedded_img.raw_bytes
@@ -312,7 +315,6 @@ def _extract_crop_for_pptx_visual(
     # 렌더러가 없거나 실패해도 내장 벡터/VML 미리보기(.svg/.emf/.wmf 등)가 있으면 보존
     if (
         encoded is None
-        and allow_embedded
         and has_embedded_bytes
         and embedded_img is not None
         and embedded_img.raw_bytes

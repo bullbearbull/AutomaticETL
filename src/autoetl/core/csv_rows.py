@@ -279,11 +279,12 @@ def _closing_quotes(
             index += 1
 
 
-def _opened_a_field(line: str, index: int, *, delimiter: str, spaced: bool) -> bool:
+def _opened_a_field(line: str, index: int, *, delimiter: str) -> bool:
     """`index`의 따옴표가 칸을 여는 자리에 있고 그 뒤에 글자가 이어지는가."""
     before = line[:index].rstrip(" \t")
     rest = line[index + 1 :]
-    after = rest.lstrip(" \t") if spaced else rest
+    # 닫는 따옴표 뒤의 빈칸만 있는 것은 글이 이어진 것이 아니다. 구분자인 탭은 남긴다.
+    after = rest.lstrip(" \t".replace(delimiter, ""))
     opens_a_field = not before or before[-1] == delimiter
     return opens_a_field and bool(after) and after[0] not in (delimiter, "\r", "\n")
 
@@ -302,7 +303,7 @@ def _closes_at_a_field_start(record: _Record, reading: _Reading, *, delimiter: s
     spaced = reading.skipinitialspace
     closings = _closing_quotes(lines, quote=reading.quotechar, delimiter=delimiter, spaced=spaced)
     return any(
-        number > 0 and _opened_a_field(line, index, delimiter=delimiter, spaced=spaced)
+        number > 0 and _opened_a_field(line, index, delimiter=delimiter)
         for number, line, index in closings
     )
 

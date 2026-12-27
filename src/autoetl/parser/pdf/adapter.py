@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -500,6 +501,16 @@ def _first_table_row(table: ExtractedTable) -> list[str]:
     return []
 
 
+_CONTINUED_CAPTION_RE = re.compile(r"계속|이어서|continued|\bcont(?:'d\b|\.|\b)", re.IGNORECASE)
+
+
+def _starts_new_table(caption: str | None, previous: str | None) -> bool:
+    """이어진다는 말이 없고 앞 표와도 다른 캡션이 붙었으면 새 표다."""
+    if not caption or _CONTINUED_CAPTION_RE.search(caption):
+        return False
+    return caption.strip() != (previous or "").strip()
+
+
 def _link_cross_page_tables(analyzed: list[_AnalyzedPage]) -> list[_AnalyzedPage]:
     """연속된 페이지에 걸쳐 이어지는 표를 탐지해 헤더를 상속하고 첫 데이터 행 오인을 막는다."""
     if len(analyzed) < 2:
@@ -523,8 +534,7 @@ def _link_cross_page_tables(analyzed: list[_AnalyzedPage]) -> list[_AnalyzedPage
             continue
         if cur_tbl.col_count != prev_tbl.col_count or cur_tbl.col_count < 2:
             continue
-        # 캡션이 붙은 표는 새 표이므로 앞 표에서 이어진 것으로 보지 않는다.
-        if cur_tbl.caption:
+        if _starts_new_table(cur_tbl.caption, prev_tbl.caption):
             continue
         if (
             abs(cur_tbl.bbox.x0 - prev_tbl.bbox.x0) > 18.0

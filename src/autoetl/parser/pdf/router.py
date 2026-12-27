@@ -34,7 +34,8 @@ def _usable_text_char_count(text: str) -> int:
     """텍스트에서 유효 문자(문자·숫자·문장부호·기호) 수를 센다(공백·제어문자 제외)."""
     count = 0
     for ch in text:
-        if ch.isspace():
+        # 깨진 글자(U+FFFD)는 본문 글자 수(analyze_text_quality)에도 들어 있지 않다.
+        if ch.isspace() or ch == "\ufffd":
             continue
         if unicodedata.category(ch).startswith(("L", "N", "P", "S")):
             count += 1

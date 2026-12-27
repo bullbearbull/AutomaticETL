@@ -319,16 +319,20 @@ def _divides_groups(above: Sequence[Sequence[str]], cells: Mapping[int, str]) ->
     )
 
 
+def _reads_as_record(line: Sequence[str]) -> bool:
+    """글과 값이 섞인 자료 줄인가. '1, 2, 3'처럼 수만 적은 번호 줄은 아니다."""
+    texts = [text for cell in line if (text := cell.strip())]
+    values = sum(_is_value(text) and not _is_year(text) for text in texts)
+    return 0 < values < len(texts)
+
+
 def _no_values_around(
     values: Sequence[str], others: Sequence[Sequence[str]], data_rows: Sequence[Sequence[str]]
 ) -> bool:
     """개인정보 이름이 적힌 줄과 그 위 줄에 자료로 볼 값이 없는가."""
     return not any(map(_is_code_value, values)) and not any(
         holds_codes(dict(enumerate(line)), data_rows)
-        or (
-            len(others) > 1
-            and any(_is_value(cell.strip()) and not _is_year(cell.strip()) for cell in line)
-        )
+        or (len(others) > 1 and _reads_as_record(line))
         for line in others
     )
 
