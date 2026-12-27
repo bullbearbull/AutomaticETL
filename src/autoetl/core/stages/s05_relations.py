@@ -10,9 +10,10 @@
   뺀다. 유일한 조합의 상위 조합은 만들지 않는다(최소성 + 폭발 제어).
 - 근사 FD: 좌변 크기 기본 2 이하(계약 상한 3까지 설정 가능). 좌변·우변의 결측
   행은 위반에서 뺀다. 채택은 행 기준(위반 행 수 ÷ 우변 관측 행 수 ≤ 1%)이고
-  근사(위반 > 0)는 좌변 평균 그룹 크기가 2 이상일 때만 받는다 — 거의 유일한
-  좌변은 그룹이 대부분 한 행이라 구조상 근사 FD가 된다. support는 'lhs 값 중
-  rhs가 유일한 비율'(그룹 기준, 계약 설명), violation_count는 위반 lhs 값의
+  근사(위반 > 0)는 우변이 관측된 행 기준 평균 그룹 크기가 2 이상일 때만
+  받는다 — 거의 유일한 좌변은 그룹이 대부분 한 행이라 구조상 근사 FD가 된다.
+  support는 'rhs가 관측된 lhs 값 중 rhs가 유일한 비율'(그룹 기준, 계약 설명),
+  violation_count는 위반 lhs 값의
   행 수다. 채택한 FD는 전수 GROUP BY로 확정했으므로 verification=full이다.
 - 제거 규칙(리드 검토 #168·#174): 정규 피복을 동치 클래스 대표 위에서 만든다.
   대표는 S3 타입 랭크(identifier·integer > code > 그 밖) → 컬럼 순서. 단일
@@ -75,7 +76,7 @@ NEAR_UNIQUE_RATIO = 0.95
 """거의 유일 컬럼 판정 비율(이상·유일 미만) — 복합 키·좌변 조합에서 뺀다."""
 
 MIN_AVG_GROUP = 2.0
-"""근사 FD(위반 > 0)를 받는 최소 좌변 평균 그룹 크기(행 수 ÷ lhs 고유값 수)."""
+"""근사 FD를 받는 최소 평균 그룹 크기(우변 관측 행 수 ÷ 우변 관측 lhs 수)."""
 
 CATEGORY_CARDINALITY_LIMIT = 20
 """Cramér's V를 계산할 범주 컬럼의 고유값 상한."""
@@ -127,12 +128,13 @@ def _is_unique(ctx: AnalysisContext, view: str, quoted: list[str]) -> bool:
 
 def _fd_measures(
     ctx: AnalysisContext, view: str, lhs_quoted: list[str], rhs_quoted: list[str]
-) -> tuple[float, dict[str, tuple[int, int, int, int]]]:
-    """한 좌변의 평균 그룹 크기와 모든 우변의 (위반 lhs 그룹 수, lhs 그룹 수,
-    위반 행 수, 우변 관측 행 수)를 한 쿼리로 잰다.
+) -> dict[str, tuple[int, int, int, int]]:
+    """모든 우변의 (위반 lhs 그룹 수, 우변 관측 lhs 그룹 수, 위반 행 수,
+    우변 관측 행 수)를 한 쿼리로 잰다.
 
-    우변 결측 행은 COUNT(우변)으로 빠진다(위반 아님). 좌변 결측 행은 WHERE로
-    뺀다. 채택은 행 기준(위반 행 ÷ 관측 행), 근사 게이트는 평균 그룹 크기다.
+    우변 결측 행은 COUNT(우변)으로 빠진다(위반 아님). 우변이 전부 결측인
+    그룹도 support와 근사 게이트의 분모에서 뺀다 — 관측되지 않은 그룹을
+    유일한 그룹으로 세면 둘 다 부풀려진다. 좌변 결측 행은 WHERE로 뺀다.
     """
     aliases = [f"r{i}" for i in range(len(rhs_quoted))]
     lhs_group = ", ".join(lhs_quoted)
@@ -141,32 +143,29 @@ def _fd_measures(
         f"COUNT({column}) AS {alias}_rows, COUNT(DISTINCT {column}) AS {alias}_cnt"
         for column, alias in zip(rhs_quoted, aliases, strict=True)
     )
-    selects = (
-        "COALESCE(SUM(n) / COUNT(*), 0), "  # 평균 그룹 크기(행 수 ÷ lhs 그룹 수)
-        + ", ".join(
-            f"COALESCE(SUM(CASE WHEN {alias}_cnt > 1 THEN 1 END), 0), COUNT(*), "
-            f"COALESCE(SUM(CASE WHEN {alias}_cnt > 1 THEN {alias}_rows END), 0), "
-            f"COALESCE(SUM({alias}_rows), 0)"
-            for alias in aliases
-        )
+    selects = ", ".join(
+        f"COALESCE(SUM(CASE WHEN {alias}_cnt > 1 THEN 1 END), 0), "
+        f"COALESCE(SUM(CASE WHEN {alias}_rows > 0 THEN 1 END), 0), "
+        f"COALESCE(SUM(CASE WHEN {alias}_cnt > 1 THEN {alias}_rows END), 0), "
+        f"COALESCE(SUM({alias}_rows), 0)"
+        for alias in aliases
     )
     row = ctx.connection.execute(
         f"SELECT {selects} FROM "
-        f"(SELECT {lhs_group}, COUNT(*) AS n, {aggregates} FROM {view} "
+        f"(SELECT {lhs_group}, {aggregates} FROM {view} "
         f"WHERE {lhs_not_null} GROUP BY {lhs_group})"
     ).fetchone()
     if row is None:
-        return 0.0, {}
-    measures = {
+        return {}
+    return {
         column: (
+            int(row[i * 4] or 0),
             int(row[i * 4 + 1] or 0),
             int(row[i * 4 + 2] or 0),
             int(row[i * 4 + 3] or 0),
-            int(row[i * 4 + 4] or 0),
         )
         for i, column in enumerate(rhs_quoted)
     }
-    return float(row[0] or 0), measures
 
 
 def _finite(value: object) -> float | None:
@@ -211,10 +210,13 @@ def _pearson(ctx: AnalysisContext, view: str, a: str, b: str) -> float | None:
 def _offset_correlation(
     ctx: AnalysisContext, view: str, a: str, b: str, types: Sequence[str]
 ) -> float | None:
+    # NaN·무한대 짝은 뺀다 — 남기면 corr 전체가 NaN이 돼 유한한 짝의
+    # 상관까지 사라진다(Spearman과 같은 기준).
     row = ctx.connection.execute(
         f"SELECT corr(x, y) FROM (SELECT {_offset_from_lowest(a, types[0])} AS x, "
         f"{_offset_from_lowest(b, types[1])} AS y FROM {view} "
-        f"WHERE {a} IS NOT NULL AND {b} IS NOT NULL)"
+        f"WHERE {a} IS NOT NULL AND {b} IS NOT NULL "
+        f"AND isfinite({a}) AND isfinite({b}))"
     ).fetchone()
     return _finite(row[0]) if row is not None else None
 
@@ -225,9 +227,11 @@ def _spearman(ctx: AnalysisContext, view: str, a: str, b: str) -> float | None:
     RANK()는 동률에 최소 순위를 줘서 평균을 내도 그대로다(리드 #168) — 값
     파티션의 ROW_NUMBER 평균이 표준 평균 순위다.
     """
+    # NaN·무한대에 순위를 주면 없는 순서가 생기므로 짝에서 뺀다.
     row = ctx.connection.execute(
         f"WITH pairs AS (SELECT {a} AS x, {b} AS y FROM {view} "
-        f"WHERE {a} IS NOT NULL AND {b} IS NOT NULL), "
+        f"WHERE {a} IS NOT NULL AND {b} IS NOT NULL "
+        f"AND isfinite({a}) AND isfinite({b})), "
         f"xr AS (SELECT AVG(rn) OVER (PARTITION BY x) AS rx, y FROM "
         f"(SELECT x, y, ROW_NUMBER() OVER (ORDER BY x) AS rn FROM pairs)), "
         f"yr AS (SELECT rx, AVG(rn) OVER (PARTITION BY y) AS ry FROM "
@@ -509,7 +513,6 @@ def run(
 
     def _adopt(
         lhs: tuple[str, ...],
-        avg_group: float,
         measures: dict[str, tuple[int, int, int, int]],
         targets: list[str],
     ) -> None:
@@ -519,7 +522,9 @@ def run(
                 continue
             if bad_rows > fd_violation_rate * rows_total:  # 채택은 행 기준
                 continue
-            if bad_groups > 0 and avg_group < MIN_AVG_GROUP:  # 근사 게이트
+            # 근사 게이트도 우변 관측 행으로 잰다 — 결측 행이 많으면 그룹이
+            # 커 보여도 우변 유일성은 그룹마다 한 번만 시험된 것일 수 있다.
+            if bad_groups > 0 and rows_total / total_groups < MIN_AVG_GROUP:
                 continue
             fds.append(
                 FunctionalDependency(
@@ -545,10 +550,8 @@ def run(
         ]
         if not targets:
             continue
-        avg_group, measures = _fd_measures(
-            ctx, view, [quoted[name]], [quoted[rhs] for rhs in targets]
-        )
-        _adopt((name,), avg_group, measures, targets)
+        measures = _fd_measures(ctx, view, [quoted[name]], [quoted[rhs] for rhs in targets])
+        _adopt((name,), measures, targets)
 
     # 동치 클래스(서로 정확히 결정하는 단일 컬럼)와 대표(리드 #174 b).
     equivalent = _equivalence_classes(fds)
@@ -631,10 +634,10 @@ def run(
                 if not targets:
                     continue
                 lhs_verified += 1
-                avg_group, measures = _fd_measures(
+                measures = _fd_measures(
                     ctx, view, [quoted[name] for name in lhs], [quoted[rhs] for rhs in targets]
                 )
-                _adopt(lhs, avg_group, measures, targets)
+                _adopt(lhs, measures, targets)
             if lhs_budget_hit is not None:
                 break
     if lhs_budget_hit is not None:

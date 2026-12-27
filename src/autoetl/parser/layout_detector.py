@@ -983,6 +983,15 @@ class HeuristicRasterLayoutDetector:
             if ink_density < 0.015:
                 continue
 
+            # 본문 줄 높이의 글줄이 3개 이상인 검은 글 블록은 밀도가 높아도 그림이 아니다.
+            text_lines_like = (
+                color_ratio < 0.035
+                and h_rules == 0
+                and v_rules == 0
+                and line_cnt >= 3
+                and avg_sub_h <= median_line_h * 1.6
+            )
+
             raw_label: str
             score: float
             detail: str
@@ -1003,6 +1012,7 @@ class HeuristicRasterLayoutDetector:
             elif (
                 rw >= int(gw * 0.14)
                 and rh >= int(gh * 0.07)
+                and not text_lines_like
                 and (
                     color_ratio >= 0.035
                     or ink_density >= 0.30

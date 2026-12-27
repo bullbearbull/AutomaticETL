@@ -57,6 +57,8 @@ _FIGURE_CAPTION_RE = re.compile(
     re.IGNORECASE,
 )
 _CAPTION_NUMBER_RE = re.compile(r"\d+", re.ASCII)
+# `1.2`, `1-2`, `1, 2`처럼 캡션 번호 꼬리에 이어 붙는 번호
+_CAPTION_TAIL_RE = re.compile(r"(?:(?:[.\-][0-9]+)|(?:, ?[0-9]+))+")
 
 
 def _caption_match(text: str) -> re.Match[str] | None:
@@ -65,6 +67,10 @@ def _caption_match(text: str) -> re.Match[str] | None:
     if match is None:
         return None
     rest = text[match.end() :]
+    # `표 1.1은`, `표 1, 2는`처럼 번호가 이어지면 꼬리까지 번호로 보고 뒤 글자를 본다.
+    tail = _CAPTION_TAIL_RE.match(rest)
+    if tail is not None:
+        rest = rest[tail.end() :]
     if rest and "가" <= rest[0] <= "힣":
         return None
     following = rest.lstrip()

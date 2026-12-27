@@ -200,10 +200,11 @@ class PageCoordTransform:
             crop_x0, crop_x1 = crop_x1, crop_x0
         if crop_y1 < crop_y0:
             crop_y0, crop_y1 = crop_y1, crop_y0
-        self.crop_x0 = crop_x0
-        self.crop_y0 = crop_y0
-        self.raw_w = max(1.0, crop_x1 - crop_x0)
-        self.raw_h = max(1.0, crop_y1 - crop_y0)
+        # CropBox 모서리는 대각선 어느 순서로 적혀 있어도 같은 페이지이다.
+        self.crop_x0 = min(crop_x0, crop_x1)
+        self.crop_y0 = min(crop_y0, crop_y1)
+        self.raw_w = max(1.0, abs(crop_x1 - crop_x0))
+        self.raw_h = max(1.0, abs(crop_y1 - crop_y0))
         self.rotation = rotation % 360
         if self.rotation in (90, 270):
             self.page_w = self.raw_h
@@ -263,7 +264,21 @@ def make_bbox(
     )
 
 
+def _sorted_rect(
+    rect: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """모서리 순서가 뒤집힌 상자를 (x0, top, x1, bottom) 순서로 바로잡는다."""
+    return (
+        min(rect[0], rect[2]),
+        min(rect[1], rect[3]),
+        max(rect[0], rect[2]),
+        max(rect[1], rect[3]),
+    )
+
+
 def bbox_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    a = _sorted_rect(a)
+    b = _sorted_rect(b)
     ix0 = max(a[0], b[0])
     iy0 = max(a[1], b[1])
     ix1 = min(a[2], b[2])
@@ -283,6 +298,7 @@ def rect_contains_center(
     *,
     margin: float = 1.5,
 ) -> bool:
+    outer = _sorted_rect(outer)
     cx = (inner[0] + inner[2]) / 2.0
     cy = (inner[1] + inner[3]) / 2.0
     return (
@@ -293,7 +309,7 @@ def rect_contains_center(
 
 def union_area(rects: list[tuple[float, float, float, float]]) -> float:
     """축 정렬 사각형 목록의 합집합 면적을 좌표 압축으로 정확히 계산한다."""
-    valid = [(r[0], r[1], r[2], r[3]) for r in rects if r[2] > r[0] and r[3] > r[1]]
+    valid = [s for r in rects if (s := _sorted_rect(r))[2] > s[0] and s[3] > s[1]]
     if not valid:
         return 0.0
     xs = sorted({x for r in valid for x in (r[0], r[2])})
@@ -636,6 +652,11 @@ def estimate_text_width(
 
 
 def _char_width_factor(ch: str) -> float:
+    # 결합 기호와 너비 없는 연결자는 앞 글자에 겹쳐 폭을 더하지 않는다.
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me"):
+        return 0.0
+    if ch in ("\u200c", "\u200d", "\ufeff"):
+        return 0.0
     if ch == " ":
         return 0.28
     if ch in "ilI.,:;|!'`":

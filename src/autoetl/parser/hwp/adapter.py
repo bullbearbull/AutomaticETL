@@ -152,6 +152,15 @@ def _join_inlines(inlines: Sequence[InlineRun], fallback_text: str) -> str:
     return joined or fallback_text.strip()
 
 
+def _join_distinct_text(first: str, second: str) -> str:
+    """이미 들어 있지 않은 뒷글만 이어 붙인다."""
+    first = first.strip()
+    second = second.strip()
+    if not second or second in first:
+        return first
+    return f"{first} {second}".strip()
+
+
 def _flatten_block_text(block: Block, *, include_comments: bool = False) -> str:
     nodes = load_rhwp_nodes()
     if isinstance(block, nodes.ParagraphBlock):
@@ -167,13 +176,17 @@ def _flatten_block_text(block: Block, *, include_comments: bool = False) -> str:
     if isinstance(block, nodes.FormulaBlock):
         return str(block.text_alt or block.script).strip()
     if isinstance(block, nodes.TableBlock):
-        return str(block.text).strip()
+        caption = (block.caption or "").strip()
+        if not caption and block.caption_block is not None:
+            caption = _flatten_blocks_text(
+                block.caption_block.blocks, include_comments=include_comments
+            )
+        return _join_distinct_text(str(block.text), caption)
     if isinstance(block, nodes.PictureBlock):
-        if block.description:
-            return str(block.description).strip()
+        caption = ""
         if block.caption is not None:
-            return _flatten_blocks_text(block.caption.blocks, include_comments=include_comments)
-        return ""
+            caption = _flatten_blocks_text(block.caption.blocks, include_comments=include_comments)
+        return _join_distinct_text(str(block.description or ""), caption)
     if isinstance(block, (nodes.CaptionBlock, nodes.FootnoteBlock, nodes.EndnoteBlock)):
         return _flatten_blocks_text(block.blocks, include_comments=include_comments)
     if isinstance(block, nodes.FieldBlock):
@@ -209,6 +222,8 @@ def _collect_nested_pictures(blocks: Sequence[Block]) -> list[PictureBlock]:
     for blk in blocks:
         if isinstance(blk, nodes.PictureBlock):
             out.append(blk)
+            if blk.caption is not None:
+                out.extend(_collect_nested_pictures(blk.caption.blocks))
         elif isinstance(blk, nodes.TableBlock):
             for cell in blk.cells:
                 out.extend(_collect_nested_pictures(cell.blocks))
@@ -747,6 +762,9 @@ def _convert_table_block(
             )
         )
 
+    if tbl.caption_block is not None:
+        nested_pics.extend(_collect_nested_pictures(tbl.caption_block.blocks))
+
     # 표 우측에 병합 범위(col_span)가 차지하지 않는 완전 빈 고스트 열만 압축
     trimmed_cols = col_count
     while (
@@ -970,12 +988,7 @@ def _build_picture_artifacts(
     tuple[bytes, str, int | None, int | None] | None,
 ]:
     vis_bbox = _make_slot_bbox(slot_idx, slot_total, page_w_pt, page_h_pt)
-    cap_txt: str | None = (
-        pic_blk.description.strip() if pic_blk.description and pic_blk.description.strip() else None
-    )
-    if cap_txt is None and pic_blk.caption is not None:
-        flat_cap = _flatten_blocks_text(pic_blk.caption.blocks, include_comments=include_comments)
-        cap_txt = flat_cap or None
+    cap_txt: str | None = _flatten_block_text(pic_blk, include_comments=include_comments) or None
 
     raw_bytes: bytes | None = None
     img_ext = ".png"
@@ -1185,10 +1198,38 @@ class RhwpDocumentAdapter:
         vision_required_pages: list[int] = []
 
         for page_num in selected_pages:
-            page_w_pt, page_h_pt = container_meta.page_size_pt.get(
-                page_num, (_A4_WIDTH_PT, _A4_HEIGHT_PT)
+            # 조판으로 늘어난 쪽은 컨테이너 스캔에 없으므로 직전 쪽의 구역 속성을 잇는다.
+            page_w_pt, page_h_pt = container_meta.page_size_pt.get(page_num) or next(
+                (
+                    container_meta.page_size_pt[p]
+                    for p in sorted(container_meta.page_size_pt, reverse=True)
+                    if p < page_num
+                ),
+                (_A4_WIDTH_PT, _A4_HEIGHT_PT),
             )
-            page_col_cnt = container_meta.page_columns.get(page_num, 1)
+            if page_num in container_meta.page_columns:
+                page_col_cnt = container_meta.page_columns[page_num]
+            elif page_num not in container_meta.page_to_section:
+                page_col_cnt = next(
+                    (
+                        container_meta.page_columns[p]
+                        for p in sorted(container_meta.page_columns, reverse=True)
+                        if p < page_num
+                    ),
+                    1,
+                )
+            else:
+                page_col_cnt = 1
+            sec_idx = container_meta.page_to_section.get(page_num)
+            if sec_idx is None:
+                sec_idx = next(
+                    (
+                        container_meta.page_to_section[p]
+                        for p in sorted(container_meta.page_to_section, reverse=True)
+                        if p < page_num
+                    ),
+                    0,
+                )
             render_page_num = (
                 page_num
                 if ((layout_pages_aligned or page_num == 1) and 1 <= page_num <= layout_page_count)
@@ -1874,7 +1915,6 @@ class RhwpDocumentAdapter:
                 dict.fromkeys(r.strategy for r in page_region_routes if r.strategy != primary_strat)
             )
 
-            sec_idx = container_meta.page_to_section.get(page_num, 0)
             page_hf_texts = [
                 *_resolve_section_furniture(headers_by_section, sec_idx),
                 *_resolve_section_furniture(footers_by_section, sec_idx),

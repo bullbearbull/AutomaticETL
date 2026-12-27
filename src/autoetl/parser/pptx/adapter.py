@@ -264,9 +264,11 @@ def _extract_crop_for_pptx_visual(
     renderer: PageRenderer | None,
     decoded_layout_page: DecodedImage | None,
     layout_crop_rect: tuple[int, int, int, int] | None,
+    need_image: bool = False,
 ) -> tuple[VisualRegion, EncodedImage | None]:
     """PPTX 시각 영역 크롭을 추출(레이아웃 크롭 → 내장 래스터/렌더러 → 벡터 폴백)한다."""
-    if not options.extract_crops:
+    # 크롭 저장을 꺼도 비전이 쓸 그림은 준비한다.
+    if not options.extract_crops and not need_image:
         return region.model_copy(update={"crop_status": CropStatus.SKIPPED}), None
 
     encoded: EncodedImage | None = None
@@ -305,12 +307,16 @@ def _extract_crop_for_pptx_visual(
     # 벡터 도식·OLE·EMF/WMF/SVG 등은 선택 렌더러(LibreOffice)가 있으면 PNG 크롭 우선 생성
     if encoded is None and renderer is not None and renderer.available:
         crop_bbox = None if region.element_kind == ElementKind.SCANNED_PAGE else region.bbox
-        encoded = renderer.render_region(
-            source_path,
-            region.page,
-            crop_bbox,
-            dpi=options.render_dpi,
-        )
+        try:
+            encoded = renderer.render_region(
+                source_path,
+                region.page,
+                crop_bbox,
+                dpi=options.render_dpi,
+            )
+        except Exception:
+            # 렌더러 실패는 크롭 실패로만 남기고 글 추출은 계속한다.
+            encoded = None
 
     # 렌더러가 없거나 실패해도 내장 벡터/VML 미리보기(.svg/.emf/.wmf 등)가 있으면 보존
     if (
@@ -334,10 +340,17 @@ def _extract_crop_for_pptx_visual(
 
     crop_path_str: str | None = None
     status = CropStatus.EMBEDDED_EXTRACTED if via_embedded else CropStatus.SAVED
-    if options.crop_dir is not None:
-        saved = save_encoded_image(encoded, options.crop_dir, region.region_id)
-        crop_path_str = saved.as_posix()
-        status = CropStatus.SAVED
+    if options.extract_crops and options.crop_dir is not None:
+        try:
+            saved = save_encoded_image(encoded, options.crop_dir, region.region_id)
+        except OSError:
+            # 저장 실패는 크롭 실패로만 남기고 그림은 비전에 그대로 준다.
+            status = CropStatus.FAILED
+        else:
+            crop_path_str = saved.as_posix()
+            status = CropStatus.SAVED
+    elif not options.extract_crops and not via_embedded:
+        status = CropStatus.SKIPPED
 
     updated = region.model_copy(
         update={
@@ -493,6 +506,10 @@ class PptxDocumentAdapter:
             total_slides = len(slide_refs)
 
             if options.pages is not None:
+                if not options.pages or any(
+                    isinstance(p, bool) or not isinstance(p, int) for p in options.pages
+                ):
+                    raise ParserInputError("선택한 슬라이드 번호가 올바르지 않다.")
                 invalid = [p for p in options.pages if p < 1 or p > total_slides]
                 if invalid:
                     raise ParserInputError(
@@ -584,13 +601,16 @@ class PptxDocumentAdapter:
         all_tables: list[ExtractedTable] = []
         all_visuals: list[VisualRegion] = []
         doc_warnings: list[str] = []
+        need_vision_image = vision_adapter is not None and not isinstance(
+            vision_adapter, NoopVisionAdapter
+        )
 
         for item in analyzed_slides:
             doc_warnings.extend(f"s.{item.raw.slide_number}: {w}" for w in item.route.warnings)
 
             decoded_layout_page: DecodedImage | None = None
             if (
-                options.extract_crops
+                (options.extract_crops or need_vision_image)
                 and item.layout_crop_rects
                 and item.layout_page_image_bytes is not None
                 and item.layout_page_image_ext == ".png"
@@ -610,6 +630,7 @@ class PptxDocumentAdapter:
                     renderer=page_renderer,
                     decoded_layout_page=decoded_layout_page,
                     layout_crop_rect=layout_rect,
+                    need_image=need_vision_image,
                 )
                 ctx_before, ctx_after = _find_surrounding_slide_context(vis_cropped, item.blocks)
                 vis_final = _run_vision_on_pptx_region(
