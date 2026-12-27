@@ -39,14 +39,16 @@ def _raw_rows(path: Path) -> list[tuple[str | None, ...]]:
 def test_late_extra_field_stops_the_load_instead_of_being_dropped(tmp_path: Path) -> None:
     """감지 표본 뒤의 남는 칸을 말없이 버리지 않는다."""
     body = "".join(f"{index:05d},{index + 1:06d}\n" for index in range(2500))
+    path = _write(tmp_path, "a,b\n" + body + "99999,88888,77777\n")
     with pytest.raises(InputError):
-        _raw_rows(_write(tmp_path, "a,b\n" + body + "99999,88888,77777\n"))
+        _raw_rows(path)
 
 
 def test_lone_carriage_return_after_crlf_header_is_not_loaded_short(tmp_path: Path) -> None:
     """`\\r`만 쓴 줄 뒤의 글자가 빠진 채 적재하지 않는다."""
+    path = _write(tmp_path, "a,b\r\n1,2\r33,44\r\n55,66\n")
     with pytest.raises(InputError):
-        _raw_rows(_write(tmp_path, "a,b\r\n1,2\r33,44\r\n55,66\n"))
+        _raw_rows(path)
 
 
 def test_mixed_crlf_and_lf_still_loads(tmp_path: Path) -> None:
