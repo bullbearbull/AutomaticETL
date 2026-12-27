@@ -430,11 +430,6 @@ def _char_bucket(ch: str) -> str:
 
 def _try_fixed_width_strategy(values: Sequence[str]) -> _CandidateDecomposition | None:
     """전략 C: 고정 길이 코드(`202604010001` 등)를 위치별 상수·날짜·순번 블록으로 슬라이싱한다."""
-    # 숫자가 없는 글자 값(인명·단어·문장)은 고정폭 코드가 아니므로 글자 위치로 자르지 않는다.
-    has_digit = sum(any(_ASCII_DIGITS_RE.fullmatch(ch) for ch in v) for v in values)
-    if has_digit / len(values) < MIN_COVERAGE:
-        return None
-
     len_counts = Counter(len(v) for v in values)
     dom_len, dom_cnt = len_counts.most_common(1)[0]
     if dom_len < 4 or dom_len > 32 or dom_cnt / len(values) < MIN_COVERAGE:

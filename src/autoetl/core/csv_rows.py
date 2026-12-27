@@ -146,7 +146,6 @@ _OTHER_READINGS = (
     _Reading(backslash_quotes=True),  # 칸 안의 따옴표를 \"로 적은 파일
     _Reading(quotechar="'"),  # 작은따옴표로 묶은 파일
     _Reading(skipinitialspace=True, backslash_quotes=True),  # 빈칸과 역슬래시를 함께 쓴 파일
-    _Reading(quotechar="'", skipinitialspace=True),  # 빈칸과 작은따옴표를 함께 쓴 파일
 )
 
 

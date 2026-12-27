@@ -91,20 +91,6 @@ def test_space_before_a_backslash_quoted_cell_is_understood(tmp_path: Path) -> N
     assert [rows[number - 1][2] for number in (5, 8)] == ['3" 나사, 볼트'] * 2
 
 
-def test_space_before_a_single_quoted_cell_is_understood(tmp_path: Path) -> None:
-    """쉼표 뒤 빈칸과 작은따옴표 묶음을 함께 쓴 파일도 읽어야 한다."""
-    lines = ["번호,이름,메모,비고"]
-    lines += [f"'{i}', '이름{i}', '메모{i}', '비고{i}'" for i in range(1, 13)]
-    lines[5] = "'5', '이름5', '급함, 연락', '비고5'"
-
-    checked, rows = _checked(_write(tmp_path, lines))
-
-    assert checked.misaligned == ()
-    assert checked.kept == 12
-    assert rows[4] == ["5", "이름5", "급함, 연락", "비고5"]
-    assert rows[0] == ["1", "이름1", "메모1", "비고1"]
-
-
 def test_whole_rows_inside_a_broken_quote_stop_the_load(tmp_path: Path) -> None:
     """온전한 행을 삼킨 깨진 따옴표는 한 행으로 따로 두지 않고 멈춘다."""
     lines = ["번호,이름,메모", *[f"{i},이름{i},메모{i}" for i in range(1, 13)]]
