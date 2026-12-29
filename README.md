@@ -10,7 +10,7 @@ PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
-![Version](https://img.shields.io/badge/version-0.3.0--beta.2-orange)
+![Version](https://img.shields.io/badge/version-0.3.0-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -44,13 +44,13 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 세 기능 모두 AI 모델 없이 돌아갑니다. 스캔·차트 해석(OCR·VLM)과 검색 결과 재정렬(CPU 리랭커)은 필요할 때만 켭니다.
 
 <details>
-<summary><b>지금 상태와 기능 자세히</b> (<code>v0.3.0-beta.2</code>)</summary>
+<summary><b>지금 상태와 기능 자세히</b> (<code>v0.3.0</code>)</summary>
 
-> 현재 **`v0.3.0-beta.2`** 베타 상태입니다. [PyPI](https://pypi.org/project/automaticetl/)에서 설치합니다.
+> 현재 버전: **`v0.3.0`**. [PyPI](https://pypi.org/project/automaticetl/)에서 설치합니다.
 > - **문서 파서 (`parse`, `ui`, `doctor`)**: 8개 포맷 파싱, RAG 청킹, 폴더 일괄 처리, 로컬 웹 UI, 선택 레이아웃·OCR/VLM 연동까지 바로 사용 가능
 > - **결정론 정형 ETL (`analyze`, `ui`)**: 여러 CSV·TSV·XLSX 파일의 결측치·10종 칼럼 유형 분류·규칙 문자열 내부 분해·테이블 간 FK(숨은 문자열 슬롯 FK 포함)·최적 PK 선정·PostgreSQL DDL·Mermaid ERD·위상 적재 계획(Load Plan)을 **AI/LLM 없이(0MB)** 바로 생성
 > - **원문 문서 인덱스·리트리벌 (`index`, `query`)**: VectorDB·생성 LLM 없이 **SQLite FTS5(한글 2-gram) + 목차 트리 + DuckDB 표 SQL**(0MB 기본)과 선택 **초경량 CPU ONNX 리랭커**(100M–280M)로 청크 절단 없는 원문 `EvidencePack` 반환
-> - **웹 화면 (`autoetl ui`)**: `문서 글·표 추출` · `엑셀·CSV로 DB 만들기` · `문서 내용 검색` · `설정` 4개 탭을 모두 **넣기 → 확인·다듬기 → 내보내기** 순서로 씁니다. 예전 화면은 `/classic` 주소에 한 버전 동안 남아 있습니다.
+> - **웹 화면 (`autoetl ui`)**: `문서 글·표 추출` · `엑셀·CSV로 DB 만들기` · `문서 내용 검색` · `설정` 4개 탭을 모두 **넣기 → 확인·다듬기 → 내보내기** 순서로 씁니다. 예전 화면은 `/classic` 주소에 남아 있고, 다음 버전에서 없앱니다.
 
 </details>
 
@@ -346,7 +346,7 @@ cd frontend && npm run dev
 | **설정** | – | 이 PC에서 어떤 기능을 쓸 수 있는지, 더 설치하면 좋은 프로그램이 무엇인지 확인. 이 PC에 남긴 파일 기록을 보고 지우기 |
 
 **예전 화면** (`http://127.0.0.1:8765/classic`)  
-**문서 글·표 추출**, **엑셀·CSV 구조 분석**, **문서 내용 검색** 3개 탭이 있는 예전 화면입니다. 새 화면으로 옮겨 가는 동안 쓸 수 있게 한 버전 동안만 남겨 둡니다.
+**문서 글·표 추출**, **엑셀·CSV 구조 분석**, **문서 내용 검색** 3개 탭이 있는 예전 화면입니다. 새 화면으로 옮겨 가는 동안 쓸 수 있게 이 버전까지만 남겨 둡니다.
 
 </details>
 
