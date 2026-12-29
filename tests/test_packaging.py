@@ -36,6 +36,7 @@ def _tool(name: str) -> ModuleType:
 
 release_info = _tool("release_info")
 check_installed = _tool("check_installed")
+license_check = _tool("license_check")
 
 
 def _toml(path: Path) -> dict[str, Any]:
@@ -85,6 +86,8 @@ def test_manifest_matches_the_project(capsys: pytest.CaptureFixture[str]) -> Non
     assert manifest["python"] == project["requires-python"]
     assert (ROOT / "src" / manifest["requirements"]).is_file()
     assert set(project["scripts"]) == set(check_installed.COMMANDS)
+    # 이름이 다르면 라이선스 검사가 볼 의존성을 찾지 못한다.
+    assert project["name"] == license_check.PROJECT_NAME
     with pytest.raises(SystemExit) as stopped:
         autoetl_main(manifest["commands"]["version"])
     assert stopped.value.code == 0
@@ -164,10 +167,22 @@ def test_release_notes_refuse_an_empty_section() -> None:
         release_info.release_notes("## [0.3.0]\n\n## [0.2.0]\n", "v0.3.0")
 
 
+@pytest.fixture
+def from_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """설치된 명령 대신 이 저장소의 코드를 켠다. 패키지를 설치하지 않은 환경에서도 돌게 한다.
+
+    진짜로 설치된 명령은 릴리스 워크플로가 세 운영체제에서 켜 본다.
+    """
+    start = "import sys; from autoetl.cli import main; sys.exit(main())"
+    monkeypatch.setattr(check_installed, "command", lambda _name: [sys.executable, "-c", start])
+
+
+@pytest.mark.usefixtures("from_source")
 def test_check_installed_passes_here(capsys: pytest.CaptureFixture[str]) -> None:
     assert check_installed.main([autoetl.__version__]) == 0, capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("from_source")
 @pytest.mark.parametrize("args", [["--help"], ["doctor", "--json"]])
 def test_commands_print_where_korean_cannot_be_encoded(
     monkeypatch: pytest.MonkeyPatch, args: list[str]
@@ -180,15 +195,21 @@ def test_commands_print_where_korean_cannot_be_encoded(
         assert re.search("[가-힣]", json.dumps(json.loads(printed), ensure_ascii=False))
 
 
+@pytest.mark.usefixtures("from_source")
 def test_check_installed_refuses_another_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert check_installed.main(["9.9.9"]) == 1
     assert "9.9.9" in capsys.readouterr().err
 
 
+def test_check_installed_notices_a_missing_command() -> None:
+    with pytest.raises(check_installed.CheckError, match="no-such-command"):
+        check_installed.command("no-such-command")
+
+
+@pytest.mark.usefixtures("from_source")
 @pytest.mark.parametrize(
     "broken",
     [
-        lambda: check_installed.command_path("no-such-command"),
         lambda: check_installed.run("autoetl", "no-such-command"),
         lambda: check_installed.check_screen(["--version"]),
     ],

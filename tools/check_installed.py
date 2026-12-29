@@ -36,19 +36,19 @@ class CheckError(Exception):
     """설치한 것이 기대와 다르다."""
 
 
-def command_path(name: str) -> Path:
-    """지금 파이썬과 같은 환경에 설치된 명령 파일."""
+def command(name: str) -> list[str]:
+    """지금 파이썬과 같은 환경에 설치된 명령을 켜는 인자."""
     folder = Path(sys.executable).parent
     path = folder / (f"{name}.exe" if sys.platform == "win32" else name)
     if not path.is_file():
         raise CheckError(f"명령이 설치되지 않았다: {path}")
-    return path
+    return [str(path)]
 
 
 def run(name: str, *args: str) -> str:
     """명령을 돌려 표준 출력을 돌려준다. 0이 아닌 값으로 끝나면 오류다."""
     done = subprocess.run(
-        [str(command_path(name)), *args],
+        [*command(name), *args],
         capture_output=True,
         encoding="utf-8",
         errors="replace",
@@ -101,7 +101,7 @@ def check_screen(screen_args: Sequence[str]) -> None:
     """화면을 켜서, 알려 준 주소로는 열리고 토큰이 없으면 열리지 않는지 본다."""
     args = [arg.replace("{port}", "0") for arg in screen_args]
     server = subprocess.Popen(
-        [str(command_path("autoetl")), *args],
+        [*command("autoetl"), *args],
         stdout=subprocess.PIPE,
         encoding="utf-8",
         errors="replace",

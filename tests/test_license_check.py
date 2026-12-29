@@ -239,9 +239,16 @@ class TestMain:
         assert license_check.main([make_dist("automaticetl")]) == 0
         assert "모든 런타임 의존성" in capsys.readouterr().out
 
-    def test_checks_the_installed_project(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_checks_the_installed_project(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        installed = {
+            license_check.PROJECT_NAME: make_dist(license_check.PROJECT_NAME, requires=["good"]),
+            "good": make_dist("good", headers=["License-Expression: MIT"]),
+        }
+        monkeypatch.setattr(license_check, "_resolve_installed", installed.get)
         assert license_check.main() == 0
-        assert "pypdf" in capsys.readouterr().out
+        assert "good" in capsys.readouterr().out
 
     def test_fail_when_project_is_not_installed(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
