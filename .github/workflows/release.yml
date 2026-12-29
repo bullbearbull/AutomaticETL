@@ -125,14 +125,14 @@ jobs:
           uv pip install --python "locked/${ENV_PYTHON}" --no-deps --only-binary :all: \
             --require-hashes -r src/autoetl/extension/requirements.txt
           uv pip install --python "locked/${ENV_PYTHON}" --no-deps dist/*.whl
-          "locked/${ENV_PYTHON}" -I tools/check_installed.py "${VERSION}"
+          "locked/${ENV_PYTHON}" -I -X utf8 tools/check_installed.py "${VERSION}"
       - name: 가장 새 라이브러리로 설치해 켜 보기
         env:
           PYTHON_VERSION: ${{ matrix.python }}
         run: |
           uv venv --python "${PYTHON_VERSION}" newest
           uv pip install --python "newest/${ENV_PYTHON}" dist/*.whl
-          "newest/${ENV_PYTHON}" -I tools/check_installed.py "${VERSION}"
+          "newest/${ENV_PYTHON}" -I -X utf8 tools/check_installed.py "${VERSION}"
 
   publish:
     name: PyPI에 올리기
@@ -195,7 +195,7 @@ jobs:
             if [[ "${attempt}" == 10 ]]; then exit 1; fi
             sleep 30
           done
-          pip-env/bin/python -I tools/check_installed.py "${VERSION}"
+          pip-env/bin/python -I -X utf8 tools/check_installed.py "${VERSION}"
       - name: uv로 설치하고 켜기
         run: |
           uv tool install --no-cache "automaticetl==${VERSION}"

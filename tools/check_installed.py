@@ -1,10 +1,11 @@
 """설치한 automaticetl이 도는지 본다. 그 환경의 파이썬으로 실행한다.
 
-    python -I tools/check_installed.py 0.3.0b2
+    python -I -X utf8 tools/check_installed.py 0.3.0b2
 
 `.github/workflows/release.yml`이 올리기 전에는 만든 묶음을, 올린 뒤에는 PyPI에서 받은 것을
 새 환경에 설치하고 이 파일을 돌린다. 저장소의 코드가 아니라 설치된 것을 보아야 하므로
-`-I`로 켜고, 표준 라이브러리와 설치된 `autoetl`만 쓴다.
+`-I`로 켜고, 표준 라이브러리와 설치된 `autoetl`만 쓴다. `-X utf8`은 이 파일이 적는 글에만
+쓰인다. 확인하는 명령은 사용자가 돌릴 때와 같은 인코딩으로 돈다.
 """
 
 from __future__ import annotations
