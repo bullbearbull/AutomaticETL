@@ -10,7 +10,7 @@ PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
-![Version](https://img.shields.io/badge/version-0.3.0--beta.1-orange)
+![Version](https://img.shields.io/badge/version-0.3.0--beta.2-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -44,9 +44,9 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 세 기능 모두 AI 모델 없이 돌아갑니다. 스캔·차트 해석(OCR·VLM)과 검색 결과 재정렬(CPU 리랭커)은 필요할 때만 켭니다.
 
 <details>
-<summary><b>지금 상태와 기능 자세히</b> (<code>v0.3.0-beta.1</code>)</summary>
+<summary><b>지금 상태와 기능 자세히</b> (<code>v0.3.0-beta.2</code>)</summary>
 
-> 현재 **`v0.3.0-beta.1`** 베타 상태입니다. 아직 PyPI에는 올리지 않았고 Git으로 설치해 쓸 수 있습니다.
+> 현재 **`v0.3.0-beta.2`** 베타 상태입니다. [PyPI](https://pypi.org/project/automaticetl/)에서 설치합니다.
 > - **문서 파서 (`parse`, `ui`, `doctor`)**: 8개 포맷 파싱, RAG 청킹, 폴더 일괄 처리, 로컬 웹 UI, 선택 레이아웃·OCR/VLM 연동까지 바로 사용 가능
 > - **결정론 정형 ETL (`analyze`, `ui`)**: 여러 CSV·TSV·XLSX 파일의 결측치·10종 칼럼 유형 분류·규칙 문자열 내부 분해·테이블 간 FK(숨은 문자열 슬롯 FK 포함)·최적 PK 선정·PostgreSQL DDL·Mermaid ERD·위상 적재 계획(Load Plan)을 **AI/LLM 없이(0MB)** 바로 생성
 > - **원문 문서 인덱스·리트리벌 (`index`, `query`)**: VectorDB·생성 LLM 없이 **SQLite FTS5(한글 2-gram) + 목차 트리 + DuckDB 표 SQL**(0MB 기본)과 선택 **초경량 CPU ONNX 리랭커**(100M–280M)로 청크 절단 없는 원문 `EvidencePack` 반환
@@ -69,7 +69,7 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 
 ```bash
 # 설치 (Python 3.10 이상, Windows·macOS·Linux)
-pip install git+https://github.com/bullbearbull/AutomaticETL.git
+pip install automaticetl
 
 # 웹 화면 열기 (http://127.0.0.1:8765/)
 autoetl ui
@@ -109,13 +109,19 @@ autoetl query ./doc_index.sqlite "개인정보 보관 기간"  # 원문 검색
 Python 3.10 이상(Windows, macOS, Linux)에서 동작합니다.
 
 ```bash
-pip install git+https://github.com/bullbearbull/AutomaticETL.git
+pip install automaticetl
 ```
 
 `0.3.0-beta.1`이나 그 전 버전을 설치했다면 먼저 지워 주세요. 패키지 이름이 `autoetl`에서 `automaticetl`로 바뀌어, 지우지 않으면 둘이 같은 파일을 나눠 쓰게 됩니다. 명령 `autoetl`과 코드의 `import autoetl`은 그대로입니다.
 
 ```bash
 pip uninstall autoetl        # uv로 설치했다면: uv tool uninstall autoetl
+```
+
+[uv](https://docs.astral.sh/uv/)가 있으면 설치하지 않고 바로 켜 볼 수 있습니다.
+
+```bash
+uvx automaticetl ui
 ```
 
 개발 환경으로 받으려면 [uv](https://docs.astral.sh/uv/)를 씁니다.

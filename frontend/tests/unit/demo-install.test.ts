@@ -67,5 +67,5 @@ test('installerUrl points at the newest release, and the commands at this projec
   assert.equal(RELEASES_URL, `${PROJECT_URL}/releases`);
   assert.equal(installerUrl('AutoETL-mac.dmg'), `${PROJECT_URL}/releases/latest/download/AutoETL-mac.dmg`);
   assert.equal(installerUrl('Auto ETL.exe'), `${PROJECT_URL}/releases/latest/download/Auto%20ETL.exe`);
-  assert.equal(PIP_INSTALL_COMMAND, 'pip install git+https://github.com/bullbearbull/AutomaticETL.git');
+  assert.equal(PIP_INSTALL_COMMAND, 'pip install automaticetl');
 });

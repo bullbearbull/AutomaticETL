@@ -18,7 +18,7 @@ export interface Installer {
 export const RELEASES_URL = `${PROJECT_URL}/releases`;
 
 /** The command that installs the current version without an installer. */
-export const PIP_INSTALL_COMMAND = `pip install git+${PROJECT_URL}.git`;
+export const PIP_INSTALL_COMMAND = 'pip install automaticetl';
 
 /** The command that opens the screen once installed. */
 export const OPEN_SCREEN_COMMAND = 'autoetl ui';
