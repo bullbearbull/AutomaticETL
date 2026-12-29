@@ -482,6 +482,20 @@ def _read_all_slides(
     return slides
 
 
+def _selected_slide_numbers(pages: tuple[int, ...] | None, total_slides: int) -> set[int] | None:
+    """고른 슬라이드 번호를 확인해 돌려준다. 고르지 않았으면 None이다."""
+    if pages is None:
+        return None
+    if not pages or any(isinstance(p, bool) or not isinstance(p, int) for p in pages):
+        raise ParserInputError("선택한 슬라이드 번호가 올바르지 않다.")
+    invalid = [p for p in pages if p < 1 or p > total_slides]
+    if invalid:
+        raise ParserInputError(
+            f"선택한 슬라이드 번호가 문서 범위(1~{total_slides})를 벗어났다: {invalid}"
+        )
+    return set(pages)
+
+
 class PptxDocumentAdapter:
     """OOXML `.pptx` 심층 결정론 파서·라우터 어댑터."""
 
@@ -505,19 +519,7 @@ class PptxDocumentAdapter:
             comment_authors = pkg.read_comment_authors()
             total_slides = len(slide_refs)
 
-            if options.pages is not None:
-                if not options.pages or any(
-                    isinstance(p, bool) or not isinstance(p, int) for p in options.pages
-                ):
-                    raise ParserInputError("선택한 슬라이드 번호가 올바르지 않다.")
-                invalid = [p for p in options.pages if p < 1 or p > total_slides]
-                if invalid:
-                    raise ParserInputError(
-                        f"선택한 슬라이드 번호가 문서 범위(1~{total_slides})를 벗어났다: {invalid}"
-                    )
-                selected_set: set[int] | None = set(options.pages)
-            else:
-                selected_set = None
+            selected_set = _selected_slide_numbers(options.pages, total_slides)
 
             all_slides = _read_all_slides(
                 pkg, slide_refs, selected_set, (slide_w, slide_h), comment_authors

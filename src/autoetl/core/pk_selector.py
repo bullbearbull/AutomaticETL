@@ -244,6 +244,27 @@ def _score_candidate_key(
     return clamped, reasons
 
 
+def _is_usable(
+    ck: CandidateKey,
+    col_positions: Mapping[str, int],
+    cls_by_col: Mapping[str, ColumnClassification],
+    prof_by_col: Mapping[str, ColumnProfile],
+) -> bool:
+    """테이블에 없거나 결측이 있는 칼럼은 유일성 주장과 무관하게 PK가 될 수 없다."""
+    if len(set(ck.columns)) != len(ck.columns):
+        return False
+    for col in ck.columns:
+        if col not in col_positions:
+            return False
+        cls = cls_by_col.get(col)
+        prof = prof_by_col.get(col)
+        if (cls is not None and cls.missing_count > 0) or (
+            prof is not None and prof.missing_count > 0
+        ):
+            return False
+    return True
+
+
 def select_primary_key(
     bundle: TableProfileBundle,
     candidate_keys: Sequence[CandidateKey],
@@ -266,23 +287,12 @@ def select_primary_key(
         if fk.child_table == table_name and fk.child_slot_name is None:
             outgoing_fk_cols.update(fk.child_columns)
 
-    def _is_usable(ck: CandidateKey) -> bool:
-        # 테이블에 없거나 결측이 있는 칼럼은 유일성 주장과 무관하게 PK가 될 수 없다.
-        if len(set(ck.columns)) != len(ck.columns):
-            return False
-        for col in ck.columns:
-            if col not in col_positions:
-                return False
-            cls = cls_by_col.get(col)
-            if cls is not None and cls.missing_count > 0:
-                return False
-            prof = prof_by_col.get(col)
-            if prof is not None and prof.missing_count > 0:
-                return False
-        return True
-
     valid_candidates = [
-        ck for ck in candidate_keys if ck.unique and ck.violation_count == 0 and _is_usable(ck)
+        ck
+        for ck in candidate_keys
+        if ck.unique
+        and ck.violation_count == 0
+        and _is_usable(ck, col_positions, cls_by_col, prof_by_col)
     ]
     if not valid_candidates:
         return PrimaryKeyRecommendation(

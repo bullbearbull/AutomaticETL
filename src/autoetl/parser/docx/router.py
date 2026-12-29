@@ -58,7 +58,7 @@ _FIGURE_CAPTION_RE = re.compile(
 )
 _CAPTION_NUMBER_RE = re.compile(r"\d+", re.ASCII)
 # `1.2`, `1.2a`, `1-2`, `1, 2`처럼 캡션 번호 꼬리에 이어 붙는 번호
-_CAPTION_TAIL_RE = re.compile(r"(?:[.\-][0-9]+[A-Za-z]?|, ?[0-9]+)+")
+_CAPTION_TAIL_RE = re.compile(r"(?:[.\-]\d+[A-Za-z]?|, ?\d+)+", re.ASCII)
 
 
 def _caption_match(text: str) -> re.Match[str] | None:
