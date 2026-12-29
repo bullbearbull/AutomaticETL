@@ -113,7 +113,7 @@ def init_error_reporting(
         except ImportError:
             print(
                 f"{DSN_ENV}가 설정됐지만 sentry-sdk가 설치되지 않아 오류 보고를 켜지 않는다"
-                "(`pip install 'autoetl[error-reporting]'` 또는 `uv sync`).",
+                "(`pip install 'sentry-sdk>=2.70,<3'` 또는 `uv sync`).",
                 file=sys.stderr,
             )
             return False

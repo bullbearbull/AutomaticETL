@@ -28,7 +28,7 @@
 이 도구는 기본으로 오류 정보를 밖으로 보내지 않는다. 개발자가 자기 PC나 시험 환경에서 난
 오류를 Sentry로 모아 보고 싶을 때만 켠다.
 
-- 켜는 법: `sentry-sdk`를 설치하고(`pip install 'autoetl[error-reporting]'`, 저장소에서는
+- 켜는 법: `sentry-sdk`를 설치하고(`pip install 'sentry-sdk>=2.70,<3'`, 저장소에서는
   `uv sync`) 환경 변수 `AUTOETL_SENTRY_DSN`에 Sentry 프로젝트 DSN을 넣는다. 이 값이 없으면
   `sentry_sdk`를 불러오지 않고 네트워크도 쓰지 않는다. Sentry가 원래 읽는 `SENTRY_DSN`만으로는
   켜지지 않는다. DSN은 저장소나 코드에 넣지 않는다.

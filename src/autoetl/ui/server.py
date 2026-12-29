@@ -2538,7 +2538,8 @@ def serve_ui(
     """`autoetl ui` CLI용 포그라운드 로컬 웹 UI 서버를 기동한다."""
     srv = LocalParserUiServer(host=host, port=port, access_token=access_token)
     login_url = f"{srv.url}/?token={srv.access_token}"
-    print(f"Auto Parser 로컬 웹 UI 실행 중: {login_url} (종료: Ctrl+C)")
+    # 다른 프로그램이 출력을 이어받아 주소를 읽을 때도 바로 보이게 한다.
+    print(f"Auto Parser 로컬 웹 UI 실행 중: {login_url} (종료: Ctrl+C)", flush=True)
     redirect_file = _open_browser_without_exposing_url(login_url) if open_browser else None
     try:
         srv.serve_forever()

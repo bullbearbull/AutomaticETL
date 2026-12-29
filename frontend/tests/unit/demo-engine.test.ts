@@ -127,7 +127,7 @@ test('a worker error and an early fail() both mark the engine failed and stop th
 test('readManifest resolves the wheels and Pyodide next to the manifest', () => {
   const files = readManifest(
     {
-      wheels: ['autoetl-0.2.0-py3-none-any.whl', 'pypdf-7.1.1-py3-none-any.whl'],
+      wheels: ['automaticetl-0.2.0-py3-none-any.whl', 'pypdf-7.1.1-py3-none-any.whl'],
       packages: ['duckdb', 'charset-normalizer'],
     },
     'https://example.github.io/AutomaticETL/py/manifest.json',
@@ -136,7 +136,7 @@ test('readManifest resolves the wheels and Pyodide next to the manifest', () => 
     indexUrl: 'https://example.github.io/AutomaticETL/py/pyodide/',
     packages: ['duckdb', 'charset-normalizer'],
     wheelUrls: [
-      'https://example.github.io/AutomaticETL/py/autoetl-0.2.0-py3-none-any.whl',
+      'https://example.github.io/AutomaticETL/py/automaticetl-0.2.0-py3-none-any.whl',
       'https://example.github.io/AutomaticETL/py/pypdf-7.1.1-py3-none-any.whl',
     ],
   });

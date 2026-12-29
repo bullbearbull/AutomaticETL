@@ -38,7 +38,7 @@ def _wheel_entry(name: str, version: str, data: bytes, tag: str = "py3-none-any"
 def _lock() -> dict[str, Any]:
     return {
         "package": [
-            {"name": "autoetl", "version": "0.0.0"},
+            {"name": "automaticetl", "version": "0.0.0"},
             {
                 "name": "pypdf",
                 "version": "7.1.1",
@@ -107,7 +107,7 @@ def _fake_opener(url: str) -> bytes:
 
 def _fake_runner(command: Sequence[str]) -> None:
     out_dir = Path(command[command.index("--out-dir") + 1])
-    (out_dir / "autoetl-0.0.0-py3-none-any.whl").write_bytes(b"autoetl wheel")
+    (out_dir / "automaticetl-0.0.0-py3-none-any.whl").write_bytes(b"autoetl wheel")
 
 
 def test_locked_wheel_picks_pure_python_wheel() -> None:
@@ -119,7 +119,7 @@ def test_locked_wheel_picks_pure_python_wheel() -> None:
 
 @pytest.mark.parametrize(
     ("name", "message"),
-    [("no-such-package", "없는 패키지"), ("autoetl", "py3-none-any 휠이 없다")],
+    [("no-such-package", "없는 패키지"), ("automaticetl", "py3-none-any 휠이 없다")],
 )
 def test_locked_wheel_rejects_missing_package_or_wheel(name: str, message: str) -> None:
     lock = _lock()
@@ -150,7 +150,7 @@ def test_collect_writes_wheels_pyodide_and_manifest(tmp_path: Path) -> None:
 
     names = collected.wheels
     assert names == [
-        "autoetl-0.0.0-py3-none-any.whl",
+        "automaticetl-0.0.0-py3-none-any.whl",
         "pypdf-7.1.1-py3-none-any.whl",
         "sqlglot-30.30.0-py3-none-any.whl",
     ]

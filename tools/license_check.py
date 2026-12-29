@@ -1,6 +1,6 @@
 """런타임 의존성 라이선스 자동 검사.
 
-프로젝트(autoetl)의 런타임 의존성과 전이 의존성을 설치 환경 메타데이터에서 읽어
+프로젝트(automaticetl)의 런타임 의존성과 전이 의존성을 설치 환경 메타데이터에서 읽어
 각 패키지의 라이선스가 허용 목록에 들어 있는지 검사한다. 표준 라이브러리만 쓴다.
 
     uv run python tools/license_check.py
@@ -22,7 +22,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from importlib import metadata
 
-PROJECT_NAME = "autoetl"
+PROJECT_NAME = "automaticetl"
 
 ALLOWED_LICENSES = frozenset(
     {
@@ -247,6 +247,10 @@ def iter_runtime_dependencies(
 def main(deps: Iterable[metadata.Distribution] | None = None) -> int:
     """모든 런타임 의존성의 라이선스를 검사하고 결과를 출력한다. 0이 통과다."""
     if deps is None:
+        if _resolve_installed(PROJECT_NAME) is None:
+            # 이름이 틀리면 볼 의존성이 하나도 없어, 아무것도 보지 않고 통과한다.
+            print(f"설치된 {PROJECT_NAME}을 찾지 못해 검사하지 못했다", file=sys.stderr)
+            return 1
         deps = iter_runtime_dependencies()
     failures = 0
     for dist in deps:
