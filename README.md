@@ -22,9 +22,9 @@ PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 
 [![Duplicated Lines (%)](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=duplicated_lines_density)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=coverage)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 
-[English](README.en.md) · [빠른 시작](#빠른-시작) · [사용법](#사용법) · [파서 상세 문서](src/autoetl/parser/README.md) · [변경 이력](CHANGELOG.md)
+[English](https://github.com/bullbearbull/AutomaticETL/blob/main/README.en.md) · [빠른 시작](#빠른-시작) · [사용법](#사용법) · [파서 상세 문서](https://github.com/bullbearbull/AutomaticETL/blob/main/src/autoetl/parser/README.md) · [변경 이력](https://github.com/bullbearbull/AutomaticETL/blob/main/CHANGELOG.md)
 
-<img src="assets/screenshot-extract.png" alt="웹 화면의 문서 글·표 추출 탭. PDF 보고서에서 뽑은 표 두 개가 쪽별로 보인다." width="880">
+<img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-extract.png" alt="웹 화면의 문서 글·표 추출 탭. PDF 보고서에서 뽑은 표 두 개가 쪽별로 보인다." width="880">
 
 <sub>웹 화면(<code>autoetl ui</code>)의 <b>문서 글·표 추출</b> 탭. PDF 보고서의 표를 쪽마다 읽어 엑셀용으로 복사하거나 ZIP으로 저장합니다.</sub>
 
@@ -58,8 +58,8 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="assets/screenshot-database.png" alt="엑셀·CSV로 DB 만들기 탭. 고객 표의 열 구조와 개인정보로 보이는 열이 표시된다."><br><sub><b>엑셀·CSV로 DB 만들기</b>. 여러 파일의 열 성격과 표 연결을 찾고, 개인정보로 보이는 열을 표시합니다.</sub></td>
-<td width="50%" valign="top"><img src="assets/screenshot-search.png" alt="문서 내용 검색 탭. 보관 기간을 찾은 결과 두 곳과 원문 근거가 보인다."><br><sub><b>문서 내용 검색</b>. 찾은 원문을 문서 이름·쪽·목차 위치와 함께 보여 줍니다.</sub></td>
+<td width="50%" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-database.png" alt="엑셀·CSV로 DB 만들기 탭. 고객 표의 열 구조와 개인정보로 보이는 열이 표시된다."><br><sub><b>엑셀·CSV로 DB 만들기</b>. 여러 파일의 열 성격과 표 연결을 찾고, 개인정보로 보이는 열을 표시합니다.</sub></td>
+<td width="50%" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-search.png" alt="문서 내용 검색 탭. 보관 기간을 찾은 결과 두 곳과 원문 근거가 보인다."><br><sub><b>문서 내용 검색</b>. 찾은 원문을 문서 이름·쪽·목차 위치와 함께 보여 줍니다.</sub></td>
 </tr>
 </table>
 
@@ -86,7 +86,7 @@ autoetl query ./doc_index.sqlite "개인정보 보관 기간"  # 원문 검색
 
 ## 동작 구조와 AI 모델 활용
 
-![AutoETL 서비스 구조](assets/architecture.svg)
+![AutoETL 서비스 구조](https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/architecture.svg)
 
 문서 전체를 통째로 VLM에 던지지 않습니다. 먼저 코드 파서가 페이지·시트 구조를 분류해 디지털 텍스트와 네이티브 표를 바로 추출하고, **시각 해석이 필요한 크롭 영역에만 AI 모델을 선택적으로 붙이는 2단계 구조**입니다.
 
@@ -110,6 +110,12 @@ Python 3.10 이상(Windows, macOS, Linux)에서 동작합니다.
 
 ```bash
 pip install git+https://github.com/bullbearbull/AutomaticETL.git
+```
+
+`0.3.0-beta.1`이나 그 전 버전을 설치했다면 먼저 지워 주세요. 패키지 이름이 `autoetl`에서 `automaticetl`로 바뀌어, 지우지 않으면 둘이 같은 파일을 나눠 쓰게 됩니다. 명령 `autoetl`과 코드의 `import autoetl`은 그대로입니다.
+
+```bash
+pip uninstall autoetl        # uv로 설치했다면: uv tool uninstall autoetl
 ```
 
 개발 환경으로 받으려면 [uv](https://docs.astral.sh/uv/)를 씁니다.
@@ -158,7 +164,7 @@ etl_plan/
 
 내보내는 이 6개 파일과 `--format json`·`report` 출력에는 개인정보 컬럼(S7에서 탐지했거나 마스킹·해시로 확정한 컬럼)의 개별 값(상위 범주 값·최솟값/최댓값·시점 범위·문자열 패턴 고정부)을 쓰지 않습니다. 컬럼 이름·분류·결측·고유값 수·비율 같은 요약만 남습니다. 단, 키(PK·FK) 컬럼에 `mask`를 지정하면 마스킹이 적용되지 않으므로(키를 가리려면 `hash`를 쓰라는 경고가 함께 나옵니다) S7이 따로 탐지하지 않은 그 컬럼의 값은 남습니다. 키를 가리려면 `hash`를 지정해 주세요.
 
-`autoetl load` 또는 웹 UI의 **DB로 저장하기**로 적재하면 업무 테이블(행마다 `_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at` 이력 포함)과 함께 디폴트 관리 테이블 4종(`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`)이 자동으로 생성되어 저장 시점·고유 ID·데이터 종류·컬럼 사전·오류 격리함을 추적할 수 있습니다. 표와 열의 뜻, 다른 프로그램에서 읽는 예시는 [적재한 DB와 적재 계획의 형식](docs/loaded-database-format.md)에 있습니다.
+`autoetl load` 또는 웹 UI의 **DB로 저장하기**로 적재하면 업무 테이블(행마다 `_etl_batch_id`, `_etl_dataset_id`, `_etl_loaded_at` 이력 포함)과 함께 디폴트 관리 테이블 4종(`_etl_load_batches`, `_etl_datasets`, `_etl_column_registry`, `_etl_quarantine_rows`)이 자동으로 생성되어 저장 시점·고유 ID·데이터 종류·컬럼 사전·오류 격리함을 추적할 수 있습니다. 표와 열의 뜻, 다른 프로그램에서 읽는 예시는 [적재한 DB와 적재 계획의 형식](https://github.com/bullbearbull/AutomaticETL/blob/main/docs/loaded-database-format.md)에 있습니다.
 
 CSV에서 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 합니다. 묶지 않아 제목 줄과 칸 수가 달라진 행은 값이 옆 열로 밀릴 수 있으므로 저장하지 않고, 파일의 몇 번째 줄인지 알려 줍니다. 그 줄은 메모장 같은 글 편집기에서 고쳐 주세요. 엑셀 같은 표 계산 프로그램에서 열어 그대로 다시 저장하면 줄마다 칸 수가 같아져, 값은 밀린 채로 남고 어긋난 자리를 찾을 수 없게 됩니다. 원래 엑셀 파일(`.xlsx`)이 있으면 CSV 대신 그 파일을 넣어도 됩니다.
 
@@ -397,7 +403,7 @@ autoetl doctor
 
 ## 지원 포맷
 
-핵심 파서 포맷 중 PDF는 `pypdf`, 한글(`.hwp` · `.hwpx`)은 [rhwp](https://github.com/edwardkim/rhwp) Rust 코어의 Python 바인딩인 [`rhwp-python`](https://github.com/DanMeon/rhwp-python)(MIT 라이선스, 파싱·네이티브 PNG 렌더링)을 사용하며, 나머지 OOXML/OLE2 포맷은 Python 표준 라이브러리로 구현했습니다. 자세한 제3자 오픈소스 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 참고해 주세요.
+핵심 파서 포맷 중 PDF는 `pypdf`, 한글(`.hwp` · `.hwpx`)은 [rhwp](https://github.com/edwardkim/rhwp) Rust 코어의 Python 바인딩인 [`rhwp-python`](https://github.com/DanMeon/rhwp-python)(MIT 라이선스, 파싱·네이티브 PNG 렌더링)을 사용하며, 나머지 OOXML/OLE2 포맷은 Python 표준 라이브러리로 구현했습니다. 자세한 제3자 오픈소스 고지는 [THIRD_PARTY_NOTICES.md](https://github.com/bullbearbull/AutomaticETL/blob/main/THIRD_PARTY_NOTICES.md)를 참고해 주세요.
 
 | 포맷 | 기본 처리 방식 | 참고 |
 | --- | --- | --- |
@@ -426,10 +432,10 @@ uv run python tools/license_check.py
 ```
 
 CI는 Windows, macOS, Linux × Python 3.10~3.13에서 테스트, 린트, strict mypy, 런타임 의존성 라이선스 검사를 돌립니다.  
-기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고해 주세요.
+기여 방법은 [CONTRIBUTING.md](https://github.com/bullbearbull/AutomaticETL/blob/main/CONTRIBUTING.md)를 참고해 주세요.
 
 ## 라이선스
 
-[Apache-2.0](LICENSE) · [서드파티 오픈소스 고지 (`THIRD_PARTY_NOTICES.md`)](THIRD_PARTY_NOTICES.md)
+[Apache-2.0](https://github.com/bullbearbull/AutomaticETL/blob/main/LICENSE) · [서드파티 오픈소스 고지 (`THIRD_PARTY_NOTICES.md`)](https://github.com/bullbearbull/AutomaticETL/blob/main/THIRD_PARTY_NOTICES.md)
 
 <sub>Hancom과 한/글은 (주)한글과컴퓨터의, Microsoft·Office·Word·PowerPoint·Excel은 Microsoft Corporation의 상표 또는 등록상표입니다. 이 프로젝트는 두 회사와 관계가 없으며, 지원하는 파일 형식을 설명하려고 이 이름을 씁니다.</sub>

@@ -8,6 +8,7 @@ v0은 LLM 없는 경로(--no-llm)만 지원한다. LLM 하네스 연동은 P2 �
 from __future__ import annotations
 
 import argparse
+import io
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -774,7 +775,18 @@ def _run_query(args: argparse.Namespace) -> int:
     return 0
 
 
+def _keep_unprintable_output() -> None:
+    """출력이 한글을 담지 못하는 인코딩이면 멈추지 않고 `\\ud55c`처럼 적게 한다.
+
+    한글판이 아닌 윈도우에서 출력을 파일이나 다른 프로그램으로 넘기면 cp1252 같은 인코딩을
+    쓴다. 표준 오류는 파이썬이 처음부터 이렇게 한다. JSON 출력은 이렇게 적어도 뜻이 같다.
+    """
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _keep_unprintable_output()
     parser = argparse.ArgumentParser(
         prog="autoetl", description="결정론 엔진과 LLM 하네스 기반 로컬 ETL·문서 파서"
     )
