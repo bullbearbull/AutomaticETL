@@ -1,4 +1,4 @@
-"""값의 모양으로 한국 사람 이름과 주소를 알아본다.
+"""값의 모양으로 사람 이름과 한국 주소를 알아본다.
 
 제목이 `고객`·`담당`·`배송지`여도 이름이나 주소가 들었는지는 값을 봐야 안다. `고객`에는
 회사 이름이, `담당`에는 부서가 들기도 한다. 낱말 하나만 보면 `이용자`나 `소나무`도 이름처럼
@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
+
+from autoetl.core.english_names import english_name_in
 
 MOSTLY = 0.6
 """서로 다른 값 가운데 이만큼이 이름이나 주소로 보이면 그 열로 본다."""
@@ -46,13 +48,22 @@ _LAST_LETTERS = frozenset(
 )
 # 이름과 모양이 같은 낱말에 많은 끝 글자. `연희동`·`송정리`·`강남로`와 `이용자`·`공무원`·`신청인`
 _WORD_ENDINGS = ("동리구도로길", "자원인")
-_RANK_RE = re.compile(
-    "(?:사원|주임|대리|[과차부팀실점소사원]장|본부장|이사|상무|전무|대표|교수|강사|기사|선생|매니저)님?"
+_RANK = (
+    "(?:사원|주임|대리|[과차부팀실점소사원회]장|본부장|지점장|센터장"
+    "|이사|상무|전무|대표|교수|강사|기사|선생|매니저)님?"
 )
+_RANK_RE = re.compile(_RANK)
+# 이름에 붙여 적은 직급: `홍길동과장`, `홍길동선생님`
+_NAME_WITH_RANK_RE = re.compile(f"([가-힣]{{2,}}?){_RANK}")
 # 이름에 붙이거나 띄어 적는 말: `홍길동님`, `홍길동 씨`, `홍길동외 2명`
 _AFTER_NAME = ("님", "씨", "외")
 # 이름과 함께 적는 소속과 사람 수: `영업1팀 홍길동`, `홍길동 외 2명`
 _UNITS = ("팀", "부", "과", "실", "센터", "본부", "지점", "명")
+# 이름의 끝 글자로는 흔하지만 `이용자`·`연구원`·`신청서` 같은 낱말의 끝에는 드문 글자. 줄이 적은
+# 표에서는 이름 서너 개의 끝 글자가 우연히 같기도 하다.
+_GIVEN_NAME_ENDINGS = frozenset("준윤현훈희영은연진우빈혁욱숙순철환섭경호석아린")
+# 이름과 모양이 같은 열 제목의 끝 글자: `신청자`·`임직원`·`신청인`, `배우명`, `주치의`
+_TITLE_ENDINGS = ("자", "원", "인", "명", "의")
 _BETWEEN_PEOPLE_RE = re.compile("[,/·&;|]")
 _WORD_RE = re.compile("[가-힣]+")
 
@@ -106,12 +117,19 @@ _BEFORE_NUMBER = frozenset({"산", "지하"})
 _ROOM_RE = re.compile(r"\d(?:호|층|번지)(?![가-힣])")
 
 
+def _without_rank(word: str) -> str:
+    """`홍길동과장`, `홍길동님`처럼 이름에 붙인 직급과 높임말을 뗀다."""
+    ranked = _NAME_WITH_RANK_RE.fullmatch(word)
+    if ranked is not None and len(ranked[1]) > 2:
+        return ranked[1]
+    return word[:-1] if len(word) >= 4 and word.endswith(_AFTER_NAME) else word
+
+
 def _is_name(word: str) -> bool:
     """`홍길동`, `남궁길동`, `홍길동님`, `홍과장`처럼 한 사람을 적은 낱말인지 본다."""
     if word[0] in _SURNAMES and _RANK_RE.fullmatch(word[1:]) is not None:
         return True
-    if len(word) >= 4 and word.endswith(_AFTER_NAME):
-        word = word[:-1]
+    word = _without_rank(word)
     if len(word) == 3:
         has_surname = word[0] in _SURNAMES
     else:
@@ -146,10 +164,15 @@ def korean_name_in(value: str) -> str | None:
 
 
 def _name_anywhere_in(value: str) -> str | None:
-    """`한빛상사 홍길동`, `영업1팀(홍길동)`처럼 회사나 부서 옆에 적은 이름도 찾는다."""
+    """`한빛상사 홍길동`, `영업1팀(홍길동)`처럼 회사나 부서 옆에 적은 이름과 영어 이름도 찾는다."""
     words = _WORD_RE.findall(value)
     name = next(filter(_is_name, words), None) if len(words) <= FEW_WORDS else None
-    return korean_name_in(value) or name
+    return korean_name_in(value) or name or english_name_in(value)
+
+
+def _person_in(value: str) -> str | None:
+    """한글 이름이나, 두 낱말 이상의 영어 이름만 적은 칸에서 이름을 찾는다."""
+    return korean_name_in(value) or (english_name_in(value) if " " in value.strip() else None)
 
 
 def _has_street_number(words: Sequence[str]) -> bool:
@@ -183,15 +206,19 @@ def is_part_of_address(value: str) -> bool:
 
 
 def _ending(name: str) -> str:
-    return next((letters for letters in _WORD_ENDINGS if name[-1] in letters), name[-1])
+    if name.isascii():
+        return name  # 끝 글자가 몰리는지는 한글 낱말에서만 본다.
+    last = _without_rank(name)[-1]
+    return next((letters for letters in _WORD_ENDINGS if last in letters), last)
 
 
-def _is_filled(cell: str) -> bool:
+def is_filled(cell: str) -> bool:
+    """값을 적은 칸인가. `-`, `없음`, `미정`처럼 비어 있다는 표시는 값이 아니다."""
     return any(map(str.isalnum, cell)) and cell.lower() not in _NOT_FILLED
 
 
 def _different(values: Iterable[str]) -> set[str]:
-    return set(filter(_is_filled, (" ".join(value.split()) for value in values)))
+    return set(filter(is_filled, (" ".join(value.split()) for value in values)))
 
 
 def name_share(values: Iterable[str], *, about_people: bool) -> float:
@@ -199,8 +226,9 @@ def name_share(values: Iterable[str], *, about_people: bool) -> float:
 
     `about_people`은 제목이 사람을 가리킨다는 뜻이다. 다른 제목이면 이름만 적은 칸이 여럿이어야
     한다. `이용자`·`소유자`·`공무원`이나 `방배동`·`송정리`처럼 끝 글자가 몰리면 이름이 아니다.
+    `김하준`·`이민준`·`박예준`처럼 이름에 흔한 글자로 몰린 것은 이름으로 본다.
     """
-    find_name = _name_anywhere_in if about_people else korean_name_in
+    find_name = _name_anywhere_in if about_people else _person_in
     cells = _different(values)
     names = [name for name in map(find_name, cells) if name is not None]
     if not names:
@@ -208,10 +236,27 @@ def name_share(values: Iterable[str], *, about_people: bool) -> float:
     share = len(names) / len(cells)
     if about_people and share >= MOSTLY:
         return share
-    ((_, same_ending),) = Counter(map(_ending, names)).most_common(1)
-    several = len(names) >= SEVERAL and (same_ending < SEVERAL or same_ending * 2 <= len(names))
+    ((ending, same_ending),) = Counter(map(_ending, names)).most_common(1)
+    spread = same_ending < SEVERAL or same_ending * 2 <= len(names)
+    several = len(names) >= SEVERAL and (spread or ending in _GIVEN_NAME_ENDINGS)
     least = PARTLY if about_people else MOSTLY
     return share if several and share >= least else 0.0
+
+
+def continues_names(first: str, below: Iterable[str]) -> bool:
+    """첫 칸이 열 제목이 아니라, 아래 칸들처럼 사람 이름을 적은 자료인지 본다."""
+    name = _person_in(first)
+    if name is None or name.endswith(_TITLE_ENDINGS):
+        return False
+    return name_share([first, *below], about_people=False) > 0
+
+
+def starts_with_a_person(first: Sequence[str], rows: Sequence[Sequence[str]]) -> bool:
+    """이름만 적은 열이 있고, 첫 행의 그 칸도 제목이 아니라 이름인가. `rows`는 아래 행이다."""
+    return any(
+        continues_names(cell, (row[index] for row in rows if index < len(row)))
+        for index, cell in enumerate(first)
+    )
 
 
 def address_share(values: Iterable[str], *, about_places: bool) -> float:
@@ -227,8 +272,11 @@ def address_share(values: Iterable[str], *, about_places: bool) -> float:
 
 __all__ = [
     "address_share",
+    "continues_names",
+    "is_filled",
     "is_korean_address",
     "is_part_of_address",
     "korean_name_in",
     "name_share",
+    "starts_with_a_person",
 ]

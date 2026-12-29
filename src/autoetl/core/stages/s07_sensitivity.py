@@ -26,14 +26,14 @@ from autoetl.contracts import (
 from autoetl.core.context import RAW_TABLE, AnalysisContext, quote_identifier
 from autoetl.core.header_rows import names_personal_data
 from autoetl.core.ip_addresses import is_ip_address
-from autoetl.core.personal_values import address_share, name_share
+from autoetl.core.personal_values import address_share, is_filled, name_share
 from autoetl.core.stages.s00_ingest import deduplicate_source_names
 
 SAMPLE_LIMIT = 500
 VALUE_MATCH_THRESHOLD = 0.60
 
-# Use Python's whitespace definition to exclude blank cells before applying LIMIT.
-_NON_WHITESPACE_SQL_PATTERN = r"[^[:space:]\p{Z}\x{1C}-\x{1F}\x{85}]"
+# 빈칸이나 `-`만 적은 칸이 LIMIT 안의 자리를 차지하지 않게, 글자나 숫자가 있는 칸만 고른다.
+_FILLED_SQL_PATTERN = r"[\p{L}\p{N}]"
 _RRN_RE = re.compile(r"^\d{6}-?[1-4]\d{6}$")
 _RRN_MASKED_RE = re.compile(r"^\d{6}-?[1-4]\*{6}$")
 _FRN_RE = re.compile(r"^\d{6}-?[5-8]\d{6}$")
@@ -243,10 +243,23 @@ _PEOPLE_TITLES = (
     "고객",
     "회원",
     "담당",
+    "담당자",
+    "작성자",
+    "신청자",
+    "신청인",
+    "수령인",
+    "수령자",
+    "수취인",
+    "예금주",
+    "보호자",
     "직원",
     "사원",
     "대표",
     "대표이사",
+    "대표자",
+    "지점장",
+    "부서장",
+    "기관장",
     "관리자",
     "책임자",
     "판매자",
@@ -377,6 +390,11 @@ _DOB_HINTS = (
     "birthdate",
     "date_of_birth",
     "birth_dt",
+    "birth_ymd",
+    "brth_dt",
+    "brth_ymd",
+    "brthdy",
+    "brdt",
     "dob",
 )
 
@@ -680,8 +698,14 @@ def _is_person_name_column(col_name: str, tokenized_name: str) -> bool:
     return not name_matches(tokenized_name, _PERSON_NAME_NON_NAME_TOKENS)
 
 
+def _unquoted(title: str) -> str:
+    """작은따옴표로 묶은 CSV의 `'Name'`처럼 제목에 남은 바깥 따옴표를 뗀다."""
+    return title.strip().strip("'\"").strip()
+
+
 def is_personal_title(title: str) -> bool:
     """제목만 보고 이름, 생년월일, 연락처, 주소 같은 개인정보 열로 볼 수 있는가."""
+    title = _unquoted(title)
     tokenized = _CAMEL_WORD_BOUNDARY_RE.sub("_", title)
     return (
         _is_person_name_column(title, tokenized)
@@ -735,10 +759,12 @@ def _fetch_column_sample(ctx: AnalysisContext, column_id: str) -> list[str]:
         f"SELECT {qcol} FROM {RAW_TABLE} "
         f"WHERE regexp_matches(CAST({qcol} AS VARCHAR), ?) "
         f"LIMIT {SAMPLE_LIMIT}",
-        [_NON_WHITESPACE_SQL_PATTERN],
+        [_FILLED_SQL_PATTERN],
     ).fetchall()
     # 칸 안에서 줄을 바꿔 적은 카드 번호·주소도 한 줄로 적은 것과 같게 본다.
-    return [_on_one_line(str(r[0])) for r in rows if r[0] is not None]
+    lines = [_on_one_line(str(r[0])) for r in rows if r[0] is not None]
+    # `-`나 `없음`이 많은 짧은 표에서 전화번호나 주민등록번호의 비율이 낮아 보이지 않게 한다.
+    return list(filter(is_filled, lines))
 
 
 def _on_one_line(value: str) -> str:
@@ -975,7 +1001,9 @@ def _detect_columns(
                 samples = _fetch_column_sample(slot, col_id)
         col_notes: list[str] = []
         for title in (col.name, *_upper_titles(slot, col.index)):
-            assignment, col_notes = _classify_column(title, type_by_col.get(col.name), samples)
+            assignment, col_notes = _classify_column(
+                _unquoted(title), type_by_col.get(col.name), samples
+            )
             if assignment is not None:
                 assignments.append(assignment.model_copy(update={"column": col.name}))
                 break
