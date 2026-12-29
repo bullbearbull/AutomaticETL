@@ -37,6 +37,11 @@ concurrency:
 permissions:
   contents: read
 
+# Named explicitly, bash also stops when a command before a pipe fails.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   version:
     name: 버전 확인
@@ -50,7 +55,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: 버전과 변경 이력 읽기
         id: info
-        run: python3 tools/release_info.py --notes "${RUNNER_TEMP}/notes.md" | tee -a "${GITHUB_OUTPUT}"
+        run: python3 tools/release_info.py | tee -a "${GITHUB_OUTPUT}"
       - name: 올릴 버전인지 보기
         id: publish
         env:
@@ -97,9 +102,6 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.10", "3.14"]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
     env:
       VERSION: ${{ needs.version.outputs.version }}
       ENV_PYTHON: ${{ matrix.os == 'windows-latest' && 'Scripts/python.exe' || 'bin/python' }}
@@ -116,22 +118,29 @@ jobs:
           path: dist
       - name: PyPI가 받아 주는 모양인지 보기
         if: matrix.os == 'ubuntu-latest'
-        run: uvx twine@7.0.0 check --strict dist/*
+        run: uvx --no-build twine@7.0.0 check --strict dist/*
+      # Both checks install from a list with hashes, so what was resolved is what runs.
+      - name: 만든 wheel을 목록에 적기
+        run: |
+          echo ./dist/*.whl > wheel.in
+          uv pip compile --quiet --no-build --no-deps --generate-hashes wheel.in -o wheel.txt
       - name: 함께 든 해시 목록대로 설치해 켜 보기
         env:
           PYTHON_VERSION: ${{ matrix.python }}
         run: |
           uv venv --python "${PYTHON_VERSION}" locked
-          uv pip install --python "locked/${ENV_PYTHON}" --no-deps --only-binary :all: \
-            --require-hashes -r src/autoetl/extension/requirements.txt
-          uv pip install --python "locked/${ENV_PYTHON}" --no-deps dist/*.whl
+          uv pip install --python "locked/${ENV_PYTHON}" --no-build --no-deps \
+            --require-hashes -r src/autoetl/extension/requirements.txt -r wheel.txt
           "locked/${ENV_PYTHON}" -I -X utf8 tools/check_installed.py "${VERSION}"
       - name: 가장 새 라이브러리로 설치해 켜 보기
         env:
           PYTHON_VERSION: ${{ matrix.python }}
         run: |
           uv venv --python "${PYTHON_VERSION}" newest
-          uv pip install --python "newest/${ENV_PYTHON}" dist/*.whl
+          uv pip compile --quiet --python "newest/${ENV_PYTHON}" --no-build \
+            --generate-hashes wheel.in -o newest.txt
+          uv pip install --python "newest/${ENV_PYTHON}" --no-build \
+            --require-hashes -r newest.txt
           "newest/${ENV_PYTHON}" -I -X utf8 tools/check_installed.py "${VERSION}"
 
   publish:
@@ -168,7 +177,7 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          python3 tools/release_info.py --notes "${RUNNER_TEMP}/notes.md"
+          python3 tools/release_info.py --notes > "${RUNNER_TEMP}/notes.md"
           gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" \
             --title "AutoETL ${TAG}" --notes-file "${RUNNER_TEMP}/notes.md" \
             --prerelease="${PRERELEASE}"
@@ -191,13 +200,13 @@ jobs:
         run: |
           python3 -m venv pip-env
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if pip-env/bin/pip install --no-cache-dir "automaticetl==${VERSION}"; then break; fi
+            if pip-env/bin/pip install --no-cache-dir --only-binary :all: "automaticetl==${VERSION}"; then break; fi
             if [[ "${attempt}" == 10 ]]; then exit 1; fi
             sleep 30
           done
           pip-env/bin/python -I -X utf8 tools/check_installed.py "${VERSION}"
       - name: uv로 설치하고 켜기
         run: |
-          uv tool install --no-cache "automaticetl==${VERSION}"
+          uv tool install --no-build --no-cache "automaticetl==${VERSION}"
           test "$(autoetl --version)" = "autoetl ${VERSION}"
-          test "$(uvx --no-cache "automaticetl==${VERSION}" --version)" = "autoetl ${VERSION}"
+          test "$(uvx --no-build --no-cache "automaticetl==${VERSION}" --version)" = "autoetl ${VERSION}"

@@ -1,6 +1,7 @@
 """릴리스할 버전, 태그 이름, 릴리스 글을 저장소의 파일에서 읽는다.
 
-    python tools/release_info.py --notes release-notes.md
+    python tools/release_info.py
+    python tools/release_info.py --notes
 
 `.github/workflows/release.yml`이 쓴다. 버전은 `src/autoetl/__init__.py`에서, 릴리스 글은
 CHANGELOG.md에서 그 버전의 절을 읽어, 버전을 적는 곳이 둘로 나뉘지 않게 한다. 표준
@@ -72,18 +73,20 @@ def main(
     version_file: Path = VERSION_FILE,
     changelog: Path = CHANGELOG,
 ) -> int:
-    """`이름=값` 줄을 출력한다. `--notes`를 주면 릴리스 글도 그 파일에 쓴다. 0이 성공이다."""
+    """`이름=값` 줄을, `--notes`를 주면 릴리스 글을 출력한다. 0이 성공이다."""
     parser = argparse.ArgumentParser(description="릴리스할 버전과 태그 이름을 출력한다.")
-    parser.add_argument("--notes", type=Path, help="릴리스 글을 쓸 파일")
+    parser.add_argument("--notes", action="store_true", help="버전 대신 릴리스 글을 출력")
     args = parser.parse_args(argv)
     try:
         info = release_info(version_file.read_text(encoding="utf-8"))
-        if args.notes is not None:
-            notes = release_notes(changelog.read_text(encoding="utf-8"), info.tag)
-            args.notes.write_text(notes, encoding="utf-8")
+        # 버전만 물어도 읽는다. 변경 이력에 절이 없는 버전은 올리기 전에 멈춰야 한다.
+        notes = release_notes(changelog.read_text(encoding="utf-8"), info.tag)
     except (OSError, ReleaseInfoError) as exc:
         print(f"릴리스 정보를 읽지 못했다: {exc}", file=sys.stderr)
         return 1
+    if args.notes:
+        print(notes, end="")
+        return 0
     print(f"version={info.version}")
     print(f"tag={info.tag}")
     print(f"prerelease={str(info.prerelease).lower()}")

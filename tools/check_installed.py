@@ -30,6 +30,8 @@ import autoetl
 COMMANDS = ("autoetl", "automaticetl")
 MANIFEST = "autoetl/extension/manifest.json"
 _WAIT_SECONDS = 60
+# 화면은 이 컴퓨터에서만 열려야 하므로 다른 주소면 찾지 못한 것으로 본다.
+_ADDRESS = re.compile(r"\S+://127\.0\.0\.1:\d+/\S*")
 
 
 class CheckError(Exception):
@@ -111,7 +113,7 @@ def check_screen(screen_args: Sequence[str]) -> None:
     watchdog.start()
     try:
         assert server.stdout is not None
-        found = re.search(r"http://\S+", server.stdout.readline())
+        found = _ADDRESS.search(server.stdout.readline())
         if found is None:
             raise CheckError("화면의 주소를 알려 주지 않았다")
         address = found[0]

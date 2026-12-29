@@ -27,7 +27,8 @@ EXPORT_COMMAND = (
 
 def _tool(name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / f"{name}.py")
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -147,18 +148,17 @@ def test_release_notes_are_one_section_of_the_changelog() -> None:
 def test_release_info_main(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     version_file = tmp_path / "__init__.py"
     changelog = tmp_path / "CHANGELOG.md"
-    notes = tmp_path / "notes.md"
     changelog.write_text(CHANGELOG, encoding="utf-8")
 
     version_file.write_text('__version__ = "0.3.0b2"\n', encoding="utf-8")
-    args = ["--notes", str(notes)]
-    assert release_info.main(args, version_file=version_file, changelog=changelog) == 0
+    assert release_info.main([], version_file=version_file, changelog=changelog) == 0
     assert capsys.readouterr().out == "version=0.3.0b2\ntag=v0.3.0-beta.2\nprerelease=true\n"
-    assert notes.read_text(encoding="utf-8").startswith("새 이름")
+    assert release_info.main(["--notes"], version_file=version_file, changelog=changelog) == 0
+    assert capsys.readouterr().out == "새 이름\n\n### Changed\n\n- 하나\n"
 
     # 변경 이력에 절이 없는 버전은 올리지 않는다.
     version_file.write_text('__version__ = "0.3.0"\n', encoding="utf-8")
-    assert release_info.main(args, version_file=version_file, changelog=changelog) == 1
+    assert release_info.main([], version_file=version_file, changelog=changelog) == 1
     assert "0.3.0" in capsys.readouterr().err
 
 
