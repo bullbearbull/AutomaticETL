@@ -46,6 +46,9 @@ jobs:
   version:
     name: 버전 확인
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.info.outputs.version }}
       tag: ${{ steps.info.outputs.tag }}
@@ -67,6 +70,21 @@ jobs:
             if [[ -z "${existing}" ]]; then publish=true; fi
           fi
           echo "publish=${publish}" | tee -a "${GITHUB_OUTPUT}"
+      # GitHub creates a missing environment by itself, without any approval, so look first.
+      - name: 승인 단계가 있는지 보기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ steps.publish.outputs.publish }}
+        run: |
+          if ! rules="$(gh api "repos/${GITHUB_REPOSITORY}/environments/release" \
+            --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length')"; then
+            rules=0
+          fi
+          echo "release 환경의 승인 규칙: ${rules}개"
+          if [[ "${rules}" == 0 && "${PUBLISH}" == true ]]; then
+            echo "::error::release 환경에 승인자가 없어서 올리지 않습니다."
+            exit 1
+          fi
 
   build:
     name: 패키지 만들기
