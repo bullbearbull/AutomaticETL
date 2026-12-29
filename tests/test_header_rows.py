@@ -712,6 +712,22 @@ def test_first_person_without_a_number_is_not_a_title(tmp_path: Path, names: lis
     assert sheet == (["col_1", "col_2"], len(rows))
 
 
+@pytest.mark.parametrize("title", ["지점장", "강사진", "한방병원장"])
+def test_a_title_shaped_like_a_name_stays_a_title(db: AppendDb, title: str) -> None:
+    births = ["1990-01-02", "1985-11-30", "1978-07-15"]
+    rows = [
+        [title, "생년월일"],
+        *map(list, zip(["홍길동", "김가온", "이나래"], births, strict=True)),
+    ]
+    sheet = _names_and_rows(_write_xlsx(db.folder, rows))
+    db.load(_write(db.folder, rows, name="제목"), auto_mask_pii=True)
+
+    assert sheet == ([title, "생년월일"], 3)
+    assert db.columns("제목")[:2] == [title, "생년월일"]
+    stored = _stored(db, "제목")
+    assert not [value for value in ("홍길동", *births) if value in stored]
+
+
 def test_person_in_a_sheet_does_not_join_the_titles(db: AppendDb) -> None:
     rows = _rows("이전부점일")
     titles = ["이름", "연락처", "주소", "", "가입일"]

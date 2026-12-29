@@ -12,6 +12,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 
 from autoetl.core.english_names import english_name_in
+from autoetl.core.header_rows import names_personal_data
 
 MOSTLY = 0.6
 """서로 다른 값 가운데 이만큼이 이름이나 주소로 보이면 그 열로 본다."""
@@ -64,6 +65,8 @@ _UNITS = ("팀", "부", "과", "실", "센터", "본부", "지점", "명")
 _GIVEN_NAME_ENDINGS = frozenset("준윤현훈희영은연진우빈혁욱숙순철환섭경호석아린")
 # 이름과 모양이 같은 열 제목의 끝 글자: `신청자`·`임직원`·`신청인`, `배우명`, `주치의`
 _TITLE_ENDINGS = ("자", "원", "인", "명", "의")
+# 끝 글자가 이름에도 흔한 열 제목. `지점장`·`조교수`처럼 직급으로 끝나는 것은 모양으로 안다.
+_ROLE_TITLES = frozenset({"강사진", "강의진", "공연진", "임원진", "심사관", "조사관", "지휘관"})
 _BETWEEN_PEOPLE_RE = re.compile("[,/·&;|]")
 _WORD_RE = re.compile("[가-힣]+")
 
@@ -172,7 +175,9 @@ def _name_anywhere_in(value: str) -> str | None:
 
 def _person_in(value: str) -> str | None:
     """한글 이름이나, 두 낱말 이상의 영어 이름만 적은 칸에서 이름을 찾는다."""
-    return korean_name_in(value) or (english_name_in(value) if " " in value.strip() else None)
+    if (name := korean_name_in(value)) is not None or " " not in value.strip():
+        return name
+    return english_name_in(value, about_people=False)
 
 
 def _has_street_number(words: Sequence[str]) -> bool:
@@ -206,10 +211,13 @@ def is_part_of_address(value: str) -> bool:
 
 
 def _ending(name: str) -> str:
+    """이름이 아닌 낱말은 이 글자로 몰린다. 영어는 성을 뺀 이름이 같은지를 본다."""
     if name.isascii():
-        return name  # 끝 글자가 몰리는지는 한글 낱말에서만 본다.
-    last = _without_rank(name)[-1]
-    return next((letters for letters in _WORD_ENDINGS if last in letters), last)
+        return name
+    person = _without_rank(name)
+    letters = next((letters for letters in _WORD_ENDINGS if person[-1] in letters), person[-1])
+    # `김지원님`·`이정원씨`는 높임말이 사람이라는 근거다. `역삼동지점장`은 동네 이름이다.
+    return name if person != name and letters != _WORD_ENDINGS[0] else letters
 
 
 def is_filled(cell: str) -> bool:
@@ -246,14 +254,19 @@ def name_share(values: Iterable[str], *, about_people: bool) -> float:
 def continues_names(first: str, below: Iterable[str]) -> bool:
     """첫 칸이 열 제목이 아니라, 아래 칸들처럼 사람 이름을 적은 자료인지 본다."""
     name = _person_in(first)
-    if name is None or name.endswith(_TITLE_ENDINGS):
+    if name is None or name.endswith(_TITLE_ENDINGS) or name in _ROLE_TITLES:
         return False
+    if _RANK_RE.fullmatch(name[1:]) is not None:
+        return False  # `지점장`·`위원장`은 `홍과장`과 모양이 같은 제목이다.
     return name_share([first, *below], about_people=False) > 0
 
 
 def starts_with_a_person(first: Sequence[str], rows: Sequence[Sequence[str]]) -> bool:
-    """이름만 적은 열이 있고, 첫 행의 그 칸도 제목이 아니라 이름인가. `rows`는 아래 행이다."""
-    return any(
+    """이름만 적은 열이 있고, 첫 행의 그 칸도 제목이 아니라 이름인가. `rows`는 아래 행이다.
+
+    첫 행에 `생년월일`이나 `전화번호`가 있으면 제목 줄이다. 그 제목을 잃으면 열을 가리지 못한다.
+    """
+    return not any(map(names_personal_data, first)) and any(
         continues_names(cell, (row[index] for row in rows if index < len(row)))
         for index, cell in enumerate(first)
     )

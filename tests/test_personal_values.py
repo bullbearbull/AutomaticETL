@@ -274,6 +274,25 @@ def test_an_english_word_alone_is_a_name_only_when_the_title_is_about_people() -
     assert name_share(["Hanbit Trading", "Blue Ocean", "Acme"], about_people=True) == 0.0
 
 
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["Rose Gold", "Rose Pink", "Rose Red"],
+        ["Virginia Beach", "Victoria Falls", "San Jose"],
+        ["Martin Red", "Martin Blue", "Martin Green"],
+    ],
+    ids=["colors", "places", "one-brand"],
+)
+def test_words_that_are_also_names_are_not_people_under_other_titles(values: list[str]) -> None:
+    assert name_share(values, about_people=False) == 0.0
+
+
+def test_an_honorific_shows_that_a_word_is_a_person() -> None:
+    assert name_share(["김지원님", "이정원씨", "박시원님"], about_people=False) == 1.0
+    assert name_share(["김지원과장", "이정원대리", "박시원님"], about_people=False) == 1.0
+    assert name_share(["방배동지점장", "신천동지점장", "연희동지점장"], about_people=False) == 0.0
+
+
 @pytest.mark.parametrize("first", ["홍길동", "홍길동 과장", "이주원과장", "Alice Brown"])
 def test_the_first_cell_is_one_of_the_names_below(first: str) -> None:
     assert continues_names(first, _PEOPLE)
@@ -281,7 +300,11 @@ def test_the_first_cell_is_one_of_the_names_below(first: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "title", ["성명", "신청자", "위원명", "주치의", "담당", "Customer Name", ""]
+    "title",
+    [
+        *("성명", "신청자", "위원명", "주치의", "담당", "Customer Name", ""),
+        *("지점장", "위원장", "조교수", "강사진", "조사관"),
+    ],
 )
 def test_a_title_is_not_one_of_the_names_below(title: str) -> None:
     assert not continues_names(title, _PEOPLE)
