@@ -10,7 +10,7 @@ Everything runs on your own PC by default. When reading documents, only regions 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
-![Version](https://img.shields.io/badge/version-0.3.0--beta.2-orange)
+![Version](https://img.shields.io/badge/version-0.3.0-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -44,13 +44,13 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 All three run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
 
 <details>
-<summary><b>Current status and feature details</b> (<code>v0.3.0-beta.2</code>)</summary>
+<summary><b>Current status and feature details</b> (<code>v0.3.0</code>)</summary>
 
-> Status: **`v0.3.0-beta.2`**, installed from [PyPI](https://pypi.org/project/automaticetl/).
+> Current version: **`v0.3.0`**, installed from [PyPI](https://pypi.org/project/automaticetl/).
 > - **Document parser (`parse`, `ui`, `doctor`)**: ready to use across 8 formats, with RAG chunking, folder batching, a local web UI, and optional ONNX layout / OCR-VLM backends.
 > - **Deterministic Structured ETL (`analyze`, `ui`)**: zero-AI (0MB) multi-file CSV/TSV/XLSX analysis — missing values, 10-role column classification, structured string pattern decomposition, cross-table FKs (including hidden string-slot FKs), optimal PK selection, verified PostgreSQL DDL, Mermaid ERD, and topological Load Plan.
 > - **Original-Text Document Index & Retrieval (`index`, `query`)**: VectorDB-free, LLM-free **SQLite FTS5 (Korean 2-gram) + outline tree + sandboxed DuckDB table SQL** (0MB default) plus optional **ultra-lightweight CPU ONNX Cross-Encoder reranker** (100M–280M) returning full unbroken original-text `EvidencePack`s and agent/MCP tool schemas.
-> - **Web screen (`autoetl ui`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps. The earlier screen stays at `/classic` for one more version.
+> - **Web screen (`autoetl ui`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps. The earlier screen stays at `/classic` and will be removed in the next version.
 
 </details>
 
@@ -345,7 +345,7 @@ Files you add on the screen are kept on this PC in `autoetl/history/` under your
 | **Settings** (설정) | – | See which features work on this PC and which programs are worth installing, and delete files kept on this PC |
 
 **Earlier screen** (`http://127.0.0.1:8765/classic`)  
-The earlier three-tab screen (document parser, multi-table ETL analysis, document search) stays here for one more version while you move to the new one.
+The earlier three-tab screen (document parser, multi-table ETL analysis, document search) stays here through this version while you move to the new one.
 
 </details>
 
