@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from autoetl.contracts import (
     CandidateKey,
     CrossTableForeignKey,
@@ -9,7 +11,7 @@ from autoetl.contracts import (
     TableProfileBundle,
 )
 from autoetl.core.multi_context import MultiTableContext, NamedTableInput, profile_all_tables
-from autoetl.core.pk_selector import select_primary_key
+from autoetl.core.pk_selector import _SEQ_DISCRIMINATOR_RE, select_primary_key
 from autoetl.core.relations_multi import analyze_multi_table_relations
 
 
@@ -100,3 +102,18 @@ def test_fk_reference_counts_regardless_of_column_order() -> None:
 
     assert result.referenced_by_count == 1
     assert set(result.columns) == {"order_id", "line_no"}
+
+
+@pytest.mark.parametrize(
+    ("column", "is_row_number"),
+    [
+        ("상세행번호", True),
+        ("주문_행번호", True),
+        ("발행번호", False),
+        ("진행번호", False),
+        ("가이드라인번호", False),
+    ],
+)
+def test_row_number_suffix_does_not_match_other_words(column: str, is_row_number: bool) -> None:
+    """`행번호`·`라인번호`로 끝나는 다른 낱말은 순번 칼럼으로 보지 않는다."""
+    assert bool(_SEQ_DISCRIMINATOR_RE.search(column)) is is_row_number

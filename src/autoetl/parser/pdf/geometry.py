@@ -200,11 +200,10 @@ class PageCoordTransform:
             crop_x0, crop_x1 = crop_x1, crop_x0
         if crop_y1 < crop_y0:
             crop_y0, crop_y1 = crop_y1, crop_y0
-        # CropBox 모서리는 대각선 어느 순서로 적혀 있어도 같은 페이지이다.
-        self.crop_x0 = min(crop_x0, crop_x1)
-        self.crop_y0 = min(crop_y0, crop_y1)
-        self.raw_w = max(1.0, abs(crop_x1 - crop_x0))
-        self.raw_h = max(1.0, abs(crop_y1 - crop_y0))
+        self.crop_x0 = crop_x0
+        self.crop_y0 = crop_y0
+        self.raw_w = max(1.0, crop_x1 - crop_x0)
+        self.raw_h = max(1.0, crop_y1 - crop_y0)
         self.rotation = rotation % 360
         if self.rotation in (90, 270):
             self.page_w = self.raw_h

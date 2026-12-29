@@ -63,3 +63,17 @@ def test_heuristic_detector_keeps_dense_body_paragraph_as_text() -> None:
     assert len(boxes) == 1
     assert boxes[0].raw_label == "text"
     assert boxes[0].element_kind == ElementKind.PARAGRAPH
+
+
+def test_heuristic_detector_keeps_borderless_bar_chart_as_figure() -> None:
+    """축선 없이 가로 막대만 있는 그래프는 글 블록으로 바뀌지 않는다."""
+    width, height = 600, 840
+    buf = bytearray([255] * (width * height))
+    for index, length in enumerate((400, 320, 120, 240, 200)):
+        y0 = 200 + index * 30
+        _fill_gray(buf, width, height, 100, y0, 100 + length, y0 + 20, 0)
+    png = encode_png(bytes(buf), width, height, channels=1)
+
+    boxes = _detect(png, width, height)
+
+    assert [box.raw_label for box in boxes] == ["figure"]

@@ -1,4 +1,4 @@
-"""DOCX 라우터의 반복 로고 문턱과 번호가 이어지는 문장 캡션 판정 회귀 테스트."""
+"""DOCX 라우터의 번호가 이어지는 캡션·문장 판정 회귀 테스트."""
 
 from __future__ import annotations
 
@@ -111,3 +111,24 @@ def test_dotted_number_caption_is_still_linked() -> None:
         result = _analyze([RawDocxParagraph(caption), _table()])
 
         assert result.tables[0].caption == caption
+
+
+def test_caption_with_lettered_sub_number_is_still_linked() -> None:
+    """`그림 1.2a. 제목`처럼 번호 뒤에 글자가 붙은 캡션은 그대로 캡션이다."""
+    result = _analyze([_image("dashboard"), RawDocxParagraph("그림 1.2a. 대시보드 화면")])
+
+    assert result.visuals[0].caption == "그림 1.2a. 대시보드 화면"
+
+
+def test_chapter_numbered_caption_does_not_count_as_table_order() -> None:
+    """`표 1.2`의 `1`은 장 번호이므로 첫 번째 표로 끌어가지 않는다."""
+    result = _analyze(
+        [
+            RawDocxParagraph("표 1.1은 부문별 실적을 정리한 것이다."),
+            _table(),
+            RawDocxParagraph("표 1.2. 비용 현황"),
+            _table(),
+        ]
+    )
+
+    assert [t.caption for t in result.tables] == [None, "표 1.2. 비용 현황"]

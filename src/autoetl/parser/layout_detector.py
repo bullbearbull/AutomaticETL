@@ -984,11 +984,13 @@ class HeuristicRasterLayoutDetector:
                 continue
 
             # 본문 줄 높이의 글줄이 3개 이상인 검은 글 블록은 밀도가 높아도 그림이 아니다.
+            # 폭을 거의 채우는 긴 획이 있으면 글줄이 아니라 막대 그래프 같은 그림이다.
             text_lines_like = (
                 color_ratio < 0.035
                 and h_rules == 0
                 and v_rules == 0
                 and line_cnt >= 3
+                and not any(h_rule_flags)
                 and avg_sub_h <= median_line_h * 1.6
             )
 

@@ -153,10 +153,10 @@ def _join_inlines(inlines: Sequence[InlineRun], fallback_text: str) -> str:
 
 
 def _join_distinct_text(first: str, second: str) -> str:
-    """이미 들어 있지 않은 뒷글만 이어 붙인다."""
+    """이미 들어 있지 않은 뒷글만 이어 붙인다. 줄바꿈과 공백 차이는 같은 글로 본다."""
     first = first.strip()
     second = second.strip()
-    if not second or second in first:
+    if not second or " ".join(second.split()) in " ".join(first.split()):
         return first
     return f"{first} {second}".strip()
 
@@ -662,6 +662,27 @@ def _scan_hwpx_sections(
         page_columns,
         max(1, cur_page),
     )
+
+
+def _page_section_layout(
+    meta: _ContainerMetadata, page_num: int, blocks: Sequence[Block]
+) -> tuple[float, float, int, int]:
+    """쪽의 용지 너비·높이, 단 수, 구역 번호를 정한다.
+
+    컨테이너 스캔은 명시적 쪽 나눔만 알아 조판 쪽과 어긋날 수 있다. 쪽에 실린 블록의
+    구역이 스캔과 다르면 그 구역의 마지막 스캔 쪽을 따르고, 스캔에 없는 쪽은 직전 쪽을 잇는다.
+    """
+    ref = page_num
+    sec_idx = meta.page_to_section.get(page_num)
+    if blocks and blocks[0].prov.section_idx != sec_idx:
+        sec_idx = blocks[0].prov.section_idx
+        ref = max((p for p, s in meta.page_to_section.items() if s == sec_idx), default=page_num)
+    if ref not in meta.page_to_section:
+        ref = max((p for p in meta.page_to_section if p < ref), default=ref)
+    if sec_idx is None:
+        sec_idx = meta.page_to_section.get(ref, 0)
+    width, height = meta.page_size_pt.get(ref, (_A4_WIDTH_PT, _A4_HEIGHT_PT))
+    return width, height, meta.page_columns.get(ref, 1), sec_idx
 
 
 def _resolve_prov_page(
@@ -1196,40 +1217,14 @@ class RhwpDocumentAdapter:
         category_counts: Counter[str] = Counter()
         strategy_counts: Counter[str] = Counter()
         vision_required_pages: list[int] = []
+        multi_column_pages: list[int] = []
 
         for page_num in selected_pages:
-            # 조판으로 늘어난 쪽은 컨테이너 스캔에 없으므로 직전 쪽의 구역 속성을 잇는다.
-            page_w_pt, page_h_pt = container_meta.page_size_pt.get(page_num) or next(
-                (
-                    container_meta.page_size_pt[p]
-                    for p in sorted(container_meta.page_size_pt, reverse=True)
-                    if p < page_num
-                ),
-                (_A4_WIDTH_PT, _A4_HEIGHT_PT),
+            page_w_pt, page_h_pt, page_col_cnt, sec_idx = _page_section_layout(
+                container_meta, page_num, blocks_by_page.get(page_num, [])
             )
-            if page_num in container_meta.page_columns:
-                page_col_cnt = container_meta.page_columns[page_num]
-            elif page_num not in container_meta.page_to_section:
-                page_col_cnt = next(
-                    (
-                        container_meta.page_columns[p]
-                        for p in sorted(container_meta.page_columns, reverse=True)
-                        if p < page_num
-                    ),
-                    1,
-                )
-            else:
-                page_col_cnt = 1
-            sec_idx = container_meta.page_to_section.get(page_num)
-            if sec_idx is None:
-                sec_idx = next(
-                    (
-                        container_meta.page_to_section[p]
-                        for p in sorted(container_meta.page_to_section, reverse=True)
-                        if p < page_num
-                    ),
-                    0,
-                )
+            if page_col_cnt > 1:
+                multi_column_pages.append(page_num)
             render_page_num = (
                 page_num
                 if ((layout_pages_aligned or page_num == 1) and 1 <= page_num <= layout_page_count)
@@ -2008,9 +2003,7 @@ class RhwpDocumentAdapter:
             table_count=len(all_tables),
             visual_region_count=len(all_visuals),
             vision_required_pages=vision_required_pages,
-            multi_column_pages=[
-                p for p in selected_pages if container_meta.page_columns.get(p, 1) > 1
-            ],
+            multi_column_pages=multi_column_pages,
             running_header_detected=bool(ir.furniture.page_headers),
             running_footer_detected=bool(ir.furniture.page_footers),
         )

@@ -13,8 +13,10 @@ from autoetl.parser.hwp import adapter as hwp_adapter
 from autoetl.parser.hwp._loader import load_rhwp_nodes
 from autoetl.parser.hwp.adapter import (
     HwpxDocumentAdapter,
+    _ContainerMetadata,
     _convert_table_block,
     _flatten_block_text,
+    _page_section_layout,
 )
 from autoetl.parser.pptx.ooxml import make_bbox
 
@@ -163,3 +165,32 @@ def test_picture_caption_distinct_from_description_is_kept() -> None:
         prov=_prov(),
     )
     assert _flatten_block_text(pic) == "막대그래프 대체 설명 그림 3. 연도별 현황"
+
+
+def test_picture_caption_with_several_paragraphs_is_not_repeated() -> None:
+    """여러 문단 캡션이 설명에 줄바꿈으로 들어 있으면 한 번만 남는다."""
+    nodes = _nodes()
+    pic = nodes.PictureBlock(
+        description="<그림 1> 목표 구조\n자료: 자체 설계",
+        caption=nodes.CaptionBlock(
+            blocks=[_para("<그림 1> 목표 구조"), _para("자료: 자체 설계")], prov=_prov()
+        ),
+        prov=_prov(),
+    )
+    assert _flatten_block_text(pic) == "<그림 1> 목표 구조\n자료: 자체 설계"
+
+
+def test_page_follows_the_section_of_its_blocks() -> None:
+    """스캔이 다음 구역의 시작을 앞당겨 봐도 쪽에 실린 블록의 구역을 따른다."""
+    meta = _ContainerMetadata(
+        total_pages=2,
+        page_to_section={1: 0, 2: 1},
+        page_size_pt={1: (595.0, 842.0), 2: (420.0, 594.0)},
+        page_columns={2: 2},
+    )
+    first, second = [_para("본문")], [_para("본문", section_idx=1)]
+
+    assert _page_section_layout(meta, 2, first) == (595.0, 842.0, 1, 0)
+    assert _page_section_layout(meta, 3, first) == (595.0, 842.0, 1, 0)
+    assert _page_section_layout(meta, 4, second) == (420.0, 594.0, 2, 1)
+    assert _page_section_layout(meta, 4, []) == (420.0, 594.0, 2, 1)

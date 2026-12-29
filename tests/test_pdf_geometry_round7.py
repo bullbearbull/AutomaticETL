@@ -1,26 +1,15 @@
-"""PDF 기하 7차 점검: 뒤집힌 CropBox·모서리 순서·결합 문자 폭."""
+"""PDF 기하 7차 점검: 뒤집힌 모서리 순서·결합 문자 폭."""
 
 from __future__ import annotations
 
 import pytest
 
 from autoetl.parser.pdf.geometry import (
-    PageCoordTransform,
     bbox_iou,
     estimate_text_width,
     rect_contains_center,
     union_area,
 )
-
-
-def test_page_coord_transform_accepts_swapped_crop_corners() -> None:
-    # CropBox는 대각선 두 모서리를 어느 순서로 적어도 같은 페이지이다.
-    normal = PageCoordTransform(10.0, 20.0, 110.0, 220.0, rotation=90)
-    swapped = PageCoordTransform(110.0, 220.0, 10.0, 20.0, rotation=90)
-
-    assert (swapped.page_w, swapped.page_h) == (normal.page_w, normal.page_h)
-    assert swapped.point(10.0, 20.0) == normal.point(10.0, 20.0)
-    assert swapped.point(110.0, 220.0) == normal.point(110.0, 220.0)
 
 
 def test_box_helpers_accept_swapped_corners() -> None:

@@ -54,6 +54,8 @@ _BARE_FILENAME_RE = re.compile(
 )
 
 _SUPPORTED_RASTER_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+# 잘라낸 그림으로는 쓰지 않지만 전체 쪽 스캔이면 OCR로 읽는 래스터 형식
+_OCR_RASTER_EXTS = _SUPPORTED_RASTER_EXTS | {".tif", ".tiff"}
 
 
 def _normalize_heading_text(text: str) -> str:
@@ -712,7 +714,7 @@ def analyze_slide(
         is_single_dom = (_rect_area(largest_rect) / slide_area) >= 0.65
         strategy = (
             ParseStrategy.EMBEDDED_IMAGE_OCR
-            if is_single_dom and largest_img.extension in _SUPPORTED_RASTER_EXTS
+            if is_single_dom and largest_img.extension in _OCR_RASTER_EXTS
             else ParseStrategy.VLM_FULL_PAGE
         )
         clean_alt = _sanitize_alt_text(largest_img.alt_text)

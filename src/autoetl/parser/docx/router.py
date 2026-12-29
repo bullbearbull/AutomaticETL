@@ -57,8 +57,8 @@ _FIGURE_CAPTION_RE = re.compile(
     re.IGNORECASE,
 )
 _CAPTION_NUMBER_RE = re.compile(r"\d+", re.ASCII)
-# `1.2`, `1-2`, `1, 2`처럼 캡션 번호 꼬리에 이어 붙는 번호
-_CAPTION_TAIL_RE = re.compile(r"(?:(?:[.\-][0-9]+)|(?:, ?[0-9]+))+")
+# `1.2`, `1.2a`, `1-2`, `1, 2`처럼 캡션 번호 꼬리에 이어 붙는 번호
+_CAPTION_TAIL_RE = re.compile(r"(?:[.\-][0-9]+[A-Za-z]?|, ?[0-9]+)+")
 
 
 def _caption_match(text: str) -> re.Match[str] | None:
@@ -80,9 +80,14 @@ def _caption_match(text: str) -> re.Match[str] | None:
 
 
 def _caption_number(text: str) -> int | None:
-    """캡션의 첫 아라비아 숫자를 읽는다."""
+    """대상 순서와 견줄 수 있는 캡션 번호를 읽는다.
+
+    `1.2`처럼 장 번호가 붙은 번호는 문서 안 순서가 아니므로 None을 돌려준다.
+    """
     match = _CAPTION_NUMBER_RE.search(text)
-    return int(match.group()) if match is not None else None
+    if match is None or _CAPTION_TAIL_RE.match(text, match.end()) is not None:
+        return None
+    return int(match.group())
 
 
 _SUPPORTED_RASTER_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})

@@ -27,7 +27,9 @@ _KEY_NAME_RE = re.compile(
 )
 _SEQ_DISCRIMINATOR_RE = re.compile(
     r"((^|_)(line_?no|item_?no|detail_?no|sub_?no|row_?no|seq|seq_?no|line)$"
-    r"|(순번|항번|행번호|라인번호)$)",
+    # `행번호`는 은행번호·발행번호처럼 다른 낱말 끝에도 나오므로 앞말을 정해 둔다.
+    r"|(^|_|상세|주문|품목|항목|명세|전표)(행번호|라인번호)$"
+    r"|(순번|항번)$)",
     re.IGNORECASE,
 )
 

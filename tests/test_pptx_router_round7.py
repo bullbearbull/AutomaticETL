@@ -61,3 +61,10 @@ def test_full_slide_emf_is_not_sent_to_raster_ocr() -> None:
     assert len(result.visuals) == 1
     assert result.visuals[0].recommended_strategy == ParseStrategy.VLM_FULL_PAGE
     assert result.route.primary_strategy == ParseStrategy.VLM_FULL_PAGE
+
+
+def test_full_slide_tiff_scan_keeps_raster_ocr() -> None:
+    """슬라이드 전체를 덮은 TIFF 스캔은 지금처럼 OCR로 읽는다."""
+    result = _analyze(_slide(images=[_image("1", (0, 0, 960, 540), ".tiff")]))
+
+    assert result.route.primary_strategy == ParseStrategy.EMBEDDED_IMAGE_OCR
