@@ -81,7 +81,7 @@ wheels = [
 ]
 
 [[package]]
-name = "autoetl"
+name = "automaticetl"
 source = { editable = "." }
 dependencies = [
     { name = "charset-normalizer" },

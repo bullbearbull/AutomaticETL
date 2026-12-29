@@ -219,12 +219,12 @@ def _run(command: Sequence[str]) -> None:
 
 
 def build_autoetl_wheel(out_dir: Path, runner: Runner = _run) -> Path:
-    """`uv build --wheel`로 autoetl 휠을 만들어 `out_dir`로 옮긴다."""
+    """`uv build --wheel`로 automaticetl 휠을 만들어 `out_dir`로 옮긴다."""
     with tempfile.TemporaryDirectory(prefix="autoetl_demo_build_") as tmp:
         runner(["uv", "build", "--wheel", "--out-dir", tmp])
-        built = sorted(Path(tmp).glob("autoetl-*-py3-none-any.whl"))
+        built = sorted(Path(tmp).glob("automaticetl-*-py3-none-any.whl"))
         if len(built) != 1:
-            raise DemoWheelError(f"autoetl 휠을 하나만 기대했지만 {len(built)}개가 생겼다")
+            raise DemoWheelError(f"automaticetl 휠을 하나만 기대했지만 {len(built)}개가 생겼다")
         target = out_dir / built[0].name
         shutil.move(str(built[0]), target)
     return target

@@ -73,7 +73,12 @@ jobs:
           wheels = glob.glob("dist-check/*.whl")
           assert len(wheels) == 1, f"wheel이 하나가 아니다: {wheels}"
           names = set(zipfile.ZipFile(wheels[0]).namelist())
-          required = {"autoetl/ui/static/index.html", "autoetl/ui/static/assets/index.js"}
+          required = {
+              "autoetl/extension/manifest.json",
+              "autoetl/extension/requirements.txt",
+              "autoetl/ui/static/index.html",
+              "autoetl/ui/static/assets/index.js",
+          }
           missing = sorted(required - names)
           assert not missing, f"wheel에 없는 파일: {missing}"
           print(f"{wheels[0]}에 웹 UI 빌드가 들어 있다.")

@@ -1,0 +1,11 @@
+{
+  "contract": 1,
+  "feed_format": [],
+  "python": ">=3.10",
+  "requirements": "autoetl/extension/requirements.txt",
+  "commands": {
+    "version": ["--version"],
+    "screen": ["ui", "--host", "127.0.0.1", "--port", "{port}", "--no-browser"]
+  },
+  "tables": []
+}

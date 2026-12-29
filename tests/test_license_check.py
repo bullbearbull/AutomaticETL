@@ -225,16 +225,34 @@ class TestIterDependencies:
 
 class TestMain:
     def test_pass(self, capsys: pytest.CaptureFixture[str]) -> None:
-        project = make_dist("autoetl", requires=["good"])
+        project = make_dist("automaticetl", requires=["good"])
         good = make_dist("good", headers=["License-Expression: BSD-3-Clause"])
         assert license_check.main([project, good]) == 0
         assert "허용" in capsys.readouterr().out
 
     def test_fail_on_unknown(self, capsys: pytest.CaptureFixture[str]) -> None:
-        project = make_dist("autoetl", requires=["mystery"])
+        project = make_dist("automaticetl", requires=["mystery"])
         mystery = make_dist("mystery")
         assert license_check.main([project, mystery]) == 1
 
     def test_no_dependencies(self, capsys: pytest.CaptureFixture[str]) -> None:
-        assert license_check.main([make_dist("autoetl")]) == 0
+        assert license_check.main([make_dist("automaticetl")]) == 0
         assert "모든 런타임 의존성" in capsys.readouterr().out
+
+    def test_checks_the_installed_project(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        installed = {
+            license_check.PROJECT_NAME: make_dist(license_check.PROJECT_NAME, requires=["good"]),
+            "good": make_dist("good", headers=["License-Expression: MIT"]),
+        }
+        monkeypatch.setattr(license_check, "_resolve_installed", installed.get)
+        assert license_check.main() == 0
+        assert "good" in capsys.readouterr().out
+
+    def test_fail_when_project_is_not_installed(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.setattr(license_check, "PROJECT_NAME", "no-such-project")
+        assert license_check.main() == 1
+        assert "no-such-project" in capsys.readouterr().err

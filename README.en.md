@@ -112,6 +112,12 @@ Requires Python 3.10+ on Windows, macOS, or Linux.
 pip install git+https://github.com/bullbearbull/AutomaticETL.git
 ```
 
+If you installed `0.3.0-beta.1` or earlier, uninstall it first. The package is now named `automaticetl` instead of `autoetl`, and keeping both makes them share the same files. The `autoetl` command and `import autoetl` stay the same.
+
+```bash
+pip uninstall autoetl        # installed with uv: uv tool uninstall autoetl
+```
+
 For local development with [uv](https://docs.astral.sh/uv/):
 
 ```bash

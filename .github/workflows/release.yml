@@ -1,0 +1,212 @@
+name: 릴리스
+
+# Puts a new version on PyPI. Merging a pull request that changes the version
+# in src/autoetl/__init__.py starts it on main: it builds the package once,
+# installs that build on three systems, and then waits. When the owner approves
+# the `release` environment, the same files go to PyPI, and the tag and the
+# GitHub release are made from the matching CHANGELOG.md section. A version
+# whose tag already exists is never published again.
+#
+# No token is stored anywhere. PyPI trusts this file (by name) running in the
+# `release` environment of this repository, and it signs what it uploads.
+# Pull requests that touch packaging run the build and the install checks only.
+
+on:
+  pull_request:
+    paths:
+      - ".github/release/**"
+      - ".github/workflows/release.yml"
+      - "README.md"
+      - "pyproject.toml"
+      - "src/autoetl/__init__.py"
+      - "src/autoetl/extension/**"
+      - "tools/check_installed.py"
+      - "tools/release_info.py"
+      - "uv.lock"
+  push:
+    branches: [main]
+    paths:
+      - "src/autoetl/__init__.py"
+  workflow_dispatch:
+
+# A run on main may be waiting for approval or uploading, so it is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Named explicitly, bash also stops when a command before a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: 버전 확인
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.info.outputs.version }}
+      tag: ${{ steps.info.outputs.tag }}
+      prerelease: ${{ steps.info.outputs.prerelease }}
+      publish: ${{ steps.publish.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 버전과 변경 이력 읽기
+        id: info
+        run: python3 tools/release_info.py | tee -a "${GITHUB_OUTPUT}"
+      - name: 올릴 버전인지 보기
+        id: publish
+        env:
+          TAG: ${{ steps.info.outputs.tag }}
+        run: |
+          publish=false
+          if [[ "${GITHUB_EVENT_NAME}" != pull_request && "${GITHUB_REF}" == refs/heads/main ]]; then
+            existing="$(git ls-remote --tags origin "refs/tags/${TAG}")"
+            if [[ -z "${existing}" ]]; then publish=true; fi
+          fi
+          echo "publish=${publish}" | tee -a "${GITHUB_OUTPUT}"
+
+  build:
+    name: 패키지 만들기
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      # The build tools come from a hash-locked list, not from whatever is newest.
+      - name: wheel과 sdist 만들기
+        run: >-
+          uv build --no-cache --require-hashes
+          --build-constraints .github/release/build-requirements.txt
+          --out-dir dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  install:
+    name: 설치 확인 ${{ matrix.os }} py${{ matrix.python }}
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.14"]
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ENV_PYTHON: ${{ matrix.os == 'windows-latest' && 'Scripts/python.exe' || 'bin/python' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+      - name: PyPI가 받아 주는 모양인지 보기
+        if: matrix.os == 'ubuntu-latest'
+        run: uvx --no-build twine@7.0.0 check --strict dist/*
+      # Both checks install from a list with hashes, so what was resolved is what runs.
+      - name: 만든 wheel을 목록에 적기
+        run: |
+          echo ./dist/*.whl > wheel.in
+          uv pip compile --quiet --no-build --no-deps --generate-hashes wheel.in -o wheel.txt
+      - name: 함께 든 해시 목록대로 설치해 켜 보기
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          uv venv --python "${PYTHON_VERSION}" locked
+          uv pip install --python "locked/${ENV_PYTHON}" --no-build --no-deps \
+            --require-hashes -r src/autoetl/extension/requirements.txt -r wheel.txt
+          "locked/${ENV_PYTHON}" -I -X utf8 tools/check_installed.py "${VERSION}"
+      - name: 가장 새 라이브러리로 설치해 켜 보기
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          uv venv --python "${PYTHON_VERSION}" newest
+          uv pip compile --quiet --python "newest/${ENV_PYTHON}" --no-build \
+            --generate-hashes wheel.in -o newest.txt
+          uv pip install --python "newest/${ENV_PYTHON}" --no-build \
+            --require-hashes -r newest.txt
+          "newest/${ENV_PYTHON}" -I -X utf8 tools/check_installed.py "${VERSION}"
+
+  publish:
+    name: PyPI에 올리기
+    needs: [version, build, install]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+      url: https://pypi.org/project/automaticetl/${{ needs.version.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+      - name: 올리기
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    name: 태그와 GitHub 릴리스 만들기
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 태그와 릴리스 만들기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          python3 tools/release_info.py --notes > "${RUNNER_TEMP}/notes.md"
+          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" \
+            --title "AutoETL ${TAG}" --notes-file "${RUNNER_TEMP}/notes.md" \
+            --prerelease="${PRERELEASE}"
+
+  published:
+    name: PyPI에서 설치 확인
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      # A new version can take a few minutes to reach every PyPI server.
+      - name: pip으로 설치하기
+        run: |
+          python3 -m venv pip-env
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if pip-env/bin/pip install --no-cache-dir --only-binary :all: "automaticetl==${VERSION}"; then break; fi
+            if [[ "${attempt}" == 10 ]]; then exit 1; fi
+            sleep 30
+          done
+          pip-env/bin/python -I -X utf8 tools/check_installed.py "${VERSION}"
+      - name: uv로 설치하고 켜기
+        run: |
+          uv tool install --no-build --no-cache "automaticetl==${VERSION}"
+          test "$(autoetl --version)" = "autoetl ${VERSION}"
+          test "$(uvx --no-build --no-cache "automaticetl==${VERSION}" --version)" = "autoetl ${VERSION}"
