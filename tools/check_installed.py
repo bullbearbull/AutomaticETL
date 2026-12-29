@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sqlite3
 import subprocess
 import sys
@@ -24,14 +23,13 @@ from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import autoetl
 
 COMMANDS = ("autoetl", "automaticetl")
 MANIFEST = "autoetl/extension/manifest.json"
 _WAIT_SECONDS = 60
-# 화면은 이 컴퓨터에서만 열려야 하므로 다른 주소면 찾지 못한 것으로 본다.
-_ADDRESS = re.compile(r"\S+://127\.0\.0\.1:\d+/\S*")
 
 
 class CheckError(Exception):
@@ -113,10 +111,11 @@ def check_screen(screen_args: Sequence[str]) -> None:
     watchdog.start()
     try:
         assert server.stdout is not None
-        found = _ADDRESS.search(server.stdout.readline())
-        if found is None:
+        words = server.stdout.readline().split()
+        # 화면은 이 컴퓨터에서만 열려야 하므로 다른 주소면 찾지 못한 것으로 본다.
+        address = next((word for word in words if urlsplit(word).hostname == "127.0.0.1"), None)
+        if address is None:
             raise CheckError("화면의 주소를 알려 주지 않았다")
-        address = found[0]
         if (status := _status(address)) != 200:
             raise CheckError(f"화면이 열리지 않는다: {status}")
         if (status := _status(address.partition("?")[0])) != 401:
