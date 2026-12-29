@@ -168,6 +168,18 @@ def test_check_installed_passes_here(capsys: pytest.CaptureFixture[str]) -> None
     assert check_installed.main([autoetl.__version__]) == 0, capsys.readouterr().err
 
 
+@pytest.mark.parametrize("args", [["--help"], ["doctor", "--json"]])
+def test_commands_print_where_korean_cannot_be_encoded(
+    monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    """한글판이 아닌 윈도우에서 출력을 다른 프로그램이 이어받을 때와 같은 인코딩."""
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    printed = check_installed.run("autoetl", *args)
+    assert "\\u" in printed
+    if "--json" in args:
+        assert re.search("[가-힣]", json.dumps(json.loads(printed), ensure_ascii=False))
+
+
 def test_check_installed_refuses_another_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert check_installed.main(["9.9.9"]) == 1
     assert "9.9.9" in capsys.readouterr().err
