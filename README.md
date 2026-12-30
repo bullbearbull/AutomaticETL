@@ -24,9 +24,9 @@ PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 
 
 [English](https://github.com/bullbearbull/AutomaticETL/blob/main/README.en.md) · [빠른 시작](#빠른-시작) · [사용법](#사용법) · [파서 상세 문서](https://github.com/bullbearbull/AutomaticETL/blob/main/src/autoetl/parser/README.md) · [변경 이력](https://github.com/bullbearbull/AutomaticETL/blob/main/CHANGELOG.md)
 
-<img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-extract.png" alt="웹 화면의 문서 글·표 추출 탭. PDF 보고서에서 뽑은 표 두 개가 쪽별로 보인다." width="880">
+<img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/usage.gif" alt="웹 화면에서 예제 표 세 개를 넣고, 개인정보로 보이는 열과 표 연결을 확인한 뒤, 개인정보를 가려 DB 파일로 저장하는 다섯 장면." width="880">
 
-<sub>웹 화면(<code>autoetl ui</code>)의 <b>문서 글·표 추출</b> 탭. PDF 보고서의 표를 쪽마다 읽어 엑셀용으로 복사하거나 ZIP으로 저장합니다.</sub>
+<sub>표 파일을 넣고, 찾아 준 내용을 확인하고, 저장하면 끝입니다. 파일이 없어도 <b>예제로 해보기</b>를 누르면 지어낸 자료로 바로 해 볼 수 있습니다.</sub>
 
 </div>
 
@@ -58,6 +58,9 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 
 <table>
 <tr>
+<td colspan="2" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-extract.png" alt="문서 글·표 추출 탭. PDF 보고서에서 뽑은 표 두 개가 쪽별로 보인다."><br><sub><b>문서 글·표 추출</b>. PDF 보고서의 표를 쪽마다 읽어 엑셀용으로 복사하거나 ZIP으로 저장합니다.</sub></td>
+</tr>
+<tr>
 <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-database.png" alt="엑셀·CSV로 DB 만들기 탭. 고객 표의 열 구조와 개인정보로 보이는 열이 표시된다."><br><sub><b>엑셀·CSV로 DB 만들기</b>. 여러 파일의 열 성격과 표 연결을 찾고, 개인정보로 보이는 열을 표시합니다.</sub></td>
 <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-search.png" alt="문서 내용 검색 탭. 보관 기간을 찾은 결과 두 곳과 원문 근거가 보인다."><br><sub><b>문서 내용 검색</b>. 찾은 원문을 문서 이름·쪽·목차 위치와 함께 보여 줍니다.</sub></td>
 </tr>
@@ -81,6 +84,24 @@ autoetl load ./sales_data --db ./warehouse.sqlite   # DB에 적재
 autoetl index ./docs --out ./doc_index.sqlite       # 문서 색인
 autoetl query ./doc_index.sqlite "개인정보 보관 기간"  # 원문 검색
 ```
+
+## 보안과 개인정보
+
+**쓰는 동안**
+
+- **내 컴퓨터에서만 돌아갑니다.** 화면은 이 컴퓨터(`127.0.0.1`)에서만 열리고, 켤 때마다 새로 만드는 접속 토큰이 있어야 쓸 수 있습니다. 다른 웹사이트가 몰래 보내는 요청은 받지 않습니다.
+- **기본 설정에서는 파일 내용을 밖으로 보내지 않습니다.** 외부 AI에 그림을 보내는 기능은 꺼져 있고, 주소와 허용 옵션을 직접 넣어야 켜집니다.
+- **개인정보를 가려서 저장할 수 있습니다.** 개인정보로 보이는 열을 찾아 알려 주고, 저장하기 전에 가릴지 물어봅니다. 표를 잇는 열은 이 컴퓨터에만 있는 비밀 키로 만든 코드(HMAC-SHA-256)로 바꿔, 원래 값 없이도 표 사이의 연결이 남습니다.
+
+저장한 DB 파일과 이 컴퓨터에 남는 파일 기록은 암호화하지 않습니다. 가리지 않은 자료를 다룬다면 디스크 암호화(FileVault, BitLocker)를 함께 켜 두세요. 찾아낸 열만 가리니 [개인정보를 가리고 저장하기](#개인정보를-가리고-저장하기)도 읽어 주세요.
+
+**고치고 내보낼 때마다**
+
+- **코드를 고칠 때마다 보안 검사를 거칩니다.** CodeQL과 SonarCloud 검사, 세 운영체제의 테스트, 라이브러리 라이선스 검사를 통과해야 `main`에 들어갑니다.
+- **비밀 키가 올라가는 것을 막고, 취약한 라이브러리를 알려 줍니다.** GitHub의 비밀 키 검사와 푸시 차단, Dependabot 보안 업데이트를 켜 두었습니다.
+- **배포에 비밀번호나 토큰을 쓰지 않습니다.** GitHub Actions가 만든 패키지를 사람이 승인해야 PyPI에 올라가고, 어느 코드에서 만들었는지 증명하는 서명이 함께 붙습니다.
+
+취약점을 찾으셨다면 [보안 정책](https://github.com/bullbearbull/AutomaticETL/blob/main/SECURITY.md)을 보고 비공개로 알려 주세요.
 
 ---
 
