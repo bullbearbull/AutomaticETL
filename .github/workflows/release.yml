@@ -235,6 +235,9 @@ jobs:
           path: dist
       - name: 올리기
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # If only the npm upload stopped, the next run passes here and finishes it.
+          skip-existing: true
 
   npm-publish:
     name: npm에 올리기
@@ -271,9 +274,10 @@ jobs:
             fi
           done
 
+  # The tag marks the version as finished: later runs skip it. So it waits for both uploads.
   github-release:
     name: 태그와 GitHub 릴리스 만들기
-    needs: [version, publish]
+    needs: [version, publish, npm-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
