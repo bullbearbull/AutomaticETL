@@ -180,5 +180,15 @@ test('every sample button has files and a tab, and loadSampleFiles names them fo
   assert.equal(asked[0], 'https://example.github.io/AutomaticETL/samples/branches.csv');
 
   const missing = (async () => new Response('', { status: 404 })) as typeof fetch;
-  await assert.rejects(loadSampleFiles(samplesBySet.extract, 'https://example.github.io/', missing), /HTTP 404/);
+  await assert.rejects(loadSampleFiles(samplesBySet.extract, 'https://example.github.io/', missing), {
+    status: 404,
+    detail: 'HTTP 404 · support-report.pdf',
+  });
+
+  const practice = await loadSampleFiles(samplesBySet.database, 'http://127.0.0.1:8765/next/', fetchImpl, '예제_');
+  assert.deepEqual(
+    practice.map((file) => file.name),
+    ['예제_지점.csv', '예제_고객.csv', '예제_주문.csv'],
+  );
+  assert.equal(asked.at(-1), 'http://127.0.0.1:8765/next/samples/orders.csv');
 });

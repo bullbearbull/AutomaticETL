@@ -36,6 +36,7 @@ import {
 import { PICKED_POLICY_EVENT, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
 import { saveHistoryFiles } from '../../lib/historySave.ts';
 import { searchHolds } from '../../lib/leaveGuard.ts';
+import { samplesByTab } from '../../lib/samples.ts';
 import {
   planHandoffFollowup,
   prepareTabUploadBatch,
@@ -2020,6 +2021,7 @@ export default function SearchTab({
         <StartScreen
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
+          samples={samplesByTab.search}
           copy={startCopy}
           problem={brokenList}
           settings={settingsPanel}

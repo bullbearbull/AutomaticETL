@@ -51,6 +51,12 @@ export const dropZoneCopy = {
   compactHint: '목록에 끌어 놓아도 돼요',
 } as const;
 
+export const sampleCopy = {
+  button: '예제로 해보기',
+  hint: '파일이 없어도 지어낸 자료로 바로 써 볼 수 있어요',
+  loading: '예제를 넣는 중이에요',
+} as const;
+
 export const workspaceCopy = {
   list: '목록',
   result: '결과',

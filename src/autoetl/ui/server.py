@@ -22,6 +22,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
     from autoetl.docindex.doc_type import DocumentType
     from autoetl.ui.file_history import FileHistoryStore
 
+DEFAULT_PORT = 8765
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _MAX_REQUEST_BYTES = 70 * 1024 * 1024  # base64 ~50MB 원본 대응
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -673,7 +675,8 @@ class _EtlSessionStore:
 class _ParserUiHttpServer(ThreadingHTTPServer):
     """번들·문서 인덱스·ETL 세션 스토어와 HTML 캐시를 보유하는 `ThreadingHTTPServer` 확장."""
 
-    allow_reuse_address = True
+    # Windows에서 이 값이 참이면 이미 쓰는 포트에도 열려서 두 서버가 한 주소를 나눠 갖는다.
+    allow_reuse_address = sys.platform != "win32"
 
     def __init__(
         self,
@@ -2424,7 +2427,7 @@ class LocalParserUiServer:
         self,
         *,
         host: str = "127.0.0.1",
-        port: int = 8765,
+        port: int = DEFAULT_PORT,
         access_token: str | None = None,
     ) -> None:
         if host not in _LOOPBACK_HOSTS:
@@ -2484,7 +2487,7 @@ class LocalParserUiServer:
 def create_ui_server(
     *,
     host: str = "127.0.0.1",
-    port: int = 8765,
+    port: int = DEFAULT_PORT,
     access_token: str | None = None,
 ) -> LocalParserUiServer:
     """백그라운드 테스트 또는 인터랙티브 실행용 `LocalParserUiServer` 인스턴스를 생성한다."""
@@ -2532,15 +2535,28 @@ def _open_browser_without_exposing_url(login_url: str) -> str | None:
     return path
 
 
+def _start_on(host: str, port: int | None, access_token: str | None) -> LocalParserUiServer:
+    if port is not None:
+        return LocalParserUiServer(host=host, port=port, access_token=access_token)
+    try:
+        return LocalParserUiServer(host=host, port=DEFAULT_PORT, access_token=access_token)
+    except OSError:
+        return LocalParserUiServer(host=host, port=0, access_token=access_token)
+
+
 def serve_ui(
     *,
     host: str = "127.0.0.1",
-    port: int = 8765,
+    port: int | None = None,
     open_browser: bool = True,
     access_token: str | None = None,
 ) -> None:
-    """`autoetl ui` CLI용 포그라운드 로컬 웹 UI 서버를 기동한다."""
-    srv = LocalParserUiServer(host=host, port=port, access_token=access_token)
+    """`autoetl ui` CLI용 포그라운드 로컬 웹 UI 서버를 기동한다.
+
+    `port`를 정하지 않으면 `DEFAULT_PORT`에서 열고, 거기서 열 수 없으면(이미 켜 둔 화면이
+    있을 때 등) 빈 포트에서 연다.
+    """
+    srv = _start_on(host, port, access_token)
     login_url = f"{srv.url}/?token={srv.access_token}"
     # 다른 프로그램이 출력을 이어받아 주소를 읽을 때도 바로 보이게 한다.
     print(f"Auto Parser 로컬 웹 UI 실행 중: {login_url} (종료: Ctrl+C)", flush=True)

@@ -50,3 +50,7 @@ The web screen served by `autoetl ui` bundles the npm packages listed below. The
 | `use-sync-external-store` | MIT | External store subscriptions for React Aria |
 
 Build and test tools (Vite, TypeScript, Playwright, axe-core, lightningcss and the like) are used only during development and are not shipped.
+
+## Python in the npm edition
+
+The npm edition (the `@automatics/…` packages) also ships CPython 3.13 as built by [python-build-standalone](https://github.com/astral-sh/python-build-standalone). CPython is licensed under PSF-2.0 (`LICENSE.txt` inside the package). The libraries built into it (bzip2, Expat, libffi, liblzma, libuuid, mpdecimal, OpenSSL 3, SQLite, zlib and zlib-ng) carry permissive licenses or are in the public domain; their texts are in the package's `python-licenses/`. The modules that use Tcl/Tk and Berkeley DB are left out. The PyPI edition does not contain Python.

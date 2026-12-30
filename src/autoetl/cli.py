@@ -639,7 +639,7 @@ def _run_ui(args: argparse.Namespace) -> int:
     from autoetl.parser.adapters import ParserInputError
     from autoetl.ui import serve_ui
 
-    if not (0 <= args.port <= 65535):
+    if args.port is not None and not (0 <= args.port <= 65535):
         print("--port는 0~65535 범위여야 한다.", file=sys.stderr)
         return 2
     try:
@@ -653,7 +653,8 @@ def _run_ui(args: argparse.Namespace) -> int:
         print(f"로컬 웹 UI를 시작할 수 없다: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:
-        print(f"포트 바인딩에 실패했다({args.host}:{args.port}): {exc}", file=sys.stderr)
+        address = args.host if args.port is None else f"{args.host}:{args.port}"
+        print(f"포트 바인딩에 실패했다({address}): {exc}", file=sys.stderr)
         return 1
 
 
@@ -1096,8 +1097,8 @@ def main(argv: list[str] | None = None) -> int:
     ui.add_argument(
         "--port",
         type=int,
-        default=8765,
-        help="로컬 HTTP 포트(기본: 8765, 0 지정 시 가용 포트 자동 할당)",
+        default=None,
+        help="로컬 HTTP 포트(기본: 8765, 쓸 수 없으면 가용 포트. 0 지정 시 늘 가용 포트 자동 할당)",
     )
     ui.add_argument(
         "--no-browser",

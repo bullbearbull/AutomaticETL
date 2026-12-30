@@ -24,9 +24,9 @@ Everything runs on your own PC by default. When reading documents, only regions 
 
 [한국어](README.md) · [Quick Start](#quick-start) · [Usage](#usage) · [Parser Details](src/autoetl/parser/README.md) · [Changelog](CHANGELOG.md)
 
-<img src="assets/screenshot-extract.png" alt="The Extract text and tables tab of the web screen, showing two tables read page by page from a PDF report." width="880">
+<img src="assets/usage.gif" alt="Five scenes from the web screen, in Korean: add three practice tables, check the columns that look like personal data and the links between tables, then save a DB file with the personal data masked." width="880">
 
-<sub>The <b>Extract text &amp; tables</b> tab of the web screen (<code>autoetl ui</code>), shown in Korean. Each table in a PDF report is read page by page, ready to copy into Excel or save as a ZIP.</sub>
+<sub>Add your tables, check what was found, and save. No files at hand? The <b>예제로 해보기</b> (Try an example) button opens made-up data. The screen is in Korean.</sub>
 
 </div>
 
@@ -58,6 +58,9 @@ All three run without an AI model. Scan and chart reading (OCR/VLM) and search r
 
 <table>
 <tr>
+<td colspan="2" valign="top"><img src="assets/screenshot-extract.png" alt="The Extract text and tables tab, showing two tables read page by page from a PDF report."><br><sub><b>Extract text &amp; tables</b>. Each table in a PDF report is read page by page, ready to copy into Excel or save as a ZIP.</sub></td>
+</tr>
+<tr>
 <td width="50%" valign="top"><img src="assets/screenshot-database.png" alt="The Build a DB from Excel/CSV tab, showing the column structure of a customer table and columns that look like personal data."><br><sub><b>Build a DB from Excel/CSV</b>. Finds column roles and links between tables, and flags columns that look like personal data.</sub></td>
 <td width="50%" valign="top"><img src="assets/screenshot-search.png" alt="The Search documents tab, showing two matches for a retention-period query with the original passage as evidence."><br><sub><b>Search documents</b>. Shows each match with its document name, page, and place in the outline.</sub></td>
 </tr>
@@ -81,6 +84,24 @@ autoetl load ./sales_data --db ./warehouse.sqlite   # load into a DB
 autoetl index ./docs --out ./doc_index.sqlite       # index documents
 autoetl query ./doc_index.sqlite "retention period" # search original text
 ```
+
+## Security & Personal Data
+
+**While you use it**
+
+- **It runs only on your computer.** The screen opens on this computer only (`127.0.0.1`) and needs an access token that is made anew each time it starts. Requests sent from other websites are refused.
+- **By default, it does not send your files anywhere.** Sending images to an external AI is off, and turns on only when you give an address and an explicit option.
+- **It can mask personal data as it saves.** It points out columns that look like personal data and asks before saving whether to mask them. Columns that link tables become codes made with a secret key kept on this computer (HMAC-SHA-256), so the links survive without the original values.
+
+Saved DB files and the file history kept on this computer are not encrypted. If you work with unmasked data, also turn on disk encryption (FileVault, BitLocker). Only the columns it finds are masked, so please check them before you save.
+
+**With every change and release**
+
+- **Every change goes through security checks.** CodeQL, SonarCloud, tests on three operating systems, and a dependency license check must pass before anything reaches `main`.
+- **Leaked keys are blocked and vulnerable libraries are flagged.** GitHub secret scanning with push protection and Dependabot security updates are on.
+- **Releases use no stored password or token.** GitHub Actions builds the package, a person approves it, and it goes to PyPI with a signature showing which code it was built from.
+
+Found a vulnerability? Please report it privately as described in the [security policy](SECURITY.md).
 
 ---
 
