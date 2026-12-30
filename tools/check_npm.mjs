@@ -4,10 +4,11 @@
 //
 // `tools/build_npm.py`가 만든 .tgz를 이 컴퓨터 안에만 있는 시험용 npm 저장소로 보여 주고,
 // 사용자가 하는 대로 `npx automatics`와 `npm install -g automatics`를 해 본다. 그래서 npm이 이
-// 컴퓨터에 맞는 묶음을 고르는 것까지 확인된다. Node의 기본 모듈만 쓴다.
+// 컴퓨터에 맞는 묶음을 고르는 것까지 확인된다. 올린 뒤의 확인에 쓰는 `npm-dist/locked`로도
+// 설치해 본다. Node의 기본 모듈만 쓴다.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -46,8 +47,10 @@ async function openRegistry(folder) {
     const tgz = readFileSync(path.join(folder, file));
     const manifest = readManifest(tgz);
     const integrity = `sha512-${createHash('sha512').update(tgz).digest('base64')}`;
-    files.set(`/files/${file}`, tgz);
-    packages.set(`/${manifest.name}`, { manifest, file, integrity });
+    const base = path.posix.basename(manifest.name);
+    const tarball = `/${manifest.name}/-/${base}-${manifest.version}.tgz`;
+    files.set(tarball, tgz);
+    packages.set(`/${manifest.name}`, { manifest, tarball, integrity });
   }
   const server = createServer((request, response) => {
     const url = decodeURIComponent(request.url);
@@ -55,8 +58,8 @@ async function openRegistry(folder) {
     if (files.has(url)) {
       response.end(files.get(url));
     } else if (found) {
-      const { manifest, file, integrity } = found;
-      const tarball = `http://127.0.0.1:${server.address().port}/files/${file}`;
+      const { manifest, integrity } = found;
+      const tarball = `http://127.0.0.1:${server.address().port}${found.tarball}`;
       response.setHeader('content-type', 'application/json');
       response.end(
         JSON.stringify({
@@ -118,7 +121,8 @@ async function checkScreen(launcher, env) {
     if (refused.status !== 401) fail(`토큰이 없는 요청에 ${refused.status}로 답했다`);
     if (WINDOWS) {
       // 윈도우에서는 다른 프로세스에 Ctrl+C를 보낼 수 없어, 딸린 프로세스까지 끈다.
-      spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)]);
+      const taskkill = path.join(process.env.SystemRoot, 'System32', 'taskkill.exe');
+      spawnSync(taskkill, ['/T', '/F', '/PID', String(child.pid)]);
       await ended;
       return;
     }
@@ -159,6 +163,14 @@ async function check(folder) {
 
     const printed = await npm(['exec', '--yes', '--', 'automatics', '--version']);
     if (!printed.startsWith('autoetl ')) fail(`npx automatics --version: ${printed}`);
+
+    const locked = path.join(work, 'locked');
+    cpSync(path.join(folder, 'locked'), locked, { recursive: true });
+    const inLocked = (args) => run('npm', args, { env, cwd: locked, shell: WINDOWS });
+    await inLocked(['ci', '--ignore-scripts']);
+    const same = await inLocked(['exec', '--no', '--', 'automatics', '--version']);
+    if (same !== printed) fail(`npm ci로 설치한 automatics --version: ${same}`);
+
     await npm(['install', '--global', 'automatics']);
     const modules = (await npm(['root', '--global'])).trim();
     const launcher = path.join(modules, 'automatics', 'bin', 'run.js');

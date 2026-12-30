@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import io
@@ -134,6 +135,17 @@ def test_build_packs_the_launcher_last(tmp_path: Path, monkeypatch: pytest.Monke
     assert made[0] == "automatics-linux-x64.tgz"
     assert made[-1] == "automatics.tgz"
     assert len(made) == 6
+
+    # 올린 뒤의 확인은 여기에 적힌 해시와 다른 파일을 받지 않는다.
+    locked = json.loads((tmp_path / "out/locked/package-lock.json").read_text(encoding="utf-8"))
+    entries = {k.removeprefix("node_modules/"): v for k, v in locked["packages"].items() if k}
+    version = entries["automatics"]["version"]
+    assert set(entries["automatics"]["optionalDependencies"]) == set(entries) - {"automatics"}
+    digest = base64.b64encode(hashlib.sha512(b"x").digest()).decode()
+    assert {e["integrity"] for e in entries.values()} == {f"sha512-{digest}"}
+    assert entries["@automatics/win32-x64"]["resolved"] == (
+        f"https://registry.npmjs.org/@automatics/win32-x64/-/win32-x64-{version}.tgz"
+    )
 
 
 def test_a_changed_download_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

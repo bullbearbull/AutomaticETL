@@ -8,12 +8,16 @@
 미리 만들어진 wheel만 쓰므로 다른 운영체제의 묶음도 한 컴퓨터에서 만들 수 있다. 사용자의
 컴퓨터에서는 아무것도 더 받지 않고, 설치 스크립트도 돌지 않는다.
 
+`npm-dist/locked`에는 만든 파일의 해시를 적은 package-lock.json을 둔다. 올린 뒤 여기서
+`npm ci`를 하면, npm이 내려 주는 것이 만들어 시험한 그 파일인지까지 확인된다.
+
 표준 라이브러리만 쓰고, `uv`와 `npm` 명령이 있어야 한다.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -162,6 +166,37 @@ def launcher_package(targets: Iterable[str], version: str) -> dict[str, Any]:
     }
 
 
+def lock(packages: Iterable[tuple[dict[str, Any], bytes]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """`packages`(package.json과 .tgz)를 그대로만 받게 하는 package.json과 package-lock.json."""
+    entries: dict[str, Any] = {}
+    for package, tgz in packages:
+        name, version = package["name"], package["version"]
+        file = f"{name.split('/')[-1]}-{version}.tgz"
+        entry = {k: package[k] for k in ("version", "os", "cpu", "libc") if k in package}
+        entry["resolved"] = f"https://registry.npmjs.org/{name}/-/{file}"
+        entry["integrity"] = f"sha512-{base64.b64encode(hashlib.sha512(tgz).digest()).decode()}"
+        if name.startswith("@"):
+            entry["optional"] = True
+        else:
+            entry |= {k: package[k] for k in ("bin", "engines", "optionalDependencies")}
+        entries[f"node_modules/{name}"] = entry
+    project = {
+        "name": "automatics-check",
+        "version": "0.0.0",
+        "private": True,
+        "dependencies": {"automatics": entries["node_modules/automatics"]["version"]},
+    }
+    root = {k: project[k] for k in ("name", "version", "dependencies")}
+    locked = {
+        "name": project["name"],
+        "version": project["version"],
+        "lockfileVersion": 3,
+        "requires": True,
+        "packages": {"": root, **entries},
+    }
+    return project, locked
+
+
 def build(wheel: Path, out: Path) -> list[Path]:
     builds = json.loads((PLATFORM / "python-builds.json").read_text(encoding="utf-8"))
     python: str = builds["python"]
@@ -172,6 +207,7 @@ def build(wheel: Path, out: Path) -> list[Path]:
     version = info.tag.removeprefix("v")
     out.mkdir(parents=True, exist_ok=True)
     made: list[Path] = []
+    packages: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="automatics_npm_") as name:
         work = Path(name)
         interpreter = work / BUILD_TARGET / "python" / "bin" / f"python{python}"
@@ -184,11 +220,19 @@ def build(wheel: Path, out: Path) -> list[Path]:
             library = folder / "python" / ("Lib" if windows else f"lib/python{python}")
             install_libraries(library / "site-packages", wheel, python, spec["triple"])
             compile_all(interpreter, library)
-            made.append(pack(folder, platform_package(target, version), out))
+            packages.append(platform_package(target, version))
+            made.append(pack(folder, packages[-1], out))
             print(f"{made[-1].name}: {made[-1].stat().st_size / 1e6:.0f}MB", flush=True)
         launcher = work / "automatics"
         shutil.copytree(LAUNCHER, launcher)
-        made.append(pack(launcher, launcher_package(targets, version), out))
+        packages.append(launcher_package(targets, version))
+        made.append(pack(launcher, packages[-1], out))
+    contents = [path.read_bytes() for path in made]
+    (out / "locked").mkdir(exist_ok=True)
+    names = ("package.json", "package-lock.json")
+    for name, value in zip(names, lock(zip(packages, contents, strict=True)), strict=True):
+        text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+        (out / "locked" / name).write_text(text, encoding="utf-8")
     return made
 
 

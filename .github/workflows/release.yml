@@ -189,7 +189,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: npm-dist
-          path: npm-dist/*.tgz
+          path: npm-dist
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -331,18 +331,26 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
           package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: npm-dist
+          path: npm-dist
+      # The lock file holds the hashes of the files that passed the checks above, so this
+      # fails if npm serves anything else.
       # A new version can take a few minutes to reach every npm server.
       - name: npm으로 설치하고 켜기
+        working-directory: npm-dist/locked
         run: |
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if npm install --global --ignore-scripts "automatics@${TAG#v}"; then break; fi
-            if [[ "${attempt}" == 10 ]]; then exit 1; fi
+            if npm ci --ignore-scripts \
+              && [[ "$(npm exec --no -- automatics --version)" == "autoetl ${VERSION}" ]]; then
+              exit 0
+            fi
             sleep 30
           done
-          test "$(automatics --version)" = "autoetl ${VERSION}"
+          exit 1
