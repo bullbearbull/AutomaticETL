@@ -58,6 +58,7 @@ from autoetl.core.hangul import compose_hangul
 from autoetl.core.header_rows import column_titles, holds_codes, mostly_untitled
 from autoetl.core.naming import original_ident
 from autoetl.core.naming_english import english_ident
+from autoetl.core.personal_values import starts_with_a_person
 from autoetl.core.stages import (
     s00_ingest,
     s01_sampling,
@@ -317,7 +318,9 @@ def _titles_and_rows(table: ExtractedTable) -> tuple[list[list[str]], list[list[
         extra = last - count
         titles = column_titles([*top, *sample[:extra]][first:])
         return titles, table.rows[extra:], last
-    if count == 1 and holds_codes(dict(enumerate(top[0])), sample):
+    if count == 1 and (
+        holds_codes(dict(enumerate(top[0])), sample) or starts_with_a_person(top[0], sample)
+    ):
         return [[] for _ in range(table.col_count)], [*top, *table.rows], 0
     titles = [
         [name] if name != f"col_{index}" else []

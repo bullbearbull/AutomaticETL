@@ -63,6 +63,58 @@ def test_blank_cells_do_not_use_the_pattern_sample_budget() -> None:
     assert email.matched_rate == 0.60
 
 
+def test_cells_marked_as_empty_do_not_hide_a_personal_column() -> None:
+    result = _detect(
+        {
+            "col_1": ["010-0000-0001", "-", "-", "없음", "010-0000-0002"],
+            "col_2": ["-", "N/A", "", "canary@example.invalid", "미정"],
+            "col_3": ["-"] * 5,
+        }
+    )
+    late = _detect({"col_1": ["-"] * 600 + ["010-0000-0003"]})
+
+    found = {assignment.column: assignment.types for assignment in result.assignments}
+    assert found == {
+        "col_1": [SensitiveType.PHONE_NUMBER],
+        "col_2": [SensitiveType.EMAIL],
+    }
+    assert [assignment.types for assignment in late.assignments] == [[SensitiveType.PHONE_NUMBER]]
+
+
+@pytest.mark.parametrize("header", ["'Name'", '"구매자"', " 'Buyer' ", "'성명'"])
+def test_quotes_left_around_a_header_do_not_hide_it(header: str) -> None:
+    (name,) = _detect({header: ["kim01", "lee02", "park03"]}).assignments
+
+    assert name.types == [SensitiveType.NAME]
+    assert name.column == header.strip()
+    assert s07_sensitivity.is_personal_title(header)
+
+
+@pytest.mark.parametrize(
+    "header", ["지점장", "부서장", "기관장명", "부서담당자", "지점 담당자", "법인대표자명"]
+)
+def test_headers_with_a_company_word_are_names_when_the_values_are(header: str) -> None:
+    (name,) = _detect({header: ["홍길동", "김가온", "이나래"]}).assignments
+
+    assert name.types == [SensitiveType.NAME]
+    assert not _detect({header: ["강남점", "부산점", "대전점"]}).assignments
+
+
+@pytest.mark.parametrize("header", ["customer", "Employee", "고객", "담당"])
+def test_english_names_are_found_when_the_header_is_about_people(header: str) -> None:
+    (name,) = _detect({header: ["Alice Brown", "Peter Stone", "Kim Minsu"]}).assignments
+
+    assert name.types == [SensitiveType.NAME]
+    assert not _detect({header: ["Hanbit Trading", "Blue Ocean", "Acme Foods"]}).assignments
+
+
+@pytest.mark.parametrize("header", ["BRDT", "BRTH_DT", "CUST_BRTHDY", "birth_ymd"])
+def test_short_headers_for_a_birth_date_are_found(header: str) -> None:
+    (birth,) = _detect({header: ["1970-03-10", "1971-03-11", "1972-03-12"]}).assignments
+
+    assert birth.types == [SensitiveType.DATE_OF_BIRTH]
+
+
 def test_patterns_classify_contacts_and_ignore_below_threshold_columns() -> None:
     email = "synthetic-contact@example.invalid"
     result = _detect(

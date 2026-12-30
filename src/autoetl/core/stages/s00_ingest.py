@@ -87,6 +87,7 @@ from autoetl.core.header_rows import (
     names_columns,
 )
 from autoetl.core.naming import original_ident
+from autoetl.core.personal_values import starts_with_a_person
 
 if TYPE_CHECKING:
     from autoetl.core.context import AnalysisContext
@@ -684,7 +685,7 @@ def _header_row_count(
     (빈 칸과 흔한 결측 표기는 근거로 세지 않는다), (3) 그 값의 텍스트 비율
     0.5 이상이 연속해야 한다. 둘째 행부터는 조건이 더 있다(`_is_title_row`).
 
-    첫 행에 데이터와 모양이 같은 번호·이메일이 있으면 헤더 없음(0행)이다.
+    첫 행에 데이터와 모양이 같은 번호·이메일이나 사람 이름이 있으면 헤더 없음(0행)이다.
     그런 값이 없어도 첫 행이 데이터 형태면 헤더 없음은 강형 칸 전부가
     데이터의 세부 형태(정수·소수·날짜)와 같고 값 자릿수까지 데이터
     범위(표본에서 첫 행을 뺀 나머지) 안일 때만 인정한다. 자릿수가 범위
@@ -699,6 +700,8 @@ def _header_row_count(
     first = sample_rows[0]
     if holds_codes(dict(enumerate(first)), _rows_below(sample_rows, 1, strict=strict)):
         return 0, False  # 첫 행에 데이터와 모양이 같은 번호·이메일이 있다 — 헤더가 없다.
+    if starts_with_a_person(first, sample_rows[1:]):
+        return 0, False  # 첫 사람을 열 이름으로 읽으면 이름이 그대로 남는다.
     if len(strong) < MIN_STRONG_COLUMNS:
         return 1, False  # 근거가 될 강형 컬럼이 부족하다 — 관례대로 1행 헤더.
     indexes = sorted(strong)

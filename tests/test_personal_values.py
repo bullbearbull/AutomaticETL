@@ -2,8 +2,10 @@
 
 import pytest
 
+from autoetl.core.english_names import english_name_in
 from autoetl.core.personal_values import (
     address_share,
+    continues_names,
     is_korean_address,
     is_part_of_address,
     korean_name_in,
@@ -41,6 +43,13 @@ _COMPANIES = ("한빛상사", "가람물산", "누리전자", "다온식품", "(
         ("선우길동", "선우길동"),
         ("홍과장", "홍과장"),
         ("홍 과장님", "홍과장님"),
+        ("홍길동과장", "홍길동과장"),
+        ("홍길동선생님", "홍길동선생님"),
+        ("영업1팀 홍길동팀장", "홍길동팀장"),
+        ("선우길동대표", "선우길동대표"),
+        ("구매팀장", None),
+        ("서울지점장", None),
+        ("운전기사", None),
         ("이용자 안내", None),
         ("신규 이용자", None),
         ("이용자, 한빛상사", None),
@@ -196,10 +205,109 @@ def test_sentences_are_not_names_even_when_the_title_is_about_people() -> None:
         "영업팀 인사팀 구매팀 총무팀 기획팀 연구소 생산부",
         "아버지 어머니 배우자 큰아들 작은딸 할아버지 이모부",
         "오리온 이마트 신세계 다이소 농심 롯데 홈플러스",
+        "신청서 주문서 계약서 문의서 인수증",
+        "안전성 공정성 유연성 안정성 우수성",
     ],
 )
 def test_lists_of_ordinary_words_are_not_names(words: str) -> None:
     assert name_share(words.split(), about_people=False) == 0.0
+
+
+def test_names_with_a_rank_attached_are_found_under_any_title() -> None:
+    assert name_share([f"{name}과장" for name in _PEOPLE], about_people=False) == 1.0
+    assert name_share([f"{name}님" for name in _PEOPLE], about_people=False) == 1.0
+
+
+def test_a_few_names_may_share_a_last_letter() -> None:
+    same_ending = ["김하준", "이민준", "박예준", "최서연", "정지우"]
+
+    assert name_share(same_ending, about_people=False) == 1.0
+    assert name_share(same_ending[:3], about_people=False) == 1.0
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        "Alice Brown",
+        "ALICE BROWN",
+        "Brown, Alice",
+        "Dr. Alice Brown",
+        "Alice B. Brown (VIP)",
+        "Kim Minsu",
+        "Ji-won Park",
+        "Seo Yeon Kim",
+        "Alice",
+    ],
+)
+def test_an_english_name_is_found(cell: str) -> None:
+    assert english_name_in(cell) is not None
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        "",
+        "Hanbit Trading",
+        "Kim Trading",
+        "Alice Foods",
+        "Blue Ocean",
+        "Super Admin",
+        "Guest",
+        "alice",
+        "A-1001",
+        "Alice Brown sent the form back to us",
+        "alice@example.com",
+        "Mr.",
+        "홍길동",
+    ],
+)
+def test_a_company_or_an_id_is_not_an_english_name(cell: str) -> None:
+    assert english_name_in(cell) is None
+
+
+def test_an_english_word_alone_is_a_name_only_when_the_title_is_about_people() -> None:
+    names = ["Alice Brown", "Peter Stone", "Kim Minsu", "Hanbit Trading"]
+
+    assert name_share(names, about_people=True) == 0.75
+    assert name_share(["Alice", "Peter", "Maria"], about_people=True) == 1.0
+    assert name_share(["Alice", "Peter", "Maria"], about_people=False) == 0.0
+    assert name_share(["Hanbit Trading", "Blue Ocean", "Acme"], about_people=True) == 0.0
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["Rose Gold", "Rose Pink", "Rose Red"],
+        ["Virginia Beach", "Victoria Falls", "San Jose"],
+        ["Martin Red", "Martin Blue", "Martin Green"],
+    ],
+    ids=["colors", "places", "one-brand"],
+)
+def test_words_that_are_also_names_are_not_people_under_other_titles(values: list[str]) -> None:
+    assert name_share(values, about_people=False) == 0.0
+
+
+def test_an_honorific_shows_that_a_word_is_a_person() -> None:
+    assert name_share(["김지원님", "이정원씨", "박시원님"], about_people=False) == 1.0
+    assert name_share(["김지원과장", "이정원대리", "박시원님"], about_people=False) == 1.0
+    assert name_share(["방배동지점장", "신천동지점장", "연희동지점장"], about_people=False) == 0.0
+
+
+@pytest.mark.parametrize("first", ["홍길동", "홍길동 과장", "이주원과장", "Alice Brown"])
+def test_the_first_cell_is_one_of_the_names_below(first: str) -> None:
+    assert continues_names(first, _PEOPLE)
+    assert not continues_names(first, _COMPANIES)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        *("성명", "신청자", "위원명", "주치의", "담당", "Customer Name", ""),
+        *("지점장", "위원장", "조교수", "강사진", "조사관"),
+    ],
+)
+def test_a_title_is_not_one_of_the_names_below(title: str) -> None:
+    assert not continues_names(title, _PEOPLE)
 
 
 def test_the_share_of_addresses_depends_on_what_the_title_says() -> None:
