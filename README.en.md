@@ -10,7 +10,7 @@ Everything runs on your own PC by default. When reading documents, only regions 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
-![Version](https://img.shields.io/badge/version-0.3.0-orange)
+![Version](https://img.shields.io/badge/version-0.4.0-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -44,9 +44,9 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 All three run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
 
 <details>
-<summary><b>Current status and feature details</b> (<code>v0.3.0</code>)</summary>
+<summary><b>Current status and feature details</b> (<code>v0.4.0</code>)</summary>
 
-> Current version: **`v0.3.0`**, installed from [PyPI](https://pypi.org/project/automaticetl/).
+> Current version: **`v0.4.0`**, installed from [npm](https://www.npmjs.com/package/automatics) or [PyPI](https://pypi.org/project/automaticetl/).
 > - **Document parser (`parse`, `ui`, `doctor`)**: ready to use across 8 formats, with RAG chunking, folder batching, a local web UI, and optional ONNX layout / OCR-VLM backends.
 > - **Deterministic Structured ETL (`analyze`, `ui`)**: zero-AI (0MB) multi-file CSV/TSV/XLSX analysis — missing values, 10-role column classification, structured string pattern decomposition, cross-table FKs (including hidden string-slot FKs), optimal PK selection, verified PostgreSQL DDL, Mermaid ERD, and topological Load Plan.
 > - **Original-Text Document Index & Retrieval (`index`, `query`)**: VectorDB-free, LLM-free **SQLite FTS5 (Korean 2-gram) + outline tree + sandboxed DuckDB table SQL** (0MB default) plus optional **ultra-lightweight CPU ONNX Cross-Encoder reranker** (100M–280M) returning full unbroken original-text `EvidencePack`s and agent/MCP tool schemas.
@@ -69,6 +69,14 @@ All three run without an AI model. Scan and chart reading (OCR/VLM) and search r
 <sub>The screen is in Korean. All files and values shown are made-up practice examples.</sub>
 
 ## Quick Start
+
+With [Node.js](https://nodejs.org/), one line opens the screen. You do not need Python.
+
+```bash
+npx automatics
+```
+
+If you use Python, install it like this.
 
 ```bash
 # Install (Python 3.10+, Windows · macOS · Linux)
@@ -99,7 +107,7 @@ Saved DB files and the file history kept on this computer are not encrypted. If 
 
 - **Every change goes through security checks.** CodeQL, SonarCloud, tests on three operating systems, and a dependency license check must pass before anything reaches `main`.
 - **Leaked keys are blocked and vulnerable libraries are flagged.** GitHub secret scanning with push protection and Dependabot security updates are on.
-- **Releases use no stored password or token.** GitHub Actions builds the package, a person approves it, and it goes to PyPI with a signature showing which code it was built from.
+- **Releases use no stored password or token.** GitHub Actions builds the package, a person approves it, and it goes to PyPI and npm with a signature showing which code it was built from.
 
 Found a vulnerability? Please report it privately as described in the [security policy](SECURITY.md).
 
@@ -127,7 +135,26 @@ Instead of sending every page to an expensive VLM, AutoETL runs a format-native 
 
 ## Install
 
-Requires Python 3.10+ on Windows, macOS, or Linux.
+Pick one of the two. The screen and the commands are the same, and both use the same file history and settings.
+
+| | npm edition | PyPI edition |
+| --- | --- | --- |
+| You need | Node.js 18+ | Python 3.10+ |
+| Runs on | Windows x64, macOS (Apple silicon, Intel), Linux x64 and arm64 (glibc) | Windows, macOS, Linux |
+| Direct save to PostgreSQL, ONNX models | No | Yes, with extra packages |
+
+### npm edition
+
+```bash
+npx automatics                 # open the screen without installing
+npm install -g automatics      # install it
+automatics                     # open the screen
+automatics parse report.pdf    # every autoetl command below works the same way
+```
+
+The first run downloads 50-60 MB. Python and the libraries are included, so there is nothing else to install.
+
+### PyPI edition
 
 ```bash
 pip install automaticetl

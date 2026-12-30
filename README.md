@@ -10,7 +10,7 @@ PDF·한글·오피스 문서에서 글과 표를 뽑고, 여러 엑셀·CSV로 
 [![CI](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml/badge.svg)](https://github.com/bullbearbull/AutomaticETL/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
-![Version](https://img.shields.io/badge/version-0.3.0-orange)
+![Version](https://img.shields.io/badge/version-0.4.0-orange)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
 [![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=bullbearbull_AutomaticETL&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=bullbearbull_AutomaticETL)
@@ -44,9 +44,9 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 세 기능 모두 AI 모델 없이 돌아갑니다. 스캔·차트 해석(OCR·VLM)과 검색 결과 재정렬(CPU 리랭커)은 필요할 때만 켭니다.
 
 <details>
-<summary><b>지금 상태와 기능 자세히</b> (<code>v0.3.0</code>)</summary>
+<summary><b>지금 상태와 기능 자세히</b> (<code>v0.4.0</code>)</summary>
 
-> 현재 버전: **`v0.3.0`**. [PyPI](https://pypi.org/project/automaticetl/)에서 설치합니다.
+> 현재 버전: **`v0.4.0`**. [npm](https://www.npmjs.com/package/automatics)이나 [PyPI](https://pypi.org/project/automaticetl/)에서 설치합니다.
 > - **문서 파서 (`parse`, `ui`, `doctor`)**: 8개 포맷 파싱, RAG 청킹, 폴더 일괄 처리, 로컬 웹 UI, 선택 레이아웃·OCR/VLM 연동까지 바로 사용 가능
 > - **결정론 정형 ETL (`analyze`, `ui`)**: 여러 CSV·TSV·XLSX 파일의 결측치·10종 칼럼 유형 분류·규칙 문자열 내부 분해·테이블 간 FK(숨은 문자열 슬롯 FK 포함)·최적 PK 선정·PostgreSQL DDL·Mermaid ERD·위상 적재 계획(Load Plan)을 **AI/LLM 없이(0MB)** 바로 생성
 > - **원문 문서 인덱스·리트리벌 (`index`, `query`)**: VectorDB·생성 LLM 없이 **SQLite FTS5(한글 2-gram) + 목차 트리 + DuckDB 표 SQL**(0MB 기본)과 선택 **초경량 CPU ONNX 리랭커**(100M–280M)로 청크 절단 없는 원문 `EvidencePack` 반환
@@ -69,6 +69,14 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 <sub>화면의 파일과 값은 모두 연습용으로 지어낸 예시입니다.</sub>
 
 ## 빠른 시작
+
+[Node.js](https://nodejs.org/)가 있으면 한 줄로 화면이 열립니다. 파이썬은 없어도 됩니다.
+
+```bash
+npx automatics
+```
+
+파이썬을 쓴다면 이렇게 설치합니다.
 
 ```bash
 # 설치 (Python 3.10 이상, Windows·macOS·Linux)
@@ -99,7 +107,7 @@ autoetl query ./doc_index.sqlite "개인정보 보관 기간"  # 원문 검색
 
 - **코드를 고칠 때마다 보안 검사를 거칩니다.** CodeQL과 SonarCloud 검사, 세 운영체제의 테스트, 라이브러리 라이선스 검사를 통과해야 `main`에 들어갑니다.
 - **비밀 키가 올라가는 것을 막고, 취약한 라이브러리를 알려 줍니다.** GitHub의 비밀 키 검사와 푸시 차단, Dependabot 보안 업데이트를 켜 두었습니다.
-- **배포에 비밀번호나 토큰을 쓰지 않습니다.** GitHub Actions가 만든 패키지를 사람이 승인해야 PyPI에 올라가고, 어느 코드에서 만들었는지 증명하는 서명이 함께 붙습니다.
+- **배포에 비밀번호나 토큰을 쓰지 않습니다.** GitHub Actions가 만든 패키지를 사람이 승인해야 PyPI와 npm에 올라가고, 어느 코드에서 만들었는지 증명하는 서명이 함께 붙습니다.
 
 취약점을 찾으셨다면 [보안 정책](https://github.com/bullbearbull/AutomaticETL/blob/main/SECURITY.md)을 보고 비공개로 알려 주세요.
 
@@ -127,7 +135,26 @@ autoetl query ./doc_index.sqlite "개인정보 보관 기간"  # 원문 검색
 
 ## 설치
 
-Python 3.10 이상(Windows, macOS, Linux)에서 동작합니다.
+두 가지 가운데 하나를 고릅니다. 화면과 명령은 같고, 파일 기록과 설정도 함께 씁니다.
+
+| | npm판 | PyPI판 |
+| --- | --- | --- |
+| 있어야 하는 것 | Node.js 18 이상 | Python 3.10 이상 |
+| 되는 곳 | Windows x64, macOS(Apple Silicon·Intel), Linux x64·arm64(glibc) | Windows, macOS, Linux |
+| PostgreSQL에 바로 저장, ONNX 모델 | 안 됨 | 됨(패키지를 더 설치) |
+
+### npm판
+
+```bash
+npx automatics                 # 설치하지 않고 화면 열기
+npm install -g automatics      # 설치해 두고 쓰기
+automatics                     # 화면 열기
+automatics parse report.pdf    # 아래의 autoetl 명령을 그대로 쓸 수 있습니다
+```
+
+처음 켤 때 50~60MB를 내려받습니다. 파이썬과 라이브러리가 모두 들어 있어 더 설치할 것이 없습니다.
+
+### PyPI판
 
 ```bash
 pip install automaticetl
