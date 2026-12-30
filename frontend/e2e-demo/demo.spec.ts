@@ -117,7 +117,7 @@ test('turns the sample CSVs into a masked SQLite file', async () => {
   // Masked, not empty: the branch names are kept, and no customer's name,
   // phone number or e-mail address from the sample is stored as it was.
   for (const branch of ['강남점', '분당점', '해운대점']) expect(bytes.includes(branch)).toBe(true);
-  const customers = await readFile(new URL('../demo-public/samples/customers.csv', import.meta.url), 'utf-8');
+  const customers = await readFile(new URL('../public/samples/customers.csv', import.meta.url), 'utf-8');
   const [header = '', ...rows] = customers.trim().split(/\r?\n/);
   const personal = ['고객명', '전화번호', '이메일'].map((name) => header.split(',').indexOf(name));
   expect(personal).not.toContain(-1);

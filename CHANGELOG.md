@@ -7,6 +7,7 @@
 ### Added
 
 - **npm판**: 파이썬까지 한 묶음에 담아, Node.js만 있으면 `npx automatics` 한 줄로 화면이 열림. Windows x64, macOS(Apple Silicon·Intel), Linux x64·arm64에서 됨. PostgreSQL에 바로 저장하기와 ONNX 모델을 쓰는 기능은 PyPI판에서만 됨
+- **`예제로 해보기` 버튼**: 넣을 파일이 없어도 지어낸 자료로 문서 글·표 추출, DB 만들기, 문서 검색을 바로 써 볼 수 있음. 예제 파일은 `예제_`로 시작하는 이름으로 들어가서 내 파일의 기록과 섞이지 않음
 
 ### Changed
 

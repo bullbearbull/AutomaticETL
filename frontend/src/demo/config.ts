@@ -9,9 +9,6 @@
 /** The engine manifest (wheels and Pyodide packages), relative to demo.html. */
 export const WHEEL_MANIFEST_PATH = 'py/manifest.json';
 
-/** Sample files, relative to demo.html. */
-export const SAMPLES_PATH = 'samples/';
-
 /** The project page for the installed version. */
 export const PROJECT_URL = 'https://github.com/bullbearbull/AutomaticETL';
 

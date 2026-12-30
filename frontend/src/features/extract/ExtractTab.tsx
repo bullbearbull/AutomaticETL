@@ -39,6 +39,7 @@ import {
 import { PICKED_POLICY_EVENT, claimPickedPolicy, pickedPolicyFrom } from '../../lib/historyPolicy.ts';
 import { readFileAsBase64 } from '../../lib/files.ts';
 import { extractHolds } from '../../lib/leaveGuard.ts';
+import { samplesByTab } from '../../lib/samples.ts';
 import { suggestTabForFile, type FileTabId } from '../../lib/tabFormats.ts';
 import { useHistorySync } from '../../lib/useHistorySync.ts';
 import { useTabFocusRestore, type TabFocusTarget } from '../../lib/useTabFocusRestore.ts';
@@ -896,6 +897,7 @@ export default function ExtractTab({
         <StartScreen
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
+          samples={samplesByTab.extract}
           copy={startCopy}
           problem={brokenList}
           settings={settingsPanel}

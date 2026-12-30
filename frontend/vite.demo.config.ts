@@ -60,6 +60,20 @@ function requireEngineFiles(): Plugin {
   };
 }
 
+/** Adds the practice files of the start screens (public/samples/), which the app gets from its own public folder. */
+function sharedSamples(): Plugin {
+  const folder = path.join(here, 'public', 'samples');
+  return {
+    name: 'demo-shared-samples',
+    apply: 'build',
+    generateBundle() {
+      for (const name of fs.readdirSync(folder)) {
+        this.emitFile({ type: 'asset', fileName: `samples/${name}`, source: fs.readFileSync(path.join(folder, name)) });
+      }
+    },
+  };
+}
+
 /** Adds the policy and a no-referrer rule to the built pages, and names the demo index.html. */
 function demoPage(): Plugin {
   const charset = '<meta charset="UTF-8" />';
@@ -88,7 +102,7 @@ export default mergeConfig(
     // Relative addresses, so the demo works under any folder (for example /AutomaticETL/).
     base: './',
     publicDir: 'demo-public',
-    plugins: [requireEngineFiles(), demoPage()],
+    plugins: [requireEngineFiles(), sharedSamples(), demoPage()],
     // A module worker; main.tsx builds it into the page (`?worker&inline`).
     worker: { format: 'es' },
     build: {

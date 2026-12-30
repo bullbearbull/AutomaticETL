@@ -46,6 +46,7 @@ import {
   historyPolicyIdle,
   pickedPolicyFrom,
 } from '../../lib/historyPolicy.ts';
+import { samplesByTab } from '../../lib/samples.ts';
 import {
   checkCombinedSizeWithReservedHandoff,
   planHandoffFollowup,
@@ -2469,6 +2470,7 @@ export default function DatabaseTab({
         <StartScreen
           headingRef={startHeading}
           onFiles={(files) => addFiles(files, 'result')}
+          samples={samplesByTab.database}
           copy={startCopy}
           problem={brokenList}
           settings={settingsPanel}

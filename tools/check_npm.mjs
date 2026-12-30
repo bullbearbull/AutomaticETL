@@ -16,7 +16,7 @@ import { gunzipSync } from 'node:zlib';
 
 const WINDOWS = process.platform === 'win32';
 const WAIT_MS = 120_000;
-const SAMPLES = path.join(import.meta.dirname, '../frontend/demo-public/samples');
+const SAMPLES = path.join(import.meta.dirname, '../frontend/public/samples');
 const sample = (name) => path.join(SAMPLES, name);
 
 function fail(message) {
