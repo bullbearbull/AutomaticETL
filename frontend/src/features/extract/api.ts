@@ -159,7 +159,7 @@ export const browserZipDeps: ZipDeps = {
 
 /**
  * Fetches the ZIP of a result and sorts out the answer. The server keeps
- * only the last 10 ZIPs it made, for the classic page and other tools too,
+ * only the last 10 ZIPs it made, for other tabs and tools too,
  * and forgets them all when it restarts, so asking is the only sure way to
  * know this ZIP is still there.
  */

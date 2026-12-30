@@ -104,18 +104,7 @@ def test_ui_server_docindex_e2e_and_security_guards() -> None:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     with create_ui_server(host="127.0.0.1", port=0) as srv:
-        # 1. GET /classic(예전 화면)에 3번째 탭 존재 확인
-        with opener.open(
-            urllib.request.Request(
-                f"{srv.url}/classic", headers={"X-AutoETL-Token": srv.access_token}
-            )
-        ) as resp:
-            assert resp.status == 200
-            html = resp.read().decode("utf-8")
-            assert "문서 내용 검색" in html
-            assert "docIndexModePanel" in html
-
-        # 2. POST /api/docindex/build
+        # 1. POST /api/docindex/build
         built = _post_json(
             opener,
             f"{srv.url}/api/docindex/build",
@@ -142,7 +131,7 @@ def test_ui_server_docindex_e2e_and_security_guards() -> None:
         assert len(built["sections"]) >= 3  # type: ignore[arg-type]
         assert len(built["tables"]) == 1  # type: ignore[arg-type]
 
-        # 3. GET /api/download/<download_token> -> 실제 SQLite 파일 확인
+        # 2. GET /api/download/<download_token> -> 실제 SQLite 파일 확인
         with opener.open(
             urllib.request.Request(
                 f"{srv.url}/api/download/{dl_token}",
@@ -153,7 +142,7 @@ def test_ui_server_docindex_e2e_and_security_guards() -> None:
             sqlite_bytes = resp.read()
             assert sqlite_bytes.startswith(b"SQLite format 3\x00")
 
-        # 4. POST /api/docindex/query (0MB SQLite FTS5 한글 2-gram 검색 + 동의어 확장)
+        # 3. POST /api/docindex/query (0MB SQLite FTS5 한글 2-gram 검색 + 동의어 확장)
         q_res = _post_json(
             opener,
             f"{srv.url}/api/docindex/query",
@@ -182,7 +171,7 @@ def test_ui_server_docindex_e2e_and_security_guards() -> None:
         assert len(syn_hits) >= 1
         assert "ERR-2026" in syn_hits[0]["full_text"]
 
-        # 5. POST /api/docindex/section (청크 절단 없는 원문 섹션 조회)
+        # 4. POST /api/docindex/section (청크 절단 없는 원문 섹션 조회)
         sec_id = str(hits[0]["section_id"])
         sec_res = _post_json(
             opener,
@@ -192,7 +181,7 @@ def test_ui_server_docindex_e2e_and_security_guards() -> None:
         )
         assert "5분 내 복구" in str(sec_res["full_text"])
 
-        # 6. POST /api/docindex/table-sql (통화 기호 표 DuckDB SUM 집계)
+        # 5. POST /api/docindex/table-sql (통화 기호 표 DuckDB SUM 집계)
         t_uid = str(built["tables"][0]["table_uid"])  # type: ignore[index]
         sql_res = _post_json(
             opener,
@@ -209,7 +198,7 @@ def test_ui_server_docindex_e2e_and_security_guards() -> None:
         )
         assert sql_res["rows"] == [["Software", "30000.0"], ["Hardware", "20000.5"]]
 
-        # 7. 보안 가드: 쓰기 SQL(400), 경로 탈출 index_id(404), 비-ONNX 모델(422) 차단
+        # 6. 보안 가드: 쓰기 SQL(400), 경로 탈출 index_id(404), 비-ONNX 모델(422) 차단
         for url, payload, expected_code in [
             (
                 f"{srv.url}/api/docindex/table-sql",

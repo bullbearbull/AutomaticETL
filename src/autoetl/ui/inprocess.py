@@ -80,8 +80,7 @@ class _InProcessHttpServer(_ParserUiHttpServer):
 
     def __init__(self, *, access_token: str) -> None:
         # 부모 생성자는 소켓을 만들므로 부르지 않고, 처리기가 쓰는 속성만 같은 값으로 채운다.
-        # 화면 파일(`/`, `/next/`)은 이 실행기로 오지 않으므로 HTML·정적 묶음은 비워 둔다.
-        self.ui_html_bytes = b""
+        # 화면 파일(`/`, `/next/`)은 이 실행기로 오지 않으므로 정적 묶음은 비워 둔다.
         self.static_bundle = {}
         self.bundle_store = _BundleStore()
         self.docindex_store = _DocIndexStore()
