@@ -10,6 +10,7 @@ from pydantic import Field
 
 from autoetl import __version__
 from autoetl.contracts.common import ContractModel
+from autoetl.edition import is_npm_edition, optional_package_hint
 from autoetl.parser.hwp._loader import load_rhwp
 from autoetl.parser.legacy.converter import find_libreoffice_binary
 from autoetl.parser.pipeline import supported_extensions
@@ -60,13 +61,12 @@ def collect_doctor_report() -> DoctorReport:
 
     has_rhwp = False
     rhwp_detail = "미설치"
-    rhwp_hint = "uv sync 또는 pip install rhwp-python"
+    rhwp_hint = "" if is_npm_edition() else "uv sync 또는 pip install rhwp-python "
     try:
         rhwp_mod = load_rhwp()
     except (ImportError, OSError) as exc:
         rhwp_detail = f"로드 실패 ({exc})"
-        rhwp_hint = (
-            "uv sync 또는 pip install rhwp-python "
+        rhwp_hint += (
             "(Linux에서는 시스템 libfreetype6>=2.10 설치 필요: apt-get install libfreetype6)"
         )
     else:
@@ -125,7 +125,7 @@ def collect_doctor_report() -> DoctorReport:
             detail=_pdf_renderer_detail(has_pypdfium2, pdftoppm_bin),
             install_hint=""
             if (has_pypdfium2 or pdftoppm_bin)
-            else "선택 설치: pip install pypdfium2 또는 poppler-utils(pdftoppm)",
+            else f"{optional_package_hint('pypdfium2')}. 또는 poppler-utils(pdftoppm) 설치",
         ),
         DoctorCheck(
             name="스캔 레이아웃 탐지 (Heuristic 내장 / ONNX PP-DocLayout)",
@@ -136,7 +136,7 @@ def collect_doctor_report() -> DoctorReport:
                 if has_onnx
                 else "Heuristic 내장 활성 (ONNX PP-DocLayout은 onnxruntime+numpy 설치 시 활성)"
             ),
-            install_hint="" if has_onnx else "선택 설치: pip install onnxruntime numpy",
+            install_hint="" if has_onnx else optional_package_hint("onnxruntime numpy"),
         ),
         DoctorCheck(
             name="로컬 OCR (Tesseract)",
@@ -161,7 +161,7 @@ def collect_doctor_report() -> DoctorReport:
             ),
             install_hint=""
             if (has_onnx and _has_module("tokenizers"))
-            else "선택 설치: pip install onnxruntime numpy tokenizers",
+            else optional_package_hint("onnxruntime numpy tokenizers"),
         ),
     ]
 

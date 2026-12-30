@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from autoetl.docindex.tokenizer import extract_query_terms
+from autoetl.edition import optional_package_hint
 from autoetl.parser.adapters import ParserInputError
 
 RECOMMENDED_RERANKER_MODELS: dict[str, str] = {
@@ -186,7 +187,7 @@ class OnnxCrossEncoderReranker:
             if self._ort is None or self._np is None:
                 raise ParserInputError(
                     "ONNX 리랭커에는 선택 의존성 `onnxruntime`, `numpy`, `tokenizers`가 필요하다. "
-                    "(설치 예: `pip install onnxruntime numpy tokenizers`)"
+                    f"({optional_package_hint('onnxruntime numpy tokenizers')})"
                 )
             if not self._model_path.is_file():
                 raise ParserInputError(f"ONNX 리랭커 모델 파일이 없다: {self._model_path}")
@@ -201,7 +202,7 @@ class OnnxCrossEncoderReranker:
             if self._tok_mod is None:
                 raise ParserInputError(
                     "ONNX 리랭커에는 `tokenizers` 패키지가 필요하다. "
-                    "(설치 예: `pip install tokenizers`)"
+                    f"({optional_package_hint('tokenizers')})"
                 )
             if not self._tokenizer_path.is_file():
                 raise ParserInputError(

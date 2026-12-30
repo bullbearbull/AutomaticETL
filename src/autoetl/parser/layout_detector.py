@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from autoetl.edition import optional_package_hint
 from autoetl.parser.adapters import (
     DetectedLayoutBox,
     LayoutDetectionInput,
@@ -1285,7 +1286,7 @@ class OnnxDocLayoutDetector:
         if self._np is None:
             raise ParserInputError(
                 "ONNX 레이아웃 탐지기에는 선택 의존성 `numpy`와 `onnxruntime`이 필요하다. "
-                "설치 예: `uv pip install onnxruntime numpy` "
+                f"{optional_package_hint('onnxruntime numpy')} "
                 "(Apache-2.0 PP-DocLayoutV2 ONNX 권장)"
             )
         if self._session is not None:
@@ -1293,7 +1294,7 @@ class OnnxDocLayoutDetector:
         if self._ort is None:
             raise ParserInputError(
                 "ONNX 레이아웃 탐지기에는 선택 의존성 `onnxruntime`이 필요하다. "
-                "설치 예: `uv pip install onnxruntime`"
+                f"{optional_package_hint('onnxruntime')}"
             )
         if not self._model_path.is_file():
             raise ParserInputError(f"ONNX 레이아웃 모델 파일이 없다: {self._model_path}")

@@ -111,6 +111,7 @@ from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
 from autoetl.core.stages.s03_types import CURRENCY_DECIMAL_SHAPE
 from autoetl.core.stages.s07_sensitivity import detect_table_sensitivity
 from autoetl.core.stored_tables import StoredPiece, StoredTable, read_stored_tables
+from autoetl.edition import optional_package_hint
 from autoetl.security.masking_key import MaskingKey, get_or_create_masking_key, read_masking_key
 
 _parse_temporal_date = parse_temporal_date
@@ -687,9 +688,10 @@ class _DbAdapter:
             try:
                 import psycopg  # type: ignore[import-not-found]
             except ImportError as exc:
+                hint = optional_package_hint("'psycopg[binary]'")
                 raise InputError(
                     "PostgreSQL 직접 적재를 사용하려면 'psycopg' 패키지가 필요합니다"
-                    "(예: uv pip install 'psycopg[binary]'). "
+                    f"({hint}). "
                     "추가 설치 없이 저장하려면 --engine sqlite 또는 duckdb를 선택하세요."
                 ) from exc
             self._conn = psycopg.connect(self.target_str, autocommit=False)
