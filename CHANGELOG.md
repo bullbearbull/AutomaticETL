@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **npm판**: 파이썬까지 한 묶음에 담아, Node.js만 있으면 `npx automatics` 한 줄로 화면이 열림. Windows x64, macOS(Apple Silicon·Intel), Linux x64·arm64에서 됨. PostgreSQL에 바로 저장하기와 ONNX 모델을 쓰는 기능은 PyPI판에서만 됨
+
+### Changed
+
+- **`autoetl ui`를 두 번 켜도 열림**: 8765번 포트를 쓸 수 없으면 오류로 끝나지 않고 빈 포트에서 열림. `--port`로 포트를 정했으면 전처럼 알리고 끝남
+
 ### Fixed
 
 - **가리고 저장할 때 이름과 생년월일 열을 더 찾음**

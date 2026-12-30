@@ -1,14 +1,15 @@
 name: 릴리스
 
-# Puts a new version on PyPI. Merging a pull request that changes the version
-# in src/autoetl/__init__.py starts it on main: it builds the package once,
-# installs that build on three systems, and then waits. When the owner approves
-# the `release` environment, the same files go to PyPI, and the tag and the
+# Puts a new version on PyPI and npm. Merging a pull request that changes the
+# version in src/autoetl/__init__.py starts it on main: it builds the Python
+# package once, packs that same build with its own Python for npm, installs both
+# on every supported system, and then waits. When the owner approves the
+# `release` environment, the same files go to PyPI and npm, and the tag and the
 # GitHub release are made from the matching CHANGELOG.md section. A version
 # whose tag already exists is never published again.
 #
-# No token is stored anywhere. PyPI trusts this file (by name) running in the
-# `release` environment of this repository, and it signs what it uploads.
+# No token is stored anywhere. PyPI and npm trust this file (by name) running in
+# the `release` environment of this repository, and it signs what it uploads.
 # Pull requests that touch packaging run the build and the install checks only.
 
 on:
@@ -17,10 +18,13 @@ on:
       - ".github/release/**"
       - ".github/workflows/release.yml"
       - "README.md"
+      - "npm/**"
       - "pyproject.toml"
       - "src/autoetl/__init__.py"
       - "src/autoetl/extension/**"
+      - "tools/build_npm.py"
       - "tools/check_installed.py"
+      - "tools/check_npm.mjs"
       - "tools/release_info.py"
       - "uv.lock"
   push:
@@ -161,9 +165,62 @@ jobs:
             --require-hashes -r newest.txt
           "newest/${ENV_PYTHON}" -I -X utf8 tools/check_installed.py "${VERSION}"
 
+  npm-build:
+    name: npm 묶음 만들기
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+      - name: 운영체제별 묶음과 실행 파일 만들기
+        run: python3 tools/build_npm.py dist/*.whl npm-dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-dist
+          path: npm-dist/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  npm-check:
+    name: npm 확인 ${{ matrix.os }}
+    needs: npm-build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: npm-dist
+          path: npm-dist
+      - name: npx로 켜고 설치해 보기
+        run: node tools/check_npm.mjs npm-dist
+
+  # Both uploads wait for every check, so one approval covers them together.
   publish:
     name: PyPI에 올리기
-    needs: [version, build, install]
+    needs: [version, build, install, npm-check]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment:
@@ -178,6 +235,41 @@ jobs:
           path: dist
       - name: 올리기
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  npm-publish:
+    name: npm에 올리기
+    needs: [version, install, npm-check]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+      url: https://www.npmjs.com/package/automatics
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: npm-dist
+          path: npm-dist
+      # The launcher goes last, so nobody can install it before the packages it needs.
+      # A version that is already there is skipped, so a stopped upload can be run again.
+      - name: 올리기
+        env:
+          DIST_TAG: ${{ needs.version.outputs.prerelease == 'true' && 'beta' || 'latest' }}
+        run: |
+          for file in npm-dist/automatics-{linux,darwin,win32}-*.tgz npm-dist/automatics-[0-9]*.tgz; do
+            package="$(tar -xzOf "${file}" package/package.json | jq -r '"\(.name)@\(.version)"')"
+            if [[ -n "$(npm view "${package}" version 2>/dev/null)" ]]; then
+              echo "이미 있음: ${package}"
+            else
+              npm publish "./${file}" --ignore-scripts --access public --tag "${DIST_TAG}"
+            fi
+          done
 
   github-release:
     name: 태그와 GitHub 릴리스 만들기
@@ -228,3 +320,25 @@ jobs:
           uv tool install --no-build --no-cache "automaticetl==${VERSION}"
           test "$(autoetl --version)" = "autoetl ${VERSION}"
           test "$(uvx --no-build --no-cache "automaticetl==${VERSION}" --version)" = "autoetl ${VERSION}"
+
+  npm-published:
+    name: npm에서 설치 확인
+    needs: [version, npm-publish]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      # A new version can take a few minutes to reach every npm server.
+      - name: npm으로 설치하고 켜기
+        run: |
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if npm install --global --ignore-scripts "automatics@${TAG#v}"; then break; fi
+            if [[ "${attempt}" == 10 ]]; then exit 1; fi
+            sleep 30
+          done
+          test "$(automatics --version)" = "autoetl ${VERSION}"
