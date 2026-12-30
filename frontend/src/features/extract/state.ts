@@ -119,9 +119,9 @@ export const initialState: ExtractState = {
 /**
  * The server keeps the last 10 ZIPs it made (`_MAX_CACHED_BUNDLES`) and drops
  * the least recently used one. Once this tab has made 10 newer ZIPs, this one
- * is surely gone. It can be gone earlier too: the classic page and other
- * tools fill the same store, and a restart empties it. So the count is
- * only an early hint; the ZIP button asks the server (zipMissing).
+ * is surely gone. It can be gone earlier too: other tabs and tools fill the
+ * same store, and a restart empties it. So the count is only an early hint;
+ * the ZIP button asks the server (zipMissing).
  */
 export const SERVER_KEEPS_ZIPS = 10;
 

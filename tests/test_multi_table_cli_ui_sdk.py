@@ -108,18 +108,7 @@ def test_ui_server_analyze_tables_e2e_and_zip_download(tmp_path: Path) -> None:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     with create_ui_server(host="127.0.0.1", port=0) as srv:
-        # 1. GET /classic(예전 화면)에 엑셀·CSV 구조 분석 탭 존재 확인
-        with opener.open(
-            urllib.request.Request(
-                f"{srv.url}/classic", headers={"X-AutoETL-Token": srv.access_token}
-            )
-        ) as resp:
-            assert resp.status == 200
-            html = resp.read().decode("utf-8")
-            assert "엑셀·CSV 구조 분석" in html
-            assert "etlModePanel" in html
-
-        # 2. POST /api/analyze-tables
+        # 1. POST /api/analyze-tables
         files_payload = [
             {
                 "filename": p.name,
@@ -151,7 +140,7 @@ def test_ui_server_analyze_tables_e2e_and_zip_download(tmp_path: Path) -> None:
             assert "AutomaticETL" in body["analysis_report_markdown"]
             bundle_id = body["bundle_id"]
 
-        # 3. GET /api/download/<bundle_id>
+        # 2. GET /api/download/<bundle_id>
         with opener.open(
             urllib.request.Request(
                 f"{srv.url}/api/download/{bundle_id}",
@@ -171,7 +160,7 @@ def test_ui_server_analyze_tables_e2e_and_zip_download(tmp_path: Path) -> None:
                 "analysis_report.md",
             } <= names
 
-        # 4. 미지원 확장자 400 가드
+        # 3. 미지원 확장자 400 가드
         bad_req = urllib.request.Request(
             f"{srv.url}/api/analyze-tables",
             data=json.dumps({"files": [{"filename": "bad.pdf", "content_base64": "AAAA"}]}).encode(

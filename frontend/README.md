@@ -1,6 +1,6 @@
 # AutoETL 새 화면 (frontend)
 
-`autoetl ui`가 첫 주소(`/`)로 보여 주는 화면의 소스다. React 19, TypeScript, Vite로 만들고, 탭·대화상자처럼 동작이 필요한 부품은 React Aria Components를 쓴다. 빌드 결과는 `../src/autoetl/ui/static/`에 써서 파이썬 패키지와 함께 배포하고, 서버는 그 파일을 `/next/` 아래 주소로 준다. 예전 화면(`../src/autoetl/ui/app.html`)은 `/classic`에 한 버전 동안 남아 있다.
+`autoetl ui`가 첫 주소(`/`)로 보여 주는 화면의 소스다. React 19, TypeScript, Vite로 만들고, 탭·대화상자처럼 동작이 필요한 부품은 React Aria Components를 쓴다. 빌드 결과는 `../src/autoetl/ui/static/`에 써서 파이썬 패키지와 함께 배포하고, 서버는 그 파일을 `/next/` 아래 주소로 준다.
 
 ## 준비
 

@@ -50,7 +50,7 @@ All three run without an AI model. Scan and chart reading (OCR/VLM) and search r
 > - **Document parser (`parse`, `ui`, `doctor`)**: ready to use across 8 formats, with RAG chunking, folder batching, a local web UI, and optional ONNX layout / OCR-VLM backends.
 > - **Deterministic Structured ETL (`analyze`, `ui`)**: zero-AI (0MB) multi-file CSV/TSV/XLSX analysis — missing values, 10-role column classification, structured string pattern decomposition, cross-table FKs (including hidden string-slot FKs), optimal PK selection, verified PostgreSQL DDL, Mermaid ERD, and topological Load Plan.
 > - **Original-Text Document Index & Retrieval (`index`, `query`)**: VectorDB-free, LLM-free **SQLite FTS5 (Korean 2-gram) + outline tree + sandboxed DuckDB table SQL** (0MB default) plus optional **ultra-lightweight CPU ONNX Cross-Encoder reranker** (100M–280M) returning full unbroken original-text `EvidencePack`s and agent/MCP tool schemas.
-> - **Web screen (`autoetl ui`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps. The earlier screen stays at `/classic` and will be removed in the next version.
+> - **Web screen (`autoetl ui`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps.
 
 </details>
 
@@ -316,7 +316,7 @@ autoetl ui
 
 Starts a stdlib-only web UI on `http://127.0.0.1:8765` without any separate frontend build or external server. It listens on loopback only and rejects processing requests (POST) sent from other sites.
 
-When you start the server, the browser opens an address containing the access token for this run (`/?token=…`). After you log in, the token is stored in a browser session cookie, so as long as you keep the browser open, you can also open addresses without a token (`http://127.0.0.1:8765/`, `…/classic`). If you restart the browser or restart the server with a new token, you will see an access instructions page instead of the web screen. Open the `?token=…` address printed in the terminal again.
+When you start the server, the browser opens an address containing the access token for this run (`/?token=…`). After you log in, the token is stored in a browser session cookie, so as long as you keep the browser open, you can also open the address without a token (`http://127.0.0.1:8765/`). If you restart the browser or restart the server with a new token, you will see an access instructions page instead of the web screen. Open the `?token=…` address printed in the terminal again.
 
 When you use the frontend development server (`npm run dev`) to call the API, use the same token in both terminals. The access token must be at least 16 characters long and may contain only uppercase and lowercase English letters, digits, `-` and `_`.
 
@@ -343,9 +343,6 @@ Files you add on the screen are kept on this PC in `autoetl/history/` under your
 | **Build a DB from Excel/CSV** (엑셀·CSV로 DB 만들기) | Several CSV · TSV · Excel (XLSX) files | Pick a purpose (service, statistics/analysis, or archive), review column roles, table links and columns that look like personal data, then save a design ZIP or a SQLite (`.sqlite`) / DuckDB (`.duckdb`) file. Mask or hash personal columns, and save a backup of this PC's secret key here |
 | **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, list the articles of laws and rules with their periods of effectiveness (start and end dates), search with synonyms, and optionally use a local reranker model |
 | **Settings** (설정) | – | See which features work on this PC and which programs are worth installing, and delete files kept on this PC |
-
-**Earlier screen** (`http://127.0.0.1:8765/classic`)  
-The earlier three-tab screen (document parser, multi-table ETL analysis, document search) stays here through this version while you move to the new one.
 
 </details>
 

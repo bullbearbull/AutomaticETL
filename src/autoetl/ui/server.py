@@ -32,7 +32,6 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
@@ -86,7 +85,7 @@ _MIN_ACCESS_TOKEN_LENGTH = 16
 _ACCESS_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 # 평문 응답(리다이렉트·거절 시 빈 본문)에 쓰는 Content-Type.
 _TEXT_PLAIN_CONTENT_TYPE = "text/plain; charset=utf-8"
-# HTML 응답(로그인 이동 페이지·접근 안내·예전 화면)에 쓰는 Content-Type.
+# HTML 응답(로그인 이동 페이지·안내 쪽)에 쓰는 Content-Type.
 _HTML_CONTENT_TYPE = "text/html; charset=utf-8"
 # 로그인 성공 시 토큰을 저장하는 HttpOnly 쿠키 이름의 접두사(뒤에 실제 포트 번호가 붙는다).
 # 포트마다 쿠키 이름이 달라 서로 다른 포트의 서버가 쿠키를 덮어쓰지 않는다.
@@ -109,6 +108,17 @@ _PAGE_NOT_FOUND_HTML = (
     "<h1>이 주소에는 화면이 없어요</h1>"
     "<p>주소를 잘못 적었거나 화면의 주소가 바뀌었을 수 있어요.</p>"
     '<p><a href="/">AutoETL 첫 화면으로 가기</a></p>'
+    "</body></html>"
+)
+
+# 패키지에 화면 파일(빌드 결과)이 없을 때 첫 주소에서 보여 주는 안내.
+_SCREEN_MISSING_HTML = (
+    '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    "<title>화면을 열 수 없어요 · AutoETL</title></head><body>"
+    "<h1>화면 파일이 없어서 열 수 없어요</h1>"
+    "<p>설치가 덜 되었거나 파일이 지워졌을 수 있어요. <code>automaticetl</code>을 다시 "
+    "설치한 뒤 <code>autoetl ui</code>를 다시 실행해 주세요.</p>"
     "</body></html>"
 )
 
@@ -404,11 +414,6 @@ def _replaced_bundle_from_options(opts_in: Mapping[str, Any]) -> str | None:
     return raw
 
 
-def _load_ui_html() -> bytes:
-    html_text = resources.files("autoetl.ui").joinpath("app.html").read_text(encoding="utf-8")
-    return html_text.encode("utf-8")
-
-
 def _table_to_csv_text(headers: list[str], rows: list[list[str]]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -677,7 +682,6 @@ class _ParserUiHttpServer(ThreadingHTTPServer):
         *,
         access_token: str,
     ):
-        self.ui_html_bytes = _load_ui_html()
         self.static_bundle = load_static_bundle()
         self.bundle_store = _BundleStore()
         self.docindex_store = _DocIndexStore()
@@ -950,17 +954,17 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             extra_headers={"Connection": "close"} if drain_body else None,
         )
 
-    def _send_page(self, *, classic: bool) -> None:
-        """첫 화면(`/`)이나 예전 화면(`/classic`)의 HTML을 보낸다.
+    def _send_first_page(self) -> None:
+        """첫 화면(`/`)의 HTML을 보낸다.
 
-        첫 화면은 `/next/`와 같은 `index.html`이다. 이 파일은 자원을 `/next/…` 주소로 부르므로
-        어느 주소에서 열어도 같다. 빌드 결과가 없으면 첫 화면에도 예전 화면(`app.html`)을 보낸다.
+        `/next/`와 같은 `index.html`이다. 이 파일은 자원을 `/next/…` 주소로 부르므로 어느
+        주소에서 열어도 같다. 빌드 결과가 없으면 다시 설치하라는 안내를 500으로 보낸다.
         """
-        found = None if classic else lookup_static_file(self.server.static_bundle, "")
+        found = lookup_static_file(self.server.static_bundle, "")
         if found is None:
             self._send_bytes(
-                HTTPStatus.OK,
-                self.server.ui_html_bytes,
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                _SCREEN_MISSING_HTML.encode("utf-8"),
                 content_type=_HTML_CONTENT_TYPE,
             )
             return
@@ -1010,8 +1014,8 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path_only in ("/", "/index.html", "/classic", "/classic/"):
-            self._send_page(classic=path_only.startswith("/classic"))
+        if path_only in ("/", "/index.html"):
+            self._send_first_page()
             return
 
         if path_only == "/api/doctor":
