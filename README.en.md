@@ -229,13 +229,13 @@ The first line of a CSV file or an Excel table is read as the column titles. If 
 
 Original filing ZIPs from Korea's DART and the US SEC are opened without an internet connection and saved as tables. Give `autoetl load` a ZIP or a folder of ZIPs. If the folder also has CSV or Excel files, those are loaded too. For now this works only on the command line.
 
-- Each ZIP must be named by its receipt or accession number (`20260320000045.zip`, `0000320193-23-000106.zip`). ZIPs are not downloaded for you, so get them first.
+- Each ZIP must be named by its receipt or accession number (`20260320000045.zip`, `0000320193-23-000106.zip`). ZIPs are not downloaded for you, so get them first. A ZIP that you download from DART by hand is named after the company and the report, so rename it to the receipt number: the 14 digits after `rcpNo=` in the address of that filing's page.
 - Filings go into `xbrl_filings` and the values in them into `xbrl_facts`. When a report was filed more than once because of amendments, the `xbrl_latest_filings` view picks the one to look at.
 - A filing that is already saved is not opened again, and one that cannot be opened does not stop the rest.
 - Numbers are saved as written, without changing their sign or unit.
 - Document-information accounts, which hold the names and contact details of staff and executives, are not saved.
 
-This has been tested only with made-up filings, not yet with real ones. Please tell us if a filing does not open or a value is different. Section 11 of [the format document](docs/loaded-database-format.md) (in Korean) explains every column.
+This has been checked with five real Korean filings. US filings have been tested only with made-up ones so far. Please tell us if a filing does not open or a value is different. Section 11 of [the format document](docs/loaded-database-format.md) (in Korean) explains every column.
 
 #### Mask personal information while saving
 

@@ -374,6 +374,15 @@ def test_view_does_not_bring_back_values_that_an_amendment_removed(
     assert rows == [("us-gaap_Assets",)]
 
 
+def test_view_compares_hand_placed_korean_filings(lite: AppendDb, inbox: Path) -> None:
+    body = KOREAN_BASE + x.dart_document_info()
+    for number, value in ((1, "100"), (2, "90")):
+        fact = f'<ifrs-full:Assets contextRef="now" unitRef="krw" decimals="0">{value}'
+        x.dart_zip(inbox, f"{body}{fact}</ifrs-full:Assets>", name=f"2099032000000{number}")
+    load(lite, inbox)
+    assert latest(lite) == ["000002"]
+
+
 def test_view_on_the_same_day_prefers_the_amendment(db: AppendDb, inbox: Path) -> None:
     sec(inbox, 1, amended=True)
     sec(inbox, 2)

@@ -911,7 +911,7 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | `zip_sha256` | 글자 | 없음 | ZIP의 SHA-256 |
 | `taxonomy` | 글자 | 있음 | 값에 가장 많이 쓴 재무 계정 체계와 판(`us-gaap/2023`) |
 
-ZIP 옆에 이름이 같은 설명 JSON이 없으면, ZIP과 접수번호에서 알 수 있는 칸만 채우고 나머지는 NULL입니다.
+ZIP 옆에 이름이 같은 설명 JSON이 없으면, ZIP과 접수번호에서 알 수 있는 칸만 채우고 나머지는 NULL입니다. 이때 한국 공시의 `amended`는 언제나 NULL입니다. 정정공시인데도 파일 안에는 정정이 아니라고 적힌 것이 있어 믿을 수 없습니다.
 
 ### `xbrl_facts`: 공시에 적힌 값
 
@@ -936,6 +936,8 @@ ZIP 옆에 이름이 같은 설명 JSON이 없으면, ZIP과 접수번호에서 
 | `decimals` | 글자 | 있음 | 적힌 정확도. `-6`이면 백만 단위로 반올림한 값, `INF`면 정확한 값 |
 
 - 재무제표의 합계를 보려면 `dimensions`가 NULL인 행을 고르세요. 한국 공시는 `consolidation`도 함께 고릅니다.
+- 옛 한국 공시는 IFRS 계정을 `ifrs-full_Assets`가 아니라 `ifrs_Assets`로 적습니다. 여러 해를 함께 볼 때는 둘 다 찾으세요.
+- 옛 한국 공시에는 계정 이름이 일부만 들어 있습니다. 이름이 들어 있지 않은 표준 계정의 `account_name`은 NULL입니다.
 - `dimensions`에 `xbrli_identifier=<번호>`가 있으면 이 공시를 낸 회사가 아닌 다른 회사의 값입니다.
 - 문서 정보 계정(`dei_`, `dart-gcd_`)과 임원의 보수 계정(`ecd_`)에는 담당자나 임원의 이름과 연락처가 있어 값을 저장하지 않습니다.
 - 두 표에도 `--no-audit-columns`를 붙이지 않으면 3절의 이력 열이 있습니다.
@@ -949,7 +951,7 @@ ZIP 옆에 이름이 같은 설명 JSON이 없으면, ZIP과 접수번호에서 
 SELECT f."company_name", f."period_end", v."account_name", v."value_number", v."unit"
 FROM "xbrl_latest_filings" AS f
 JOIN "xbrl_facts" AS v ON v."source" = f."source" AND v."filing_id" = f."filing_id"
-WHERE v."account_id" IN ('ifrs-full_Assets', 'us-gaap_Assets')
+WHERE v."account_id" IN ('ifrs-full_Assets', 'ifrs_Assets', 'us-gaap_Assets')
   AND v."period_end" = f."period_end" AND v."dimensions" IS NULL
 ```
 
