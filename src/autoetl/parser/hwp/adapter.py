@@ -152,6 +152,15 @@ def _join_inlines(inlines: Sequence[InlineRun], fallback_text: str) -> str:
     return joined or fallback_text.strip()
 
 
+def _join_distinct_text(first: str, second: str) -> str:
+    """이미 들어 있지 않은 뒷글만 이어 붙인다. 줄바꿈과 공백 차이는 같은 글로 본다."""
+    first = first.strip()
+    second = second.strip()
+    if not second or " ".join(second.split()) in " ".join(first.split()):
+        return first
+    return f"{first} {second}".strip()
+
+
 def _flatten_block_text(block: Block, *, include_comments: bool = False) -> str:
     nodes = load_rhwp_nodes()
     if isinstance(block, nodes.ParagraphBlock):
@@ -167,13 +176,17 @@ def _flatten_block_text(block: Block, *, include_comments: bool = False) -> str:
     if isinstance(block, nodes.FormulaBlock):
         return str(block.text_alt or block.script).strip()
     if isinstance(block, nodes.TableBlock):
-        return str(block.text).strip()
+        caption = (block.caption or "").strip()
+        if not caption and block.caption_block is not None:
+            caption = _flatten_blocks_text(
+                block.caption_block.blocks, include_comments=include_comments
+            )
+        return _join_distinct_text(str(block.text), caption)
     if isinstance(block, nodes.PictureBlock):
-        if block.description:
-            return str(block.description).strip()
+        caption = ""
         if block.caption is not None:
-            return _flatten_blocks_text(block.caption.blocks, include_comments=include_comments)
-        return ""
+            caption = _flatten_blocks_text(block.caption.blocks, include_comments=include_comments)
+        return _join_distinct_text(str(block.description or ""), caption)
     if isinstance(block, (nodes.CaptionBlock, nodes.FootnoteBlock, nodes.EndnoteBlock)):
         return _flatten_blocks_text(block.blocks, include_comments=include_comments)
     if isinstance(block, nodes.FieldBlock):
@@ -209,6 +222,8 @@ def _collect_nested_pictures(blocks: Sequence[Block]) -> list[PictureBlock]:
     for blk in blocks:
         if isinstance(blk, nodes.PictureBlock):
             out.append(blk)
+            if blk.caption is not None:
+                out.extend(_collect_nested_pictures(blk.caption.blocks))
         elif isinstance(blk, nodes.TableBlock):
             for cell in blk.cells:
                 out.extend(_collect_nested_pictures(cell.blocks))
@@ -649,6 +664,27 @@ def _scan_hwpx_sections(
     )
 
 
+def _page_section_layout(
+    meta: _ContainerMetadata, page_num: int, blocks: Sequence[Block]
+) -> tuple[float, float, int, int]:
+    """쪽의 용지 너비·높이, 단 수, 구역 번호를 정한다.
+
+    컨테이너 스캔은 명시적 쪽 나눔만 알아 조판 쪽과 어긋날 수 있다. 쪽에 실린 블록의
+    구역이 스캔과 다르면 그 구역의 마지막 스캔 쪽을 따르고, 스캔에 없는 쪽은 직전 쪽을 잇는다.
+    """
+    ref = page_num
+    sec_idx = meta.page_to_section.get(page_num)
+    if blocks and blocks[0].prov.section_idx != sec_idx:
+        sec_idx = blocks[0].prov.section_idx
+        ref = max((p for p, s in meta.page_to_section.items() if s == sec_idx), default=page_num)
+    if ref not in meta.page_to_section:
+        ref = max((p for p in meta.page_to_section if p < ref), default=ref)
+    if sec_idx is None:
+        sec_idx = meta.page_to_section.get(ref, 0)
+    width, height = meta.page_size_pt.get(ref, (_A4_WIDTH_PT, _A4_HEIGHT_PT))
+    return width, height, meta.page_columns.get(ref, 1), sec_idx
+
+
 def _resolve_prov_page(
     prov: Provenance,
     meta: _ContainerMetadata,
@@ -746,6 +782,9 @@ def _convert_table_block(
                 is_header=is_hdr,
             )
         )
+
+    if tbl.caption_block is not None:
+        nested_pics.extend(_collect_nested_pictures(tbl.caption_block.blocks))
 
     # 표 우측에 병합 범위(col_span)가 차지하지 않는 완전 빈 고스트 열만 압축
     trimmed_cols = col_count
@@ -970,12 +1009,7 @@ def _build_picture_artifacts(
     tuple[bytes, str, int | None, int | None] | None,
 ]:
     vis_bbox = _make_slot_bbox(slot_idx, slot_total, page_w_pt, page_h_pt)
-    cap_txt: str | None = (
-        pic_blk.description.strip() if pic_blk.description and pic_blk.description.strip() else None
-    )
-    if cap_txt is None and pic_blk.caption is not None:
-        flat_cap = _flatten_blocks_text(pic_blk.caption.blocks, include_comments=include_comments)
-        cap_txt = flat_cap or None
+    cap_txt: str | None = _flatten_block_text(pic_blk, include_comments=include_comments) or None
 
     raw_bytes: bytes | None = None
     img_ext = ".png"
@@ -1183,12 +1217,14 @@ class RhwpDocumentAdapter:
         category_counts: Counter[str] = Counter()
         strategy_counts: Counter[str] = Counter()
         vision_required_pages: list[int] = []
+        multi_column_pages: list[int] = []
 
         for page_num in selected_pages:
-            page_w_pt, page_h_pt = container_meta.page_size_pt.get(
-                page_num, (_A4_WIDTH_PT, _A4_HEIGHT_PT)
+            page_w_pt, page_h_pt, page_col_cnt, sec_idx = _page_section_layout(
+                container_meta, page_num, blocks_by_page.get(page_num, [])
             )
-            page_col_cnt = container_meta.page_columns.get(page_num, 1)
+            if page_col_cnt > 1:
+                multi_column_pages.append(page_num)
             render_page_num = (
                 page_num
                 if ((layout_pages_aligned or page_num == 1) and 1 <= page_num <= layout_page_count)
@@ -1874,7 +1910,6 @@ class RhwpDocumentAdapter:
                 dict.fromkeys(r.strategy for r in page_region_routes if r.strategy != primary_strat)
             )
 
-            sec_idx = container_meta.page_to_section.get(page_num, 0)
             page_hf_texts = [
                 *_resolve_section_furniture(headers_by_section, sec_idx),
                 *_resolve_section_furniture(footers_by_section, sec_idx),
@@ -1968,9 +2003,7 @@ class RhwpDocumentAdapter:
             table_count=len(all_tables),
             visual_region_count=len(all_visuals),
             vision_required_pages=vision_required_pages,
-            multi_column_pages=[
-                p for p in selected_pages if container_meta.page_columns.get(p, 1) > 1
-            ],
+            multi_column_pages=multi_column_pages,
             running_header_detected=bool(ir.furniture.page_headers),
             running_footer_detected=bool(ir.furniture.page_footers),
         )

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import lzma
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -32,6 +33,7 @@ ZIP_OPEN_ERRORS = (
 #: - `BadZipFile`: CRC 불일치·잘린 스트림.
 #: - `RuntimeError`: 암호화된 멤버.
 #: - `zlib.error`: deflate 데이터가 깨졌다.
+#: - `lzma.LZMAError`: LZMA 데이터·속성 헤더가 깨졌다.
 #: - `OSError`/`ValueError`: 입출력·헤더 값 오류.
 #: - `EOFError`: 스트림이 끝나기 전에 데이터가 끊겼다.
 #: - `NotImplementedError`: 멤버 압축 방식이 지원되지 않는다.
@@ -41,6 +43,7 @@ ZIP_MEMBER_ERRORS = (
     OSError,
     ValueError,
     zlib.error,
+    lzma.LZMAError,
     EOFError,
     NotImplementedError,
 )

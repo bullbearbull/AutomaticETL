@@ -304,6 +304,33 @@ def _extract_tx_style_font_pt(tx_styles: ET.Element | None, style_tag: str) -> f
     return None
 
 
+# 레이아웃 placeholder가 물려받을 마스터 placeholder 종류(그림·표·콘텐츠 등은 모두 body).
+_MASTER_PH_TYPE = {
+    "title": "title",
+    "ctrTitle": "title",
+    "body": "body",
+    "obj": "body",
+    "subTitle": "body",
+    "pic": "body",
+    "tbl": "body",
+    "chart": "body",
+    "dgm": "body",
+    "media": "body",
+    "clipArt": "body",
+    "orgChart": "body",
+    "dt": "dt",
+    "ftr": "ftr",
+    "sldNum": "sldNum",
+    "hdr": "hdr",
+}
+
+
+def _master_placeholder_type(ph_type: str | None) -> str:
+    """placeholder 종류에 대응하는 슬라이드 마스터 placeholder 종류를 돌려준다."""
+    name = ph_type or "obj"
+    return _MASTER_PH_TYPE.get(name, name)
+
+
 def _collect_placeholders_from_xml(
     root: ET.Element,
     lookup: PlaceholderLookup,
@@ -359,12 +386,24 @@ def _collect_placeholders_from_xml(
             lookup.by_type_and_idx[key] = _merge(existing, style)
         if ph_idx:
             existing = lookup.by_idx.get(ph_idx)
+            if (
+                overwrite
+                and existing is not None
+                and _master_placeholder_type(existing.ph_type) != _master_placeholder_type(ph_type)
+            ):
+                # 마스터의 날짜·쪽번호 placeholder와 idx만 같을 뿐 다른 종류면 물려받지 않는다.
+                existing = None
             if existing is None and overwrite and ph_type:
                 existing = lookup.by_type.get(ph_type)
             lookup.by_idx[ph_idx] = _merge(existing, style)
             if not ph_type:
-                # type 없는 placeholder도 같은 idx의 type별 항목을 덮어쓴다.
-                for key in [k for k in lookup.by_type_and_idx if k[1] == ph_idx]:
+                # type 없는 placeholder도 같은 idx의 같은 계열 type별 항목만 덮어쓴다.
+                for key in [
+                    k
+                    for k in lookup.by_type_and_idx
+                    if k[1] == ph_idx
+                    and _master_placeholder_type(k[0]) == _master_placeholder_type(ph_type)
+                ]:
                     lookup.by_type_and_idx[key] = _merge(lookup.by_type_and_idx[key], style)
         if ph_type:
             lookup.by_type[ph_type] = _merge(lookup.by_type.get(ph_type), style)

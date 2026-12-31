@@ -26,7 +26,10 @@ _KEY_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 _SEQ_DISCRIMINATOR_RE = re.compile(
-    r"(^|_)(line_?no|item_?no|detail_?no|sub_?no|row_?no|seq|seq_?no|line|순번|항번)$",
+    r"((^|_)(line_?no|item_?no|detail_?no|sub_?no|row_?no|seq|seq_?no|line)$"
+    # `행번호`는 은행번호·발행번호처럼 다른 낱말 끝에도 나오므로 앞말을 정해 둔다.
+    r"|(^|_|상세|주문|품목|항목|명세|전표)(행번호|라인번호)$"
+    r"|(순번|항번)$)",
     re.IGNORECASE,
 )
 
@@ -241,6 +244,27 @@ def _score_candidate_key(
     return clamped, reasons
 
 
+def _is_usable(
+    ck: CandidateKey,
+    col_positions: Mapping[str, int],
+    cls_by_col: Mapping[str, ColumnClassification],
+    prof_by_col: Mapping[str, ColumnProfile],
+) -> bool:
+    """테이블에 없거나 결측이 있는 칼럼은 유일성 주장과 무관하게 PK가 될 수 없다."""
+    if len(set(ck.columns)) != len(ck.columns):
+        return False
+    for col in ck.columns:
+        if col not in col_positions:
+            return False
+        cls = cls_by_col.get(col)
+        prof = prof_by_col.get(col)
+        if (cls is not None and cls.missing_count > 0) or (
+            prof is not None and prof.missing_count > 0
+        ):
+            return False
+    return True
+
+
 def select_primary_key(
     bundle: TableProfileBundle,
     candidate_keys: Sequence[CandidateKey],
@@ -253,16 +277,23 @@ def select_primary_key(
     col_positions = {c.name: c.index for c in bundle.ingest.columns}
 
     # 이 테이블의 각 키 조합을 참조하는 타 테이블 FK 개수 및 이 테이블의 발신 FK 컬럼 집계
-    ref_counts: dict[tuple[str, ...], int] = {}
+    # 복합 키는 칼럼 순서가 달라도 같은 키이므로 집합으로 센다.
+    ref_counts: dict[frozenset[str], int] = {}
     outgoing_fk_cols: set[str] = set()
     for fk in foreign_keys:
         if fk.parent_table == table_name:
-            key_tup = tuple(fk.parent_columns)
-            ref_counts[key_tup] = ref_counts.get(key_tup, 0) + 1
+            key_set = frozenset(fk.parent_columns)
+            ref_counts[key_set] = ref_counts.get(key_set, 0) + 1
         if fk.child_table == table_name and fk.child_slot_name is None:
             outgoing_fk_cols.update(fk.child_columns)
 
-    valid_candidates = [ck for ck in candidate_keys if ck.unique and ck.violation_count == 0]
+    valid_candidates = [
+        ck
+        for ck in candidate_keys
+        if ck.unique
+        and ck.violation_count == 0
+        and _is_usable(ck, col_positions, cls_by_col, prof_by_col)
+    ]
     if not valid_candidates:
         return PrimaryKeyRecommendation(
             table_name=table_name,
@@ -280,8 +311,7 @@ def select_primary_key(
 
     scored: list[tuple[float, tuple[int, int], CandidateKey, list[str], int]] = []
     for ck in valid_candidates:
-        key_tup = tuple(ck.columns)
-        ref_cnt = ref_counts.get(key_tup, 0)
+        ref_cnt = ref_counts.get(frozenset(ck.columns), 0)
         sc, reasons = _score_candidate_key(
             table_name,
             ck,

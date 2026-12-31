@@ -54,6 +54,8 @@ _BARE_FILENAME_RE = re.compile(
 )
 
 _SUPPORTED_RASTER_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+# 잘라낸 그림으로는 쓰지 않지만 전체 쪽 스캔이면 OCR로 읽는 래스터 형식
+_OCR_RASTER_EXTS = _SUPPORTED_RASTER_EXTS | {".tif", ".tiff"}
 
 
 def _normalize_heading_text(text: str) -> str:
@@ -711,7 +713,9 @@ def analyze_slide(
         region_id = f"p{page_num:03d}_v{len(visuals) + 1:02d}"
         is_single_dom = (_rect_area(largest_rect) / slide_area) >= 0.65
         strategy = (
-            ParseStrategy.EMBEDDED_IMAGE_OCR if is_single_dom else ParseStrategy.VLM_FULL_PAGE
+            ParseStrategy.EMBEDDED_IMAGE_OCR
+            if is_single_dom and largest_img.extension in _OCR_RASTER_EXTS
+            else ParseStrategy.VLM_FULL_PAGE
         )
         clean_alt = _sanitize_alt_text(largest_img.alt_text)
         hints = list(
@@ -1357,6 +1361,8 @@ def analyze_slide(
         and len(visuals) == 0
         and len(slide.smartarts) == 0
         and non_table_vector_count == 0
+        and not (include_speaker_notes and slide.speaker_notes)
+        and not (include_comments and slide.comments)
     ):
         category = PageCategory.BLANK
         primary_strategy = ParseStrategy.SKIP_DECORATIVE
