@@ -7,7 +7,7 @@ import sqlite3
 import unicodedata
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
@@ -100,6 +100,11 @@ class FileEntry:
     gone: bool = False
     kept: bool = False
 
+    def having(self, **changes: Any) -> FileEntry:
+        """몇 칸만 바꾼 새 기록."""
+        values: dict[str, Any] = {**vars(self), **changes}
+        return FileEntry(**values)
+
 
 @dataclass(frozen=True)
 class TableEntry:
@@ -175,13 +180,10 @@ class FolderState:
 
     @contextmanager
     def _writing(self) -> Iterator[sqlite3.Connection]:
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
+        # 빠져나올 때 연결이 스스로 마치고, 오류로 나오면 되돌린다.
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
             yield self._conn
-        except BaseException:
-            self._conn.execute("ROLLBACK")
-            raise
-        self._conn.execute("COMMIT")
 
     def _put(self, table: str, values: dict[str, object]) -> None:
         names = ", ".join(values)
@@ -339,6 +341,5 @@ __all__ = [
     "TableEntry",
     "column_key",
     "header_key",
-    "replace",
     "shown",
 ]

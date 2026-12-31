@@ -183,7 +183,7 @@ class DataStore:
         """
         with self._writing(staged.db if staged else None) as conn:
             for table in old:
-                self._remove(conn, table)
+                self._remove(conn, table, table.joined)
             stored = self._store(conn, staged, joins) if staged else ([], {})
             self._drop_empty_records(conn)
         return stored
@@ -195,7 +195,7 @@ class DataStore:
         for table in staged.tables:
             # 기록을 남기기 전에 꺼졌다면 같은 파일의 행이 이미 있을 수 있다.
             joined = joins.get(table.header_key)
-            self._remove(conn, replace(table, joined=joined.name if joined else ""))
+            self._remove(conn, table, joined.name if joined else "")
             conn.execute(f"DROP TABLE IF EXISTS main.{_q(table.name)}")
         self._copy_records(conn)
         for table in staged.tables:
@@ -250,20 +250,21 @@ class DataStore:
         for (statement,) in statements[1:]:
             conn.execute(statement)
 
-    def _remove(self, conn: sqlite3.Connection, table: TableEntry) -> None:
+    def _remove(self, conn: sqlite3.Connection, table: TableEntry, joined: str) -> None:
+        """파일의 표를 지운다. ``joined``가 있으면 그 이은 표에서 이 파일의 행만 지운다."""
         dataset_ids = {table.dataset_id}
-        if table.joined and _exists(conn, table.joined):
-            source = self._source_column(conn, table.joined)
+        if joined and _exists(conn, joined):
+            source = self._source_column(conn, joined)
             found = conn.execute(
-                f'SELECT DISTINCT "_etl_dataset_id" FROM {_q(table.joined)} WHERE {_q(source)} = ?',
+                f'SELECT DISTINCT "_etl_dataset_id" FROM {_q(joined)} WHERE {_q(source)} = ?',
                 (table.label,),
             )
             dataset_ids.update(row[0] for row in found.fetchall())
-            conn.execute(f"DELETE FROM {_q(table.joined)} WHERE {_q(source)} = ?", (table.label,))
-            if conn.execute(f"SELECT 1 FROM {_q(table.joined)} LIMIT 1").fetchone() is None:
-                conn.execute(f"DROP TABLE {_q(table.joined)}")
-                self._forget_key_columns(conn, table.joined)
-        elif not table.joined:
+            conn.execute(f"DELETE FROM {_q(joined)} WHERE {_q(source)} = ?", (table.label,))
+            if conn.execute(f"SELECT 1 FROM {_q(joined)} LIMIT 1").fetchone() is None:
+                conn.execute(f"DROP TABLE {_q(joined)}")
+                self._forget_key_columns(conn, joined)
+        elif not joined:
             found = conn.execute(
                 f'SELECT "dataset_id" FROM "{_DATASETS}" WHERE "target_table" = ?', (table.name,)
             )
@@ -327,7 +328,13 @@ class DataStore:
         source_column = joined.source_column or original_ident(
             SOURCE_COLUMN, kind="column", used=set(columns.values())
         )
-        joined = replace(joined, columns=dict(columns), source_column=source_column)
+        joined = JoinedTable(
+            header_key=joined.header_key,
+            name=joined.name,
+            source_column=source_column,
+            columns=dict(columns),
+            masking=joined.masking,
+        )
 
         types = _column_types(conn, table.name)
         wanted = {columns[key]: types[target] for key, target in own.items()}

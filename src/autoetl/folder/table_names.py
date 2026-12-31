@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from autoetl.core.header_rows import mostly_untitled
 from autoetl.core.multi_context import SheetTable
@@ -85,11 +85,11 @@ class FileTableNaming:
         self.parts[name] = part
         return name
 
-    def file_table(self, path: Path) -> str:
+    def file_table(self) -> str:
         return self._name("", self._base)
 
     def sheet_tables(
-        self, path: Path, sheet: str, tables: Sequence[SheetTable], *, has_text: bool
+        self, sheet: str, tables: Sequence[SheetTable], *, has_text: bool
     ) -> list[str | None]:
         if not self._take_forms and is_form_sheet(tables, has_text=has_text):
             self.forms.append(sheet)

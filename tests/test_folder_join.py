@@ -66,16 +66,17 @@ def test_splitting_gives_back_the_same_tables(desk: Desk) -> None:
     asked = _two_months(desk)
     schema = "SELECT name, sql FROM sqlite_master WHERE name LIKE '매출%' ORDER BY name"
     rows = 'SELECT "날짜", "상품", "금액" FROM "매출_1월" ORDER BY 1'
-    before = desk.rows(schema), desk.rows(rows)
+    schema_before, rows_before = desk.rows(schema), desk.rows(rows)
     desk.sync.answer(asked, "together")
     desk.tidy()
     desk.sync.answer(asked, "apart")
     # 파일을 다시 읽기 전에도 표는 나뉘어 있다.
     assert desk.user_tables() == {"매출_1월", "매출_2월"}
-    assert desk.rows(rows) == before[1]
+    assert desk.rows(rows) == rows_before
     desk.tidy()
 
-    assert (desk.rows(schema), desk.rows(rows)) == before
+    assert desk.rows(schema) == schema_before
+    assert desk.rows(rows) == rows_before
     assert desk.rows('SELECT DISTINCT "target_table" FROM "_etl_column_registry" ORDER BY 1') == [
         ("매출_1월",),
         ("매출_2월",),

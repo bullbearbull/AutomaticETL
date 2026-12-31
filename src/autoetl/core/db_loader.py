@@ -3622,7 +3622,7 @@ def load_tables(
     ``_etl_column_registry``, ``_etl_quarantine_rows``)과 행 단위 이력 컬럼
     (``_etl_batch_id``, ``_etl_dataset_id``, ``_etl_loaded_at``)을 함께 생성·기록한다.
 
-    ``naming``을 주면 파일과 시트의 표 이름을 그것이 정한 대로 쓴다.
+    ``naming``은 파일 하나를 넣을 때 그 파일과 시트의 표 이름을 정한다.
     """
     t0 = time.perf_counter()
     norm_engine = _normalize_engine(engine)

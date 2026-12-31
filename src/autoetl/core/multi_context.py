@@ -110,16 +110,16 @@ class SheetTable:
 
 
 class TableNaming(Protocol):
-    """파일과 시트에서 찾은 표의 DB 이름을 부르는 쪽에서 정할 때 쓴다.
+    """파일 하나에서 찾은 표의 DB 이름을 부르는 쪽에서 정할 때 쓴다.
 
     돌려준 이름은 고치지 않고 그대로 쓴다. ``None``이면 그 표를 저장하지 않는다.
     """
 
-    def file_table(self, path: Path) -> str:
+    def file_table(self) -> str:
         """CSV·TSV 파일의 표 이름."""
 
     def sheet_tables(
-        self, path: Path, sheet: str, tables: Sequence[SheetTable], *, has_text: bool
+        self, sheet: str, tables: Sequence[SheetTable], *, has_text: bool
     ) -> Sequence[str | None]:
         """시트에서 찾은 표마다의 이름. ``has_text``는 표 밖에 글이 있는지다."""
 
@@ -381,7 +381,6 @@ class _SheetTableToStore:
 
 def _chosen_sheet_names(
     naming: TableNaming,
-    xlsx_path: Path,
     sheet_title: str,
     page: ParsedPage,
     tables: Sequence[SheetTable],
@@ -390,7 +389,7 @@ def _chosen_sheet_names(
     from autoetl.parser.contracts import ElementKind
 
     has_text = any(block.kind is ElementKind.PARAGRAPH for block in page.blocks)
-    names = naming.sheet_tables(xlsx_path, sheet_title, tables, has_text=has_text)
+    names = naming.sheet_tables(sheet_title, tables, has_text=has_text)
     return {
         table.position: name for table, name in zip(tables, names, strict=True) if name is not None
     }
@@ -426,12 +425,12 @@ def _sheet_tables_to_store(
         found.append(_SheetTableToStore(display, raw_name, titles, rows, title_rows))
     if naming is None or not found:
         return found
-    chosen = _chosen_sheet_names(naming, xlsx_path, sheet_title, page, seen)
+    chosen = _chosen_sheet_names(naming, sheet_title, page, seen)
     return [replace(found[position], raw_name=name) for position, name in chosen.items()]
 
 
 def _file_table_name(path: Path, naming: TableNaming | None) -> str:
-    return path.stem if naming is None else naming.file_table(path)
+    return path.stem if naming is None else naming.file_table()
 
 
 def _stored_table_names(

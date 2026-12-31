@@ -36,7 +36,6 @@ from autoetl.folder.state import (
     shown,
 )
 from autoetl.folder.table_names import FileTableNaming
-from autoetl.parser.adapters import ParserInputError
 
 # 넣는 방법이 바뀌어 모든 파일을 다시 읽어야 하면 하나 올린다.
 _METHOD_VERSION = 1
@@ -158,7 +157,7 @@ class _Pass:
         """새 파일이거나 바뀐 파일이면 읽는다. 아직 바뀌고 있으면 다음으로 미룬다."""
         if entry is not None and not self._needs_reading(entry, seen):
             if entry.gone:
-                self._state.save_file(replace(entry, gone=False, kept=False))
+                self._state.save_file(entry.having(gone=False, kept=False))
         elif seen.path in self._settled:
             self._take(entry, seen)
         else:
@@ -195,8 +194,8 @@ class _Pass:
         return first is None or first.path not in self._view.files or first.sha256 != entry.sha256
 
     def _take(self, entry: FileEntry | None, seen: SeenFile) -> None:
-        base = replace(
-            entry or FileEntry(path=seen.path, kind=seen.kind),
+        known = entry or FileEntry(path=seen.path, kind=seen.kind)
+        base = known.having(
             kind=seen.kind,
             size=seen.size,
             mtime_ns=seen.mtime_ns,
@@ -206,8 +205,7 @@ class _Pass:
         if seen.kind == "unsupported":
             self._remove_made(base)
             self._save(
-                replace(
-                    base,
+                base.having(
                     sha256="",
                     status="unsupported",
                     reason=seen.reason,
@@ -229,12 +227,12 @@ class _Pass:
                 return
             except OSError as exc:
                 reason = _FULL_DISK if exc.errno == errno.ENOSPC else _CANNOT_OPEN
-                self._state.save_file(replace(base, status="retry", reason=reason))
+                self._state.save_file(base.having(status="retry", reason=reason))
                 return
             self._sort_out(base, digest, snapshot)
 
     def _save(self, entry: FileEntry) -> None:
-        self._state.save_file(replace(entry, made_with=self._made_with(entry.kind), attempts=0))
+        self._state.save_file(entry.having(made_with=self._made_with(entry.kind), attempts=0))
         self.result.changed.append(entry.path)
 
     def _sort_out(self, entry: FileEntry, digest: str, snapshot: Path) -> None:
@@ -248,8 +246,7 @@ class _Pass:
         if twin is not None and twin.path in self._view.files:
             self._remove_made(entry)
             self._save(
-                replace(
-                    entry,
+                entry.having(
                     sha256=digest,
                     status="duplicate",
                     reason="",
@@ -263,9 +260,9 @@ class _Pass:
         if twin is not None and not (entry.doc_id or self._state.tables(entry.path)):
             # 이름을 바꾸거나 옮긴 파일이다. 표 이름을 그대로 쓴다.
             self._state.move_file(twin.path, entry.path)
-            entry = replace(entry, doc_id=twin.doc_id)
+            entry = entry.having(doc_id=twin.doc_id)
         attempts = entry.attempts + 1 if same else 1
-        entry = replace(entry, sha256=digest, duplicate_of="", attempts=attempts)
+        entry = entry.having(sha256=digest, duplicate_of="", attempts=attempts)
         self._read(entry, snapshot)
 
     def _twin(self, path: str, digest: str) -> FileEntry | None:
@@ -283,10 +280,10 @@ class _Pass:
 
     def _read(self, entry: FileEntry, snapshot: Path) -> None:
         # 읽다가 프로그램까지 멈추게 하는 파일이 켤 때마다 다시 멈추게 하지 않도록 센다.
-        self._state.save_file(replace(entry, status="reading"))
+        self._state.save_file(entry.having(status="reading"))
         if entry.attempts > _MAX_ATTEMPTS:
             reason = "읽는 동안 프로그램이 여러 번 멈췄습니다. 파일을 고쳐 다시 넣어 주세요."
-            self._save(replace(entry, status="failed", reason=reason))
+            self._save(entry.having(status="failed", reason=reason))
             return
         try:
             if entry.kind == "table":
@@ -296,33 +293,33 @@ class _Pass:
                 doc_id, notes = put_document(
                     self._workspace.documents_db, original, snapshot, old_doc_id=entry.doc_id
                 )
-                done = replace(entry, doc_id=doc_id, notes=tuple(notes))
+                done = entry.having(doc_id=doc_id, notes=tuple(notes))
         except MaskingKeyChangedError as exc:
             self.result.notice = str(exc)
-            self._state.save_file(replace(entry, status="retry", reason=str(exc), attempts=0))
+            self._state.save_file(entry.having(status="retry", reason=str(exc), attempts=0))
         except sqlite3.OperationalError as exc:
             if _is_busy(exc):
-                self._state.save_file(replace(entry, status="retry", reason=_BUSY_DB, attempts=0))
+                self._state.save_file(entry.having(status="retry", reason=_BUSY_DB, attempts=0))
             else:
                 self._fail_unexpectedly(entry, exc)
-        except (InputError, ParserInputError) as exc:
+        except InputError as exc:
             # 읽으려고 뜬 사본의 자리가 아니라 폴더에 있는 이름을 보여 준다.
             reason = str(exc).replace(str(snapshot), snapshot.name)
-            self._save(replace(entry, status="failed", reason=reason))
+            self._save(entry.having(status="failed", reason=reason))
         except UnicodeDecodeError:
             reason = "글자 인코딩을 알 수 없습니다. UTF-8로 저장해 넣어 주세요."
-            self._save(replace(entry, status="failed", reason=reason))
+            self._save(entry.having(status="failed", reason=reason))
         except Exception as exc:
             self._fail_unexpectedly(entry, exc)
         else:
             status: FileStatus = "asking" if self._must_ask(done) else "done"
-            self._save(replace(done, status=status, reason=""))
+            self._save(done.having(status=status, reason=""))
 
     def _fail_unexpectedly(self, entry: FileEntry, exc: Exception) -> None:
         """까닭을 모르는 오류. 파일의 내용이 새지 않게 오류의 종류만 알린다."""
         report_current_exception("folder.read")
         reason = f"읽는 중에 문제가 생겼습니다({type(exc).__name__})."
-        self._save(replace(entry, status="failed", reason=reason))
+        self._save(entry.having(status="failed", reason=reason))
 
     def _must_ask(self, entry: FileEntry) -> bool:
         return bool(entry.forms) and entry.path not in self._state.answers("form")
@@ -343,7 +340,7 @@ class _Pass:
             remove_documents(self._workspace.documents_db, [entry.doc_id])
         if staged is not None or choice:
             self._replace_tables(entry.path, staged, old)
-        return replace(entry, forms=tuple(forms), doc_id=doc_id, notes=())
+        return entry.having(forms=tuple(forms), doc_id=doc_id, notes=())
 
     def _stage(
         self, path: str, snapshot: Path, old: Collection[TableEntry], *, take_forms: bool
@@ -417,7 +414,7 @@ class _Pass:
             if entry.path in self._view.files or self._view.may_hold(entry.path) or entry.gone:
                 continue
             if entry.doc_id or entry.path in with_tables:
-                self._state.save_file(replace(entry, gone=True))
+                self._state.save_file(entry.having(gone=True))
             else:
                 self._state.forget_file(entry.path)
             self.result.changed.append(entry.path)
@@ -578,7 +575,7 @@ class FolderSync:
             if entry.path not in items if items else entry.kept:
                 continue
             if choice == "keep":
-                state.save_file(replace(entry, kept=True))
+                state.save_file(entry.having(kept=True))
                 continue
             if tables := state.tables(entry.path):
                 store.replace_file(None, old=tables, joins={})

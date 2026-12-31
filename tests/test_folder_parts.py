@@ -151,15 +151,15 @@ def test_names_come_from_the_path_and_the_sheet() -> None:
     assert base_name("영업/2031/고객.csv") == "영업_2031_고객"
     naming = FileTableNaming("창고.xlsx", known={}, taken={"창고_재고"})
     table = _sheet(["품번", "수량"], [["a", "1"]] * 4)
-    assert naming.sheet_tables(Path(), "Sheet1", [table], has_text=False) == ["창고"]
-    assert naming.sheet_tables(Path(), "창고", [table], has_text=False) == ["창고_2"]
-    assert naming.sheet_tables(Path(), "재고", [table] * 2, has_text=False) == [
+    assert naming.sheet_tables("Sheet1", [table], has_text=False) == ["창고"]
+    assert naming.sheet_tables("창고", [table], has_text=False) == ["창고_2"]
+    assert naming.sheet_tables("재고", [table] * 2, has_text=False) == [
         "창고_재고_2",
         "창고_재고_2_2",
     ]
     known = {part: name for name, part in naming.parts.items()}
     again = FileTableNaming("창고.xlsx", known=known, taken=set())
-    assert again.sheet_tables(Path(), "재고", [table], has_text=False) == ["창고_재고_2"]
+    assert again.sheet_tables("재고", [table], has_text=False) == ["창고_재고_2"]
 
 
 @pytest.mark.parametrize(
