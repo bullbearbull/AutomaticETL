@@ -25,6 +25,9 @@ jobs:
     env:
       # The project is not installed (installing it would build it); tests import it from src/.
       PYTHONPATH: src
+      # Coverage's default way of measuring in Python 3.12 slows line-heavy code by more than half,
+      # enough for the tests with a time limit to fail on a slow runner. This one reports the same lines.
+      COVERAGE_CORE: sysmon
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
