@@ -82,7 +82,10 @@ def _sql_literal(value: str) -> str:
 def _missing_predicate(column_id: str, markers: frozenset[str] | set[str]) -> str:
     """결측 판정 SQL 조각(리터럴). S2와 같은 규칙 — 마커는 설정 상수다."""
     quoted = quote_identifier(column_id)
-    clauses = [f"{quoted} IS NULL", f"regexp_matches({quoted}, '^\\s*$')"]
+    # S2 프로파일과 같은 결측 판정이다 — 줄바꿈 없는 공백 같은 유니코드
+    # 공백만 있는 값도 결측이다. ASCII \s만 보면 그런 값이 표본에 남아
+    # 타입 판정을 흐린다.
+    clauses = [f"{quoted} IS NULL", f"regexp_matches({quoted}, '^[\\s\\p{{Z}}]*$')"]
     clauses += [f"{quoted} = {_sql_literal(marker)}" for marker in sorted(markers)]
     return " OR ".join(f"({clause})" for clause in clauses)
 
@@ -132,11 +135,21 @@ def _normalize_expression(
     elif rule is NormalizationRule.DECIMAL:
         inner = _decimal_cast_expression(quoted, decimal_scale)
     elif rule is NormalizationRule.FLOAT:
-        inner = f"TRY_CAST({quoted} AS DOUBLE)"
-    elif rule is NormalizationRule.BOOLEAN:
+        # 범위를 넘는 값은 무한대나 0으로 조용히 바뀌므로 NULL로 둔다.
+        # 지수 앞에 0이 아닌 숫자가 있는데 결과가 0이면 언더플로다(`0e5`는 그냥 0이다).
+        casted = f"TRY_CAST({quoted} AS DOUBLE)"
         inner = (
-            f"CASE WHEN lower(trim({quoted})) IN ('y', 'yes', '예', 'o', 'true') THEN TRUE "
-            f"WHEN lower(trim({quoted})) IN ('n', 'no', '아니오', 'x', 'false') THEN FALSE "
+            f"CASE WHEN isfinite({casted}) "
+            f"AND ({casted} <> 0 OR NOT regexp_matches({quoted}, '^[^eE]*[1-9]')) "
+            f"THEN {casted} ELSE NULL END"
+        )
+    elif rule is NormalizationRule.BOOLEAN:
+        # 탐지기는 Python strip으로 탭·줄바꿈까지 떼지만 DuckDB trim은
+        # 떼지 않으므로 공백류를 직접 지운다.
+        trimmed = f"lower(regexp_replace({quoted}, '^[\\s\\p{{Z}}]+|[\\s\\p{{Z}}]+$', '', 'g'))"
+        inner = (
+            f"CASE WHEN {trimmed} IN ('y', 'yes', '예', 'o', 'true') THEN TRUE "
+            f"WHEN {trimmed} IN ('n', 'no', '아니오', 'x', 'false') THEN FALSE "
             "ELSE NULL END"
         )
     elif rule is NormalizationRule.DATE:

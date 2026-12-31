@@ -98,7 +98,6 @@ def parse_page_selection(spec: str) -> tuple[int, ...]:
 
     pages: list[int] = []
     seen: set[int] = set()
-    expanded = 0
     for part in cleaned.split(","):
         token = part.strip()
         if not token:
@@ -115,8 +114,8 @@ def parse_page_selection(spec: str) -> tuple[int, ...]:
             end = _page_number(pieces[1].strip())
             if start < 1 or end < start:
                 raise ParserInputError(f"페이지 범위가 올바르지 않다: '{token}'")
-            expanded += end - start + 1
-            if expanded > _MAX_SELECTED_PAGES:
+            if end - start + 1 > _MAX_SELECTED_PAGES:
+                # 한 범위만으로 상한을 넘으면 쪽 목록을 만들기 전에 거절한다.
                 raise ParserInputError("고른 페이지 수가 너무 많다.")
             for p in range(start, end + 1):
                 if p not in seen:
@@ -131,6 +130,9 @@ def parse_page_selection(spec: str) -> tuple[int, ...]:
             if p not in seen:
                 seen.add(p)
                 pages.append(p)
+        # 겹쳐 쓴 쪽을 뺀 실제로 고른 쪽 수로 상한을 센다.
+        if len(pages) > _MAX_SELECTED_PAGES:
+            raise ParserInputError("고른 페이지 수가 너무 많다.")
     return tuple(pages)
 
 

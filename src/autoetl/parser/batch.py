@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import time
+import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
@@ -96,12 +97,41 @@ _CHUNKS_NAME = "chunks.jsonl"
 _BUNDLE_MARK_VERSION = 1
 
 
+def _normalized_extension(value: str, *, fold_width: bool = False) -> str:
+    """확장자 표기를 점으로 시작하는 소문자 형태로 맞춘다."""
+    cleaned = unicodedata.normalize("NFKC", value) if fold_width else value
+    cleaned = "".join(cleaned.split()).lower().rstrip(".")
+    if not cleaned:
+        return ""
+    return cleaned if cleaned.startswith(".") else f".{cleaned}"
+
+
+def _file_extension(name: str) -> str:
+    """파일 이름 끝 공백·점을 떼고 확장자를 읽는다(단일 파싱과 같은 규칙)."""
+    return _normalized_extension(Path(name.rstrip(" .")).suffix)
+
+
+def _adapter_signature(adapter: object | None) -> dict[str, object] | None:
+    """결과를 바꾸는 어댑터의 이름과 사용 가능 여부를 서명에 넣는다."""
+    if adapter is None:
+        return None
+    try:
+        name = str(getattr(adapter, "name", type(adapter).__qualname__))
+    except Exception:  # 이름 읽기가 실패해도 서명 계산은 이어 간다.
+        name = type(adapter).__qualname__
+    available = getattr(adapter, "available", None)
+    return {"name": name, "available": available if isinstance(available, bool) else None}
+
+
 def _options_signature(
     options: ParseOptions | None,
     chunk_options: ChunkOptions | None,
     *,
     include_chunks: bool,
     plan_only: bool,
+    vision_adapter: VisionParserAdapter | None = None,
+    page_renderer: PageRenderer | None = None,
+    layout_detector: PageLayoutDetector | None = None,
 ) -> str:
     """결과를 바꾸는 옵션만 안전하게 해시한다."""
     opts = options or ParseOptions()
@@ -122,6 +152,12 @@ def _options_signature(
             "include_comments": opts.include_comments,
         },
         "chunk": asdict(chunk_options or ChunkOptions()) if include_chunks else None,
+        "adapters": {
+            # 구조 진단에서는 비전 어댑터를 쓰지 않으므로 서명에서도 뺀다.
+            "vision": None if plan_only else _adapter_signature(vision_adapter),
+            "renderer": _adapter_signature(page_renderer),
+            "layout": _adapter_signature(layout_detector),
+        },
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -261,11 +297,10 @@ def discover_batch_files(
         raise ParserInputError(f"배치 입력 폴더가 존재하지 않는다: {root}")
 
     supported = set(supported_extensions())
-    if include_extensions:
+    if include_extensions is not None:
+        # 빈 목록은 아무것도 고르지 않는다는 뜻이다(None만 전체 허용).
         wanted = {
-            ext.lower() if ext.startswith(".") else f".{ext.lower()}"
-            for ext in include_extensions
-            if ext.strip()
+            _normalized_extension(ext, fold_width=True) for ext in include_extensions if ext.strip()
         }
         allowed = supported & wanted
     else:
@@ -285,16 +320,22 @@ def discover_batch_files(
         rel_parts = p.relative_to(root).parts
         if any(part.startswith(".") for part in rel_parts[:-1]):
             continue
-        if p.suffix.lower() in allowed:
+        if _file_extension(p.name) in allowed:
             found.append(p)
-    found.sort(key=lambda p: p.relative_to(root).as_posix().lower())
+    found.sort(
+        key=lambda p: (
+            p.relative_to(root).as_posix().lower(),
+            p.relative_to(root).as_posix(),
+        )
+    )
     return found
 
 
 def _doc_bundle_dir(out_dir: Path, rel_path: Path, *, disambiguator: str = "") -> Path:
     """동일 폴더의 `a.pdf`와 `a.docx`가 충돌하지 않도록 확장자 접미사를 붙여 출력 경로를 만든다."""
-    ext_tag = rel_path.suffix.lstrip(".").lower() or "doc"
-    leaf = f"{rel_path.stem}__{ext_tag}"
+    ext_tag = _file_extension(rel_path.name).lstrip(".") or "doc"
+    stem = Path(rel_path.name.rstrip(" .")).stem or rel_path.stem
+    leaf = f"{stem}__{ext_tag}"
     if disambiguator:
         leaf = f"{leaf}__{disambiguator}"
     return out_dir / "documents" / rel_path.parent / leaf
@@ -451,16 +492,26 @@ def parse_batch(
         chunk_options,
         include_chunks=include_chunks,
         plan_only=plan_only,
+        vision_adapter=vision_adapter,
+        page_renderer=page_renderer,
+        layout_detector=layout_detector,
     )
 
     rel_paths = [path.relative_to(src_root) for path in files]
     default_dirs = {rel.as_posix(): _doc_bundle_dir(dst_root, rel) for rel in rel_paths}
-    dir_counts = Counter(default_dirs.values())
+
+    # 대소문자와 유니코드 정규화 형태를 구분하지 않는 파일시스템에서도
+    # 번들이 겹치지 않도록 그 기준으로 충돌을 센다.
+    def _collision_key(doc_out: Path) -> str:
+        rel_out = doc_out.relative_to(dst_root).as_posix()
+        return unicodedata.normalize("NFC", rel_out).casefold()
+
+    dir_counts = Counter(_collision_key(doc_out) for doc_out in default_dirs.values())
     bundle_dirs: dict[str, Path] = {}
     for rel in rel_paths:
         rel_posix = rel.as_posix()
         doc_out = default_dirs[rel_posix]
-        if dir_counts[doc_out] > 1:
+        if dir_counts[_collision_key(doc_out)] > 1:
             digest = hashlib.sha256(rel_posix.encode("utf-8")).hexdigest()[:12]
             doc_out = _doc_bundle_dir(dst_root, rel, disambiguator=digest)
         bundle_dirs[rel_posix] = doc_out
@@ -468,7 +519,7 @@ def parse_batch(
     def _process_one(path: Path) -> BatchItemResult:
         rel = path.relative_to(src_root)
         rel_posix = rel.as_posix()
-        fmt = path.suffix.lstrip(".").lower()
+        fmt = _file_extension(path.name).lstrip(".")
         doc_out = bundle_dirs[rel_posix]
         t0 = time.perf_counter()
 

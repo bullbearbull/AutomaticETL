@@ -80,22 +80,64 @@ class _Token:
     end: int
 
 
+def _normalized_with_map(text: str) -> tuple[str, list[int], list[int]]:
+    """NFC로 합친 글과 글자마다 원래 위치를 돌려준다.
+
+    자모로 풀어 쓴 한글(NFD)도 완성형과 같은 토큰이 되게, 결합되는
+    글자끼리는 한 덩어리로 묶어 합친다.
+    """
+    chunks: list[tuple[int, int]] = []
+    for index, char in enumerate(text):
+        attach = bool(chunks) and (
+            unicodedata.combining(char)
+            or unicodedata.category(char).startswith("M")
+            or (
+                0x1160 <= ord(char) <= 0x11FF
+                and (
+                    0x1100 <= ord(text[index - 1]) <= 0x11FF
+                    or (0xAC00 <= ord(text[index - 1]) <= 0xD7A3)
+                )
+            )
+        )
+        if attach:
+            chunks[-1] = (chunks[-1][0], index + 1)
+        else:
+            chunks.append((index, index + 1))
+    normalized: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    for start, end in chunks:
+        piece = unicodedata.normalize("NFC", text[start:end])
+        if len(piece) == 1:
+            starts.append(start)
+            ends.append(end)
+        else:
+            # 한 글자로 합쳐지지 않으면 그대로 둔다. 여러 토큰이 같은 자리를 가리키면 글이 겹친다.
+            piece = text[start:end]
+            starts.extend(range(start, end))
+            ends.extend(range(start + 1, end + 1))
+        normalized.append(piece)
+    return "".join(normalized), starts, ends
+
+
 def _tokenize(text: str) -> list[_Token]:
+    normalized, starts, ends = _normalized_with_map(text)
     tokens: list[_Token] = []
-    for match in _TOKEN_RE.finditer(text):
+    for match in _TOKEN_RE.finditer(normalized):
         raw = match.group(0)
-        start, end = match.span()
+        norm_start, norm_end = match.span()
+        start, end = starts[norm_start], ends[norm_end - 1]
         if match.lastgroup == "hangul":
             particle = _PARTICLE_RE.fullmatch(raw)
             if particle is not None and len(particle.group("stem")) >= 1:
                 stem = particle.group("stem")
                 suffix = particle.group("particle")
-                cut = start + len(stem)
-                tokens.append(_Token(stem, stem, start, cut))
-                tokens.append(_Token(suffix, suffix, cut, end))
+                cut = ends[norm_start + len(stem) - 1]
+                tokens.append(_Token(text[start:cut], stem, start, cut))
+                tokens.append(_Token(text[cut:end], suffix, cut, end))
                 continue
-        key = raw if match.lastgroup == "space" else unicodedata.normalize("NFKC", raw)
-        tokens.append(_Token(raw, key, start, end))
+        key = text[start:end] if match.lastgroup == "space" else unicodedata.normalize("NFKC", raw)
+        tokens.append(_Token(text[start:end], key, start, end))
     return tokens
 
 
@@ -133,7 +175,7 @@ def _unaligned_parts(old: str, new: str, *, ignore_layout: bool) -> tuple[TextPa
 
 def _comparable(tokens: list[_Token], *, ignore_layout: bool) -> tuple[list[_Token], list[str]]:
     if not ignore_layout:
-        return tokens, [token.text for token in tokens]
+        return tokens, [unicodedata.normalize("NFC", token.text) for token in tokens]
     kept = [token for token in tokens if token.key and not token.key.isspace()]
     return kept, [token.key for token in kept]
 

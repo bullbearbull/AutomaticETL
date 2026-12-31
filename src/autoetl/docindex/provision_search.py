@@ -196,7 +196,8 @@ def _query_article_reference(
     match = matches[0]
     paragraph = int(match.group(3)) if match.group(3) is not None else None
     item = int(match.group(4)) if match.group(4) is not None else None
-    in_supplement = query[: match.start()].rstrip().endswith("부칙")
+    # "부칙의 제2조", "부칙: 제2조"도 부칙의 조항을 묻는 것이다.
+    in_supplement = bool(re.search(r"부칙\s*(?:의|[:\uff1a])?\s*$", query[: match.start()]))
     return _ArticleReference(
         int(match.group(1)), int(match.group(2) or 0), paragraph, item, in_supplement
     )
@@ -211,7 +212,7 @@ def _query_terms(
     """조항 번호를 뺀 나머지에서 찾는 말을 고른다."""
     rest = _without_spans(query, matches)
     if reference is not None and reference.in_supplement:
-        rest = rest.replace("부칙", " ", 1)
+        rest = re.sub(r"부칙\s*(?:의|[:\uff1a])?", " ", rest, count=1)
     terms = _expand_terms(rest, synonyms)
     if reference is None:
         return terms

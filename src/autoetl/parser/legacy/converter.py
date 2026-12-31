@@ -8,6 +8,7 @@ LibreOffice가 없으면 각 어댑터의 무의존성 순수 Python MS-CFB 네�
 
 from __future__ import annotations
 
+import math
 import subprocess
 import tempfile
 from pathlib import Path
@@ -52,6 +53,13 @@ def convert_legacy_office_document(
     fmt = target_format.strip().lower().lstrip(".")
     if not fmt:
         raise ParserInputError("변환 대상 형식이 비어 있다.")
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+    ):
+        raise ParserInputError("변환 제한 시간이 올바르지 않다.")
 
     soffice = find_libreoffice_binary(binary)
     if soffice is None:

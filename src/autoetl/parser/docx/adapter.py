@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from autoetl.parser.adapters import (
     LayoutDetectionInput,
     NoopLayoutDetector,
+    NoopVisionAdapter,
     PageLayoutDetector,
     PageRenderer,
     ParseOptions,
@@ -218,10 +220,11 @@ class DocxDocumentAdapter:
             metadata = pkg.read_metadata(page_count=total_pages)
 
         if options.pages is not None:
-            invalid = [p for p in options.pages if p < 1 or p > total_pages]
-            if invalid:
+            if not options.pages or any(
+                type(p) is not int or p < 1 or p > total_pages for p in options.pages
+            ):
                 raise ParserInputError(
-                    f"선택한 페이지 번호가 문서 범위(1~{total_pages})를 벗어났다: {invalid}"
+                    f"선택한 페이지 번호가 문서 범위(1~{total_pages})를 벗어났다."
                 )
             selected_set = set(options.pages)
             target_pages = [p for p in raw_pages if p.page_number in selected_set]
@@ -289,6 +292,13 @@ class DocxDocumentAdapter:
             options,
             layout_detector=layout_detector,
         )
+        # 크롭을 저장하지 않아도 비전에는 그림을 건넨다.
+        if (
+            vision_adapter is not None
+            and not isinstance(vision_adapter, NoopVisionAdapter)
+            and not options.extract_crops
+        ):
+            options = replace(options, extract_crops=True, crop_dir=None)
 
         parsed_pages: list[ParsedPage] = []
         all_tables: list[ExtractedTable] = []

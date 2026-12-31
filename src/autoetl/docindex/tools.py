@@ -76,6 +76,15 @@ def _top_k(args: Mapping[str, Any]) -> int:
         raise ParserInputError("문서 도구 인자는 정수여야 합니다: 'top_k'") from None
 
 
+def _expand_synonyms(
+    synonyms: Mapping[str, Sequence[str]] | None,
+) -> Mapping[str, Sequence[str]] | None:
+    """단어 하나를 글로 준 동의어 값도 한 개로 본다."""
+    if synonyms is None:
+        return None
+    return {key: [words] if isinstance(words, str) else words for key, words in synonyms.items()}
+
+
 def _synonyms(args: Mapping[str, Any]) -> Mapping[str, Sequence[str]] | None:
     """`synonyms`를 검색이 받는 사전 모양으로 바꾼다. 단어 하나를 글로 준 것도 한 개로 본다."""
     value = args.get("synonyms")
@@ -152,7 +161,7 @@ class DocumentToolkit:
             top_k=max(1, min(20, int(top_k))),
             doc_id=self._known_doc_id(doc_id),
             reranker=self._reranker,
-            synonyms=synonyms,
+            synonyms=_expand_synonyms(synonyms),
         )
         return pack.model_dump(mode="json")
 

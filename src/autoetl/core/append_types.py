@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Context, Decimal
 from typing import Any
 
@@ -68,6 +69,11 @@ _FORMS = {
 }
 
 _LEADING_ZERO_RE = re.compile(r"[+-]?0\d")
+# 마이크로초보다 잘게 적은 소수 초.
+_FRACTION_RE = re.compile(r"\.(\d{7,})(?!\d)")
+# 전각 기호와 통화 표시를 반각으로 접는 표.
+_FULL_WIDTH = {chr(code): chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)}
+_FULL_WIDTH["￦"] = "₩"
 # SQLite가 숫자 열에 넣으면서 다른 모양으로 바꾸는 글자: 0으로 시작하는 수, 지수로 적은 수,
 # 64비트를 넘는 정수.
 _RESHAPED_RES = (
@@ -115,7 +121,7 @@ class Fit:
         if found is not None:
             return found
         reshaped = self.stored.kind in {*_NUMBERS, PhysicalType.BOOLEAN} and any(
-            shape.fullmatch(text.strip()) for shape in _RESHAPED_RES
+            shape.fullmatch(_fold(text.strip())) for shape in _RESHAPED_RES
         )
         if self.stored.flexible and not reshaped:
             return True, text, _KEPT
@@ -129,6 +135,8 @@ class Fit:
             # 숫자나 날짜로 읽은 값의 앞뒤 공백은 값이 아니다.
             kept = text if self.source is PhysicalType.STRING else text.strip()
             return None if any(len(kept) > limit for limit in self.stored.size) else _fits(kept)
+        # 글자가 아닌 열에서는 전각으로 적은 값도 반각과 같은 값으로 읽는다.
+        text = _fold(text)
         if kind is PhysicalType.BOOLEAN:
             word = canonical_key_value(text, kind.value, False) or text.strip()
             answer = _ANSWERS.get(word)
@@ -185,6 +193,9 @@ class Fit:
         zoned = getattr(found, "tzinfo", None) is not None
         if found is None or (zoned and kind is not PhysicalType.TIMESTAMPTZ):
             return None
+        found, note = _rounded_moment(text, found, note)
+        if found is None:
+            return None
         return True, found.isoformat() if self.stored.flexible else found, note
 
     def _read_date(self, text: str) -> tuple[date | None, str]:
@@ -207,6 +218,34 @@ class Fit:
 
 def _fits(value: Any) -> _Cell:
     return True, value, ""
+
+
+def _fold(text: str) -> str:
+    """전각 글자와 다른 숫자를 반각으로 접는다."""
+    folded = []
+    for char in text:
+        digit = unicodedata.decimal(char, None)
+        folded.append(str(digit) if digit is not None else _FULL_WIDTH.get(char, char))
+    return "".join(folded)
+
+
+def _rounded_moment(text: str, found: date | time, note: str) -> tuple[date | time | None, str]:
+    """마이크로초보다 잘게 적은 소수 초를 반올림하고 그 사실을 알린다."""
+    fraction = _FRACTION_RE.search(text)
+    if fraction is None or not isinstance(found, (datetime, time)):
+        return found, note
+    tail = fraction.group(1)[6:]
+    if not tail.strip("0"):
+        return found, note
+    if tail[0] < "5":
+        return found, _ROUNDED
+    if isinstance(found, datetime):
+        # 마지막 날의 마지막 시각은 더 올릴 수 없다.
+        last = found.replace(tzinfo=None) == datetime.max
+        return (None if last else found + timedelta(microseconds=1)), _ROUNDED
+    moment = datetime.combine(date.min, found) + timedelta(microseconds=1)
+    # 자정을 넘겨 반올림되는 시각은 시각 열에 담을 수 없다.
+    return (moment.time() if moment.date() == date.min else None), _ROUNDED
 
 
 @dataclass(frozen=True)

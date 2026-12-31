@@ -55,6 +55,10 @@ def pattern_mask(value: str) -> str:
             return "9"
         if ch.isascii() and ch.isalpha():
             return "A" if ch.isupper() else "a"
+        if "\uff21" <= ch <= "\uff3a":  # 전각 영문 대문자
+            return "A"
+        if "\uff41" <= ch <= "\uff5a":  # 전각 영문 소문자
+            return "a"
         code = ord(ch)
         if (
             0xAC00 <= code <= 0xD7A3

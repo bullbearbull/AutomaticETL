@@ -172,13 +172,16 @@ def _fetch_non_missing_strings(
     ctx: AnalysisContext,
     col_id: str,
     limit: int = _SAMPLE_LIMIT,
+    *,
+    distinct: bool = False,
 ) -> list[str]:
     quoted = quote_identifier(col_id)
     markers_sql = ", ".join(
         "'" + m.replace("'", "''") + "'" for m in sorted(DEFAULT_MISSING_MARKERS)
     )
+    distinct_sql = "DISTINCT " if distinct else ""
     rows = ctx.connection.execute(
-        f"SELECT {quoted} FROM {RAW_TABLE} "
+        f"SELECT {distinct_sql}{quoted} FROM {RAW_TABLE} "
         f"WHERE {quoted} IS NOT NULL "
         f"AND NOT regexp_matches({quoted}, '^[\\s\\p{{Z}}]*$') "
         f"AND {quoted} NOT IN ({markers_sql}) "
@@ -316,9 +319,16 @@ def classify_table_columns(
                     reasons.append(f"도메인 코드/식별자({sem.value})")
             else:
                 # 일반 문자열: 먼저 서열 범주 여부와 규칙성 패턴 분해 모두 확인
-                distinct_sample = list(dict.fromkeys(v.strip() for v in sample_strs if v.strip()))
+                # 정렬된 표에서는 표본 뒤쪽에만 다른 범주가 있을 수 있어 고유값을 따로 본다.
                 if prof.unique_count <= 20:
-                    ordinal_order = detect_ordinal_order(distinct_sample)
+                    distinct_values = _fetch_non_missing_strings(
+                        ctx, col_id, limit=21, distinct=True
+                    )
+                    distinct_sample = list(
+                        dict.fromkeys(v.strip() for v in distinct_values if v.strip())
+                    )
+                    if len(distinct_sample) <= 20:
+                        ordinal_order = detect_ordinal_order(distinct_sample)
 
                 if ordinal_order:
                     category = ColumnRoleCategory.CATEGORICAL_ORDINAL

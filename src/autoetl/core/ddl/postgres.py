@@ -145,6 +145,12 @@ def _identifier_map(names: Sequence[str]) -> dict[str, str]:
     return safe
 
 
+def _check_schema(schema: str | None) -> None:
+    """스키마 이름이 비었거나 63바이트를 넘으면 실패 닫힘."""
+    if schema is not None and (not schema or len(schema.encode("utf-8")) > MAX_IDENTIFIER_BYTES):
+        raise ValueError("스키마 이름이 올바르지 않다")
+
+
 def _parse_foreign_key(spec: str) -> tuple[str, str]:
     """계약 FK 지정 '테이블(컬럼)'을 (테이블, 컬럼)으로 나눈다."""
     matched = _FK_SPEC.match(spec.strip())
@@ -242,9 +248,12 @@ def _postgres_type(
     - string: 전수 관측 최대 길이+20의 VARCHAR(n). 관측이 표본이거나 길이를
       모르거나 상한을 넘으면 TEXT.
     """
+    kind = column.physical_type
+    if column.is_identity and (kind is not PhysicalType.INTEGER or column.key_hash_source_type):
+        # IDENTITY는 정수 타입에만 붙을 수 있다 — 잘못된 DDL을 만들지 않는다.
+        raise ValueError("IDENTITY는 정수 컬럼에만 쓸 수 있다")
     if column.key_hash_source_type is not None:
         return exp.DataType.build("TEXT", dialect="postgres")
-    kind = column.physical_type
     if kind is PhysicalType.INTEGER:
         if column.is_identity:
             return exp.DataType.build("BIGINT", dialect="postgres")
@@ -365,6 +374,7 @@ def build_column_comment_ddl(
 
     ``comments``는 ``(table_name, target_column, comment_text)`` 튜플 목록이다.
     """
+    _check_schema(schema)
     stmts: list[str] = []
     for table_name, column_name, comment_text in comments:
         col_ref = exp.Column(
@@ -412,8 +422,7 @@ def generate_ddl(
         for _, parent, parent_columns in _fk_references(table, parents):
             all_names.append(parent)
             all_names.extend(parent_columns)
-    if schema is not None and len(schema.encode("utf-8")) > MAX_IDENTIFIER_BYTES:
-        raise ValueError("스키마 이름이 63바이트를 넘는다")
+    _check_schema(schema)
     safe = _identifier_map(all_names)
 
     statements: list[str] = []
@@ -505,6 +514,7 @@ def verify_ddl(
     PK 컬럼은 PostgreSQL이 NOT NULL로 다루므로 명시 여부는 물지 않는다.
     통과하면 테이블별 요약을 돌려준다(S10 검증이 쓴다).
     """
+    _check_schema(schema)
     statements = [stmt for stmt in sqlglot_parse(ddl, read="postgres") if stmt is not None]
     expected_tables = _topological_tables(candidate.tables)
     parents = {table.name: table for table in expected_tables}
@@ -528,8 +538,8 @@ def verify_ddl(
         if not isinstance(create_schema, exp.Schema):
             raise ValueError(f"CREATE가 스키마 정의가 아니다: {table.name}")
         target = create_schema.this
-        if schema is not None and target.db != schema:
-            raise ValueError(f"스키마 한정 불일치: {target.db!r}")
+        if target.db != (schema or ""):
+            raise ValueError("스키마 한정이 다르다")
         if target.name != safe[table.name]:
             raise ValueError(f"테이블 이름 불일치: {target.name!r} vs {safe[table.name]!r}")
         column_defs = [e for e in create_schema.expressions if isinstance(e, exp.ColumnDef)]
@@ -564,8 +574,8 @@ def verify_ddl(
             reference = e.args["reference"]
             parent_schema = reference.this
             parent_table = parent_schema.this
-            if schema is not None and parent_table.db != schema:
-                raise ValueError(f"FK 스키마 한정 불일치: {parent_table.db!r} vs {schema!r}")
+            if parent_table.db != (schema or ""):
+                raise ValueError("FK 스키마 한정이 다르다")
             actual_fks.append(
                 (
                     [c.name for c in e.expressions],

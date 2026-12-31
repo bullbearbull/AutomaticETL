@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from decimal import Decimal, DecimalException, getcontext
 from pathlib import Path
+from urllib.parse import unquote
 
 from autoetl.parser._zip import ZIP_MEMBER_ERRORS, has_zip_sentinel, open_zip
 from autoetl.parser.adapters import ParserInputError
@@ -448,6 +449,10 @@ class XlsxPackage:
         self._name_map: dict[str, str] = {
             _normalize_part_path(name).lower(): name for name in self._zf.namelist()
         }
+        # 대소문자만 다른 파트가 함께 있으면 정확히 일치하는 이름을 먼저 쓴다.
+        self._exact_name_map: dict[str, str] = {}
+        for name in self._zf.namelist():
+            self._exact_name_map.setdefault(_normalize_part_path(name), name)
         self._xml_cache: dict[str, ET.Element | None] = {}
         self._rels_cache: dict[str, dict[str, Relationship]] = {}
         self._shared_strings_cache: list[str] | None = None
@@ -464,8 +469,16 @@ class XlsxPackage:
         self.close()
 
     def _resolve_member(self, part_path: str) -> str | None:
-        norm = _normalize_part_path(part_path).lower()
-        return self._name_map.get(norm)
+        norm = _normalize_part_path(part_path)
+        # 다른 프로그램은 관계 대상의 공백 등을 퍼센트 인코딩해 적기도 한다.
+        for candidate in (norm, unquote(norm)):
+            member = self._exact_name_map.get(candidate)
+            if member is not None:
+                return member
+            member = self._name_map.get(candidate.lower())
+            if member is not None:
+                return member
+        return None
 
     def has_part(self, part_path: str) -> bool:
         return self._resolve_member(part_path) is not None

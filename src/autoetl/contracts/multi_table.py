@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import Field, NonNegativeInt
+from pydantic import Field, NonNegativeInt, model_validator
 
 from autoetl.contracts.column_types import TypeAssignment
 from autoetl.contracts.common import (
@@ -288,6 +288,21 @@ class SchemaOverrideSpec(ContractModel):
         default=True,
         description="디폴트 데이터 관리 테이블(_etl_load_batches/_etl_datasets 등) 자동 생성 여부",
     )
+
+    @model_validator(mode="after")
+    def _check_duplicate_columns(self) -> SchemaOverrideSpec:
+        """같은 컬럼 확정과 같은 저장 이름은 겹쳐 적을 수 없다."""
+        sources = [(item.table, item.source_column) for item in self.columns]
+        if len(set(sources)) != len(sources):
+            raise ValueError("같은 컬럼을 두 번 확정할 수 없습니다")
+        targets = [
+            (item.table, item.target_column)
+            for item in self.columns
+            if item.target_column is not None
+        ]
+        if len(set(targets)) != len(targets):
+            raise ValueError("같은 표에서 저장 컬럼명을 겹쳐 고를 수 없습니다")
+        return self
 
 
 class EmbeddedValueSource(ContractModel):

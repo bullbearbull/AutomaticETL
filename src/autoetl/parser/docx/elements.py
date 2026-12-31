@@ -1828,7 +1828,7 @@ def _extract_docx_table(
         is_hdr_tr = False
         grid_before = 0
         if tr_pr is not None:
-            if tr_pr.find(qn(NS_W, "tblHeader")) is not None:
+            if (tbl_hdr := tr_pr.find(qn(NS_W, "tblHeader"))) is not None and toggle_is_on(tbl_hdr):
                 is_hdr_tr = True
             gb_el = tr_pr.find(qn(NS_W, "gridBefore"))
             if gb_el is not None:

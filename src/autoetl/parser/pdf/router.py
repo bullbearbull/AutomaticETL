@@ -119,7 +119,8 @@ def build_page_route_decision(
     reasons: list[str] = []
     warnings: list[str] = []
 
-    if text_quality.total_chars >= 15 and text_quality.garbage_ratio >= 0.35:
+    broken_text = text_quality.total_chars >= 15 and text_quality.garbage_ratio >= 0.35
+    if broken_text:
         warnings.append(
             f"텍스트 레이어 깨짐 비율이 높다({text_quality.garbage_ratio:.0%}) — "
             "내장 텍스트 대신 OCR/VLM 재추출을 권장한다."
@@ -128,6 +129,7 @@ def build_page_route_decision(
     # 페이지 구조 유형 결정(우선순위 명확)
     if (
         body_usable_char_count < 5
+        and not broken_text
         and metrics.non_decorative_image_count == 0
         and metrics.table_count == 0
         and metrics.non_table_vector_count < 4
@@ -146,6 +148,20 @@ def build_page_route_decision(
             f"이미지 점유율 {metrics.image_coverage:.0%}, "
             f"유효 텍스트 {metrics.usable_char_count}자(깨짐 {metrics.garbage_char_ratio:.0%}) → "
             "전체 스캔/이미지 페이지"
+        )
+    elif (
+        broken_text
+        and body_usable_char_count < 5
+        and metrics.non_decorative_image_count == 0
+        and metrics.table_count == 0
+    ):
+        # 글자는 있으나 깨져 읽을 수 없는 쪽은 빈 쪽이 아니라 다시 읽어야 하는 쪽이다.
+        category = PageCategory.SCANNED_IMAGE
+        primary_strategy = ParseStrategy.VLM_FULL_PAGE
+        confidence = 0.85
+        reasons.append(
+            f"텍스트 레이어 깨짐 {metrics.garbage_char_ratio:.0%}, "
+            f"유효 텍스트 {metrics.usable_char_count}자 → 전체 페이지 재추출"
         )
     elif metrics.table_count >= 1 and (table_area_ratio >= 0.35 or table_span_ratio >= 0.55):
         category = PageCategory.TABLE_HEAVY
@@ -285,7 +301,7 @@ def build_page_route_decision(
         reasons=reasons,
         metrics=metrics,
         regions=regions,
-        requires_vision=len(visuals) > 0,
+        requires_vision=len(visuals) > 0 or category == PageCategory.SCANNED_IMAGE,
         warnings=warnings,
     )
 

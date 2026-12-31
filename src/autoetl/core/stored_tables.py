@@ -100,19 +100,33 @@ class ColumnType:
     flexible: bool = False
 
 
+def _type_size(numbers: str) -> tuple[int, ...] | None:
+    """괄호 안의 한도를 읽는다. 숫자가 아닌 한도가 섞이면 None이다."""
+    parts = [part.strip() for part in numbers.split(",")]
+    if any(not part.isascii() or not part.isdigit() or len(part) > 9 for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
 def parse_column_type(label: str) -> ColumnType | None:
     """형식 이름을 읽는다. 적재기가 만들지 않는 형식이면 None이다."""
-    name, _, rest = label.strip().lower().partition("(")
-    numbers, _, ending = rest.partition(")")
+    name, opening, rest = label.strip().lower().partition("(")
+    numbers, closing, ending = rest.partition(")")
     found = _TYPE_NAMES.get(" ".join(f"{name} {ending}".split()))
-    if found is None:
+    if found is None or "(" in ending or ")" in ending:
         return None
     kind, short = found
+    size = _type_size(numbers) if opening else ()
+    if size is None or (opening and not closing):
+        return None
+    if kind is PhysicalType.STRING and (len(size) > 1 or (size and size[0] == 0)):
+        return None
+    if kind is PhysicalType.DECIMAL and size and (len(size) > 2 or size[0] == 0):
+        return None
     if kind is PhysicalType.INTEGER:
         return ColumnType(kind, short, (_INTEGER_BITS[short],))
     if kind not in {PhysicalType.STRING, PhysicalType.DECIMAL}:
         return ColumnType(kind, short)
-    size = tuple(int(number) for number in numbers.split(",") if number.strip())
     if kind is PhysicalType.DECIMAL and len(size) == 1:
         # 소수 자릿수를 적지 않으면 0이다.
         size = (*size, 0)
@@ -289,7 +303,9 @@ def _maybe_numbered(
     key: Sequence[str], types: Mapping[str, str], known: Iterable[str]
 ) -> frozenset[str]:
     """값이 어디서 오는지(`known`: 기록, 기본값, 자동 번호) 알 수 없는 정수 키 열을 찾는다."""
-    return frozenset(c for c in set(key).difference(known) if types[c].endswith(_INTEGER_ENDINGS))
+    return frozenset(
+        c for c in set(key).difference(known) if c in types and types[c].endswith(_INTEGER_ENDINGS)
+    )
 
 
 def _unique_sets(
@@ -383,9 +399,24 @@ def _sqlite_numbered(
         str(r[1]) == key[0] and int(r[3])
         for r in catalog.fetchall(f"PRAGMA table_info({quote_identifier(table)})")
     )
-    counts_up = re.search(r"\bAUTOINCREMENT\b", definition, re.IGNORECASE) is not None
+    counts_up = _sqlite_counts_up(definition, key[0])
     came_from_file = not_null and not counts_up and key[0] in roles
     return frozenset() if came_from_file else frozenset(key)
+
+
+def _sqlite_counts_up(definition: str, column: str) -> bool:
+    """키 열에 AUTOINCREMENT가 붙었는지 본다. 열 이름이나 기본값의 글자는 세지 않는다."""
+    try:
+        tree = sqlglot.parse_one(definition, read="sqlite")
+    except SqlglotError:
+        tree = None
+    if not isinstance(tree, exp.Create):
+        return re.search(r"\bAUTOINCREMENT\b", definition, re.IGNORECASE) is not None
+    return any(
+        ascii_lower(found.name) == ascii_lower(column)
+        and found.find(exp.AutoIncrementColumnConstraint) is not None
+        for found in tree.find_all(exp.ColumnDef)
+    )
 
 
 def _sqlite_links(catalog: Catalog, table: str) -> dict[str, tuple[str, str]]:
@@ -511,14 +542,17 @@ def _read_postgres(catalog: Catalog, table: str) -> StoredTable:
         for name, _, default, identity, _ in columns
         if identity is not None or str(default or "").lower().startswith(_SEQUENCE_DEFAULT)
     }
+    types = {str(r[0]): str(r[1]).strip().lower() for r in columns}
+    roles = _recorded_roles(catalog, table)
+    known = [str(name) for name, _, default, identity, _ in columns if default or identity]
     return StoredTable(
         name=table,
-        types={str(r[0]): str(r[1]).strip().lower() for r in columns},
+        types=types,
         exact_names=True,
         primary_key=key,
         required=frozenset(catalog.required_columns(table)),
         numbered_by_db=frozenset(c for c in key if c in numbered),
-        numbered_by_loader=_numbered_by_loader(key, _recorded_roles(catalog, table)),
+        numbered_by_loader=_numbered_by_loader(key, roles),
         computed=frozenset(
             str(name)
             for name, _, _, identity, generated in columns
@@ -530,6 +564,7 @@ def _read_postgres(catalog: Catalog, table: str) -> StoredTable:
             for rows in links.values()
             if len(rows) == 1 and rows[0][3] is not None
         },
+        maybe_numbered=_maybe_numbered(key, types, [*known, *roles]),
     )
 
 

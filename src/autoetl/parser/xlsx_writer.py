@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import secrets
@@ -362,6 +363,13 @@ def write_xlsx_workbook(out_path: Path, sheets: Sequence[XlsxSheet]) -> None:
         raise ValueError("엑셀 파일에는 시트가 하나 이상 있어야 한다.")
     for sheet in sheets:
         check_xlsx_sheet_limits(sheet.rows)
+    # 링크는 따라가 대상에 쓰고, 쓰기를 막아 둔 파일은 바꾸지 않는다.
+    if out_path.is_symlink():
+        out_path = Path(os.path.realpath(out_path))
+    if out_path.exists() and (
+        not os.access(out_path, os.W_OK) or not out_path.stat().st_mode & 0o222
+    ):
+        raise PermissionError(errno.EACCES, "쓰기를 막아 둔 파일은 바꾸지 않는다.")
 
     names = _safe_sheet_names([sheet.name for sheet in sheets])
     styles = _StyleBook()

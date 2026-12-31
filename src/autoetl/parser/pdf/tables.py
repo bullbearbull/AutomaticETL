@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -25,9 +26,10 @@ from autoetl.parser.pdf.geometry import (
 )
 from autoetl.parser.pdf.layout import in_top_page_number_zone
 
-_NUMERIC_CELL_PREFIX_CHARS = frozenset("₩$€¥£+-±~≈(")
-_NUMERIC_CELL_BODY_CHARS = frozenset(",./:-%")
-_NUMERIC_CELL_TAIL_CHARS = frozenset("원개명건회배조억만천%)")
+# 전각 기호도 반각과 같은 수치 표기로 본다.
+_NUMERIC_CELL_PREFIX_CHARS = frozenset("₩$€¥£+-±~≈(\uff0d\uff0b\uff04\uffe5\uffe1\uff5e\uff08")
+_NUMERIC_CELL_BODY_CHARS = frozenset(",./:-%\uff0c\uff0e\uff0f\uff1a\uff0d\uff05")
+_NUMERIC_CELL_TAIL_CHARS = frozenset("원개명건회배조억만천%)\uff05\uff09")
 _CODE_CELL_RE = re.compile(r"^[A-Z0-9][A-Z0-9_\-./]{1,15}$")
 
 
@@ -119,6 +121,25 @@ def _cluster_coords(values: list[float], tol: float = 2.5) -> list[float]:
         else:
             clusters.append([val])
     return [sum(c) / len(c) for c in clusters]
+
+
+def _collapse_close_boundaries(values: list[float], min_gap: float = 6.0) -> list[float]:
+    """글자가 들어갈 수 없을 만큼 가까운 격자 경계를 하나로 합친다.
+
+    이중선 테두리는 두 선이 몇 pt 간격으로 나란히 그어지는데, 이를 각각 행·열 경계로
+    삼으면 빈 행·빈 열이 하나씩 생긴다. 간격이 `min_gap`보다 작은 경계 묶음은 평균
+    위치의 경계 하나로 합친다.
+    """
+    if not values:
+        return []
+    ordered = sorted(values)
+    groups: list[list[float]] = [[ordered[0]]]
+    for val in ordered[1:]:
+        if val - groups[-1][-1] < min_gap:
+            groups[-1].append(val)
+        else:
+            groups.append([val])
+    return [sum(g) / len(g) for g in groups]
 
 
 def _rect_edge_segments(rect: RawVectorRect) -> tuple[_HSeg, _HSeg]:
@@ -296,7 +317,8 @@ def _join_spans_text(spans: list[RawTextSpan]) -> str:
             cur_txt = cur_sp.text.strip()
             if not cur_txt:
                 continue
-            has_explicit_space = prev_sp.text.endswith(" ") or cur_sp.text.startswith(" ")
+            # 줄바꿈 없는 공백·전각 공백 같은 특수 공백도 낱말 사이 띄움으로 본다.
+            has_explicit_space = prev_sp.text[-1:].isspace() or cur_sp.text[:1].isspace()
             if has_explicit_space or gap > max(1.5, cur_sp.font_size * 0.18):
                 parts.append(" " + cur_txt)
             else:
@@ -618,8 +640,8 @@ def _detect_ruled_grid_tables(
     ]
 
     for _, _, hs, vs in components:
-        ys = _cluster_coords([s.y for s in hs], tol=3.0)
-        xs = _cluster_coords([s.x for s in vs], tol=3.0)
+        ys = _collapse_close_boundaries(_cluster_coords([s.y for s in hs], tol=3.0))
+        xs = _collapse_close_boundaries(_cluster_coords([s.x for s in vs], tol=3.0))
 
         # 세로 외곽선이 생략된 좌·우 끝 열(열린 표: 가로선이 세로선 바깥까지 뻗음) 복원
         min_hx0 = min(h.x0 for h in hs)
@@ -771,7 +793,7 @@ def _detect_ruled_grid_tables(
                             eff_hs.append(_HSeg(y=cy, x0=ix0, x1=ix1))
                             added_shaded_h = True
             if added_shaded_h:
-                ys = _cluster_coords([s.y for s in eff_hs], tol=3.0)
+                ys = _collapse_close_boundaries(_cluster_coords([s.y for s in eff_hs], tol=3.0))
                 n_rows = len(ys) - 1
                 ttop, tbot = ys[0], ys[-1]
                 table_height = max(1.0, tbot - ttop)
@@ -796,6 +818,15 @@ def _detect_ruled_grid_tables(
             ):
                 used_boxes.append(tbox)
             continue
+
+        # 스팬마다 중심이 속한 격자 칸 하나만 정해, 경계에 중심이 걸친 글자가
+        # 양쪽 셀에 겹쳐 들어가지 않게 한다. 병합 셀은 그 칸들을 품은 만큼 가져간다.
+        span_units: dict[int, tuple[int, int]] = {}
+        for idx in in_table_indices:
+            sp = page.spans[idx]
+            unit_r = min(max(bisect_right(ys, sp.y_center) - 1, 0), n_rows - 1)
+            unit_c = min(max(bisect_right(xs, sp.x_center) - 1, 0), n_cols - 1)
+            span_units[idx] = (unit_r, unit_c)
 
         # 병합 셀 탐지: 점유 배열을 돌며 오른쪽/아래쪽 내부 경계선 부재를 확인
         visited = [[False] * n_cols for _ in range(n_rows)]
@@ -839,16 +870,7 @@ def _detect_ruled_grid_tables(
                 cell_spans = [
                     page.spans[idx]
                     for idx in in_table_indices
-                    if rect_contains_center(
-                        cell_rect,
-                        (
-                            page.spans[idx].x0,
-                            page.spans[idx].top,
-                            page.spans[idx].x1,
-                            page.spans[idx].bottom,
-                        ),
-                        margin=1.0,
-                    )
+                    if r <= span_units[idx][0] <= r_end and c <= span_units[idx][1] <= c_end
                 ]
                 cell_text = _join_spans_text(cell_spans)
                 for sp in cell_spans:

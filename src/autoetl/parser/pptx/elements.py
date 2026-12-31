@@ -482,6 +482,14 @@ def _auto_number_format(auto: ET.Element) -> tuple[str, int]:
     return auto.attrib.get("type", "arabicPeriod"), start
 
 
+def _bool_attr(elem: ET.Element, name: str) -> bool | None:
+    """켜짐/꺼짐 속성을 읽는다. 적히지 않았으면 None이다."""
+    value = elem.attrib.get(name)
+    if value is None:
+        return None
+    return value in ("1", "true", "True", "on")
+
+
 def _extract_paragraphs_from_txbody(
     tx_body: ET.Element | None,
     *,
@@ -490,17 +498,24 @@ def _extract_paragraphs_from_txbody(
     if tx_body is None:
         return ()
 
-    # txBody 자체의 lstStyle에서 레벨별 기본 글꼴 크기 추출
+    # txBody 자체의 lstStyle에서 레벨별 기본 글꼴 크기와 글자 모양 추출
     lvl_fonts: dict[int, float] = {}
+    lvl_bold: dict[int, bool] = {}
+    lvl_italic: dict[int, bool] = {}
     lst_style = tx_body.find(qn(NS_A, "lstStyle"))
     if lst_style is not None:
         for lvl_idx in range(1, 10):
             ppr = lst_style.find(qn(NS_A, f"lvl{lvl_idx}pPr"))
             if ppr is not None:
                 def_rpr = ppr.find(qn(NS_A, "defRPr"))
-                if def_rpr is not None and "sz" in def_rpr.attrib:
-                    with contextlib.suppress(ValueError):
-                        lvl_fonts[lvl_idx - 1] = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
+                if def_rpr is not None:
+                    if "sz" in def_rpr.attrib:
+                        with contextlib.suppress(ValueError):
+                            lvl_fonts[lvl_idx - 1] = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
+                    if (bold := _bool_attr(def_rpr, "b")) is not None:
+                        lvl_bold[lvl_idx - 1] = bold
+                    if (italic := _bool_attr(def_rpr, "i")) is not None:
+                        lvl_italic[lvl_idx - 1] = italic
     lvl_numbers = _list_style_numbers(lst_style)
 
     paragraphs: list[RawPptxParagraph] = []
@@ -509,6 +524,8 @@ def _extract_paragraphs_from_txbody(
         ppr = p_el.find(qn(NS_A, "pPr"))
         level = 0
         p_def_font: float | None = None
+        p_def_bold: bool | None = None
+        p_def_italic: bool | None = None
 
         if ppr is not None:
             try:
@@ -516,9 +533,14 @@ def _extract_paragraphs_from_txbody(
             except ValueError:
                 level = 0
             def_rpr = ppr.find(qn(NS_A, "defRPr"))
-            if def_rpr is not None and "sz" in def_rpr.attrib:
-                with contextlib.suppress(ValueError):
-                    p_def_font = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
+            if def_rpr is not None:
+                if "sz" in def_rpr.attrib:
+                    with contextlib.suppress(ValueError):
+                        p_def_font = round(int(def_rpr.attrib["sz"]) / 100.0, 2)
+                p_def_bold = _bool_attr(def_rpr, "b")
+                p_def_italic = _bool_attr(def_rpr, "i")
+        default_bold = p_def_bold if p_def_bold is not None else lvl_bold.get(level, False)
+        default_italic = p_def_italic if p_def_italic is not None else lvl_italic.get(level, False)
 
         bullet = _own_bullet(ppr)
         if bullet is None:
@@ -545,19 +567,28 @@ def _extract_paragraphs_from_txbody(
                 pieces.append(txt)
                 n_ch = len(txt.strip())
                 total_chars += n_ch
-                if rpr is not None:
-                    if "sz" in rpr.attrib:
-                        with contextlib.suppress(ValueError):
-                            run_fonts.append(round(int(rpr.attrib["sz"]) / 100.0, 2))
-                    if rpr.attrib.get("b") in ("1", "true", "True"):
-                        bold_chars += n_ch
-                    if rpr.attrib.get("i") in ("1", "true", "True"):
-                        italic_chars += n_ch
+                run_bold = _bool_attr(rpr, "b") if rpr is not None else None
+                run_italic = _bool_attr(rpr, "i") if rpr is not None else None
+                if default_bold if run_bold is None else run_bold:
+                    bold_chars += n_ch
+                if default_italic if run_italic is None else run_italic:
+                    italic_chars += n_ch
+                if rpr is not None and "sz" in rpr.attrib:
+                    with contextlib.suppress(ValueError):
+                        run_fonts.append(round(int(rpr.attrib["sz"]) / 100.0, 2))
             elif tag == "fld":
                 t_el = child.find(qn(NS_A, "t"))
                 if t_el is not None and t_el.text:
                     pieces.append(t_el.text)
-                    total_chars += len(t_el.text.strip())
+                    n_ch = len(t_el.text.strip())
+                    total_chars += n_ch
+                    rpr = child.find(qn(NS_A, "rPr"))
+                    fld_bold = _bool_attr(rpr, "b") if rpr is not None else None
+                    fld_italic = _bool_attr(rpr, "i") if rpr is not None else None
+                    if default_bold if fld_bold is None else fld_bold:
+                        bold_chars += n_ch
+                    if default_italic if fld_italic is None else fld_italic:
+                        italic_chars += n_ch
             elif tag == "br":
                 pieces.append("\n")
             elif tag == "m" or child.tag == qn(NS_M, "oMath") or child.tag == qn(NS_M, "oMathPara"):
@@ -931,7 +962,15 @@ def _extract_native_chart(
     if plot_area is None:
         return None
 
-    title = _extract_chart_title(chart_el)
+    # 지운 제목은 파일에 남아 있어도 화면에 나오지 않는다.
+    deleted_el = chart_el.find(qn(NS_C, "autoTitleDeleted"))
+    title_deleted = deleted_el is not None and deleted_el.attrib.get("val", "1") in (
+        "1",
+        "true",
+        "True",
+        "on",
+    )
+    title = None if title_deleted else _extract_chart_title(chart_el)
     found_types: list[str] = []
     series_names: list[str] = []
     series_values: list[list[str]] = []

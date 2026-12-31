@@ -127,7 +127,8 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 
 def _escape_md_cell(value: str) -> str:
-    return value.replace("|", "\\|").replace("\r", " ").replace("\n", "<br>").strip()
+    escaped = re.sub(r"(\\*)\|", lambda m: m.group(1) * 2 + r"\|", value)
+    return escaped.replace("\r\n", "\n").replace("\r", " ").replace("\n", "<br>").strip()
 
 
 def render_table_markdown(table: ExtractedTable) -> str:

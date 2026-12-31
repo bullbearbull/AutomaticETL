@@ -501,7 +501,12 @@ def _stream_parse_sheet_xml(
                             if 0 <= si < len(shared_strings):
                                 val_text = shared_strings[si]
                     elif c_type == "b":
-                        val_text = "TRUE" if raw_v.strip() in ("1", "true", "TRUE") else "FALSE"
+                        # 값 없는 불리언 셀은 빈 셀이지 거짓이 아니다.
+                        raw_bool = raw_v.strip()
+                        if raw_bool in ("1", "true", "TRUE"):
+                            val_text = "TRUE"
+                        elif raw_bool in ("0", "false", "FALSE"):
+                            val_text = "FALSE"
                     elif c_type == "str":
                         # 수식 결과 셀의 `<v>`도 `ST_Xstring`이라 공유 문자열과 같은
                         # `_xHHHH_` 이스케이프를 쓴다(ECMA-376).
