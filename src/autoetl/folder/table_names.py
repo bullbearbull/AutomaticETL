@@ -98,7 +98,10 @@ class FileTableNaming:
         raw = self._base if plain else f"{self._base}_{sheet}"
         names: list[str | None] = []
         for order in range(1, len(tables) + 1):
-            part = sheet if order == 1 else f"{sheet}#{order}"
+            # 시트 이름에는 대괄호를 쓸 수 없어 다른 시트와 겹치지 않는다.
+            part = sheet if order == 1 else f"{sheet}[{order}]"
+            while part in self.parts.values():
+                part += "+"
             names.append(self._name(part, raw if order == 1 else f"{raw}_{order}"))
         return names
 

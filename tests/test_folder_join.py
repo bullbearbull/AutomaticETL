@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from autoetl.core.errors import InputError
 from autoetl.folder.data_store import SOURCE_COLUMN, DataStore
+from autoetl.folder.masking import hide_row
 from tests._folder_helpers import STOCK, Desk, names, write_xlsx
 
 
@@ -127,6 +129,34 @@ def test_values_are_not_changed_by_joining(desk: Desk) -> None:
     assert values == ["10", "20", "30", "007", "08", "A9"]
 
 
+def _joined_values(desk: Desk, **files: str) -> list[object]:
+    for name, values in files.items():
+        rows = "".join(f"{name}{n},{value}\n" for n, value in enumerate(values.split()))
+        desk.put(f"값_{name}.csv", "번호,값\n" + rows)
+        desk.tidy()
+        if any(question.kind == "join" for question in desk.report().questions):
+            desk.sync.answer(desk.ask("join").id, "together")
+    (table,) = desk.tidy().tables
+    return [value for (value,) in desk.rows(f'SELECT "값" FROM "{table.name}" ORDER BY "번호"')]
+
+
+@pytest.mark.parametrize("first", ["whole", "parts"])
+def test_long_integers_survive_a_file_with_decimals(desk: Desk, first: str) -> None:
+    files = {"whole": "9007199254740993 5 6", "parts": "0.5 1.25 2.75"}
+    order = sorted(files, key=lambda name: name != first)
+    values = _joined_values(desk, **{name: files[name] for name in order})
+    assert sorted(map(str, values)) == ["0.5", "1.25", "2.75", "5", "6", "9007199254740993"]
+
+
+def test_long_decimals_survive_a_file_with_words(desk: Desk) -> None:
+    values = _joined_values(
+        desk, a="37.56653512345679 1.5 2.5", b="9007199254740993 5 6", c="모름 없음 다름"
+    )
+    assert "37.56653512345679" in values
+    assert "9007199254740993" in values
+    assert "모름" in values
+
+
 def test_columns_in_another_order_and_case_are_the_same_columns(desk: Desk) -> None:
     desk.put("a_1.csv", "Item,Price\nx1,1\nx2,2\n")
     desk.put("a_2.csv", "price,item\n3,x3\n4,x4\n")
@@ -174,6 +204,85 @@ def test_a_new_file_that_masks_more_makes_the_others_follow(desk: Desk) -> None:
     desk.put("문의_3.csv", "번호,연락\n" + phones)
     desk.tidy()
     assert "02-000-1234" not in str(desk.rows('SELECT "연락" FROM "문의"'))
+
+
+PHONES = "번호,연락\n" + "".join(f"3{n},010-0000-{n:04}\n" for n in range(1, 9))
+MIXED = "번호,연락\n11,메일로\n12,02-000-1234\n13,없음\n"
+
+
+def _keep_deleted(desk: Desk, path: str) -> None:
+    (desk.folder / path).unlink()
+    desk.tidy()
+    desk.sync.answer("gone", "keep")
+
+
+@pytest.mark.parametrize("joined_first", [False, True])
+def test_a_kept_file_is_masked_like_the_others(desk: Desk, joined_first: bool) -> None:
+    # 폴더에서 지우고 남겨 둔 파일은 다시 읽을 수 없으므로 넣어 둔 값을 가린다.
+    desk.put("문의_1.csv", MIXED)
+    if joined_first:
+        desk.put("문의_2.csv", "번호,연락\n21,메일로\n22,없음\n23,전화\n")
+        desk.tidy()
+        desk.sync.answer(desk.ask("join").id, "together")
+    desk.tidy()
+    _keep_deleted(desk, "문의_1.csv")
+    assert b"02-000-1234" in desk.workspace.data_db.read_bytes()
+
+    desk.put("문의_3.csv", PHONES)
+    desk.tidy()
+    if not joined_first:
+        desk.sync.answer(desk.ask("join").id, "together")
+    report = desk.tidy()
+    assert [table.masked_columns for table in report.tables] == [("연락",)]
+    assert b"02-000-1234" not in desk.workspace.data_db.read_bytes()
+    assert _per_file(desk, "문의")["문의_1.csv"] == 3
+    assert desk.rows(
+        'SELECT DISTINCT "masking_policy" FROM "_etl_column_registry" '
+        "WHERE \"source_column\" = '연락'"
+    ) == [("mask",)]
+
+
+def test_rows_set_aside_are_masked_too(desk: Desk) -> None:
+    policies = {"연락": "mask", "이메일": "hash"}
+    row = '{"번호": "1", "연락": "02-000-1234", "이메일": "a@example.com", "비고": null}'
+    hidden = json.loads(hide_row(row, policies, b"key"))
+    assert hidden["번호"] == "1"
+    assert hidden["비고"] is None
+    assert hidden["연락"] == "02******34"
+    assert hidden["이메일"].startswith("h_")
+
+
+def test_joining_does_not_mask_when_masking_is_off(desk: Desk) -> None:
+    desk.put("문의_1.csv", PHONES)
+    desk.tidy()
+    _keep_deleted(desk, "문의_1.csv")
+    desk.sync = desk.another(mask_personal=False)
+    desk.put("문의_2.csv", MIXED)
+    desk.tidy()
+    desk.sync.answer(desk.ask("join").id, "together")
+    desk.tidy()
+    desk.put("문의_3.csv", MIXED.replace("없음", "010-0000-0009"))
+    desk.tidy()
+    stored = str(desk.rows('SELECT "연락" FROM "문의"'))
+    assert "02-000-1234" in stored
+    assert "010-0000-0009" in stored
+
+
+def test_joining_waits_for_the_right_masking_key(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for number in (1, 2):
+        people = "".join(f"user{n}@{number}.example.com,A\n" for n in range(9))
+        desk.put(f"고객_{number}.csv", "이메일,등급\n" + people)
+    desk.tidy()
+    asked = desk.ask("join").id
+    with monkeypatch.context() as patched:
+        patched.setenv("AUTOETL_MASKING_KEY_FILE", str(tmp_path / "새 키.json"))
+        with pytest.raises(InputError, match="비밀 키"):
+            desk.sync.answer(asked, "together")
+    assert desk.ask("join").id == asked
+    desk.sync.answer(asked, "together")
+    assert set(names(desk.tidy())) == {"고객"}
 
 
 def test_sheets_of_the_same_shape_can_be_joined(desk: Desk) -> None:

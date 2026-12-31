@@ -10,7 +10,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from autoetl.contracts import ColumnOverride, IncrementMode, MaskingPolicy, SchemaOverrideSpec
@@ -23,6 +23,7 @@ from autoetl.core.db_loader import (
 )
 from autoetl.core.errors import InputError
 from autoetl.core.naming import original_ident
+from autoetl.folder.masking import by_key, hide_row, hide_value, stronger
 from autoetl.folder.state import JoinedTable, TableEntry, column_key
 from autoetl.folder.table_names import FileTableNaming
 from autoetl.security.masking_key import read_masking_key
@@ -41,7 +42,9 @@ _KEY_CHANGED = (
     "`autoetl folder rebuild`로 DB를 새로 만들어 주세요."
 )
 # 앞의 형식으로 만든 열에 뒤의 형식을 넣으면 값이 바뀔 수 있다(`007`이 7이 된다).
-_WIDTHS = {"INTEGER": 0, "REAL": 1, "TEXT": 2}
+_WIDTHS = {"INTEGER": 0, "REAL": 1, "NUMERIC": 2, "TEXT": 3}
+# 이보다 큰 정수를 REAL 열에 넣으면 끝자리가 바뀐다.
+_EXACT_IN_REAL = 2**53
 
 
 class MaskingKeyChangedError(InputError):
@@ -54,6 +57,17 @@ class Staged:
 
     db: Path
     tables: tuple[TableEntry, ...]
+
+
+@dataclass
+class Stored:
+    """파일 하나의 표를 바꾼 결과."""
+
+    tables: list[TableEntry] = field(default_factory=list)
+    # 열과 가리는 방법이 정해진 이은 표.
+    joins: dict[str, JoinedTable] = field(default_factory=dict)
+    # 함께 이은 다른 파일의 표 가운데 이번에 더 가린 것.
+    hidden: list[TableEntry] = field(default_factory=list)
 
 
 def _q(name: str) -> str:
@@ -74,6 +88,25 @@ def _exists(conn: sqlite3.Connection, table: str, schema: str = "main") -> bool:
 def _column_types(conn: sqlite3.Connection, table: str, schema: str = "main") -> dict[str, str]:
     rows = conn.execute(f"PRAGMA {schema}.table_info({_q(table)})").fetchall()
     return {row[1]: row[2] or "TEXT" for row in rows}
+
+
+def _width(kind: str) -> int:
+    return _WIDTHS.get(kind, _WIDTHS["TEXT"])
+
+
+def _has_long_integer(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    found = conn.execute(
+        f"SELECT 1 FROM main.{_q(table)} WHERE {_q(column)} NOT BETWEEN ? AND ? LIMIT 1",
+        (-_EXACT_IN_REAL, _EXACT_IN_REAL),
+    )
+    return found.fetchone() is not None
+
+
+def _moved(column: str, kind: str, wanted: str) -> str:
+    """형식이 다른 열로 옮길 때 쓰는 식. SQLite는 소수를 글자로 바꾸며 끝자리를 버린다."""
+    if wanted != "TEXT" or kind not in {"REAL", "NUMERIC"}:
+        return _q(column)
+    return f"CASE typeof({_q(column)}) WHEN 'real' THEN exact({_q(column)}) ELSE {_q(column)} END"
 
 
 def _label(path: str, part: str) -> str:
@@ -154,6 +187,7 @@ class DataStore:
             conn.execute("PRAGMA foreign_keys = OFF")
             # 지운 행의 글자가 파일에 남지 않게 한다.
             conn.execute("PRAGMA secure_delete = ON")
+            conn.create_function("exact", 1, str, deterministic=True)
             if staged is not None:
                 conn.execute("ATTACH DATABASE ? AS staged", (str(staged),))
             conn.execute("BEGIN IMMEDIATE")
@@ -175,22 +209,28 @@ class DataStore:
         *,
         old: Sequence[TableEntry],
         joins: Mapping[str, JoinedTable],
-    ) -> tuple[list[TableEntry], dict[str, JoinedTable]]:
+        members: Sequence[TableEntry] = (),
+    ) -> Stored:
         """파일의 앞선 표를 빼고 새 표를 넣는다. ``joins``에 든 표는 이은 표에 넣는다.
 
-        Returns:
-            (넣은 표의 기록, 열과 가리는 방법이 정해진 이은 표).
+        ``members``는 이미 이은 다른 파일의 표다. 새 표 때문에 가릴 열이 늘면 함께 가린다.
         """
+        stored = Stored()
         with self._writing(staged.db if staged else None) as conn:
             for table in old:
                 self._remove(conn, table, table.joined)
-            stored = self._store(conn, staged, joins) if staged else ([], {})
+            if staged:
+                stored = self._store(conn, staged, joins)
+            for member in members:
+                joined = stored.joins.get(member.header_key)
+                if joined and (hidden := self._hide(conn, member, joined)) is not member:
+                    stored.hidden.append(hidden)
             self._drop_empty_records(conn)
         return stored
 
     def _store(
         self, conn: sqlite3.Connection, staged: Staged, joins: Mapping[str, JoinedTable]
-    ) -> tuple[list[TableEntry], dict[str, JoinedTable]]:
+    ) -> Stored:
         self._check_staged_key(conn)
         for table in staged.tables:
             # 기록을 남기기 전에 꺼졌다면 같은 파일의 행이 이미 있을 수 있다.
@@ -200,16 +240,16 @@ class DataStore:
         self._copy_records(conn)
         for table in staged.tables:
             self._copy_table(conn, table.name)
-        entries: list[TableEntry] = []
-        changed: dict[str, JoinedTable] = {}
+        stored = Stored()
         for table in staged.tables:
-            joined = changed.get(table.header_key) or joins.get(table.header_key)
+            key = table.header_key
+            joined = stored.joins.get(key) or joins.get(key)
             if joined is None:
-                entries.append(table)
+                stored.tables.append(table)
                 continue
-            changed[table.header_key] = self._join(conn, table, joined)
-            entries.append(replace(table, joined=joined.name))
-        return entries, changed
+            entry, stored.joins[key] = self._join(conn, table, joined)
+            stored.tables.append(entry)
+        return stored
 
     def _check_staged_key(self, conn: sqlite3.Connection) -> None:
         if not (_exists(conn, _KEYS) and _exists(conn, _KEYS, "staged")):
@@ -290,12 +330,16 @@ class DataStore:
 
     # 열이 같은 표 잇기
 
-    def join_tables(self, tables: Sequence[TableEntry], joined: JoinedTable) -> JoinedTable:
+    def join_tables(
+        self, tables: Sequence[TableEntry], joined: JoinedTable
+    ) -> tuple[list[TableEntry], JoinedTable]:
         """이미 넣은 표들을 한 표로 잇는다. 모두 잇거나 하나도 잇지 않는다."""
+        entries: list[TableEntry] = []
         with self._writing() as conn:
             for table in tables:
-                joined = self._join(conn, table, joined)
-        return joined
+                entry, joined = self._join(conn, table, joined)
+                entries.append(entry)
+        return entries, joined
 
     def split_tables(self, tables: Sequence[TableEntry], joined: JoinedTable) -> None:
         """이은 표를 파일마다의 표로 되돌린다."""
@@ -314,10 +358,52 @@ class DataStore:
         ).fetchone()
         return str(row[0]) if row else SOURCE_COLUMN
 
+    def _hide(self, conn: sqlite3.Connection, table: TableEntry, joined: JoinedTable) -> TableEntry:
+        """이은 표의 다른 파일보다 덜 가린 열을 그만큼 가린다. 없으면 받은 기록을 돌려준다."""
+        policies = stronger(by_key(table.masking), joined.masking)
+        if not policies:
+            return table
+        found = read_masking_key() if MaskingPolicy.HASH.value in policies.values() else None
+        key = found.key if found else None
+        conn.create_function("hidden", 2, lambda value, policy: hide_value(value, policy, key))
+        conn.create_function("hidden_row", 1, lambda raw: hide_row(raw, policies, key))
+        where, given = "", tuple[str, ...]()
+        if table.joined:
+            source = self._source_column(conn, table.joined)
+            where, given = f" WHERE {_q(source)} = ?", (table.label,)
+        columns = conn.execute(
+            f'SELECT "source_column", "target_column" FROM "{_REGISTRY}" '
+            'WHERE "dataset_id" = ? AND "data_role" NOT IN (?, ?)',
+            (table.dataset_id, _SURROGATE_ROLE, SOURCE_FILE_ROLE),
+        ).fetchall()
+        masking = dict(table.masking)
+        for column, target in columns:
+            policy = policies.get(column_key(column))
+            if policy is None:
+                continue
+            masking[column] = policy
+            conn.execute(
+                f"UPDATE main.{_q(table.joined or table.name)} "
+                f"SET {_q(target)} = hidden({_q(target)}, ?){where}",
+                (policy, *given),
+            )
+            conn.execute(
+                f'UPDATE "{_REGISTRY}" SET "masking_policy" = ? '
+                'WHERE "dataset_id" = ? AND "target_column" = ?',
+                (policy, table.dataset_id, target),
+            )
+        conn.execute(
+            f'UPDATE "{_QUARANTINE}" SET "raw_row_json" = hidden_row("raw_row_json") '
+            'WHERE "dataset_id" = ?',
+            (table.dataset_id,),
+        )
+        return table.having(masking=masking)
+
     def _join(
         self, conn: sqlite3.Connection, table: TableEntry, joined: JoinedTable
-    ) -> JoinedTable:
+    ) -> tuple[TableEntry, JoinedTable]:
         """파일 하나의 표를 이은 표로 옮기고, 그 표의 기록도 이은 표를 가리키게 한다."""
+        table = self._hide(conn, table, joined)
         rows = conn.execute(
             f'SELECT "source_column", "target_column" FROM "{_REGISTRY}" '
             'WHERE "dataset_id" = ? AND "data_role" <> ? ORDER BY "column_order"',
@@ -328,49 +414,57 @@ class DataStore:
         source_column = joined.source_column or original_ident(
             SOURCE_COLUMN, kind="column", used=set(columns.values())
         )
-        joined = JoinedTable(
-            header_key=joined.header_key,
-            name=joined.name,
-            source_column=source_column,
-            columns=dict(columns),
-            masking=joined.masking,
+        joined = joined.having(columns=dict(columns), source_column=source_column)
+
+        kinds = _column_types(conn, table.name)
+        # 가린 값은 글자다.
+        kinds.update({own[key]: "TEXT" for key in by_key(table.masking) if key in own})
+        types = self._fit_joined(
+            conn, joined, table.name, {columns[key]: (own[key], kinds[own[key]]) for key in own}
         )
-
-        types = _column_types(conn, table.name)
-        wanted = {columns[key]: types[target] for key, target in own.items()}
-        self._fit_joined(conn, joined, wanted)
-
         targets = [columns[key] for key in own]
+        moved = ", ".join(_moved(own[key], kinds[own[key]], types[columns[key]]) for key in own)
         conn.execute(
             f"INSERT INTO main.{_q(joined.name)} "
             f"({_listed([source_column, *targets, *AUDIT_COLUMNS])}) "
-            f"SELECT ?, {_listed([*own.values(), *AUDIT_COLUMNS])} FROM main.{_q(table.name)}",
+            f"SELECT ?, {moved}, {_listed(AUDIT_COLUMNS)} FROM main.{_q(table.name)}",
             (table.label,),
         )
         self._point_records(conn, table, joined, own)
         conn.execute(f"DROP TABLE main.{_q(table.name)}")
-        return joined
+        return table.having(joined=joined.name), joined
 
     def _fit_joined(
-        self, conn: sqlite3.Connection, joined: JoinedTable, wanted: Mapping[str, str]
-    ) -> None:
-        """이은 표를 만들거나, 새 값이 바뀌지 않게 열의 형식을 넓힌다."""
+        self,
+        conn: sqlite3.Connection,
+        joined: JoinedTable,
+        table: str,
+        own: Mapping[str, tuple[str, str]],
+    ) -> dict[str, str]:
+        """이은 표를 만들거나, 값이 바뀌지 않게 열의 형식을 넓힌다.
+
+        ``own``은 이은 표의 열마다 ``table``에서의 열 이름과 형식이다. 정한 형식을 돌려준다.
+        """
         current = _column_types(conn, joined.name)
-        types = {
-            name: max(kind, current.get(name, kind), key=lambda found: _WIDTHS.get(found, 2))
-            for name, kind in wanted.items()
-        }
-        if current and all(current.get(name) == kind for name, kind in types.items()):
-            return
+        types: dict[str, str] = {}
+        for name, (column, kind) in own.items():
+            before = current.get(name, kind)
+            types[name] = max(kind, before, key=_width)
+            if {kind, before} == {"INTEGER", "REAL"}:
+                whole = (table, column) if kind == "INTEGER" else (joined.name, name)
+                if _has_long_integer(conn, *whole):
+                    types[name] = "NUMERIC"
+        if current and all(current[name] == kind for name, kind in types.items()):
+            return types
         order = {joined.source_column: "TEXT", **types, **dict.fromkeys(AUDIT_COLUMNS, "TEXT")}
         staging = f"{joined.name}__new"
         columns = ", ".join(f"{_q(name)} {kind}" for name, kind in order.items())
         conn.execute(f"CREATE TABLE main.{_q(staging)} ({columns})")
         if current:
-            names = _listed(list(order))
+            moved = ", ".join(_moved(name, current[name], kind) for name, kind in order.items())
             conn.execute(
-                f"INSERT INTO main.{_q(staging)} ({names}) "
-                f"SELECT {names} FROM main.{_q(joined.name)}"
+                f"INSERT INTO main.{_q(staging)} ({_listed(list(order))}) "
+                f"SELECT {moved} FROM main.{_q(joined.name)}"
             )
             conn.execute(f"DROP TABLE main.{_q(joined.name)}")
         conn.execute(f"ALTER TABLE main.{_q(staging)} RENAME TO {_q(joined.name)}")
@@ -378,6 +472,7 @@ class DataStore:
             f"CREATE INDEX main.{_q(f'idx_{joined.name}_source')} "
             f"ON {_q(joined.name)} ({_q(joined.source_column)})"
         )
+        return types
 
     def _point_records(
         self,
@@ -471,5 +566,6 @@ __all__ = [
     "DataStore",
     "MaskingKeyChangedError",
     "Staged",
+    "Stored",
     "stage_file",
 ]

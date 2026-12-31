@@ -200,6 +200,17 @@ def test_copies_go_in_once(desk: Desk) -> None:
     assert not report.copies
 
 
+def test_two_files_that_both_turn_unreadable_keep_their_rows(desk: Desk) -> None:
+    desk.put_sales("가.csv", [1, 2])
+    desk.put_sales("나.csv", [3, 4, 5])
+    desk.tidy()
+    for path in ("가.csv", "나.csv"):
+        desk.put(path, "")
+    report = desk.tidy()
+    assert [file.path for file in report.not_loaded] == ["가.csv", "나.csv"]
+    assert {table.name: table.rows for table in report.tables} == {"가": 2, "나": 3}
+
+
 def test_a_copy_takes_over_when_the_first_file_goes(desk: Desk) -> None:
     first = desk.put_sales("매출.csv", [1, 2])
     desk.put_sales("매출_사본.csv", [1, 2])
@@ -395,6 +406,34 @@ def test_a_form_like_workbook_is_asked_about(desk: Desk) -> None:
     assert not report.questions
 
 
+@pytest.mark.parametrize("choice", ["table", "document"])
+def test_changing_a_workbook_answer_keeps_what_is_there_until_done(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, choice: str
+) -> None:
+    write_xlsx(desk.folder / "신청서.xlsx", 신청=FORM)
+    desk.tidy()
+    asked = desk.ask("form").id
+    desk.sync.answer(asked, "document" if choice == "table" else "table")
+    before = desk.tidy()
+
+    def broken(*_: object, **__: object) -> None:
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(data_store.DataStore, "replace_file", broken)
+        desk.sync.answer(asked, choice)
+        report = desk.tidy()
+    assert [file.path for file in report.not_loaded] == ["신청서.xlsx"]
+    assert report.tables == before.tables
+    # 색인에 든 문서와 보고하는 문서가 언제나 같다.
+    assert _indexed(desk) == [str(desk.folder / "신청서.xlsx")]
+    assert [file.path for file in report.documents] == ["신청서.xlsx"]
+
+    desk.sync.retry()
+    report = desk.tidy()
+    assert (bool(report.tables), bool(report.documents)) == (choice == "table", choice != "table")
+
+
 def test_a_workbook_with_only_text_is_asked_about(desk: Desk) -> None:
     write_xlsx(desk.folder / "보고.xlsx", 보고=[["올해는 지난해보다 늘었다."], [""], ["끝."]])
     report = desk.tidy()
@@ -472,6 +511,36 @@ def test_a_removed_database_is_made_again(desk: Desk) -> None:
     desk.workspace.documents_db.unlink()
     assert desk.tidy().documents
     assert _indexed(desk) == [str(desk.folder / "안내.docx")]
+
+
+def test_losing_one_store_leaves_the_other_as_it_was(desk: Desk) -> None:
+    desk.put_sales("매출.csv", [1, 2])
+    desk.put_sales("남길 표.csv", [3])
+    write_docx(desk.folder / "안내.docx", "지어낸 글")
+    write_docx(desk.folder / "남길 글.docx", "지어낸 다른 글")
+    desk.tidy()
+    for path in ("남길 표.csv", "남길 글.docx"):
+        (desk.folder / path).unlink()
+    (desk.folder / "매출.csv").rename(desk.folder / "새 이름.csv")
+    desk.tidy()
+    desk.sync.answer("gone", "keep")
+
+    desk.workspace.documents_db.unlink()
+    report = desk.tidy()
+    assert names(report) == {"남길_표": ("남길 표.csv",), "매출": ("새 이름.csv",)}
+    assert [file.path for file in report.documents] == ["안내.docx"]
+    assert [file.path for file in report.kept] == ["남길 표.csv"]
+
+    write_docx(desk.folder / "또 남길 글.docx", "지어낸 또 다른 글")
+    desk.tidy()
+    (desk.folder / "또 남길 글.docx").unlink()
+    desk.tidy()
+    desk.sync.answer("gone", "keep")
+    desk.workspace.data_db.unlink()
+    report = desk.tidy()
+    assert names(report) == {"새_이름": ("새 이름.csv",)}
+    assert [file.path for file in report.documents] == ["또 남길 글.docx", "안내.docx"]
+    assert [file.path for file in report.kept] == ["또 남길 글.docx"]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="깨진 이름을 만들 수 있는 곳")

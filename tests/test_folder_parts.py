@@ -162,6 +162,16 @@ def test_names_come_from_the_path_and_the_sheet() -> None:
     assert again.sheet_tables("재고", [table], has_text=False) == ["창고_재고_2"]
 
 
+def test_every_table_of_a_workbook_has_its_own_part() -> None:
+    table = _sheet(["품번", "수량"], [["a", "1"]] * 4)
+    naming = FileTableNaming("창고.xlsx", known={}, taken=set())
+    for sheet, count in {"재고": 2, "재고#2": 1, "재고[2]": 1}.items():
+        naming.sheet_tables(sheet, [table] * count, has_text=False)
+    assert list(naming.parts.values()) == ["재고", "재고[2]", "재고#2", "재고[2]+"]
+    known = {part: name for name, part in naming.parts.items()}
+    assert len(set(known.values())) == 4
+
+
 @pytest.mark.parametrize(
     ("files", "shared"),
     [

@@ -127,6 +127,11 @@ class TableEntry:
         """열 제목이 같은 표끼리 같은 값."""
         return header_key(self.columns)
 
+    def having(self, **changes: Any) -> TableEntry:
+        """몇 칸만 바꾼 새 기록."""
+        values: dict[str, Any] = {**vars(self), **changes}
+        return TableEntry(**values)
+
 
 @dataclass(frozen=True)
 class JoinedTable:
@@ -138,6 +143,11 @@ class JoinedTable:
     # 열 제목(`column_key`)마다 DB의 열 이름과 가리는 방법.
     columns: dict[str, str] = field(default_factory=dict)
     masking: dict[str, str] = field(default_factory=dict)
+
+    def having(self, **changes: Any) -> JoinedTable:
+        """몇 칸만 바꾼 새 기록."""
+        values: dict[str, Any] = {**vars(self), **changes}
+        return JoinedTable(**values)
 
 
 def _dump(value: object) -> str:
@@ -289,6 +299,14 @@ class FolderState:
                 [(joined, table.path, table.part) for table in tables],
             )
 
+    def save_masking(self, tables: Iterable[TableEntry]) -> None:
+        """이미 넣은 표에서 가리는 열이 늘어난 것을 적는다."""
+        with self._writing() as conn:
+            conn.executemany(
+                "UPDATE tables SET masking_json = ? WHERE path = ? AND part = ?",
+                [(_dump(table.masking), table.path, table.part) for table in tables],
+            )
+
     # 이은 표와 답
 
     def joins(self) -> dict[str, JoinedTable]:
@@ -325,6 +343,23 @@ class FolderState:
 
     def save_answer(self, kind: str, subject: str, choice: str) -> None:
         self._put("answers", {"kind": kind, "subject": subject, "choice": choice})
+
+    def forget_tables(self) -> None:
+        """표 DB만 없어졌을 때. 표의 기록을 지우고 폴더의 표 파일을 다시 읽게 한다."""
+        with self._writing() as conn:
+            conn.execute("DELETE FROM tables")
+            conn.execute("DELETE FROM files WHERE gone = 1 AND doc_id = ''")
+            conn.execute("UPDATE files SET made_with = '', attempts = 0 WHERE kind = 'table'")
+
+    def forget_documents(self) -> None:
+        """색인만 없어졌을 때. 문서의 기록을 지우고 폴더의 문서를 다시 읽게 한다."""
+        with self._writing() as conn:
+            conn.execute(
+                "DELETE FROM files WHERE gone = 1 AND path NOT IN (SELECT path FROM tables)"
+            )
+            conn.execute(
+                "UPDATE files SET made_with = '', attempts = 0, doc_id = '' WHERE doc_id <> ''"
+            )
 
     def start_over(self) -> None:
         """넣은 기록을 지운다. 사용자의 답은 남긴다."""
