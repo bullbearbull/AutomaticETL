@@ -54,6 +54,8 @@ class FilingInfo:
     zip_bytes: int
     zip_sha256: str
     taxonomy: str | None = None
+    #: 옆에 놓인 설명 JSON의 판. JSON이 없으면 None.
+    format: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

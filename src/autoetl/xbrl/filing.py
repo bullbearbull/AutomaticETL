@@ -18,6 +18,7 @@ from autoetl.xbrl.archive import (
     open_archive,
     parse_date,
     read_sidecar,
+    unnamed_message,
 )
 from autoetl.xbrl.instance import Context, Dimension, Instance, InstanceHandler, RawFact
 from autoetl.xbrl.linkbase import Names, NamesHandler
@@ -76,10 +77,7 @@ def open_filing(path: Path) -> OpenedFiling:
     """
     key = filing_key_from_name(path)
     if key is None:
-        raise FilingError(
-            f"{path.name}은 이름이 접수번호가 아니라 어느 공시인지 알 수 없습니다. "
-            "이름을 접수번호로 바꿔 주세요. 예: 20260320000045.zip, 0000320193-23-000106.zip"
-        )
+        raise FilingError(unnamed_message(path))
     sidecar = read_sidecar(path, key)
     names = Names(_LANGUAGES[key.source])
     with open_archive(path, sidecar) as archive:
@@ -170,6 +168,7 @@ def _filing_info(key: FilingKey, sidecar: Sidecar | None, contents: _Contents) -
             zip_bytes=contents.size,
             zip_sha256=contents.sha256,
             taxonomy=_main_taxonomy(contents.instances),
+            format=sidecar.format,
         )
     return _sec_info(key, contents) if key.source == "sec" else _dart_info(key, contents)
 

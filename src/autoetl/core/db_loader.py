@@ -2351,6 +2351,65 @@ def _insert_management_batch_record(
     )
 
 
+def _create_management_tables(adapter: _DbAdapter) -> None:
+    """디폴트 관리 테이블을 만들고, 구버전 DB에 없는 컬럼을 더한다."""
+    for statement in render_management_tables_ddl(adapter.engine).split(";"):
+        if statement.strip():
+            adapter.execute(statement.strip())
+    _ensure_management_table_columns(adapter)
+
+
+def _update_batch_record(
+    adapter: _DbAdapter,
+    batch_id: str,
+    *,
+    status: str,
+    total_rows_read: int,
+    total_rows_loaded: int,
+    total_rows_quarantined: int,
+    notes: str,
+) -> None:
+    p = adapter.placeholder
+    adapter.execute(
+        f'UPDATE "_etl_load_batches" '
+        f'SET "status" = {p}, "total_rows_read" = {p}, '
+        f'"total_rows_loaded" = {p}, "total_rows_quarantined" = {p}, '
+        f'"notes" = {p} WHERE "batch_id" = {p}',
+        (status, total_rows_read, total_rows_loaded, total_rows_quarantined, notes, batch_id),
+    )
+
+
+def _insert_dataset_record(adapter: _DbAdapter, values: Sequence[Any]) -> None:
+    """`_etl_datasets`에 한 행을 넣는다. 값은 아래 열의 차례대로 준다."""
+    placeholders = ", ".join([adapter.placeholder] * 20)
+    adapter.execute(
+        'INSERT INTO "_etl_datasets" ('
+        '"dataset_id", "batch_id", "load_order_index", "target_table", '
+        '"dataset_kind", "source_name", "source_format", "source_encoding", '
+        '"source_sha256", "schema_fingerprint", "increment_mode", '
+        '"primary_key_columns", "rows_read", "rows_loaded", "rows_quarantined", '
+        '"schema_drift_detected", "loaded_at", '
+        '"rows_updated", "rollback_snapshots_json", '
+        '"snapshot_source_batches_json"'
+        f") VALUES ({placeholders})",
+        values,
+    )
+
+
+def _insert_column_records(adapter: _DbAdapter, rows: Sequence[Sequence[Any]]) -> None:
+    """`_etl_column_registry`에 열마다 한 행을 넣는다. 값은 아래 열의 차례대로 준다."""
+    placeholders = ", ".join([adapter.placeholder] * 14)
+    adapter.executemany(
+        'INSERT INTO "_etl_column_registry" ('
+        '"dataset_id", "target_table", "column_order", "source_column", '
+        '"target_column", "data_role", "db_type", "is_primary_key", '
+        '"is_unique", "foreign_key_ref", "transform_rule", "pii_level", '
+        '"pii_types", "masking_policy"'
+        f") VALUES ({placeholders})",
+        rows,
+    )
+
+
 def _next_quarantine_id(adapter: _DbAdapter) -> int:
     row = adapter.fetchone('SELECT COALESCE(MAX("quarantine_id"), 0) FROM "_etl_quarantine_rows"')
     return int(row[0]) + 1 if row is not None else 1
@@ -3765,12 +3824,7 @@ def load_tables(
 
             # 1. 디폴트 관리 테이블 생성 (+ 구버전 DB 스냅샷 컬럼 진화)
             if spec.include_management_tables:
-                mgmt_ddl = render_management_tables_ddl(norm_engine)
-                for stmt in mgmt_ddl.split(";"):
-                    s_clean = stmt.strip()
-                    if s_clean:
-                        adapter.execute(s_clean)
-                _ensure_management_table_columns(adapter)
+                _create_management_tables(adapter)
                 mgmt_created = list(DEFAULT_MANAGEMENT_TABLES)
 
             # 2. 배치 레코드 선등록(FK 참조 대상: _etl_datasets.batch_id)
@@ -3998,8 +4052,6 @@ def load_tables(
 
                 # 3e. 데이터셋 & 컬럼 사전 카탈로그 기록
                 if spec.include_management_tables:
-                    p = adapter.placeholder
-                    ds_ph = ", ".join([p] * 20)
                     if pre_update_snapshots is None:
                         snapshots_json: str | None = None
                     else:
@@ -4010,16 +4062,8 @@ def load_tables(
                         else json.dumps(predecessor_batch_ids, ensure_ascii=False)
                     )
                     ds_loaded_at = _next_monotonic_dataset_timestamp(adapter, t_name)
-                    adapter.execute(
-                        f'INSERT INTO "_etl_datasets" ('
-                        f'"dataset_id", "batch_id", "load_order_index", "target_table", '
-                        f'"dataset_kind", "source_name", "source_format", "source_encoding", '
-                        f'"source_sha256", "schema_fingerprint", "increment_mode", '
-                        f'"primary_key_columns", "rows_read", "rows_loaded", "rows_quarantined", '
-                        f'"schema_drift_detected", "loaded_at", '
-                        f'"rows_updated", "rollback_snapshots_json", '
-                        f'"snapshot_source_batches_json"'
-                        f") VALUES ({ds_ph})",
+                    _insert_dataset_record(
+                        adapter,
                         (
                             dataset_id,
                             batch_id,
@@ -4085,16 +4129,7 @@ def load_tables(
                                 mask_pol,
                             )
                         )
-                    reg_ph = ", ".join([p] * 14)
-                    adapter.executemany(
-                        f'INSERT INTO "_etl_column_registry" ('
-                        f'"dataset_id", "target_table", "column_order", "source_column", '
-                        f'"target_column", "data_role", "db_type", "is_primary_key", '
-                        f'"is_unique", "foreign_key_ref", "transform_rule", "pii_level", '
-                        f'"pii_types", "masking_policy"'
-                        f") VALUES ({reg_ph})",
-                        reg_rows,
-                    )
+                    _insert_column_records(adapter, reg_rows)
 
                 outcomes.append(
                     TableLoadOutcome(
@@ -4120,12 +4155,7 @@ def load_tables(
                 load_warnings.append(f"적재 중단(reject_all): {reject_reason}")
                 if spec.include_management_tables:
                     adapter.begin()
-                    mgmt_ddl = render_management_tables_ddl(norm_engine)
-                    for stmt in mgmt_ddl.split(";"):
-                        s_clean = stmt.strip()
-                        if s_clean:
-                            adapter.execute(s_clean)
-                    _ensure_management_table_columns(adapter)
+                    _create_management_tables(adapter)
                     _insert_management_batch_record(
                         adapter,
                         batch_id=batch_id,
@@ -4204,21 +4234,15 @@ def load_tables(
                 final_status = "succeeded"
 
             if spec.include_management_tables:
-                p = adapter.placeholder
                 final_notes = notes or "; ".join(note_overrides.get(w, w) for w in load_warnings)
-                adapter.execute(
-                    f'UPDATE "_etl_load_batches" '
-                    f'SET "status" = {p}, "total_rows_read" = {p}, '
-                    f'"total_rows_loaded" = {p}, "total_rows_quarantined" = {p}, '
-                    f'"notes" = {p} WHERE "batch_id" = {p}',
-                    (
-                        final_status,
-                        total_read,
-                        total_loaded,
-                        total_quarantined,
-                        final_notes,
-                        batch_id,
-                    ),
+                _update_batch_record(
+                    adapter,
+                    batch_id,
+                    status=final_status,
+                    total_rows_read=total_read,
+                    total_rows_loaded=total_loaded,
+                    total_rows_quarantined=total_quarantined,
+                    notes=final_notes,
                 )
 
             adapter.commit()

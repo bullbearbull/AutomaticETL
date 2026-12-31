@@ -200,6 +200,7 @@ autoetl analyze ./sales_data --format erd   # Mermaid ERD만 stdout 출력
 # 실제 DB(SQLite · DuckDB · 선택 PostgreSQL)에 바로 적재 + 디폴트 데이터 관리 테이블 4종 자동 생성
 autoetl load ./sales_data --db ./warehouse.sqlite --mask-pii
 autoetl load ./sales_data --db ./analytics.duckdb --engine duckdb --purpose analytics
+autoetl load ./filings --db ./filings.duckdb --engine duckdb  # 한국 DART·미국 SEC 공시 원본(XBRL) ZIP이 든 폴더
 autoetl catalog ./warehouse.sqlite                     # 배치 시점·데이터 고유 ID·데이터 종류·격리함 조회
 autoetl catalog ./warehouse.sqlite --rollback <batch_id> # 잘못 올린 배치 역순 안전 롤백
 ```
@@ -223,6 +224,18 @@ etl_plan/
 CSV에서 쉼표나 줄바꿈이 든 칸은 큰따옴표로 묶어야 합니다. 묶지 않아 제목 줄과 칸 수가 달라진 행은 값이 옆 열로 밀릴 수 있으므로 저장하지 않고, 파일의 몇 번째 줄인지 알려 줍니다. 그 줄은 메모장 같은 글 편집기에서 고쳐 주세요. 엑셀 같은 표 계산 프로그램에서 열어 그대로 다시 저장하면 줄마다 칸 수가 같아져, 값은 밀린 채로 남고 어긋난 자리를 찾을 수 없게 됩니다. 원래 엑셀 파일(`.xlsx`)이 있으면 CSV 대신 그 파일을 넣어도 됩니다.
 
 CSV와 엑셀 표의 첫 줄은 열 제목으로 읽습니다. 첫 줄이 문서 이름이나 작성일, 여러 열을 묶는 제목이면 그 아래에서 제목 줄을 찾습니다. 제목을 두 줄 이상으로 읽었거나, 제목 줄이 없는 표로 보았거나, 제목이 빈 열이 절반 이상이면 저장 결과에 알려 주니, 맞게 읽었는지 확인해 주세요. 제목이 없는 열의 이름은 `col_1`, `col_2`처럼 자리 번호로 지어집니다. 가려야 할 열은 제목을 보고도 찾으니, 되도록 맨 위에 제목 줄을 두고 열마다 제목을 적어 주세요.
+
+#### 공시 원본(XBRL)을 표로 저장하기
+
+한국 DART와 미국 SEC의 공시 원본 ZIP을 인터넷 연결 없이 열어 표로 저장합니다. ZIP이나 ZIP이 든 폴더를 `autoetl load`에 주면 됩니다. 폴더에 CSV나 엑셀이 함께 있으면 그것도 저장합니다. 지금은 명령줄에서만 됩니다.
+
+- ZIP의 이름은 접수번호여야 합니다(`20260320000045.zip`, `0000320193-23-000106.zip`). 받는 일은 하지 않으니 ZIP은 미리 받아 두세요.
+- 공시는 `xbrl_filings`에, 공시에 적힌 값은 `xbrl_facts`에 들어갑니다. 정정공시까지 여러 번 낸 보고서는 `xbrl_latest_filings` 뷰가 볼 것 하나를 골라 줍니다.
+- 이미 저장한 공시는 다시 열지 않고, 열지 못한 공시가 있어도 나머지는 저장합니다.
+- 숫자는 부호와 단위를 바꾸지 않고 적힌 그대로 저장합니다.
+- 담당자나 임원의 이름과 연락처가 드는 문서 정보 계정은 저장하지 않습니다.
+
+아직 실제 공시로는 확인하지 못했고, 지어낸 공시로만 시험했습니다. 열지 못하거나 값이 다르면 알려 주세요. 열의 뜻은 [적재한 DB와 적재 계획의 형식](https://github.com/bullbearbull/AutomaticETL/blob/main/docs/loaded-database-format.md) 11절에 있습니다.
 
 #### 개인정보를 가리고 저장하기
 
@@ -465,6 +478,7 @@ autoetl doctor
 | `.hwpx` | **`rhwp` (`rhwp-python`, MIT)** + 레이아웃/VLM 어댑터 | Rust 코어 IR·병합 표·수식·각주·미주·머리글/바닥글·네이티브 PNG 렌더링 |
 | `.hwp` | **`rhwp` (`rhwp-python`, MIT)** + CFB 보안 가드 | HWP 5.0 본문·병합 표·수식·각주·`BinData`·네이티브 PNG 렌더링 (암호화·DRM·배포용 차단) |
 | `.doc`, `.ppt` | 내장 OLE2 파서 (+ LibreOffice 자동 승격) | `soffice`가 PATH에 있으면 고충실도 변환, 없으면 내장 파서로 폴백 |
+| 공시 ZIP(XBRL) | 내장 XBRL 판독기 | `autoetl load`에서만. 한국 DART와 미국 SEC의 공시 원본 |
 
 주석·숨은설명이 필요하면 `--include-comments`를 붙이면 됩니다.  
 암호화되거나 DRM·배포용 제한이 걸린 문서는 우회하지 않고 오류 메시지로 알려주며, 로그와 오류 메시지에는 문서 본문이나 셀 값을 남기지 않습니다.

@@ -42,6 +42,8 @@ _CHUNK_BYTES = 256 * 1024
 
 _DART_ID = re.compile(r"\d{14}", re.ASCII)
 _SEC_ID = re.compile(r"(\d{10}-\d{2}-\d{6})(?:-xbrl)?", re.ASCII | re.IGNORECASE)
+#: 공시 ZIP에만 있는 파일의 이름. 한국의 값 파일, 미국의 값 파일, 계정 이름 파일이다.
+_XBRL_FILE = re.compile(r"(?:\.xbrl|_htm\.xml|_lab(?:-[a-z]{2})?\.xml)$", re.IGNORECASE)
 _COMPANY_ID: dict[FilingSource, re.Pattern[str]] = {
     "opendart": re.compile(r"\d{8}", re.ASCII),
     "sec": re.compile(r"\d{10}", re.ASCII),
@@ -66,10 +68,28 @@ def filing_key_from_name(path: Path) -> FilingKey | None:
     return None
 
 
+def unnamed_message(path: Path) -> str:
+    """이름이 접수번호가 아닌 ZIP을 어떻게 고쳐야 하는지 알린다."""
+    return (
+        f"{path.name}은 이름이 접수번호가 아니라 어느 공시인지 알 수 없습니다. "
+        "이름을 접수번호로 바꿔 주세요. 예: 20260320000045.zip, 0000320193-23-000106.zip"
+    )
+
+
+def holds_xbrl(path: Path, *, if_unreadable: bool) -> bool:
+    """ZIP에 공시의 파일이 들어 있는지 파일 이름만 보고 가린다. 열 수 없으면 `if_unreadable`."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return any(_XBRL_FILE.search(name) for name in archive.namelist())
+    except ZIP_OPEN_ERRORS:
+        return if_unreadable
+
+
 @dataclass(frozen=True, slots=True)
 class Sidecar:
     """ZIP 옆에 놓인 설명 JSON의 내용."""
 
+    format: int
     company_id: str
     company_name: str | None
     report: str | None
@@ -115,13 +135,14 @@ class _SidecarReader:
         self._data = data
 
     def read(self, key: FilingKey) -> Sidecar:
-        self._check_format()
+        version = self._format()
         if self._data.get("source") != key.source or self._data.get("filing_id") != key.filing_id:
             raise FilingError(
                 f"{self._name}에 적힌 공시가 파일 이름의 접수번호와 다릅니다. "
                 "source와 filing_id를 확인하세요."
             )
         return Sidecar(
+            format=version,
             company_id=self._matching("company_id", _COMPANY_ID[key.source]),
             company_name=self._text("company_name"),
             report=self._text("report"),
@@ -134,7 +155,7 @@ class _SidecarReader:
             zip_sha256=self._matching("zip_sha256", _SHA256),
         )
 
-    def _check_format(self) -> None:
+    def _format(self) -> int:
         value = self._data.get("format")
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise self._invalid("format")
@@ -143,6 +164,7 @@ class _SidecarReader:
                 f"{self._name}의 format이 {value}입니다. 이 버전은 {SIDECAR_FORMAT}까지 읽습니다. "
                 "autoetl을 새 버전으로 올린 뒤 다시 실행하세요."
             )
+        return value
 
     def _invalid(self, field: str) -> FilingError:
         return FilingError(f"{self._name}의 {field} 칸이 비었거나 올바르지 않습니다.")
