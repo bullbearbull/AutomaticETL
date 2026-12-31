@@ -34,7 +34,7 @@ class FilingKey:
     filing_id: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class FilingInfo:
     """공시 하나의 정보(`xbrl_filings`의 한 줄).
 
@@ -43,17 +43,17 @@ class FilingInfo:
 
     source: FilingSource
     filing_id: str
-    company_id: str | None
-    company_name: str | None
-    report: str | None
-    amended: bool | None
-    period_end: date | None
-    filed_at: date | None
-    received_at: datetime | None
-    source_urls: tuple[str, ...]
+    company_id: str | None = None
+    company_name: str | None = None
+    report: str | None = None
+    amended: bool | None = None
+    period_end: date | None = None
+    filed_at: date | None = None
+    received_at: datetime | None = None
+    source_urls: tuple[str, ...] = ()
     zip_bytes: int
     zip_sha256: str
-    taxonomy: str | None
+    taxonomy: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

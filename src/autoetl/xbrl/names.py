@@ -20,8 +20,8 @@ _NAMED_HOSTS = frozenset({"fasb.org", "xbrl.sec.gov", "xbrl.ifrs.org", "xbrl.us"
 _OTHER_HOSTS = frozenset({"dart.fss.or.kr", "xbrl.fss.or.kr", "xbrl.org"})
 _STANDARD_PREFIXES = frozenset({"dart", "dart-gcd", "ifrs-full"})
 
-_VERSION = re.compile(r"[0-9]{4}(?:-[0-9]{2}-[0-9]{2})?")
-_COMPANY_ENTITY = re.compile(r"entity[0-9]{8}", re.IGNORECASE)
+_VERSION = re.compile(r"\d{4}(?:-\d{2}-\d{2})?", re.ASCII)
+_COMPANY_ENTITY = re.compile(r"entity\d{8}", re.ASCII | re.IGNORECASE)
 
 #: 담당자의 이름, 이메일, 전화번호나 임원의 이름이 섞여 있어 값을 저장하지 않는 계정 체계.
 #: `dei`와 `dart-gcd`는 문서 정보이고, `ecd`는 임원의 보수와 주식 거래 계획이다.

@@ -5,12 +5,11 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import replace
 from datetime import date
 from decimal import Decimal, localcontext
 from itertools import chain, count
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 from autoetl.xbrl.archive import (
     FilingArchive,
@@ -48,14 +47,13 @@ _LANGUAGES: dict[FilingSource, tuple[str, ...]] = {"opendart": ("ko", "en"), "se
 #: `taxonomy` 칸에 적을 계정 체계. 재무제표의 계정이 들어 있는 것만 적는다.
 _MAIN_TAXONOMIES = frozenset({"us-gaap", "ifrs-full"})
 
-_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?")
+_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d{1,4})?", re.ASCII | re.IGNORECASE)
 #: 풀어 쓴 자릿수가 이보다 긴 숫자는 글자로 둔다.
 _MAX_DIGITS = 1_000
-_DECIMALS = re.compile(r"-?[0-9]{1,3}")
+_DECIMALS = re.compile(r"-?\d{1,3}", re.ASCII)
 
-_DART_COMPANY = re.compile(r"entity([0-9]{8})", re.IGNORECASE)
-_DART_PERIOD = re.compile(r"_([0-9]{4}-[0-9]{2}-[0-9]{2})\.xbrl$", re.IGNORECASE)
-_AMENDED_FORM = re.compile(r"\s*/A$", re.IGNORECASE)
+_DART_COMPANY = re.compile(r"entity(\d{8})", re.ASCII | re.IGNORECASE)
+_DART_PERIOD = re.compile(r"_(\d{4}-\d{2}-\d{2})\.xbrl$", re.ASCII | re.IGNORECASE)
 
 #: 이 공시의 회사가 아닌 다른 회사의 값에 붙이는 나눔.
 _ENTITY_AXIS = "xbrli_identifier"
@@ -86,11 +84,15 @@ def open_filing(path: Path) -> OpenedFiling:
     names = Names(_LANGUAGES[key.source])
     with open_archive(path, sidecar) as archive:
         instances = _read_members(archive, names)
-        members = [member.filename for member in archive.members]
-        size, sha256 = archive.size, archive.sha256
+        contents = _Contents(
+            instances,
+            [member.filename for member in archive.members],
+            size=archive.size,
+            sha256=archive.sha256,
+        )
     if not instances:
-        raise FilingError(_missing_instance_message(path.name, members))
-    info = _filing_info(key, sidecar, instances, members, size=size, sha256=sha256)
+        raise FilingError(_missing_instance_message(path.name, contents.members))
+    info = _filing_info(key, sidecar, contents)
     builder = _FactBuilder(path.name, key.source, names, _main_entity(instances))
     for instance in instances:
         builder.add(instance)
@@ -142,17 +144,19 @@ def _missing_instance_message(name: str, members: Iterable[str]) -> str:
 # 공시 정보 --------------------------------------------------------------------
 
 
-def _filing_info(
-    key: FilingKey,
-    sidecar: Sidecar | None,
-    instances: list[Instance],
-    members: list[str],
-    *,
-    size: int,
-    sha256: str,
-) -> FilingInfo:
+class _Contents(NamedTuple):
+    """ZIP 하나에서 읽은 것."""
+
+    instances: list[Instance]
+    #: 든 파일의 이름.
+    members: list[str]
+    size: int
+    sha256: str
+
+
+def _filing_info(key: FilingKey, sidecar: Sidecar | None, contents: _Contents) -> FilingInfo:
     if sidecar is not None:
-        info = FilingInfo(
+        return FilingInfo(
             source=key.source,
             filing_id=key.filing_id,
             company_id=sidecar.company_id,
@@ -163,53 +167,35 @@ def _filing_info(
             filed_at=sidecar.filed_at,
             received_at=sidecar.received_at,
             source_urls=sidecar.source_urls,
-            zip_bytes=size,
-            zip_sha256=sha256,
-            taxonomy=None,
+            zip_bytes=contents.size,
+            zip_sha256=contents.sha256,
+            taxonomy=_main_taxonomy(contents.instances),
         )
-    elif key.source == "sec":
-        info = _sec_info(key, instances, size=size, sha256=sha256)
-    else:
-        info = _dart_info(key, instances, members, size=size, sha256=sha256)
-    return replace(info, taxonomy=_main_taxonomy(instances))
+    return _sec_info(key, contents) if key.source == "sec" else _dart_info(key, contents)
 
 
-def _unknown_info(key: FilingKey, *, size: int, sha256: str) -> FilingInfo:
-    return FilingInfo(
-        source=key.source,
-        filing_id=key.filing_id,
-        company_id=None,
-        company_name=None,
-        report=None,
-        amended=None,
-        period_end=None,
-        filed_at=None,
-        received_at=None,
-        source_urls=(),
-        zip_bytes=size,
-        zip_sha256=sha256,
-        taxonomy=None,
-    )
-
-
-def _sec_info(key: FilingKey, instances: list[Instance], *, size: int, sha256: str) -> FilingInfo:
+def _sec_info(key: FilingKey, contents: _Contents) -> FilingInfo:
     """손으로 둔 미국 공시의 정보를 표지 값에서 읽는다."""
-    cover = _sec_cover(instances)
-    entity = _main_entity(instances)
-    company_id = entity.zfill(10) if re.fullmatch(r"[0-9]{1,10}", entity) else None
+    cover = _sec_cover(contents.instances)
+    entity = _main_entity(contents.instances)
     form = cover.get("DocumentType")
     amended: bool | None = None
     if form is not None:
-        flagged = cover.get("AmendmentFlag", "").lower() in {"true", "1"}
-        amended = flagged or _AMENDED_FORM.search(form) is not None
-        form = _AMENDED_FORM.sub("", form) or None
-    return replace(
-        _unknown_info(key, size=size, sha256=sha256),
-        company_id=company_id,
+        amended = cover.get("AmendmentFlag", "").lower() in {"true", "1"}
+        if form.upper().endswith("/A"):
+            amended = True
+            form = form[:-2].rstrip() or None
+    return FilingInfo(
+        source=key.source,
+        filing_id=key.filing_id,
+        company_id=entity.zfill(10) if re.fullmatch(r"\d{1,10}", entity, re.ASCII) else None,
         company_name=cover.get("EntityRegistrantName"),
         report=form,
         amended=amended,
         period_end=parse_date(cover.get("DocumentPeriodEndDate", "")),
+        zip_bytes=contents.size,
+        zip_sha256=contents.sha256,
+        taxonomy=_main_taxonomy(contents.instances),
     )
 
 
@@ -229,23 +215,27 @@ def _sec_cover(instances: list[Instance]) -> dict[str, str]:
     return cover
 
 
-def _dart_info(
-    key: FilingKey, instances: list[Instance], members: list[str], *, size: int, sha256: str
-) -> FilingInfo:
+def _dart_info(key: FilingKey, contents: _Contents) -> FilingInfo:
     """손으로 둔 한국 공시의 정보. 접수번호와 값 파일의 이름에서 알 수 있는 것만 채운다."""
-    entity = _main_entity(instances)
-    found = next((match for name in members if (match := _DART_COMPANY.search(name))), None)
-    company_id = entity if re.fullmatch(r"[0-9]{8}", entity) else None
-    if company_id is None and found is not None:
-        company_id = found.group(1)
-    period = next((match for name in members if (match := _DART_PERIOD.search(name))), None)
+    entity = _main_entity(contents.instances)
+    company_id = entity if re.fullmatch(r"\d{8}", entity, re.ASCII) else None
+    period = _first_group(_DART_PERIOD, contents.members)
     filed = key.filing_id
-    return replace(
-        _unknown_info(key, size=size, sha256=sha256),
-        company_id=company_id,
-        period_end=parse_date(period.group(1)) if period is not None else None,
+    return FilingInfo(
+        source=key.source,
+        filing_id=filed,
+        company_id=company_id or _first_group(_DART_COMPANY, contents.members),
+        period_end=parse_date(period) if period is not None else None,
         filed_at=parse_date(f"{filed[:4]}-{filed[4:6]}-{filed[6:8]}"),
+        zip_bytes=contents.size,
+        zip_sha256=contents.sha256,
+        taxonomy=_main_taxonomy(contents.instances),
     )
+
+
+def _first_group(pattern: re.Pattern[str], names: Iterable[str]) -> str | None:
+    """이름들에서 처음 찾은 묶음."""
+    return next((match.group(1) for name in names if (match := pattern.search(name))), None)
 
 
 def _main_taxonomy(instances: list[Instance]) -> str | None:

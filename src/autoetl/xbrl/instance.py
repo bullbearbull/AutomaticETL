@@ -20,6 +20,7 @@ from autoetl.xbrl.xml_stream import (
     XBRLI,
     XML,
     XSI,
+    Handler,
     Namespaces,
     QName,
     StopReading,
@@ -44,9 +45,10 @@ _LANG = f"{XML}{NAME_SEPARATOR}lang"
 _NIL = f"{XSI}{NAME_SEPARATOR}nil"
 
 _PERIOD = re.compile(
-    r"([0-9]{4}-[0-9]{2}-[0-9]{2})"
-    r"(?:T([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?))?"
-    r"(?:Z|[+-][0-9]{2}:[0-9]{2})?"
+    r"(\d{4}-\d{2}-\d{2})"
+    r"(?:T(\d{2}:\d{2}:\d{2}(?:\.\d+)?))?"
+    r"(?:Z|[+-]\d{2}:\d{2})?",
+    re.ASCII,
 )
 _MIDNIGHT = re.compile(r"00:00:00(?:\.0+)?")
 #: 직접 적은 나눔의 값에서 요소를 나타내는 표시.
@@ -121,7 +123,7 @@ class _OpenDimension(NamedTuple):
     value_depth: int
 
 
-class InstanceHandler:
+class InstanceHandler(Handler):
     """값 파일을 읽는 처리기. 첫 요소가 `xbrl`이 아니면 바로 그친다."""
 
     def __init__(self, name: str) -> None:

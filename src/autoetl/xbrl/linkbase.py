@@ -15,6 +15,7 @@ from autoetl.xbrl.xml_stream import (
     XLINK,
     XML,
     XSD,
+    Handler,
     Namespaces,
     StopReading,
 )
@@ -79,7 +80,7 @@ class Names:
             self.labels[element_id] = (rank, label)
 
 
-class NamesHandler:
+class NamesHandler(Handler):
     """이름 파일과 스키마를 읽는 처리기. 둘 다 아니면 바로 그친다."""
 
     def __init__(self, names: Names) -> None:

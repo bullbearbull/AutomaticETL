@@ -40,13 +40,13 @@ MAX_TOTAL_BYTES = 512 * 1024 * 1024
 
 _CHUNK_BYTES = 256 * 1024
 
-_DART_ID = re.compile(r"[0-9]{14}")
-_SEC_ID = re.compile(r"([0-9]{10}-[0-9]{2}-[0-9]{6})(?:-xbrl)?", re.IGNORECASE)
+_DART_ID = re.compile(r"\d{14}", re.ASCII)
+_SEC_ID = re.compile(r"(\d{10}-\d{2}-\d{6})(?:-xbrl)?", re.ASCII | re.IGNORECASE)
 _COMPANY_ID: dict[FilingSource, re.Pattern[str]] = {
-    "opendart": re.compile(r"[0-9]{8}"),
-    "sec": re.compile(r"[0-9]{10}"),
+    "opendart": re.compile(r"\d{8}", re.ASCII),
+    "sec": re.compile(r"\d{10}", re.ASCII),
 }
-_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
