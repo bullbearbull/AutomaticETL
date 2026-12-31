@@ -49,6 +49,7 @@ from autoetl.core.db_loader import load_tables, mask_value, rollback_batch
 from autoetl.core.ddl.postgres import _postgres_type
 from autoetl.core.errors import InputError
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
+from autoetl.folder.data_store import SOURCE_FILE_ROLE
 from autoetl.xbrl.loader import FIXED_TABLES_ID, load_filings
 from autoetl.xbrl.sources import find_filings
 from autoetl.xbrl.tables import COLUMN_TYPES, LATEST_VIEW, TABLES
@@ -515,7 +516,7 @@ def test_value_lists_match_the_code(tmp_path: Path) -> None:
         if issubclass(kind, Enum) and kind is not PhysicalType
     }
     roles = {role.value for role in ColumnRoleCategory}
-    actual["data_role"] = roles | _assigned_texts(db_loader, "role")
+    actual["data_role"] = roles | _assigned_texts(db_loader, "role") | {SOURCE_FILE_ROLE}
     actual["error_category"] = _assigned_texts(db_loader, "err_cat")
     actual["transform"] = _transform_names()
     actual["db_engine"] = _engine_names()

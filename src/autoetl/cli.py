@@ -17,6 +17,7 @@ from autoetl import __version__
 from autoetl.contracts import Purpose
 from autoetl.core.pipeline import InputError
 from autoetl.error_reporting import init_error_reporting, report_current_exception
+from autoetl.folder.arguments import add_folder_command
 
 if TYPE_CHECKING:
     from autoetl.contracts import (
@@ -1438,6 +1439,8 @@ def main(argv: list[str] | None = None) -> int:
         help="카탈로그/롤백 결과를 JSON 형식으로 출력",
     )
 
+    add_folder_command(subparsers)
+
     key_cmd = subparsers.add_parser("key", help="로컬 ETL 마스킹 키 상태 조회 및 백업·이전")
     key_subparsers = key_cmd.add_subparsers(dest="key_command", required=True)
     key_status = key_subparsers.add_parser("status", help="로컬 키 파일과 키 ID 상태 조회")
@@ -1459,6 +1462,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_load(args)
     if args.command == "catalog":
         return _run_catalog(args)
+    if args.command == "folder":
+        from autoetl.folder.command import run_folder_command
+
+        return run_folder_command(args)
     if args.command == "key":
         return _run_key(args)
     if args.command == "parse":

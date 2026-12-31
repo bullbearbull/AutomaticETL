@@ -1,0 +1,254 @@
+"""열이 같은 파일을 한 표로 잇고, 다시 나누는 일."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from autoetl.core.errors import InputError
+from autoetl.folder.data_store import SOURCE_COLUMN, DataStore
+from tests._folder_helpers import STOCK, Desk, names, write_xlsx
+
+
+@pytest.fixture
+def desk(tmp_path: Path) -> Desk:
+    return Desk(tmp_path)
+
+
+def _two_months(desk: Desk) -> str:
+    desk.put_sales("매출_1월.csv", range(1, 6))
+    desk.put_sales("매출_2월.csv", range(6, 9))
+    desk.tidy()
+    question = desk.ask("join")
+    assert question.items == ("매출_1월.csv", "매출_2월.csv")
+    assert question.suggested_name == "매출"
+    return question.id
+
+
+def _per_file(desk: Desk, table: str = "매출") -> dict[str, int]:
+    return dict(desk.rows(f'SELECT "{SOURCE_COLUMN}", count(*) FROM "{table}" GROUP BY 1'))
+
+
+def test_joining_is_asked_once_and_remembered(desk: Desk) -> None:
+    asked = _two_months(desk)
+    assert desk.user_tables() == {"매출_1월", "매출_2월"}
+
+    desk.sync.answer(asked, "together")
+    assert names(desk.tidy()) == {"매출": ("매출_1월.csv", "매출_2월.csv")}
+    assert desk.user_tables() == {"매출"}
+
+    desk.put_sales("매출_3월.csv", [9])
+    report = desk.tidy()
+    assert not report.questions
+    assert _per_file(desk) == {"매출_1월.csv": 5, "매출_2월.csv": 3, "매출_3월.csv": 1}
+    assert desk.user_tables() == {"매출"}
+
+
+def test_apart_is_remembered_and_can_be_changed(desk: Desk) -> None:
+    asked = _two_months(desk)
+    desk.sync.answer(asked, "apart")
+    desk.put_sales("매출_3월.csv", [9])
+    report = desk.tidy()
+    assert not report.questions
+    assert desk.user_tables() == {"매출_1월", "매출_2월", "매출_3월"}
+    assert [(one.id, one.choice) for one in report.answers] == [(asked, "apart")]
+
+    desk.sync.answer(asked, "together", name="월별 매출")
+    report = desk.tidy()
+    assert set(names(report)) == {"월별_매출"}
+    assert _per_file(desk, "월별_매출") == {"매출_1월.csv": 5, "매출_2월.csv": 3, "매출_3월.csv": 1}
+    with pytest.raises(InputError, match="이름을 바꾸려면"):
+        desk.sync.answer(asked, "together", name="다른 이름")
+
+
+def test_splitting_gives_back_the_same_tables(desk: Desk) -> None:
+    asked = _two_months(desk)
+    schema = "SELECT name, sql FROM sqlite_master WHERE name LIKE '매출%' ORDER BY name"
+    rows = 'SELECT "날짜", "상품", "금액" FROM "매출_1월" ORDER BY 1'
+    before = desk.rows(schema), desk.rows(rows)
+    desk.sync.answer(asked, "together")
+    desk.tidy()
+    desk.sync.answer(asked, "apart")
+    # 파일을 다시 읽기 전에도 표는 나뉘어 있다.
+    assert desk.user_tables() == {"매출_1월", "매출_2월"}
+    assert desk.rows(rows) == before[1]
+    desk.tidy()
+
+    assert (desk.rows(schema), desk.rows(rows)) == before
+    assert desk.rows('SELECT DISTINCT "target_table" FROM "_etl_column_registry" ORDER BY 1') == [
+        ("매출_1월",),
+        ("매출_2월",),
+    ]
+
+
+def test_a_joined_file_is_replaced_and_removed_alone(desk: Desk) -> None:
+    desk.sync.answer(_two_months(desk), "together")
+    desk.put_sales("매출_1월.csv", [1, 2])
+    desk.tidy()
+    assert _per_file(desk) == {"매출_1월.csv": 2, "매출_2월.csv": 3}
+
+    (desk.folder / "매출_2월.csv").unlink()
+    desk.tidy()
+    assert _per_file(desk) == {"매출_1월.csv": 2, "매출_2월.csv": 3}
+    desk.sync.answer("gone", "remove")
+    assert _per_file(desk) == {"매출_1월.csv": 2}
+
+    # 열이 달라진 파일은 이은 표에서 빠져 제 표를 갖는다.
+    desk.put("매출_1월.csv", "날짜,지점\n2031-01-01,가\n2031-01-02,나\n")
+    assert names(desk.tidy()) == {"매출_1월": ("매출_1월.csv",)}
+    assert desk.user_tables() == {"매출_1월"}
+
+    # 답은 남아 있어 같은 열의 파일이 다시 오면 묻지 않고 잇는다.
+    desk.put_sales("매출_4월.csv", [1])
+    report = desk.tidy()
+    assert not report.questions
+    assert names(report)["매출"] == ("매출_4월.csv",)
+
+
+def test_a_renamed_file_moves_its_rows(desk: Desk) -> None:
+    desk.sync.answer(_two_months(desk), "together")
+    (desk.folder / "매출_2월.csv").rename(desk.folder / "매출_이월.csv")
+    desk.tidy()
+    assert _per_file(desk) == {"매출_1월.csv": 5, "매출_이월.csv": 3}
+
+
+def test_values_are_not_changed_by_joining(desk: Desk) -> None:
+    desk.put("코드_1.csv", "번호,코드\n1,10\n2,20\n3,30\n")
+    desk.put("코드_2.csv", "번호,코드\n4,007\n5,08\n6,A9\n")
+    desk.tidy()
+    desk.sync.answer(desk.ask("join").id, "together")
+    report = desk.tidy()
+    (table,) = report.tables
+    values = [
+        str(row[0]) for row in desk.rows(f'SELECT "코드" FROM "{table.name}" ORDER BY "번호"')
+    ]
+    assert values == ["10", "20", "30", "007", "08", "A9"]
+
+
+def test_columns_in_another_order_and_case_are_the_same_columns(desk: Desk) -> None:
+    desk.put("a_1.csv", "Item,Price\nx1,1\nx2,2\n")
+    desk.put("a_2.csv", "price,item\n3,x3\n4,x4\n")
+    desk.tidy()
+    desk.sync.answer(desk.ask("join").id, "together")
+    (table,) = desk.tidy().tables
+    assert desk.rows(f'SELECT "Item", "Price" FROM "{table.name}" ORDER BY 2') == [
+        ("x1", 1),
+        ("x2", 2),
+        ("x3", 3),
+        ("x4", 4),
+    ]
+
+
+def test_a_column_masked_in_one_file_is_masked_in_all(desk: Desk) -> None:
+    phones = "".join(f"{n},010-0000-{n:04}\n" for n in range(1, 9))
+    desk.put("고객_1.csv", "번호,연락\n" + phones)
+    desk.put("고객_2.csv", "번호,연락\n21,02-000-1234\n22,없음\n23,메일로\n24,김가나 과장에게\n")
+    report = desk.tidy()
+    masked = {table.name: table.masked_columns for table in report.tables}
+    assert masked == {"고객_1": ("연락",), "고객_2": ()}
+
+    desk.sync.answer(desk.ask("join").id, "together")
+    desk.tidy()
+    stored = str(desk.rows('SELECT "연락" FROM "고객"'))
+    assert "02-000-1234" not in stored
+    assert "김가나" not in stored
+
+    # 나중에 온 파일도 같은 열을 가린다.
+    desk.put("고객_3.csv", "번호,연락\n31,박다라 대리에게\n32,없음\n33,메일로\n")
+    report = desk.tidy()
+    assert names(report) == {"고객": ("고객_1.csv", "고객_2.csv", "고객_3.csv")}
+    assert "박다라" not in str(desk.rows('SELECT "연락" FROM "고객"'))
+
+
+def test_a_new_file_that_masks_more_makes_the_others_follow(desk: Desk) -> None:
+    for number in (1, 2):
+        desk.put(f"문의_{number}.csv", f"번호,연락\n{number}1,메일로\n{number}2,02-000-1234\n")
+    desk.tidy()
+    desk.sync.answer(desk.ask("join").id, "together")
+    desk.tidy()
+    assert "02-000-1234" in str(desk.rows('SELECT "연락" FROM "문의"'))
+
+    phones = "".join(f"3{n},010-0000-{n:04}\n" for n in range(1, 9))
+    desk.put("문의_3.csv", "번호,연락\n" + phones)
+    desk.tidy()
+    assert "02-000-1234" not in str(desk.rows('SELECT "연락" FROM "문의"'))
+
+
+def test_sheets_of_the_same_shape_can_be_joined(desk: Desk) -> None:
+    write_xlsx(desk.folder / "창고.xlsx", 서울=STOCK, 부산=[STOCK[0], ["Q1", "품목", "9"]])
+    desk.tidy()
+    desk.sync.answer(desk.ask("join").id, "together", name="재고")
+    desk.tidy()
+    assert _per_file(desk, "재고") == {"창고.xlsx::서울": 8, "창고.xlsx::부산": 1}
+
+
+def test_tables_without_shared_titles_are_not_asked_about(desk: Desk) -> None:
+    # 열이 하나뿐이거나, 제목이 없거나, 대소문자만 다른 제목이 있으면 같은 표라고 볼 수 없다.
+    desk.put("가1.csv", "이름표\nx\ny\n")
+    desk.put("가2.csv", "이름표\nz\nw\n")
+    desk.put("나1.csv", "a,A\n1,2\n3,4\n")
+    desk.put("나2.csv", "a,A\n5,6\n7,8\n")
+    desk.put("다1.csv", "1,2\n3,4\n5,6\n")
+    desk.put("다2.csv", "7,8\n9,10\n11,12\n")
+    assert not desk.tidy().questions
+
+
+def test_a_source_column_of_the_same_name_is_kept(desk: Desk) -> None:
+    for number in (1, 2):
+        desk.put(f"목록_{number}.csv", f"{SOURCE_COLUMN},쪽\n책{number},1\n글{number},2\n")
+    desk.tidy()
+    desk.sync.answer(desk.ask("join").id, "together")
+    desk.tidy()
+    assert desk.rows(f'SELECT "{SOURCE_COLUMN}", "{SOURCE_COLUMN}_2" FROM "목록" ORDER BY 1') == [
+        ("글1", "목록_1.csv"),
+        ("글2", "목록_2.csv"),
+        ("책1", "목록_1.csv"),
+        ("책2", "목록_2.csv"),
+    ]
+    # 다시 이어도 원본 파일 열을 제대로 알아본다.
+    desk.put("목록_1.csv", f"{SOURCE_COLUMN},쪽\n책1,3\n")
+    desk.tidy()
+    assert desk.rows('SELECT count(*) FROM "목록"') == [(3,)]
+
+
+def test_the_answers_outlive_a_rebuild(desk: Desk) -> None:
+    desk.sync.answer(_two_months(desk), "together")
+    desk.tidy()
+    desk.sync.rebuild()
+    report = desk.tidy()
+    assert not report.questions
+    assert names(report) == {"매출": ("매출_1월.csv", "매출_2월.csv")}
+
+
+@pytest.mark.parametrize("choice", ["together", "apart"])
+@pytest.mark.parametrize("after", [False, True])
+def test_an_answer_cut_short_is_finished_next_time(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, choice: str, after: bool
+) -> None:
+    asked = _two_months(desk)
+    if choice == "apart":
+        desk.sync.answer(asked, "together")
+        desk.tidy()
+    name = "join_tables" if choice == "together" else "split_tables"
+    real = getattr(DataStore, name)
+
+    def cut_short(*args: object) -> None:
+        if after:
+            real(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(DataStore, name, cut_short)
+        with pytest.raises(KeyboardInterrupt):
+            desk.sync.answer(asked, choice)
+
+    report = desk.tidy()
+    assert not report.questions
+    assert sum(table.rows for table in report.tables) == 8
+    if choice == "together":
+        assert desk.user_tables() == {"매출"}
+        assert _per_file(desk) == {"매출_1월.csv": 5, "매출_2월.csv": 3}
+    else:
+        assert desk.user_tables() == {"매출_1월", "매출_2월"}
+        assert desk.rows('SELECT count(*) FROM "매출_1월"') == [(5,)]

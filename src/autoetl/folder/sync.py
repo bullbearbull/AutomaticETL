@@ -1,0 +1,623 @@
+"""자료 폴더를 살펴 새 파일과 바뀐 파일만 넣는다.
+
+- 파일은 읽기만 한다. 옮기거나, 이름을 바꾸거나, 고치지 않는다.
+- 크기와 고친 시각이 잠시 그대로인 파일만 읽는다. 읽을 때는 사본을 떠서 쓴다.
+- 파일 하나가 실패해도 다른 파일은 넣고, 그 파일의 앞선 내용은 그대로 둔다.
+"""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import os
+import shutil
+import sqlite3
+import tempfile
+import time
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
+
+from autoetl.core.errors import InputError
+from autoetl.error_reporting import report_current_exception
+from autoetl.folder.data_store import DataStore, MaskingKeyChangedError, Staged, stage_file
+from autoetl.folder.documents import put_document, remove_documents, text_sheets
+from autoetl.folder.lock import writer_lock
+from autoetl.folder.places import Workspace
+from autoetl.folder.questions import joined_name, open_questions, question_id, taken_names
+from autoetl.folder.scan import FolderView, SeenFile, scan_folder
+from autoetl.folder.state import (
+    FileEntry,
+    FileStatus,
+    FolderState,
+    JoinedTable,
+    TableEntry,
+    column_key,
+    shown,
+)
+from autoetl.folder.table_names import FileTableNaming
+from autoetl.parser.adapters import ParserInputError
+
+# 넣는 방법이 바뀌어 모든 파일을 다시 읽어야 하면 하나 올린다.
+_METHOD_VERSION = 1
+_SETTLE_SECONDS = 2.0
+_ANSWER_WAIT_SECONDS = 30.0
+_MAX_ATTEMPTS = 3
+_COPY_CHUNK = 1024 * 1024
+_WORK_PREFIX = "work-"
+_BUSY = "다른 창이나 프로그램이 이 폴더를 정리하고 있습니다. 잠시 뒤 다시 해 주세요."
+_BUSY_DB = "다른 프로그램이 DB를 쓰고 있어 잠시 뒤 다시 넣습니다."
+_UNNAMED = "이름을 글자로 읽을 수 없는 파일이나 폴더 {}개는 넣지 않았습니다."
+_FULL_DISK = "디스크에 빈자리가 없습니다."
+_CANNOT_OPEN = "파일을 열 수 없습니다. 다른 프로그램에서 열려 있거나 권한이 없습니다."
+_SETTLED = frozenset({"done", "failed", "asking"})
+_STRENGTH = {"": 0, "none": 0, "mask": 1, "hash": 2}
+
+
+class StillChangingError(Exception):
+    """읽는 사이에 파일이 바뀌었다. 아직 복사하는 중일 수 있다."""
+
+
+@dataclass
+class SyncResult:
+    """폴더를 한 번 살핀 결과."""
+
+    busy: bool = False
+    folder_missing: bool = False
+    notice: str = ""
+    changed: list[str] = field(default_factory=list)
+    waiting: list[str] = field(default_factory=list)
+
+
+def _never() -> bool:
+    return False
+
+
+def _copy_settled(source: Path, target: Path, seen: SeenFile) -> str:
+    """읽을 사본을 뜨고 내용의 해시를 돌려준다. 그사이 파일이 바뀌면 멈춘다."""
+    digest = hashlib.sha256()
+    copied = 0
+    with source.open("rb") as reader, target.open("xb") as writer:
+        while chunk := reader.read(_COPY_CHUNK):
+            digest.update(chunk)
+            copied += len(chunk)
+            writer.write(chunk)
+    after = os.stat(source, follow_symlinks=False)
+    if (after.st_size, after.st_mtime_ns) != (seen.size, seen.mtime_ns) or copied != seen.size:
+        raise StillChangingError
+    return digest.hexdigest()
+
+
+def _suffix(path: str) -> str:
+    return PurePosixPath(path).suffix.lower()
+
+
+def _is_busy(exc: sqlite3.OperationalError) -> bool:
+    return "locked" in str(exc) or "busy" in str(exc)
+
+
+def _by_key(masking: Mapping[str, str]) -> dict[str, str]:
+    return {column_key(column): policy for column, policy in masking.items()}
+
+
+def _strongest(policies: Iterable[Mapping[str, str]]) -> dict[str, str]:
+    """열마다 가장 세게 가리는 방법. 한 파일에서라도 가린 열은 모두 가린다."""
+    found: dict[str, str] = {}
+    for masking in policies:
+        for key, policy in masking.items():
+            if _STRENGTH[policy] > _STRENGTH[found.get(key, "")]:
+                found[key] = policy
+    return found
+
+
+class _Pass:
+    """잠금을 얻은 뒤 폴더를 한 번 살피는 일."""
+
+    def __init__(
+        self,
+        workspace: Workspace,
+        state: FolderState,
+        view: FolderView,
+        *,
+        mask_personal: bool,
+        settled: Collection[str],
+        stopping: Callable[[], bool],
+    ) -> None:
+        self._workspace = workspace
+        self._state = state
+        self._view = view
+        self._mask = mask_personal
+        self._settled = settled
+        self._stopping = stopping
+        self._store = DataStore(workspace.data_db)
+        self.result = SyncResult()
+
+    def _made_with(self, kind: str) -> str:
+        """지금 넣는 방법. 앞서 넣은 방법과 다르면 파일이 그대로여도 다시 넣는다."""
+        if kind != "table":
+            return str(_METHOD_VERSION)
+        return f"{_METHOD_VERSION}:{'mask' if self._mask else 'plain'}"
+
+    def run(self) -> SyncResult:
+        if self._view.unnamed:
+            self.result.notice = _UNNAMED.format(self._view.unnamed)
+        self._start_over_if_removed()
+        tables_wait = self._key_changed()
+        known = self._state.files()
+        for seen in self._view.files.values():
+            if self._stopping():
+                return self.result
+            if not (tables_wait and seen.kind == "table"):
+                self._look_at(known.get(seen.path), seen)
+        # 이름을 바꾼 파일은 새 이름을 먼저 읽어야 알아볼 수 있다.
+        if not tables_wait and known.keys() >= set(self.result.waiting):
+            self._note_gone()
+        return self.result
+
+    def _look_at(self, entry: FileEntry | None, seen: SeenFile) -> None:
+        """새 파일이거나 바뀐 파일이면 읽는다. 아직 바뀌고 있으면 다음으로 미룬다."""
+        if entry is not None and not self._needs_reading(entry, seen):
+            if entry.gone:
+                self._state.save_file(replace(entry, gone=False, kept=False))
+        elif seen.path in self._settled:
+            self._take(entry, seen)
+        else:
+            self.result.waiting.append(seen.path)
+
+    def _key_changed(self) -> bool:
+        """가리기 비밀 키가 바뀌었으면 표는 넣지 않고 알리기만 한다."""
+        if not self._mask:
+            return False
+        try:
+            self._store.check_masking_key()
+        except MaskingKeyChangedError as exc:
+            self.result.notice = str(exc)
+            return True
+        return False
+
+    def _start_over_if_removed(self) -> None:
+        """사용자가 DB나 색인을 지웠으면 폴더의 파일로 다시 만든다."""
+        lost_tables = not self._workspace.data_db.exists() and self._state.tables()
+        lost_documents = not self._workspace.documents_db.exists() and any(
+            entry.doc_id for entry in self._state.files().values()
+        )
+        if lost_tables or lost_documents:
+            self._state.start_over()
+
+    def _needs_reading(self, entry: FileEntry, seen: SeenFile) -> bool:
+        if (entry.size, entry.mtime_ns) != (seen.size, seen.mtime_ns):
+            return True
+        if entry.made_with != self._made_with(seen.kind) or entry.status in {"reading", "retry"}:
+            return True
+        if entry.status != "duplicate":
+            return False
+        first = self._state.file(entry.duplicate_of)
+        return first is None or first.path not in self._view.files or first.sha256 != entry.sha256
+
+    def _take(self, entry: FileEntry | None, seen: SeenFile) -> None:
+        base = replace(
+            entry or FileEntry(path=seen.path, kind=seen.kind),
+            kind=seen.kind,
+            size=seen.size,
+            mtime_ns=seen.mtime_ns,
+            gone=False,
+            kept=False,
+        )
+        if seen.kind == "unsupported":
+            self._remove_made(base)
+            self._save(
+                replace(
+                    base,
+                    sha256="",
+                    status="unsupported",
+                    reason=seen.reason,
+                    notes=(),
+                    forms=(),
+                    doc_id="",
+                )
+            )
+            return
+        # 지우지 못한 사본이 있어도 멈추지 않는다. 다음에 살필 때 지운다.
+        with tempfile.TemporaryDirectory(
+            prefix=_WORK_PREFIX, dir=self._workspace.store, ignore_cleanup_errors=True
+        ) as work:
+            snapshot = Path(work) / shown(PurePosixPath(seen.path).name)
+            try:
+                digest = _copy_settled(self._workspace.folder / seen.path, snapshot, seen)
+            except (StillChangingError, FileNotFoundError):
+                self.result.waiting.append(seen.path)
+                return
+            except OSError as exc:
+                reason = _FULL_DISK if exc.errno == errno.ENOSPC else _CANNOT_OPEN
+                self._state.save_file(replace(base, status="retry", reason=reason))
+                return
+            self._sort_out(base, digest, snapshot)
+
+    def _save(self, entry: FileEntry) -> None:
+        self._state.save_file(replace(entry, made_with=self._made_with(entry.kind), attempts=0))
+        self.result.changed.append(entry.path)
+
+    def _sort_out(self, entry: FileEntry, digest: str, snapshot: Path) -> None:
+        """내용이 그대로인지, 다른 파일의 사본인지, 옮긴 파일인지 보고 필요하면 읽는다."""
+        same = digest == entry.sha256
+        made_so = entry.made_with == self._made_with(entry.kind)
+        if same and made_so and entry.status in _SETTLED:
+            self._state.save_file(entry)
+            return
+        twin = self._twin(entry.path, digest)
+        if twin is not None and twin.path in self._view.files:
+            self._remove_made(entry)
+            self._save(
+                replace(
+                    entry,
+                    sha256=digest,
+                    status="duplicate",
+                    reason="",
+                    notes=(),
+                    forms=(),
+                    doc_id="",
+                    duplicate_of=twin.path,
+                )
+            )
+            return
+        if twin is not None and not (entry.doc_id or self._state.tables(entry.path)):
+            # 이름을 바꾸거나 옮긴 파일이다. 표 이름을 그대로 쓴다.
+            self._state.move_file(twin.path, entry.path)
+            entry = replace(entry, doc_id=twin.doc_id)
+        attempts = entry.attempts + 1 if same else 1
+        entry = replace(entry, sha256=digest, duplicate_of="", attempts=attempts)
+        self._read(entry, snapshot)
+
+    def _twin(self, path: str, digest: str) -> FileEntry | None:
+        """형식과 내용이 같은 다른 파일. 폴더에 있는 것을 먼저 고른다."""
+        alike = [
+            other
+            for other in self._state.same_content(digest)
+            if other.path != path
+            and other.status != "duplicate"
+            and _suffix(other.path) == _suffix(path)
+        ]
+        here = [other for other in alike if other.path in self._view.files]
+        gone = [other for other in alike if not self._view.may_hold(other.path)]
+        return next(iter([*here, *gone]), None)
+
+    def _read(self, entry: FileEntry, snapshot: Path) -> None:
+        # 읽다가 프로그램까지 멈추게 하는 파일이 켤 때마다 다시 멈추게 하지 않도록 센다.
+        self._state.save_file(replace(entry, status="reading"))
+        if entry.attempts > _MAX_ATTEMPTS:
+            reason = "읽는 동안 프로그램이 여러 번 멈췄습니다. 파일을 고쳐 다시 넣어 주세요."
+            self._save(replace(entry, status="failed", reason=reason))
+            return
+        try:
+            if entry.kind == "table":
+                done = self._read_tables(entry, snapshot)
+            else:
+                original = self._workspace.folder / entry.path
+                doc_id, notes = put_document(
+                    self._workspace.documents_db, original, snapshot, old_doc_id=entry.doc_id
+                )
+                done = replace(entry, doc_id=doc_id, notes=tuple(notes))
+        except MaskingKeyChangedError as exc:
+            self.result.notice = str(exc)
+            self._state.save_file(replace(entry, status="retry", reason=str(exc), attempts=0))
+        except sqlite3.OperationalError as exc:
+            if _is_busy(exc):
+                self._state.save_file(replace(entry, status="retry", reason=_BUSY_DB, attempts=0))
+            else:
+                self._fail_unexpectedly(entry, exc)
+        except (InputError, ParserInputError) as exc:
+            # 읽으려고 뜬 사본의 자리가 아니라 폴더에 있는 이름을 보여 준다.
+            reason = str(exc).replace(str(snapshot), snapshot.name)
+            self._save(replace(entry, status="failed", reason=reason))
+        except UnicodeDecodeError:
+            reason = "글자 인코딩을 알 수 없습니다. UTF-8로 저장해 넣어 주세요."
+            self._save(replace(entry, status="failed", reason=reason))
+        except Exception as exc:
+            self._fail_unexpectedly(entry, exc)
+        else:
+            status: FileStatus = "asking" if self._must_ask(done) else "done"
+            self._save(replace(done, status=status, reason=""))
+
+    def _fail_unexpectedly(self, entry: FileEntry, exc: Exception) -> None:
+        """까닭을 모르는 오류. 파일의 내용이 새지 않게 오류의 종류만 알린다."""
+        report_current_exception("folder.read")
+        reason = f"읽는 중에 문제가 생겼습니다({type(exc).__name__})."
+        self._save(replace(entry, status="failed", reason=reason))
+
+    def _must_ask(self, entry: FileEntry) -> bool:
+        return bool(entry.forms) and entry.path not in self._state.answers("form")
+
+    # 표
+
+    def _read_tables(self, entry: FileEntry, snapshot: Path) -> FileEntry:
+        choice = self._state.answers("form").get(entry.path, "")
+        old = self._state.tables(entry.path)
+        staged, forms = self._stage(entry.path, snapshot, old, take_forms=choice == "table")
+        doc_id = ""
+        if choice == "document":
+            original = self._workspace.folder / entry.path
+            doc_id, _ = put_document(
+                self._workspace.documents_db, original, snapshot, old_doc_id=entry.doc_id
+            )
+        elif entry.doc_id:
+            remove_documents(self._workspace.documents_db, [entry.doc_id])
+        if staged is not None or choice:
+            self._replace_tables(entry.path, staged, old)
+        return replace(entry, forms=tuple(forms), doc_id=doc_id, notes=())
+
+    def _stage(
+        self, path: str, snapshot: Path, old: Collection[TableEntry], *, take_forms: bool
+    ) -> tuple[Staged | None, list[str]]:
+        """임시 DB에 저장한다. 이은 표에서 가리는 열은 이 파일에서도 가린다."""
+        known = {table.part: table.name for table in old}
+        taken = taken_names(self._state) - set(known.values())
+        naming = FileTableNaming(path, known=known, taken=taken, take_forms=take_forms)
+        first = snapshot.parent / "first.sqlite"
+        try:
+            staged = stage_file(snapshot, first, path, naming, mask_personal=self._mask)
+        except InputError:
+            is_workbook = snapshot.suffix.lower() == ".xlsx"
+            forms = naming.forms or (text_sheets(snapshot) if is_workbook else [])
+            if not forms or take_forms:
+                raise
+            return None, forms
+        forms = naming.forms
+        if forced := self._columns_to_mask(staged):
+            known = {part: name for name, part in naming.parts.items()}
+            naming = FileTableNaming(path, known=known, taken=taken, take_forms=take_forms)
+            second = snapshot.parent / "second.sqlite"
+            staged = stage_file(
+                snapshot, second, path, naming, mask_personal=self._mask, forced=forced
+            )
+        return staged, forms
+
+    def _columns_to_mask(self, staged: Staged) -> dict[str, dict[str, str]]:
+        joins = self._state.joins()
+        forced: dict[str, dict[str, str]] = {}
+        for table in staged.tables:
+            joined = joins.get(table.header_key)
+            if joined is None or not self._mask:
+                continue
+            wanted = {name: joined.masking.get(column_key(name), "") for name in table.columns}
+            weaker = {
+                name: policy
+                for name, policy in wanted.items()
+                if _STRENGTH[policy] > _STRENGTH[table.masking.get(name, "")]
+            }
+            if weaker:
+                forced[table.name] = weaker
+        return forced
+
+    def _replace_tables(
+        self, path: str, staged: Staged | None, old: Collection[TableEntry]
+    ) -> None:
+        joins = self._state.joins()
+        entries, changed = self._store.replace_file(staged, old=list(old), joins=joins)
+        self._state.save_tables(path, entries)
+        for key, joined in changed.items():
+            added = [_by_key(table.masking) for table in entries if table.header_key == key]
+            masking = _strongest([joins[key].masking, *added])
+            self._state.save_join(replace(joined, masking=masking))
+            if masking != joins[key].masking:
+                # 이 파일에서 새로 가린 열은 먼저 이은 파일에서도 가린다.
+                members = {table.path for table in self._state.tables() if table.header_key == key}
+                self._state.redo(members - {path})
+
+    def _remove_made(self, entry: FileEntry) -> None:
+        """이 파일에서 만든 표와 색인을 뺀다."""
+        if old := self._state.tables(entry.path):
+            self._replace_tables(entry.path, None, old)
+        remove_documents(self._workspace.documents_db, [entry.doc_id])
+
+    # 없어진 파일
+
+    def _note_gone(self) -> None:
+        with_tables = {table.path for table in self._state.tables()}
+        for entry in self._state.files().values():
+            if entry.path in self._view.files or self._view.may_hold(entry.path) or entry.gone:
+                continue
+            if entry.doc_id or entry.path in with_tables:
+                self._state.save_file(replace(entry, gone=True))
+            else:
+                self._state.forget_file(entry.path)
+            self.result.changed.append(entry.path)
+
+
+class FolderSync:
+    """자료 폴더 하나를 살피고, 사용자의 답대로 정리한다."""
+
+    def __init__(
+        self,
+        workspace: Workspace,
+        *,
+        mask_personal: bool = True,
+        settle_seconds: float = _SETTLE_SECONDS,
+    ) -> None:
+        self.workspace = workspace
+        self._mask = mask_personal
+        self._settle_seconds = settle_seconds
+        self._first_seen: dict[str, tuple[int, int, float]] = {}
+
+    def _settled(self, view: FolderView) -> set[str]:
+        """크기와 고친 시각이 잠시 그대로인 파일."""
+        now = time.monotonic()
+        noted: dict[str, tuple[int, int, float]] = {}
+        for seen in view.files.values():
+            before = self._first_seen.get(seen.path)
+            if before is None or before[:2] != (seen.size, seen.mtime_ns):
+                before = (seen.size, seen.mtime_ns, now)
+            noted[seen.path] = before
+        self._first_seen = noted
+        return {path for path, found in noted.items() if now - found[2] >= self._settle_seconds}
+
+    def _clean_leftovers(self) -> None:
+        """앞서 갑자기 꺼지면서 남은 사본을 지운다."""
+        for left in self.workspace.store.glob(f"{_WORK_PREFIX}*"):
+            shutil.rmtree(left, ignore_errors=True)
+
+    def run_once(self, stopping: Callable[[], bool] = _never) -> SyncResult:
+        """폴더를 한 번 살핀다. 다른 프로그램이 정리하고 있으면 아무것도 하지 않는다."""
+        with writer_lock(self.workspace.lock_file) as locked:
+            if not locked:
+                return SyncResult(busy=True)
+            self._clean_leftovers()
+            try:
+                view = scan_folder(self.workspace.folder)
+            except OSError:
+                return SyncResult(folder_missing=True)
+            with FolderState(self.workspace.state_db) as state:
+                return _Pass(
+                    self.workspace,
+                    state,
+                    view,
+                    mask_personal=self._mask,
+                    settled=self._settled(view),
+                    stopping=stopping,
+                ).run()
+
+    def run_until_settled(self, *, max_rounds: int = 6) -> SyncResult:
+        """넣을 파일이 남지 않을 때까지 살핀다. 계속 바뀌는 파일은 남기고 끝낸다."""
+        total = SyncResult()
+        for _ in range(max_rounds):
+            found = self.run_once()
+            changed = [*total.changed, *found.changed]
+            total = replace(found, changed=list(dict.fromkeys(changed)))
+            if found.busy or found.folder_missing or not (found.waiting or found.changed):
+                break
+            if found.waiting:
+                time.sleep(self._settle_seconds)
+        return total
+
+    def answer(
+        self, asked: str, choice: str, *, name: str = "", items: Collection[str] = ()
+    ) -> None:
+        """물은 것에 답한다. 이미 답한 `join`도 다시 고를 수 있다."""
+        with (
+            writer_lock(self.workspace.lock_file, wait_seconds=_ANSWER_WAIT_SECONDS) as locked,
+            FolderState(self.workspace.state_db) as state,
+        ):
+            if not locked:
+                raise InputError(_BUSY)
+            if asked == "gone":
+                self._answer_gone(state, choice, items)
+            elif (key := self._subject(state, asked, "join")) is not None:
+                self._answer_join(state, key, choice, name)
+            elif (path := self._subject(state, asked, "form")) is not None:
+                self._answer_form(state, path, choice)
+            else:
+                raise InputError(f"그런 물음이 없습니다: {asked}")
+
+    @staticmethod
+    def _subject(state: FolderState, asked: str, kind: str) -> str | None:
+        subjects = {q.id: q.subject for q in open_questions(state) if q.kind == kind}
+        if kind == "join":
+            subjects.update({question_id("join", key): key for key in state.answers("join")})
+        else:
+            subjects.update({question_id("form", path): path for path in state.answers("form")})
+        return subjects.get(asked)
+
+    def _answer_join(self, state: FolderState, key: str, choice: str, name: str) -> None:
+        if choice not in {"together", "apart"}:
+            raise InputError("together(한 표로 잇기)나 apart(따로 두기)로 답해 주세요.")
+        tables = [table for table in state.tables() if table.header_key == key]
+        current = state.joins().get(key)
+        if choice == "together" and current is not None and name not in {"", current.name}:
+            raise InputError(
+                "이미 이은 표입니다. 이름을 바꾸려면 따로 두기(apart)를 고른 뒤 다시 이어 주세요."
+            )
+        # DB를 고친 뒤 기록을 남기기 전에 꺼져도, 다음에 이 파일들을 다시 읽어 답대로 맞춘다.
+        state.save_answer("join", key, choice)
+        if choice == "together" and current is None:
+            self._join(state, key, tables, name)
+        elif choice == "apart" and current is not None:
+            state.forget_join(key)
+            # 대표 키와 열의 형식을 파일마다 다시 정한다.
+            state.redo(table.path for table in tables)
+            store = DataStore(self.workspace.data_db)
+            store.split_tables([table for table in tables if table.joined], current)
+            state.mark_joined(tables, "")
+
+    def _join(self, state: FolderState, key: str, tables: list[TableEntry], name: str) -> None:
+        policies = [_by_key(table.masking) for table in tables]
+        joined = JoinedTable(
+            header_key=key,
+            name=joined_name(tables, taken_names(state), name),
+            source_column="",
+            masking=_strongest(policies),
+        )
+        before = state.files()
+        state.save_join(joined)
+        state.redo(table.path for table in tables)
+        state.save_join(DataStore(self.workspace.data_db).join_tables(tables, joined))
+        state.mark_joined(tables, joined.name)
+        # 가리는 열이 늘어난 파일만 다시 읽는다.
+        fewer = {
+            table.path
+            for table, policy in zip(tables, policies, strict=True)
+            if policy != joined.masking
+        }
+        for path in {table.path for table in tables} - fewer:
+            state.save_file(before[path])
+
+    @staticmethod
+    def _answer_form(state: FolderState, path: str, choice: str) -> None:
+        if choice not in {"table", "document", "leave"}:
+            raise InputError(
+                "table(표로 넣기), document(문서로 검색하기), leave(넣지 않기)로 답해 주세요."
+            )
+        state.save_answer("form", path, choice)
+        state.redo([path])
+
+    def _answer_gone(self, state: FolderState, choice: str, items: Collection[str]) -> None:
+        if choice not in {"remove", "keep"}:
+            raise InputError("remove(빼기)나 keep(그대로 두기)으로 답해 주세요.")
+        store = DataStore(self.workspace.data_db)
+        gone = [entry for entry in state.files().values() if entry.gone]
+        # 고르지 않으면 묻고 있는 것 모두다. 앞서 그대로 두기로 한 것은 골라야만 뺀다.
+        for entry in gone:
+            if entry.path not in items if items else entry.kept:
+                continue
+            if choice == "keep":
+                state.save_file(replace(entry, kept=True))
+                continue
+            if tables := state.tables(entry.path):
+                store.replace_file(None, old=tables, joins={})
+            remove_documents(self.workspace.documents_db, [entry.doc_id])
+            state.forget_file(entry.path)
+
+    def retry(self, paths: Collection[str] = ()) -> int:
+        """넣지 못한 파일을 다음에 다시 읽게 한다. 고르지 않으면 모두다."""
+        with (
+            writer_lock(self.workspace.lock_file, wait_seconds=_ANSWER_WAIT_SECONDS) as locked,
+            FolderState(self.workspace.state_db) as state,
+        ):
+            if not locked:
+                raise InputError(_BUSY)
+            again = [
+                entry.path
+                for entry in state.files().values()
+                if entry.status == "failed" and (not paths or entry.path in paths)
+            ]
+            state.redo(again)
+        return len(again)
+
+    def rebuild(self) -> None:
+        """DB와 색인을 지우고 처음부터 다시 만들게 한다. 원본과 사용자의 답은 그대로 둔다."""
+        with (
+            writer_lock(self.workspace.lock_file, wait_seconds=_ANSWER_WAIT_SECONDS) as locked,
+            FolderState(self.workspace.state_db) as state,
+        ):
+            if not locked:
+                raise InputError(_BUSY)
+            state.start_over()
+            try:
+                for made in (self.workspace.data_db, self.workspace.documents_db):
+                    for suffix in ("", "-wal", "-shm", "-journal"):
+                        made.with_name(made.name + suffix).unlink(missing_ok=True)
+            except OSError as exc:
+                raise InputError(
+                    "DB를 지우지 못했습니다. DB를 열어 둔 프로그램을 닫고 다시 해 주세요."
+                ) from exc
+
+
+__all__ = ["FolderSync", "SyncResult"]

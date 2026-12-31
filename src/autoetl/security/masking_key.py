@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Literal, overload
 
 from autoetl.core.errors import InputError
+from autoetl.user_dirs import config_dir
 
 _KEY_FILE = "masking_key.json"
 _KEY_VERSION = 1
@@ -51,15 +52,7 @@ def masking_key_path() -> Path:
     if override:
         return Path(override).expanduser()
 
-    if sys.platform == "darwin":
-        config = Path.home() / "Library" / "Application Support"
-    elif sys.platform == "win32":
-        appdata = os.environ.get("APPDATA")
-        config = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
-    else:
-        xdg_config = os.environ.get("XDG_CONFIG_HOME")
-        config = Path(xdg_config) if xdg_config else Path.home() / ".config"
-    return config / "autoetl" / _KEY_FILE
+    return config_dir() / "autoetl" / _KEY_FILE
 
 
 def _key_id(key: bytes) -> str:
