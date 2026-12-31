@@ -34,7 +34,8 @@ _X_FROM = f"{XLINK}{NAME_SEPARATOR}from"
 _X_TO = f"{XLINK}{NAME_SEPARATOR}to"
 _LANG = f"{XML}{NAME_SEPARATOR}lang"
 
-_STANDARD_ROLE = "http://www.xbrl.org/2003/role/label"
+#: 규격이 정한 역할의 이름. 접속하는 주소가 아니다.
+_STANDARD_ROLE = "http://www.xbrl.org/2003/role/label"  # NOSONAR(S5332)
 #: 이름이 아니라 설명이라 계정 이름으로 쓰지 않는 것.
 _EXPLANATORY_ROLES = (
     "/documentation",

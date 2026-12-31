@@ -16,10 +16,12 @@ from autoetl.xbrl.models import FilingError
 #: expat이 이름 공간과 이름 사이에 끼워 주는 글자. 이름 공간 주소에는 빈칸이 올 수 없다.
 NAME_SEPARATOR = " "
 
-XBRLI = "http://www.xbrl.org/2003/instance"
-LINK = "http://www.xbrl.org/2003/linkbase"
+#: XBRL과 XML의 규격이 정한 이름 공간. 파일에 적힌 글자와 견주기만 하고 접속하지 않는다.
+#: https로 바꾸면 공시에 적힌 이름과 달라져 아무 값도 읽지 못한다.
+XBRLI = "http://www.xbrl.org/2003/instance"  # NOSONAR(S5332)
+LINK = "http://www.xbrl.org/2003/linkbase"  # NOSONAR(S5332)
 XLINK = "http://www.w3.org/1999/xlink"
-XBRLDI = "http://xbrl.org/2006/xbrldi"
+XBRLDI = "http://xbrl.org/2006/xbrldi"  # NOSONAR(S5332)
 XSD = "http://www.w3.org/2001/XMLSchema"
 XSI = "http://www.w3.org/2001/XMLSchema-instance"
 XML = "http://www.w3.org/XML/1998/namespace"
