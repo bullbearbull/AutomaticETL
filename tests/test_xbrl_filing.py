@@ -279,6 +279,72 @@ def test_same_dimensions_in_another_order_are_the_same_place(tmp_path: Path) -> 
     assert filing.counts.merged == 1
 
 
+def test_structured_dimension_values_stay_apart(tmp_path: Path) -> None:
+    keys = {
+        "a": "<acme:first>ab</acme:first><acme:second>c</acme:second>",
+        "b": "<acme:first>a</acme:first>\n  <acme:second>bc</acme:second>",
+        "c": "abc",
+        "d": "a &lt; b",
+    }
+    body = x.unit("usd", "iso4217:USD") + "".join(
+        x.context(name, "2099-12-31", members=x.typed_member("acme:KeyAxis", key))
+        + f'<us-gaap:Assets contextRef="{name}" unitRef="usd">5</us-gaap:Assets>'
+        for name, key in keys.items()
+    )
+    filing = open_filing(x.sec_zip(tmp_path, body))
+    assert [fact.dimensions for fact in _facts(filing, "us-gaap_Assets")] == [
+        "acme_KeyAxis=<first>ab</first><second>c</second>",
+        "acme_KeyAxis=<first>a</first><second>bc</second>",
+        "acme_KeyAxis=abc",
+        "acme_KeyAxis=a &lt; b",
+    ]
+    assert filing.counts.merged == filing.counts.conflicting == 0
+
+
+def test_values_of_another_company_are_marked(tmp_path: Path) -> None:
+    body = (
+        _simple_body("")
+        + x.context("other", "2099-12-31", entity="0008888888")
+        + "".join(
+            f'<us-gaap:{account} contextRef="{context}" unitRef="usd">{value}</us-gaap:{account}>'
+            for account, context, value in (
+                ("Assets", "other", 5),
+                ("Assets", "now", 5),
+                ("Liabilities", "now", 1),
+            )
+        )
+    )
+    filing = open_filing(x.sec_zip(tmp_path, body))
+    assert filing.info.company_id == x.SEC_COMPANY
+    assert [fact.dimensions for fact in _facts(filing, "us-gaap_Assets")] == [
+        "xbrli_identifier=0008888888",
+        None,
+    ]
+
+
+def test_company_accounts_follow_the_namespace_across_files(tmp_path: Path) -> None:
+    def values(prefix: str, namespace: str, value: int) -> str:
+        fact = f'<{prefix}:Profit contextRef="now" unitRef="usd">{value}</{prefix}:Profit>'
+        return x.instance(_simple_body(fact), {prefix: namespace})
+
+    path = x.write_zip(
+        tmp_path / f"{x.SEC_ID}.zip",
+        {
+            "a_htm.xml": values("custom", "http://www.example.com/a", 1),
+            "b_htm.xml": values("custom", "http://www.example.com/b", 1),
+            "c_htm.xml": values("alias", "http://www.example.com/a", 2),
+        },
+    )
+    filing = open_filing(path)
+    found = [(fact.account_id, fact.value_number) for fact in filing.facts]
+    assert found == [
+        ("custom_Profit", Decimal(1)),
+        ("custom_Profit", Decimal(2)),
+        ("custom-2_Profit", Decimal(1)),
+    ]
+    assert (filing.counts.merged, filing.counts.conflicting) == (0, 1)
+
+
 def test_old_style_segment_is_not_mixed_with_the_whole(tmp_path: Path) -> None:
     body = (
         x.context("all", "2099-12-31")

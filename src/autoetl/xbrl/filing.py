@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal, localcontext
+from itertools import chain, count
 from pathlib import Path
 from typing import cast
 
@@ -56,6 +57,9 @@ _DART_COMPANY = re.compile(r"entity([0-9]{8})", re.IGNORECASE)
 _DART_PERIOD = re.compile(r"_([0-9]{4}-[0-9]{2}-[0-9]{2})\.xbrl$", re.IGNORECASE)
 _AMENDED_FORM = re.compile(r"\s*/A$", re.IGNORECASE)
 
+#: 이 공시의 회사가 아닌 다른 회사의 값에 붙이는 나눔.
+_ENTITY_AXIS = "xbrli_identifier"
+
 #: 값 하나를 가르는 칸. 글자 값은 언어까지 본다.
 FactKey = tuple[str, date | None, date | None, str | None, str | None, str | None, str | None]
 
@@ -87,7 +91,7 @@ def open_filing(path: Path) -> OpenedFiling:
     if not instances:
         raise FilingError(_missing_instance_message(path.name, members))
     info = _filing_info(key, sidecar, instances, members, size=size, sha256=sha256)
-    builder = _FactBuilder(path.name, key.source, names)
+    builder = _FactBuilder(path.name, key.source, names, _main_entity(instances))
     for instance in instances:
         builder.add(instance)
     return OpenedFiling(info, builder.facts(), builder.counts)
@@ -113,6 +117,17 @@ def _read_members(archive: FilingArchive, names: Names) -> list[Instance]:
         if lowered.endswith((".xsd", ".xml")):
             read_xml(archive.chunks(member), NamesHandler(names), name=label)
     return instances
+
+
+def _main_entity(instances: list[Instance]) -> str:
+    """값이 가장 많은 회사의 번호. 적혀 있지 않으면 빈 글자."""
+    counts = Counter(
+        context.entity
+        for instance in instances
+        for fact in instance.facts
+        if (context := instance.contexts.get(fact.context)) is not None and context.entity
+    )
+    return min(counts, key=lambda entity: (-counts[entity], entity)) if counts else ""
 
 
 def _missing_instance_message(name: str, members: Iterable[str]) -> str:
@@ -180,7 +195,7 @@ def _unknown_info(key: FilingKey, *, size: int, sha256: str) -> FilingInfo:
 def _sec_info(key: FilingKey, instances: list[Instance], *, size: int, sha256: str) -> FilingInfo:
     """손으로 둔 미국 공시의 정보를 표지 값에서 읽는다."""
     cover = _sec_cover(instances)
-    entity = next((entity for item in instances if (entity := item.entity())), "")
+    entity = _main_entity(instances)
     company_id = entity.zfill(10) if re.fullmatch(r"[0-9]{1,10}", entity) else None
     form = cover.get("DocumentType")
     amended: bool | None = None
@@ -218,7 +233,7 @@ def _dart_info(
     key: FilingKey, instances: list[Instance], members: list[str], *, size: int, sha256: str
 ) -> FilingInfo:
     """손으로 둔 한국 공시의 정보. 접수번호와 값 파일의 이름에서 알 수 있는 것만 채운다."""
-    entity = next((entity for item in instances if (entity := item.entity())), "")
+    entity = _main_entity(instances)
     found = next((match for name in members if (match := _DART_COMPANY.search(name))), None)
     company_id = entity if re.fullmatch(r"[0-9]{8}", entity) else None
     if company_id is None and found is not None:
@@ -257,11 +272,14 @@ def _main_taxonomy(instances: list[Instance]) -> str | None:
 class _FactBuilder:
     """값 파일에 적힌 값을 표의 줄로 바꾸고, 겹친 값을 정리한다."""
 
-    def __init__(self, name: str, source: FilingSource, names: Names) -> None:
+    def __init__(self, name: str, source: FilingSource, names: Names, entity: str) -> None:
         self.counts = FilingCounts()
         self._name = name
         self._source = source
         self._names = names
+        self._entity = entity
+        #: 회사가 만든 이름 공간에 붙인 접두어. 공시 안에서 하나씩만 쓴다.
+        self._company_prefixes: dict[str, str] = {}
         self._facts: dict[FactKey, list[FilingFact]] = {}
 
     def add(self, instance: Instance) -> None:
@@ -301,7 +319,35 @@ class _FactBuilder:
                 rest.append(dimension)
             else:
                 consolidation = found
-        return context, consolidation, _dimensions_text(rest)
+        parts = [self._dimension_text(dimension) for dimension in rest]
+        if context.entity and context.entity != self._entity:
+            # 한 파일에 다른 회사의 값이 함께 있다. 이 공시 회사의 값과 섞이지 않게 적어 둔다.
+            parts.append(f"{_ENTITY_AXIS}={escape_member(context.entity)}")
+        return context, consolidation, "|".join(sorted(parts)) or None
+
+    def _dimension_text(self, dimension: Dimension) -> str:
+        if isinstance(dimension.member, QName):
+            member = self._item_id(dimension.member)
+        else:
+            member = escape_member(dimension.member)
+        return f"{self._item_id(dimension.axis)}={member}"
+
+    def _item_id(self, name: QName) -> str:
+        """계정이나 나눔의 ID. 회사가 만든 이름은 이름 공간마다 접두어를 하나로 맞춘다.
+
+        접두어는 파일마다 다르게 붙일 수 있어, 그대로 쓰면 서로 다른 계정이 같은 ID가 되거나
+        같은 계정이 다른 ID가 된다.
+        """
+        origin = account_origin(name, self._names.company_namespaces)
+        if not name.namespace or origin == "standard":
+            return item_id(name)
+        prefix = self._company_prefixes.get(name.namespace)
+        if prefix is None:
+            taken = set(self._company_prefixes.values())
+            candidates = chain([name.prefix], (f"{name.prefix}-{index}" for index in count(2)))
+            prefix = next(candidate for candidate in candidates if candidate not in taken)
+            self._company_prefixes[name.namespace] = prefix
+        return item_id(name._replace(prefix=prefix))
 
     def _add_fact(
         self,
@@ -316,7 +362,7 @@ class _FactBuilder:
         number = _parse_number(raw.text) if raw.unit is not None else None
         if raw.unit is not None and number is None:
             self.counts.number_as_text += 1
-        account_id = item_id(raw.name)
+        account_id = self._item_id(raw.name)
         element_id = self._names.element_ids.get((raw.name.namespace, raw.name.local), "")
         fact = FilingFact(
             account_id=account_id,
@@ -355,20 +401,6 @@ class _FactBuilder:
                     group[index] = fact
                 return
         group.append(fact)
-
-
-def _dimensions_text(dimensions: list[Dimension]) -> str | None:
-    """나눔을 `축=값`으로 적고 세로줄로 잇는다. 적힌 차례가 달라도 같은 글자가 되게 한다."""
-    parts = sorted(
-        f"{item_id(dimension.axis)}="
-        + (
-            item_id(dimension.member)
-            if isinstance(dimension.member, QName)
-            else escape_member(dimension.member)
-        )
-        for dimension in dimensions
-    )
-    return "|".join(parts) or None
 
 
 def _parse_number(text: str) -> Decimal | None:

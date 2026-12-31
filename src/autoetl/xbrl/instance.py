@@ -7,10 +7,10 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Container
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from typing import NamedTuple
 
 from autoetl.xbrl.archive import parse_date
 from autoetl.xbrl.models import FilingError
@@ -49,6 +49,8 @@ _PERIOD = re.compile(
     r"(?:Z|[+-][0-9]{2}:[0-9]{2})?"
 )
 _MIDNIGHT = re.compile(r"00:00:00(?:\.0+)?")
+#: 직접 적은 나눔의 값에서 요소를 나타내는 표시.
+_TAG = re.compile(r"(<[^<>]*>)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,10 +110,15 @@ class Instance:
     facts: list[RawFact]
     declared_namespaces: set[str]
 
-    def entity(self) -> str:
-        """가장 많은 기간에 적힌 회사 번호. 없으면 빈 글자."""
-        counts = Counter(context.entity for context in self.contexts.values() if context.entity)
-        return counts.most_common(1)[0][0] if counts else ""
+
+class _OpenDimension(NamedTuple):
+    """읽고 있는 나눔 하나."""
+
+    axis: QName
+    explicit: bool
+    depth: int
+    #: 값이 바로 적히는 깊이. 이보다 깊은 요소는 값의 일부다.
+    value_depth: int
 
 
 class InstanceHandler:
@@ -131,7 +138,7 @@ class InstanceHandler:
         self._unit: Unit | None = None
         self._in_denominator = False
         self._container_depth = 0
-        self._dimension: tuple[QName, bool, int] | None = None
+        self._dimension: _OpenDimension | None = None
         self._fact: RawFact | None = None
         self._fact_depth = 0
         self._text: list[str] | None = None
@@ -176,7 +183,8 @@ class InstanceHandler:
 
     def text(self, data: str) -> None:
         if self._text is not None:
-            self._text.append(data)
+            # 나눔의 값에는 요소를 `<이름>`으로 적으므로, 글자로 적힌 `<`와 섞이지 않게 한다.
+            self._text.append(data.replace("<", "&lt;") if self._dimension is not None else data)
 
     # 값 ---------------------------------------------------------------------
 
@@ -199,7 +207,9 @@ class InstanceHandler:
         if name in _DIMENSION_CONTAINERS and not self._container_depth:
             self._container_depth = self._depth
         elif self._container_depth:
-            if self._depth == self._container_depth + 1:
+            if self._dimension is not None:
+                self._mark_element(self._dimension, f"<{_local(name)}>")
+            else:
                 self._start_dimension(name, attributes)
         elif name in {_IDENTIFIER, _START_DATE, _END_DATE, _INSTANT}:
             self._text = []
@@ -210,17 +220,24 @@ class InstanceHandler:
         else:
             # 나눔의 규격을 따르지 않은 옛 방식. 버리면 다른 값과 섞이므로 이름과 글자를 남긴다.
             axis = self._qname(name)
-        self._dimension = (axis, name == _EXPLICIT, self._depth)
+        value_depth = self._depth + 1 if name == _TYPED else self._depth
+        self._dimension = _OpenDimension(axis, name == _EXPLICIT, self._depth, value_depth)
         self._text = []
+
+    def _mark_element(self, dimension: _OpenDimension, mark: str) -> None:
+        """값 안에 든 요소를 글자로 남긴다. 버리면 `ab`+`c`와 `a`+`bc`가 같은 값이 된다."""
+        if self._depth > dimension.value_depth and self._text is not None:
+            self._text.append(mark)
 
     def _end_in_context(self, context: Context, name: str) -> None:
         if self._dimension is not None:
-            axis, explicit, depth = self._dimension
-            if self._depth == depth:
-                text = self._take_text()
-                member = self.namespaces.resolve(text) if explicit else text
-                context.dimensions.append(Dimension(axis, member))
+            if self._depth == self._dimension.depth:
+                text = "".join(part.strip() for part in _TAG.split(self._take_text()))
+                member = self.namespaces.resolve(text) if self._dimension.explicit else text
+                context.dimensions.append(Dimension(self._dimension.axis, member))
                 self._dimension = None
+            else:
+                self._mark_element(self._dimension, f"</{_local(name)}>")
         elif self._depth == self._container_depth:
             self._container_depth = 0
         elif name == _IDENTIFIER:
@@ -268,13 +285,18 @@ class InstanceHandler:
         return identifier
 
     def _qname(self, name: str) -> QName:
-        namespace, _, local = name.rpartition(NAME_SEPARATOR)
+        namespace, _, _ = name.rpartition(NAME_SEPARATOR)
         prefix = self._prefixes.get(namespace)
         if prefix is None:
             prefix = self._prefixes[namespace] = self.namespaces.prefix_of(namespace)
-        return QName(namespace, prefix, local)
+        return QName(namespace, prefix, _local(name))
 
     def _take_text(self) -> str:
         text = "".join(self._text or ()).strip()
         self._text = None
         return text
+
+
+def _local(name: str) -> str:
+    """expat이 준 이름에서 이름 공간을 뗀다."""
+    return name.rpartition(NAME_SEPARATOR)[2]
