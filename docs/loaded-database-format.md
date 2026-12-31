@@ -9,12 +9,14 @@ AutomaticETL로 만든 DB와 JSON을 다른 프로그램이 읽을 때 보는 �
 | DB(SQLite·DuckDB 파일 또는 PostgreSQL) | `autoetl load`, 웹 화면의 **DB로 저장하기** | 1~6절 |
 | 적재 계획 JSON | `autoetl analyze`에 `--out 폴더`를 붙이면 생기는 `load_plan.json` | 7절 |
 | 적재 결과 JSON | `autoetl load`에 `--json`을 붙였을 때의 출력 | 8절 |
+| 공시 표 | `autoetl load`에 공시 ZIP이나 그 폴더를 주면 생기는 표 | 11절 |
 
 ## 1. DB에 들어 있는 표
 
 | 표 | 한 행의 뜻 | 있는 때 |
 | --- | --- | --- |
 | 업무 표(이름은 원본마다 다름) | 원본의 한 행 | 언제나 |
+| 공시 표 두 개와 뷰 하나(11절) | 공시 하나, 공시에 적힌 값 하나 | 공시 원본(XBRL)을 저장한 뒤 |
 | `_etl_load_batches` | 저장 한 번 | 관리 표를 끄지 않았을 때 |
 | `_etl_datasets` | 그때 저장한 원본 표 하나 | 관리 표를 끄지 않았을 때 |
 | `_etl_column_registry` | 그 표의 열 하나 | 관리 표를 끄지 않았을 때 |
@@ -546,6 +548,8 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 
 `autoetl load --json`은 `DbLoadResult` 하나를 출력합니다. `status`가 `failed`면 명령의 종료 코드가 1입니다.
 
+공시 원본(XBRL)을 저장했으면 항목이 하나 더 있습니다. 공시만 저장하면 `FilingLoadResult`를, 표 파일과 공시를 함께 저장하면 `TableAndFilingLoadResult`를 출력합니다. 둘 다 `DbLoadResult`의 항목을 모두 가지고 있습니다.
+
 ### `DbLoadResult`: 배치 하나의 결과
 
 | 항목 | 형식 | 뜻 |
@@ -586,6 +590,61 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | `schema_drift_detected` | boolean | 같은 표의 앞선 저장과 구조가 다른지 |
 | `masked_columns` | string[] | 가려서 저장한 열의 원본 제목 |
 
+### `FilingLoadResult`: 공시를 저장한 배치의 결과
+
+| 항목 | 형식 | 뜻 |
+| --- | --- | --- |
+| `contract_version` | string | 형식 버전(10절) |
+| `batch_id` | string | 배치 번호 |
+| `loaded_at` | string | 저장을 시작한 시각(UTC) |
+| `db_engine` | string | DB 종류 |
+| `db_target` | string | 저장한 곳. `--db`에 준 값이고, DB 주소에 든 비밀번호는 `***`로 바꿔 적음 |
+| `status` | string | 결과. `rolled_back`은 나오지 않음 |
+| `purpose` | Purpose | 고른 용도 |
+| `selected_candidate_id` | string | 고른 표 구조 |
+| `management_tables_created` | string[] | 관리 표 네 개의 이름. 관리 표를 껐으면 빈 목록 |
+| `tables` | TableLoadOutcome[] | 공시 표 두 개의 결과. 새로 저장한 공시가 없으면 빈 목록 |
+| `total_rows_read` | integer | 읽은 행의 합 |
+| `total_rows_loaded` | integer | 저장한 행의 합 |
+| `total_rows_quarantined` | integer | 따로 둔 행의 합 |
+| `elapsed_seconds` | number | 걸린 시간(초) |
+| `warnings` | string[] | 사람이 읽는 경고 |
+| `filings` | FilingLoadOutcome[] | 공시마다의 결과 |
+
+### `TableAndFilingLoadResult`: 표 파일과 공시를 함께 저장한 결과
+
+앞의 항목은 표 파일을 저장한 배치의 것입니다. 공시는 배치가 따로 있습니다.
+
+| 항목 | 형식 | 뜻 |
+| --- | --- | --- |
+| `contract_version` | string | 형식 버전(10절) |
+| `batch_id` | string | 배치 번호 |
+| `loaded_at` | string | 저장을 시작한 시각(UTC) |
+| `db_engine` | string | DB 종류 |
+| `db_target` | string | 저장한 곳. `--db`에 준 값이고, DB 주소에 든 비밀번호는 `***`로 바꿔 적음 |
+| `status` | string | 결과. `rolled_back`은 나오지 않음 |
+| `purpose` | Purpose | 고른 용도 |
+| `selected_candidate_id` | string | 고른 표 구조 |
+| `management_tables_created` | string[] | 관리 표 네 개의 이름. 관리 표를 껐으면 빈 목록 |
+| `tables` | TableLoadOutcome[] | 표마다의 결과. `failed`면 빈 목록 |
+| `total_rows_read` | integer | 읽은 행의 합 |
+| `total_rows_loaded` | integer | 저장한 행의 합 |
+| `total_rows_quarantined` | integer | 따로 둔 행의 합 |
+| `elapsed_seconds` | number | 걸린 시간(초) |
+| `warnings` | string[] | 사람이 읽는 경고 |
+| `filing_batch` | FilingLoadResult | 공시를 저장한 배치의 결과 |
+
+### `FilingLoadOutcome`: 공시 하나의 결과
+
+| 항목 | 형식 | 뜻 |
+| --- | --- | --- |
+| `source` | string? | 공시를 받은 곳(`opendart`, `sec`). ZIP의 이름이 접수번호가 아니면 `null` |
+| `filing_id` | string? | 접수번호. ZIP의 이름이 접수번호가 아니면 `null` |
+| `source_name` | string | ZIP 파일의 이름 |
+| `status` | FilingLoadStatus | 저장했는지 |
+| `facts_loaded` | integer | 저장한 값의 수 |
+| `error_detail` | string? | 열지 못한 까닭. 사람이 읽는 글 |
+
 ### `SchemaOverrideSpec`: 고른 설정
 
 `_etl_load_batches`의 `overrides_json`에 들어 있고, `--overrides`로 주는 파일도 같은 모양입니다.
@@ -614,9 +673,9 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | 값 | 뜻 |
 | --- | --- |
 | `succeeded` | 모두 저장함 |
-| `partial` | 일부 행을 따로 두고 나머지를 저장함 |
+| `partial` | 일부 행을 따로 두고 나머지를 저장함. 공시는 일부를 열지 못했거나 저장하다가 끊긴 것 |
 | `skipped_duplicate` | 모두 이미 저장한 파일이라 아무것도 저장하지 않음 |
-| `failed` | 저장하지 못하는 행을 만나 모두 취소함(`--on-error reject_all`) |
+| `failed` | 저장하지 못하는 행을 만나 모두 취소함(`--on-error reject_all`). 공시는 하나도 열지 못한 것도 |
 | `rolled_back` | 저장한 뒤에 되돌림 |
 
 ### `Purpose`: 용도
@@ -635,6 +694,7 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | `C2_NORMALIZED` | 다른 열로 계산할 수 있는 열을 뺀 구조. 이미 있는 표에 그 열이 있으면 빼지 않음 |
 | `C2_COMPACT_RAW` | 떼어 낸 열 없이 원본의 열만 둔 구조 |
 | `C3_ANALYTICS` | 분석용 구조. 대표 키에 날짜 열이 함께 들어갈 수 있음 |
+| `XBRL_FILINGS` | 공시 표. 표와 열이 정해져 있음(11절) |
 
 ### `db_engine`: DB 종류
 
@@ -662,6 +722,15 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | `tsv` | TSV 파일 |
 | `xlsx_sheet` | 엑셀의 시트 |
 | `extracted_table` | 문서에서 뽑은 표처럼 파일이 아닌 표 |
+| `xbrl_zip` | 공시 원본(XBRL) ZIP |
+
+### `FilingLoadStatus`: 공시 하나의 결과
+
+| 값 | 뜻 |
+| --- | --- |
+| `loaded` | 저장함 |
+| `skipped` | 이미 저장한 공시라 ZIP을 열지 않고 건너뜀 |
+| `failed` | 열지 못함 |
 
 ### `IncrementMode`: 다시 저장하는 방식
 
@@ -801,3 +870,93 @@ CSV에서 제목 줄과 칸 수가 다른 행(`misaligned_row`)은 어느 값이
 | `0.3.0` | 0.3.0b1 | **읽는 쪽이 고쳐야 할 것**: 표와 열의 이름에 한글이 그대로 남음(전에는 한글을 지우고 `table_1`, `c0_0ed72a` 같은 이름을 붙임). 코드가 열여섯 자리에서 스물네 자리로 길어지고 비밀 키로 만들어, 전에 만든 코드와 이어지지 않음. 키 열도 코드로 바꿔 저장할 수 있음. IP 주소의 등급이 `L1`에서 `L2`로 바뀌어, 가리고 저장하면 이름이나 전화번호처럼 가려짐. 떼어 낸 열(`extracted_slot`)에는 원본에 빈칸이 없어도 NULL이 있을 수 있음. 적재 결과 JSON의 `db_target`에서 비밀번호를 `***`로 바꿔 적음<br>**더해진 것**: `_etl_masking_keys`, `_etl_key_hash_columns`, `_etl_datasets`의 `rows_updated`·`rollback_snapshots_json`·`snapshot_source_batches_json`, `TableLoadStrategy`의 `embedded_values`, `TargetColumn`의 `key_hash_source_type`·`key_hash_currency`, `transform`의 `pii_pattern_redacted`, `error_category`의 `misaligned_row`, `SensitiveType`의 `identity_number` |
 
 이름을 만드는 방법이 바뀌었으니, 앞선 버전으로 만든 DB에는 이어서 저장하지 말고 새 DB에 저장해 주세요. 원본의 이름이 모두 영어여서 이름이 그대로인 DB에 이어서 저장하면, 먼저 `_etl_datasets`에 새 열 세 개가 더해집니다.
+
+## 11. 공시 원본(XBRL)을 저장한 표
+
+`autoetl load`에 한국 DART나 미국 SEC의 공시 원본 ZIP, 또는 그런 ZIP이 든 폴더를 주면 생깁니다. 표와 열의 이름은 언제나 같고, 원본의 이름이나 `--name-style`을 따르지 않습니다.
+
+### 공시 열의 형식
+
+| 이 절의 형식 | SQLite | DuckDB | PostgreSQL |
+| --- | --- | --- | --- |
+| 글자 | TEXT | VARCHAR | TEXT |
+| 날짜 | TEXT | DATE | DATE |
+| 정수 | INTEGER | BIGINT | BIGINT |
+| 예/아니요 | INTEGER | BOOLEAN | BOOLEAN |
+| 숫자 | (정하지 않음) | DECIMAL(38, 10) | NUMERIC |
+
+숫자는 부호와 단위를 바꾸지 않고, 실수(REAL, DOUBLE)로 저장하지 않습니다.
+
+- **SQLite**에는 십진수 형식이 없습니다. 64비트에 담기는 정수는 INTEGER로, 소수와 그보다 큰 정수는 적힌 그대로 글자로 저장합니다. 크기를 견주거나 더할 때는 `CAST("value_number" AS REAL)`로 바꿔 쓰되, 이때는 끝자리가 조금 달라질 수 있습니다.
+- **DuckDB**에서 정수 28자리나 소수 10자리를 넘는 숫자는 `value_text`에 넣고 `warnings`로 알립니다.
+
+### `xbrl_filings`: 공시
+
+대표 키는 `source`와 `filing_id`입니다.
+
+| 공시 열 | 형식 | 빈칸 | 뜻 |
+| --- | --- | --- | --- |
+| `format` | 정수 | 있음 | ZIP 옆에 놓인 설명 JSON의 판. JSON이 없으면 NULL |
+| `source` | 글자 | 없음 | 받은 곳. 한국 DART는 `opendart`, 미국 SEC는 `sec` |
+| `filing_id` | 글자 | 없음 | 접수번호 |
+| `company_id` | 글자 | 있음 | 회사 번호. DART 고유번호 여덟 자리나 SEC CIK 열 자리 |
+| `company_name` | 글자 | 있음 | 회사 이름 |
+| `report` | 글자 | 있음 | 보고서의 종류(`사업보고서`, `10-K`) |
+| `amended` | 예/아니요 | 있음 | 정정공시인지 |
+| `period_end` | 날짜 | 있음 | 보고서가 다루는 기간의 마지막 날 |
+| `filed_at` | 날짜 | 있음 | 낸 날 |
+| `received_at` | 글자 | 있음 | ZIP을 받은 시각(UTC) |
+| `source_urls` | 글자 | 있음 | 받은 주소. JSON 목록 |
+| `zip_bytes` | 정수 | 없음 | ZIP의 크기 |
+| `zip_sha256` | 글자 | 없음 | ZIP의 SHA-256 |
+| `taxonomy` | 글자 | 있음 | 값에 가장 많이 쓴 재무 계정 체계와 판(`us-gaap/2023`) |
+
+ZIP 옆에 이름이 같은 설명 JSON이 없으면, ZIP과 접수번호에서 알 수 있는 칸만 채우고 나머지는 NULL입니다.
+
+### `xbrl_facts`: 공시에 적힌 값
+
+대표 키는 없습니다. 한 공시의 같은 자리에 서로 다른 값이 적혀 있으면 모두 저장하고 `warnings`로 알립니다.
+
+| 공시 열 | 형식 | 빈칸 | 뜻 |
+| --- | --- | --- | --- |
+| `source` | 글자 | 없음 | 받은 곳 |
+| `filing_id` | 글자 | 없음 | 접수번호. `source`와 함께 `xbrl_filings`의 한 행을 가리킴 |
+| `company_id` | 글자 | 있음 | 공시를 낸 회사의 번호 |
+| `account_id` | 글자 | 없음 | 계정 ID(`us-gaap_Assets`, `ifrs-full_Assets`) |
+| `account_name` | 글자 | 있음 | 공시에 든 계정 이름. 없으면 NULL |
+| `account_origin` | 글자 | 없음 | 표준 계정이면 `standard`, 회사가 만든 계정이면 `company` |
+| `period_start` | 날짜 | 있음 | 기간의 첫날. 한 시점의 값이면 NULL |
+| `period_end` | 날짜 | 있음 | 기간의 마지막 날이나 그 시점 |
+| `consolidation` | 글자 | 있음 | 한국 공시에서 연결이면 `CFS`, 별도면 `OFS`. 적혀 있지 않으면 NULL |
+| `dimensions` | 글자 | 있음 | 그 밖의 나눔(부문, 제품). `기준=구성원`을 `\|`로 이은 글. 전체의 값이면 NULL |
+| `unit` | 글자 | 있음 | 단위(`KRW`, `USD`, `shares`, `USD/shares`) |
+| `value_number` | 숫자 | 있음 | 숫자 값 |
+| `value_text` | 글자 | 있음 | 글자 값. `value_number`와 둘 중 하나만 있음 |
+| `lang` | 글자 | 있음 | 글자 값의 언어(`ko`, `en-US`) |
+| `decimals` | 글자 | 있음 | 적힌 정확도. `-6`이면 백만 단위로 반올림한 값, `INF`면 정확한 값 |
+
+- 재무제표의 합계를 보려면 `dimensions`가 NULL인 행을 고르세요. 한국 공시는 `consolidation`도 함께 고릅니다.
+- `dimensions`에 `xbrli_identifier=<번호>`가 있으면 이 공시를 낸 회사가 아닌 다른 회사의 값입니다.
+- 문서 정보 계정(`dei_`, `dart-gcd_`)과 임원의 보수 계정(`ecd_`)에는 담당자나 임원의 이름과 연락처가 있어 값을 저장하지 않습니다.
+- 두 표에도 `--no-audit-columns`를 붙이지 않으면 3절의 이력 열이 있습니다.
+- `--mask-pii`를 붙이면 `value_text`에 든 이메일과 전화번호를 가립니다. 글에 든 사람 이름은 찾지 못합니다.
+
+### `xbrl_latest_filings`: 볼 공시를 고르는 뷰
+
+`xbrl_filings`와 열이 같습니다(이력 열은 없음). 받은 곳, 회사, 보고서, 기간이 같은 공시 가운데 숫자 값이 든 가장 최근의 공시 하나만 보여 줍니다. 표지만 고친 정정공시는 숫자 값이 없어 고르지 않습니다. 값마다 가장 최근 것을 고르지는 않으므로, 정정공시에서 빠진 값이 되살아나지 않습니다. 회사, 보고서, 기간 가운데 하나라도 모르는 공시는 다른 공시와 견주지 않고 모두 보여 줍니다.
+
+```sql
+SELECT f."company_name", f."period_end", v."account_name", v."value_number", v."unit"
+FROM "xbrl_latest_filings" AS f
+JOIN "xbrl_facts" AS v ON v."source" = f."source" AND v."filing_id" = f."filing_id"
+WHERE v."account_id" IN ('ifrs-full_Assets', 'us-gaap_Assets')
+  AND v."period_end" = f."period_end" AND v."dimensions" IS NULL
+```
+
+### 공시를 다시 저장하거나 되돌렸을 때
+
+- 이미 저장한 공시인지는 `source`와 접수번호로 알아봅니다. 저장한 공시의 ZIP은 다시 열지 않습니다.
+- 공시 하나를 저장할 때마다 확정합니다. 도중에 끊기면 그 배치의 `status`는 `partial`이고, 다시 실행하면 나머지 공시만 저장합니다.
+- 열지 못한 공시가 있어도 나머지는 저장합니다. 무엇을 왜 열지 못했는지는 `filings`와 `warnings`에 있습니다. `--on-error reject_all`을 붙이면 하나라도 열지 못했을 때 모두 취소합니다.
+- 관리 표의 데이터셋은 공시마다가 아니라 표마다 하나이고, `source_name`은 `공시 3건`처럼 적습니다. `source_sha256`은 NULL입니다. 공시마다의 SHA-256은 `xbrl_filings`에 있습니다.
+- `--force`를 붙이면 앞서 저장한 값을 지우고 다시 넣습니다. 이렇게 다시 넣은 공시가 든 배치는 되돌릴 수 없습니다.

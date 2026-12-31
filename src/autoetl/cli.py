@@ -19,6 +19,12 @@ from autoetl.core.pipeline import InputError
 from autoetl.error_reporting import init_error_reporting, report_current_exception
 
 if TYPE_CHECKING:
+    from autoetl.contracts import (
+        DbLoadResult,
+        FilingLoadOutcome,
+        FilingLoadResult,
+        SchemaOverrideSpec,
+    )
     from autoetl.parser import ChunkOptions, ParsedDocument
 
 
@@ -150,12 +156,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
 
 
 def _run_load(args: argparse.Namespace) -> int:
-    import json
-
-    from pydantic import ValidationError
-
-    from autoetl.contracts import OrphanPolicy, SchemaOverrideSpec
-    from autoetl.core.db_loader import load_tables
+    from autoetl.contracts import TableAndFilingLoadResult
 
     inputs: list[Path] = list(args.files)
     for src in inputs:
@@ -164,45 +165,10 @@ def _run_load(args: argparse.Namespace) -> int:
             return 2
 
     try:
-        if args.overrides is not None:
-            if not args.overrides.is_file():
-                print(f"오버라이드 JSON 파일이 없다: {args.overrides}", file=sys.stderr)
-                return 2
-            raw_ov = json.loads(args.overrides.read_text(encoding="utf-8"))
-            try:
-                spec = SchemaOverrideSpec.model_validate(raw_ov)
-            except ValidationError as exc:
-                print(
-                    "오버라이드 계약을 적용할 수 없다. 저장 이름은 문자로 시작하고 "
-                    "문자·숫자·밑줄만 쓸 수 있으며 UTF-8 63바이트 이하여야 한다: "
-                    f"{exc}",
-                    file=sys.stderr,
-                )
-                return 2
-        else:
-            spec = SchemaOverrideSpec()
-
-        spec = spec.model_copy(
-            update={
-                "orphan_policy": OrphanPolicy(args.on_error),
-                "include_audit_columns": not args.no_audit_columns,
-                "include_management_tables": not args.no_management_tables,
-            }
-        )
-
-        _bundle, result = load_tables(
-            sources=inputs,
-            db_path=args.db,
-            engine=args.engine,
-            purpose=Purpose(args.purpose),
-            decompose_strings=not args.no_decompose_strings,
-            overrides=spec,
-            auto_mask_pii=args.mask_pii,
-            force_reload=args.force,
-            recursive=not args.no_recursive,
-            notes=args.notes,
-            name_style=args.name_style,
-        )
+        spec = _load_overrides(args)
+        if spec is None:
+            return 2
+        result, errors = _load_inputs(inputs, args, spec)
     except InputError as exc:
         print(f"DB 적재를 진행할 수 없다: {exc}", file=sys.stderr)
         return 1
@@ -215,33 +181,169 @@ def _run_load(args: argparse.Namespace) -> int:
         )
         return 3
 
+    for error in errors:
+        print(f"DB 적재를 진행할 수 없다: {error}", file=sys.stderr)
+    if result is None:
+        return 1
+    batches = [result]
+    if isinstance(result, TableAndFilingLoadResult):
+        batches.append(result.filing_batch)
     if args.json:
         print(result.model_dump_json(indent=2))
     else:
-        print(
-            f"DB 적재 완료 [{result.status}]: {result.db_target} ({result.db_engine}) "
-            f"| 배치 ID: {result.batch_id} | 시점: {result.loaded_at}"
-        )
-        print(
-            f"- 읽은 행: {result.total_rows_read:,}건 | 저장: {result.total_rows_loaded:,}건 | "
-            f"격리: {result.total_rows_quarantined:,}건 ({result.elapsed_seconds:.2f}s)"
-        )
-        if result.management_tables_created:
-            print(f"- 기본 관리 테이블: {', '.join(result.management_tables_created)}")
-        for tbl in result.tables:
-            skip_lbl = " [중복 파일 건너뜀]" if tbl.skipped_duplicate_file else ""
-            drift_lbl = " [스키마 변경 감지]" if tbl.schema_drift_detected else ""
-            mask_lbl = (
-                f" [개인정보 보호: {', '.join(tbl.masked_columns)}]" if tbl.masked_columns else ""
-            )
+        for batch in batches:
+            _print_load_result(batch)
+    return 1 if errors or any(batch.status == "failed" for batch in batches) else 0
+
+
+def _load_overrides(args: argparse.Namespace) -> SchemaOverrideSpec | None:
+    """`load`의 옵션을 적재 계약으로 바꾼다. 쓸 수 없으면 까닭을 알리고 None."""
+    import json
+
+    from pydantic import ValidationError
+
+    from autoetl.contracts import OrphanPolicy, SchemaOverrideSpec
+
+    spec = SchemaOverrideSpec()
+    if args.overrides is not None:
+        if not args.overrides.is_file():
+            print(f"오버라이드 JSON 파일이 없다: {args.overrides}", file=sys.stderr)
+            return None
+        raw_ov = json.loads(args.overrides.read_text(encoding="utf-8"))
+        try:
+            spec = SchemaOverrideSpec.model_validate(raw_ov)
+        except ValidationError as exc:
             print(
-                f"  * {tbl.target_table} ({tbl.dataset_kind.value}, ID={tbl.dataset_id}): "
-                f"저장 {tbl.rows_loaded:,}건 / 격리 {tbl.rows_quarantined:,}건"
-                f"{skip_lbl}{drift_lbl}{mask_lbl}"
+                "오버라이드 계약을 적용할 수 없다. 저장 이름은 문자로 시작하고 "
+                "문자·숫자·밑줄만 쓸 수 있으며 UTF-8 63바이트 이하여야 한다: "
+                f"{exc}",
+                file=sys.stderr,
             )
-        for warn in result.warnings:
-            print(f"- 주의: {warn}")
-    return 1 if result.status == "failed" else 0
+            return None
+    return spec.model_copy(
+        update={
+            "orphan_policy": OrphanPolicy(args.on_error),
+            "include_audit_columns": not args.no_audit_columns,
+            "include_management_tables": not args.no_management_tables,
+        }
+    )
+
+
+def _load_inputs(
+    inputs: list[Path], args: argparse.Namespace, spec: SchemaOverrideSpec
+) -> tuple[DbLoadResult | None, list[InputError]]:
+    """표 파일과 공시 ZIP을 저장한다. 둘은 배치가 다르고, 한쪽이 안 되어도 다른 쪽은 저장한다.
+
+    공시가 없으면 표 파일만 저장하고, 안 되면 까닭을 그대로 던진다.
+    """
+    from autoetl.contracts import TableAndFilingLoadResult
+    from autoetl.core.multi_context import NoTableSourcesError
+    from autoetl.xbrl.loader import LoadOptions, load_filings
+    from autoetl.xbrl.sources import find_filings, is_zip
+
+    files = find_filings(inputs, recursive=not args.no_recursive)
+    if not files:
+        return _load_table_files(inputs, args, spec), []
+
+    tables: DbLoadResult | None = None
+    no_tables: NoTableSourcesError | None = None
+    errors: list[InputError] = []
+    table_inputs = [item for item in inputs if not is_zip(item)]
+    if table_inputs:
+        try:
+            tables = _load_table_files(table_inputs, args, spec)
+        except NoTableSourcesError as exc:
+            no_tables = exc
+        except InputError as exc:
+            errors.append(exc)
+
+    filings: FilingLoadResult | None = None
+    try:
+        filings = load_filings(
+            args.db,
+            files,
+            engine=args.engine,
+            options=LoadOptions(
+                purpose=Purpose(args.purpose),
+                overrides=spec,
+                mask_contacts=args.mask_pii,
+                force=args.force,
+                notes=args.notes,
+            ),
+        )
+    except InputError as exc:
+        errors.append(exc)
+    else:
+        if filings is None and no_tables is not None:
+            # 폴더에 있던 ZIP이 공시가 아니었다. 저장할 것이 하나도 없다.
+            errors.append(no_tables)
+    if tables is not None and filings is not None:
+        return TableAndFilingLoadResult(**dict(tables), filing_batch=filings), errors
+    return tables or filings, errors
+
+
+def _load_table_files(
+    inputs: list[Path], args: argparse.Namespace, spec: SchemaOverrideSpec
+) -> DbLoadResult:
+    from autoetl.core.db_loader import load_tables
+
+    _bundle, result = load_tables(
+        sources=inputs,
+        db_path=args.db,
+        engine=args.engine,
+        purpose=Purpose(args.purpose),
+        decompose_strings=not args.no_decompose_strings,
+        overrides=spec,
+        auto_mask_pii=args.mask_pii,
+        force_reload=args.force,
+        recursive=not args.no_recursive,
+        notes=args.notes,
+        name_style=args.name_style,
+    )
+    return result
+
+
+def _print_load_result(result: DbLoadResult) -> None:
+    from autoetl.contracts import FilingLoadResult
+
+    print(
+        f"DB 적재 완료 [{result.status}]: {result.db_target} ({result.db_engine}) "
+        f"| 배치 ID: {result.batch_id} | 시점: {result.loaded_at}"
+    )
+    if isinstance(result, FilingLoadResult):
+        print(f"- {_filing_counts(result.filings)}")
+    print(
+        f"- 읽은 행: {result.total_rows_read:,}건 | 저장: {result.total_rows_loaded:,}건 | "
+        f"격리: {result.total_rows_quarantined:,}건 ({result.elapsed_seconds:.2f}s)"
+    )
+    if result.management_tables_created:
+        print(f"- 기본 관리 테이블: {', '.join(result.management_tables_created)}")
+    for tbl in result.tables:
+        skip_lbl = " [중복 파일 건너뜀]" if tbl.skipped_duplicate_file else ""
+        drift_lbl = " [스키마 변경 감지]" if tbl.schema_drift_detected else ""
+        mask_lbl = (
+            f" [개인정보 보호: {', '.join(tbl.masked_columns)}]" if tbl.masked_columns else ""
+        )
+        print(
+            f"  * {tbl.target_table} ({tbl.dataset_kind.value}, ID={tbl.dataset_id}): "
+            f"저장 {tbl.rows_loaded:,}건 / 격리 {tbl.rows_quarantined:,}건"
+            f"{skip_lbl}{drift_lbl}{mask_lbl}"
+        )
+    for warn in result.warnings:
+        print(f"- 주의: {warn}")
+
+
+def _filing_counts(filings: list[FilingLoadOutcome]) -> str:
+    from collections import Counter
+
+    from autoetl.contracts import FilingLoadStatus
+
+    counts = Counter(filing.status for filing in filings)
+    return (
+        f"공시: 새로 저장 {counts[FilingLoadStatus.LOADED]:,}건 | "
+        f"이미 있어 건너뜀 {counts[FilingLoadStatus.SKIPPED]:,}건 | "
+        f"열지 못함 {counts[FilingLoadStatus.FAILED]:,}건"
+    )
 
 
 def _run_key(args: argparse.Namespace) -> int:
@@ -1202,15 +1304,19 @@ def main(argv: list[str] | None = None) -> int:
     load_cmd = subparsers.add_parser(
         "load",
         help=(
-            "정형 파일·폴더(CSV·TSV·XLSX)를 결정론 분석 후 SQLite/DuckDB/PostgreSQL DB에 "
-            "직접 적재하고 기본 데이터 관리 테이블(_etl_*)을 기록한다"
+            "정형 파일·폴더(CSV·TSV·XLSX)와 공시 원본 ZIP(XBRL)을 결정론 분석 후 "
+            "SQLite/DuckDB/PostgreSQL DB에 직접 적재하고 기본 데이터 관리 테이블(_etl_*)을 "
+            "기록한다"
         ),
     )
     load_cmd.add_argument(
         "files",
         nargs="+",
         type=Path,
-        help="적재할 파일(CSV·TSV·XLSX) 또는 폴더(복수 지정 가능)",
+        help=(
+            "적재할 파일(CSV·TSV·XLSX, 이름이 접수번호인 한국 DART·미국 SEC 공시 ZIP) 또는 "
+            "폴더(복수 지정 가능)"
+        ),
     )
     load_cmd.add_argument(
         "--db",
@@ -1280,7 +1386,10 @@ def main(argv: list[str] | None = None) -> int:
     load_cmd.add_argument(
         "--force",
         action="store_true",
-        help="동일 파일(SHA-256 일치)이 이미 적재되어 있어도 강제로 다시 적재",
+        help=(
+            "동일 파일(SHA-256 일치)이 이미 적재되어 있어도 강제로 다시 적재. "
+            "공시는 앞서 저장한 값을 지우고 다시 넣는다"
+        ),
     )
     load_cmd.add_argument(
         "--notes",

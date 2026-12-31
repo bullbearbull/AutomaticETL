@@ -200,6 +200,7 @@ autoetl analyze ./sales_data --format erd   # Mermaid ERD to stdout
 # Load directly into SQLite / DuckDB / optional PostgreSQL with 4 default _etl_* lineage tables
 autoetl load ./sales_data --db ./warehouse.sqlite --mask-pii
 autoetl load ./sales_data --db ./analytics.duckdb --engine duckdb --purpose analytics
+autoetl load ./filings --db ./filings.duckdb --engine duckdb  # a folder of original XBRL filing ZIPs (Korea DART, US SEC)
 autoetl catalog ./warehouse.sqlite                       # inspect batches, dataset IDs, kinds & quarantine
 autoetl catalog ./warehouse.sqlite --rollback <batch_id> # safely roll back a batch in reverse FK order
 ```
@@ -223,6 +224,18 @@ Loading via `autoetl load` or the Web UI **Save to DB** tab automatically create
 In a CSV file, cells that contain a comma or a line break must be in double quotes. A row whose number of cells differs from the header row is not saved, because its values could land in the wrong columns; the result tells you which line of the file it is. Fix that line in a text editor. If you open the file in a spreadsheet and save it again, every line gets the same number of cells: the values stay in the wrong columns, and the bad line can no longer be found. If you have the original Excel file (`.xlsx`), you can load that instead of the CSV.
 
 The first line of a CSV file or an Excel table is read as the column titles. If the first line is a document name, a date, or a heading over several columns, the title line is looked for below it. The result says so if two or more lines were read as titles, if the table seems to have no title line, or if at least half of the columns have no title: please check that the table was read correctly. Columns without a title are named by their position, such as `col_1` and `col_2`. Titles are also used to find the columns that hold personal information, so put a title line at the top and give every column a title if you can.
+
+#### Save original filings (XBRL) as tables
+
+Original filing ZIPs from Korea's DART and the US SEC are opened without an internet connection and saved as tables. Give `autoetl load` a ZIP or a folder of ZIPs. If the folder also has CSV or Excel files, those are loaded too. For now this works only on the command line.
+
+- Each ZIP must be named by its receipt or accession number (`20260320000045.zip`, `0000320193-23-000106.zip`). ZIPs are not downloaded for you, so get them first.
+- Filings go into `xbrl_filings` and the values in them into `xbrl_facts`. When a report was filed more than once because of amendments, the `xbrl_latest_filings` view picks the one to look at.
+- A filing that is already saved is not opened again, and one that cannot be opened does not stop the rest.
+- Numbers are saved as written, without changing their sign or unit.
+- Document-information accounts, which hold the names and contact details of staff and executives, are not saved.
+
+This has been tested only with made-up filings, not yet with real ones. Please tell us if a filing does not open or a value is different. Section 11 of [the format document](docs/loaded-database-format.md) (in Korean) explains every column.
 
 #### Mask personal information while saving
 
@@ -463,6 +476,7 @@ Aside from `pypdf` for PDFs and [`rhwp-python`](https://github.com/DanMeon/rhwp-
 | `.hwpx` | **`rhwp` (`rhwp-python`, MIT)** + layout/VLM adapters | Rust IR, merged tables, Hancom equations, footnotes/endnotes, headers and footers, native PNG rendering |
 | `.hwp` | **`rhwp` (`rhwp-python`, MIT)** + CFB security guards | HWP 5.0 text, merged tables, equations, footnotes, `BinData`, native PNG rendering (blocks encrypted, DRM-protected and distribution-restricted HWP files) |
 | `.doc`, `.ppt` | Pure-Python OLE2 parser (+ LibreOffice upgrade) | Uses `soffice` automatically when installed; falls back to built-in parser otherwise |
+| Filing ZIP (XBRL) | Built-in XBRL reader | `autoetl load` only. Original filings from Korea's DART and the US SEC |
 
 Pass `--include-comments` to include review comments / hidden notes. Encrypted, DRM-protected or distribution-restricted files are rejected with a clear error rather than bypassed, and logs/errors never include raw document text or cell values.
 

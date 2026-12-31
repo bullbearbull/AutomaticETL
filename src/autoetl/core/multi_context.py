@@ -124,7 +124,7 @@ def sanitize_table_names(
     return safe
 
 
-def _is_ignored_file(path: Path) -> bool:
+def is_ignored_file(path: Path) -> bool:
     name = path.name
     if name.startswith("."):
         return True
@@ -134,6 +134,10 @@ def _is_ignored_file(path: Path) -> bool:
     if _BUNDLE_TABLES_XLSX_RE.fullmatch(name) and (path.parent / "parsed.json").is_file():
         return True
     return any(name.startswith(prefix) for prefix in _IGNORED_PREFIXES)
+
+
+class NoTableSourcesError(InputError):
+    """입력 경로에 표 파일이 하나도 없다."""
 
 
 def discover_table_sources(
@@ -173,7 +177,7 @@ def discover_table_sources(
                     p
                     for p in iterator
                     if p.is_file()
-                    and not _is_ignored_file(p)
+                    and not is_ignored_file(p)
                     and p.suffix.lower() in SUPPORTED_TABLE_EXTENSIONS
                 ),
                 key=lambda p: p.as_posix().lower(),
@@ -185,7 +189,7 @@ def discover_table_sources(
                     found.append(p)
 
     if not found:
-        raise InputError("입력 경로에서 처리할 CSV·TSV·XLSX 파일을 찾지 못했다.")
+        raise NoTableSourcesError("입력 경로에서 처리할 CSV·TSV·XLSX 파일을 찾지 못했다.")
     return found
 
 

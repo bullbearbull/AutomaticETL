@@ -31,6 +31,7 @@ from autoetl.contracts import (
     ColumnMapping,
     ColumnRoleCategory,
     DbLoadResult,
+    FilingLoadResult,
     MaskingPolicy,
     MultiTableLoadPlan,
     NullHandling,
@@ -38,6 +39,7 @@ from autoetl.contracts import (
     SchemaOverrideSpec,
     SensitiveType,
     SensitivityLevel,
+    TableAndFilingLoadResult,
     TableSourceKind,
     TargetColumn,
 )
@@ -47,6 +49,10 @@ from autoetl.core.db_loader import load_tables, mask_value, rollback_batch
 from autoetl.core.ddl.postgres import _postgres_type
 from autoetl.core.errors import InputError
 from autoetl.core.stages.s02_profile import DEFAULT_MISSING_MARKERS
+from autoetl.xbrl.loader import FIXED_TABLES_ID, load_filings
+from autoetl.xbrl.sources import find_filings
+from autoetl.xbrl.tables import COLUMN_TYPES, LATEST_VIEW, TABLES
+from tests import _xbrl_helpers
 
 _DOC = Path(__file__).resolve().parents[1] / "docs" / "loaded-database-format.md"
 _FIX = (
@@ -117,7 +123,7 @@ def _code(cell: str) -> str:
 
 def _types(engine: str) -> dict[str, str]:
     """4절의 형식 이름(글자·정수·작은 정수)이 DB마다 무엇인지."""
-    table = _table_with("이 절의 형식", "SQLite", "DuckDB", "PostgreSQL")
+    table = _tables_with("이 절의 형식", "SQLite", "DuckDB", "PostgreSQL")["4. 관리 표"]
     return {row[0]: row[1 + _ENGINES.index(engine)] for row in table.rows}
 
 
@@ -305,7 +311,8 @@ def test_columns_match_the_postgres_statements(tmp_path: Path) -> None:
     documented = _documented_columns("postgres")
     assert _ddl_columns(";\n".join(statements)) == documented, _FIX
 
-    listed = {_code(row[0]) for row in _table_with("표", "한 행의 뜻", "있는 때").rows[1:]}
+    names = [row[0] for row in _table_with("표", "한 행의 뜻", "있는 때").rows]
+    listed = {_code(name) for name in names if name.startswith("`")}
     assert listed == set(documented), _FIX
 
     (selected,) = [c for c in plan.candidates if c.id == plan.selected_candidate_id]
@@ -421,7 +428,13 @@ def _reachable(*roots: type) -> dict[str, type]:
     return found
 
 
-_CONTRACTS = _reachable(MultiTableLoadPlan, DbLoadResult, SchemaOverrideSpec)
+_CONTRACTS = _reachable(
+    MultiTableLoadPlan,
+    DbLoadResult,
+    FilingLoadResult,
+    TableAndFilingLoadResult,
+    SchemaOverrideSpec,
+)
 
 
 def test_json_items_match_the_contracts() -> None:
@@ -511,13 +524,56 @@ def test_value_lists_match_the_code(tmp_path: Path) -> None:
         text
         for node in _nodes(load_planner)
         if re.fullmatch(r"C\d_[A-Z_]+", text := _text(node) or "")
-    }
+    } | {FIXED_TABLES_ID}
 
     documented = {
         name: {_code(row[0]) for row in table.rows}
         for name, table in _tables_with("값", "뜻").items()
     }
     assert documented == actual, _FIX
+
+
+# --- 공시 표 ---
+
+
+def test_filing_columns_match_the_code() -> None:
+    kinds = {
+        "글자": "text",
+        "날짜": "date",
+        "정수": "integer",
+        "예/아니요": "boolean",
+        "숫자": "number",
+    }
+    documented = {
+        name: [(_code(row[0]), kinds[row[1]], row[2] == "없음") for row in table.rows]
+        for name, table in _tables_with("공시 열", "형식", "빈칸", "뜻").items()
+    }
+    assert documented == {
+        name: [(column.name, column.kind, column.required) for column in columns]
+        for name, columns in TABLES.items()
+    }, _FIX
+
+    types = _tables_with("이 절의 형식", "SQLite", "DuckDB", "PostgreSQL")["공시 열의 형식"]
+    assert {
+        engine: {
+            kinds[row[0]]: "" if row[index] == "(정하지 않음)" else row[index] for row in types.rows
+        }
+        for index, engine in enumerate(_ENGINES, start=1)
+    } == COLUMN_TYPES, _FIX
+
+
+def test_filing_example_query_works(tmp_path: Path) -> None:
+    body = (
+        _xbrl_helpers.context("now", "2099-12-31")
+        + _xbrl_helpers.unit("usd", "iso4217:USD")
+        + '<us-gaap:Assets contextRef="now" unitRef="usd" decimals="0">5</us-gaap:Assets>'
+    )
+    _xbrl_helpers.write_sidecar(_xbrl_helpers.sec_zip(tmp_path, body))
+    db = str(tmp_path / "공시.sqlite")
+    load_filings(db, find_filings([tmp_path]))
+    (query,) = re.findall(rf"```sql\n([^`]*{LATEST_VIEW}[^`]*)```", _TEXT)
+    _, rows = _query("sqlite", db, query)
+    assert rows == [("Acme Example Corp.", "2099-12-31", None, 5, "USD")]
 
 
 def test_masked_examples_match_the_loader() -> None:

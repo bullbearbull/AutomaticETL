@@ -35,6 +35,7 @@ class TableSourceKind(str, Enum):
     TSV = "tsv"
     XLSX_SHEET = "xlsx_sheet"
     EXTRACTED_TABLE = "extracted_table"
+    XBRL_ZIP = "xbrl_zip"
 
 
 class ColumnRoleCategory(str, Enum):
@@ -402,3 +403,34 @@ class DbLoadResult(ContractModel):
     total_rows_quarantined: NonNegativeInt
     elapsed_seconds: float
     warnings: list[str] = Field(default_factory=list)
+
+
+class FilingLoadStatus(str, Enum):
+    """공시 하나를 저장한 결과."""
+
+    LOADED = "loaded"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+class FilingLoadOutcome(ContractModel):
+    """공시 원본(XBRL) ZIP 하나의 저장 결과 요약."""
+
+    source: str | None = Field(default=None, description="받은 곳(opendart/sec)")
+    filing_id: str | None = Field(default=None, description="접수번호")
+    source_name: str = Field(description="ZIP 파일의 이름")
+    status: FilingLoadStatus
+    facts_loaded: NonNegativeInt = 0
+    error_detail: str | None = Field(default=None, description="열지 못한 까닭")
+
+
+class FilingLoadResult(DbLoadResult):
+    """공시 원본(XBRL)을 저장한 배치의 결과."""
+
+    filings: list[FilingLoadOutcome] = Field(description="공시마다의 결과")
+
+
+class TableAndFilingLoadResult(DbLoadResult):
+    """표 파일과 공시를 함께 저장한 결과. 표 파일의 배치에 공시의 배치를 덧붙인다."""
+
+    filing_batch: FilingLoadResult = Field(description="공시를 저장한 배치의 결과")
