@@ -470,6 +470,43 @@ def test_only_one_program_writes(desk: Desk, monkeypatch: pytest.MonkeyPatch) ->
     assert desk.sync.run_once().changed == ["매출.csv"]
 
 
+@pytest.mark.parametrize("text", ["copy", "not a table"])
+def test_a_database_that_cannot_be_written_does_not_stop_documents(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    desk.put_sales("가.csv", [1, 2])
+    desk.put_sales("나.csv", [3, 4, 5])
+    desk.tidy()
+
+    def broken(*_: object, **__: object) -> None:
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(data_store.DataStore, "replace_file", broken)
+        if text == "copy":
+            desk.put_sales("나.csv", [1, 2])
+        else:
+            desk.put("나.csv", text)
+        write_docx(desk.folder / "안내.docx", "지어낸 글")
+        report = desk.tidy()
+    assert [file.path for file in report.not_loaded] == ["나.csv"]
+    assert [file.path for file in report.documents] == ["안내.docx"]
+    assert {table.name: table.rows for table in report.tables} == {"가": 2, "나": 3}
+
+    desk.put_sales("나.csv", [3, 4, 5])
+    assert not desk.tidy().not_loaded
+
+
+def test_a_broken_database_is_reported_and_documents_go_on(desk: Desk) -> None:
+    desk.put_sales("매출.csv", [1, 2])
+    desk.tidy()
+    desk.workspace.data_db.write_bytes(b"not a database" * 100)
+    desk.put_sales("새것.csv", [3])
+    write_docx(desk.folder / "안내.docx", "지어낸 글")
+    assert "읽을 수 없습니다" in desk.sync.run_until_settled().notice
+    assert [file.path for file in desk.report().documents] == ["안내.docx"]
+
+
 def test_a_busy_database_is_tried_again(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
     desk.put_sales("매출.csv", [1, 2])
 

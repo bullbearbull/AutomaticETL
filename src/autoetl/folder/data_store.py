@@ -41,6 +41,10 @@ _KEY_CHANGED = (
     "이 컴퓨터의 가리기 비밀 키가 DB를 만들 때와 다릅니다. 백업한 키를 가져오거나 "
     "`autoetl folder rebuild`로 DB를 새로 만들어 주세요."
 )
+_CANNOT_READ = (
+    "표를 넣은 DB를 읽을 수 없습니다. DB를 쓰는 프로그램이 없는데도 이 말이 계속 나오면 "
+    "`autoetl folder rebuild`로 DB를 새로 만들어 주세요."
+)
 # 앞의 형식으로 만든 열에 뒤의 형식을 넣으면 값이 바뀔 수 있다(`007`이 7이 된다).
 _WIDTHS = {"INTEGER": 0, "REAL": 1, "NUMERIC": 2, "TEXT": 3}
 # 이보다 큰 정수를 REAL 열에 넣으면 끝자리가 바뀐다.
@@ -173,7 +177,10 @@ class DataStore:
 
     def check_masking_key(self) -> None:
         """이 컴퓨터의 가리기 비밀 키가 DB를 만들 때의 키인지 본다."""
-        ours = masking_key_id_for_database(self._path) if self._path.exists() else None
+        try:
+            ours = masking_key_id_for_database(self._path) if self._path.exists() else None
+        except InputError as exc:
+            raise InputError(_CANNOT_READ) from exc
         if ours is None:
             return
         key = read_masking_key()
@@ -223,7 +230,7 @@ class DataStore:
                 stored = self._store(conn, staged, joins)
             for member in members:
                 joined = stored.joins.get(member.header_key)
-                if joined and (hidden := self._hide(conn, member, joined)) is not member:
+                if joined and (hidden := self._hide_member(conn, member, joined)) is not member:
                     stored.hidden.append(hidden)
             self._drop_empty_records(conn)
         return stored
@@ -334,6 +341,8 @@ class DataStore:
         self, tables: Sequence[TableEntry], joined: JoinedTable
     ) -> tuple[list[TableEntry], JoinedTable]:
         """이미 넣은 표들을 한 표로 잇는다. 모두 잇거나 하나도 잇지 않는다."""
+        if joined.masking:
+            self.check_masking_key()
         entries: list[TableEntry] = []
         with self._writing() as conn:
             for table in tables:
@@ -342,8 +351,10 @@ class DataStore:
         return entries, joined
 
     def split_tables(self, tables: Sequence[TableEntry], joined: JoinedTable) -> None:
-        """이은 표를 파일마다의 표로 되돌린다."""
+        """이은 표를 파일마다의 표로 되돌린다. 이미 되돌렸으면 아무것도 하지 않는다."""
         with self._writing() as conn:
+            if not _exists(conn, joined.name):
+                return
             for table in tables:
                 self._split(conn, table, joined)
             conn.execute(f"DROP TABLE IF EXISTS main.{_q(joined.name)}")
@@ -358,80 +369,102 @@ class DataStore:
         ).fetchone()
         return str(row[0]) if row else SOURCE_COLUMN
 
-    def _hide(self, conn: sqlite3.Connection, table: TableEntry, joined: JoinedTable) -> TableEntry:
-        """이은 표의 다른 파일보다 덜 가린 열을 그만큼 가린다. 없으면 받은 기록을 돌려준다."""
-        policies = stronger(by_key(table.masking), joined.masking)
-        if not policies:
-            return table
+    @staticmethod
+    def _ready_to_hide(conn: sqlite3.Connection, policies: Mapping[str, str]) -> None:
+        """값과 행을 가리는 함수를 SQL에서 쓰게 한다."""
         found = read_masking_key() if MaskingPolicy.HASH.value in policies.values() else None
         key = found.key if found else None
         conn.create_function("hidden", 2, lambda value, policy: hide_value(value, policy, key))
         conn.create_function("hidden_row", 1, lambda raw: hide_row(raw, policies, key))
-        where, given = "", tuple[str, ...]()
-        if table.joined:
-            source = self._source_column(conn, table.joined)
-            where, given = f" WHERE {_q(source)} = ?", (table.label,)
-        columns = conn.execute(
-            f'SELECT "source_column", "target_column" FROM "{_REGISTRY}" '
-            'WHERE "dataset_id" = ? AND "data_role" NOT IN (?, ?)',
-            (table.dataset_id, _SURROGATE_ROLE, SOURCE_FILE_ROLE),
-        ).fetchall()
-        masking = dict(table.masking)
-        for column, target in columns:
-            policy = policies.get(column_key(column))
-            if policy is None:
-                continue
-            masking[column] = policy
-            conn.execute(
-                f"UPDATE main.{_q(table.joined or table.name)} "
-                f"SET {_q(target)} = hidden({_q(target)}, ?){where}",
-                (policy, *given),
-            )
-            conn.execute(
-                f'UPDATE "{_REGISTRY}" SET "masking_policy" = ? '
-                'WHERE "dataset_id" = ? AND "target_column" = ?',
-                (policy, table.dataset_id, target),
-            )
+
+    @staticmethod
+    def _note_hidden(
+        conn: sqlite3.Connection, table: TableEntry, policies: Mapping[str, str]
+    ) -> TableEntry:
+        """더 가린 열을 기록에 적고, 담지 못해 따로 적어 둔 행에서도 가린다."""
         conn.execute(
             f'UPDATE "{_QUARANTINE}" SET "raw_row_json" = hidden_row("raw_row_json") '
             'WHERE "dataset_id" = ?',
             (table.dataset_id,),
         )
-        return table.having(masking=masking)
+        more = {
+            column: policies[column_key(column)]
+            for column in table.columns
+            if column_key(column) in policies
+        }
+        conn.executemany(
+            f'UPDATE "{_REGISTRY}" SET "masking_policy" = ? '
+            'WHERE "dataset_id" = ? AND "source_column" = ?',
+            [(policy, table.dataset_id, column) for column, policy in more.items()],
+        )
+        return table.having(masking={**table.masking, **more})
+
+    def _hide_member(
+        self, conn: sqlite3.Connection, member: TableEntry, joined: JoinedTable
+    ) -> TableEntry:
+        """이미 이은 파일의 행에서 덜 가린 열을 마저 가린다. 없으면 받은 기록을 돌려준다."""
+        policies = stronger(by_key(member.masking), joined.masking)
+        if not policies:
+            return member
+        self._ready_to_hide(conn, policies)
+        for key, policy in policies.items():
+            column = _q(joined.columns[key])
+            conn.execute(
+                f"UPDATE main.{_q(joined.name)} SET {column} = hidden({column}, ?) "
+                f"WHERE {_q(joined.source_column)} = ?",
+                (policy, member.label),
+            )
+        return self._note_hidden(conn, member, policies)
 
     def _join(
         self, conn: sqlite3.Connection, table: TableEntry, joined: JoinedTable
     ) -> tuple[TableEntry, JoinedTable]:
         """파일 하나의 표를 이은 표로 옮기고, 그 표의 기록도 이은 표를 가리키게 한다."""
-        table = self._hide(conn, table, joined)
         rows = conn.execute(
-            f'SELECT "source_column", "target_column" FROM "{_REGISTRY}" '
-            'WHERE "dataset_id" = ? AND "data_role" <> ? ORDER BY "column_order"',
-            (table.dataset_id, _SURROGATE_ROLE),
+            f'SELECT "source_column", "target_column", "masking_policy" FROM "{_REGISTRY}" '
+            'WHERE "dataset_id" = ? AND "data_role" NOT IN (?, ?) ORDER BY "column_order"',
+            (table.dataset_id, _SURROGATE_ROLE, SOURCE_FILE_ROLE),
         ).fetchall()
-        own = {column_key(source): target for source, target in rows}
+        own = {column_key(source): target for source, target, _ in rows}
         columns = joined.columns or own
-        source_column = joined.source_column or original_ident(
-            SOURCE_COLUMN, kind="column", used=set(columns.values())
+        moved_before = not _exists(conn, table.name)
+        source_column = joined.source_column or (
+            self._source_column(conn, joined.name)
+            if moved_before
+            else original_ident(SOURCE_COLUMN, kind="column", used=set(columns.values()))
         )
         joined = joined.having(columns=dict(columns), source_column=source_column)
+        if moved_before:
+            # 옮긴 뒤 이 프로그램의 기록을 남기기 전에 꺼졌다.
+            masking = {source: policy for source, _, policy in rows if policy != "none"}
+            return table.having(joined=joined.name, masking=masking), joined
 
+        policies = stronger(by_key(table.masking), joined.masking)
+        self._ready_to_hide(conn, policies)
         kinds = _column_types(conn, table.name)
         # 가린 값은 글자다.
-        kinds.update({own[key]: "TEXT" for key in by_key(table.masking) if key in own})
+        kinds.update({own[key]: "TEXT" for key in policies})
         types = self._fit_joined(
             conn, joined, table.name, {columns[key]: (own[key], kinds[own[key]]) for key in own}
         )
+        # 원래 표에는 대표 키가 있어 그 자리에서 가릴 수 없다. 옮기면서 가린다.
+        moved = [
+            f"hidden({_q(target)}, ?)"
+            if key in policies
+            else _moved(target, kinds[target], types[columns[key]])
+            for key, target in own.items()
+        ]
         targets = [columns[key] for key in own]
-        moved = ", ".join(_moved(own[key], kinds[own[key]], types[columns[key]]) for key in own)
         conn.execute(
             f"INSERT INTO main.{_q(joined.name)} "
             f"({_listed([source_column, *targets, *AUDIT_COLUMNS])}) "
-            f"SELECT ?, {moved}, {_listed(AUDIT_COLUMNS)} FROM main.{_q(table.name)}",
-            (table.label,),
+            f"SELECT ?, {', '.join(moved)}, {_listed(AUDIT_COLUMNS)} FROM main.{_q(table.name)}",
+            (table.label, *(policies[key] for key in own if key in policies)),
         )
         self._point_records(conn, table, joined, own)
         conn.execute(f"DROP TABLE main.{_q(table.name)}")
+        if policies:
+            table = self._note_hidden(conn, table, policies)
         return table.having(joined=joined.name), joined
 
     def _fit_joined(

@@ -344,6 +344,13 @@ class FolderState:
     def save_answer(self, kind: str, subject: str, choice: str) -> None:
         self._put("answers", {"kind": kind, "subject": subject, "choice": choice})
 
+    def answer_join(self, key: str, choice: str, joined: JoinedTable | None) -> None:
+        """답과 이은 표의 기록을 함께 적는다. 하나만 남으면 DB를 답대로 맞출 수 없다."""
+        with self._writing():
+            if joined is not None:
+                self.save_join(joined)
+            self.save_answer("join", key, choice)
+
     def forget_tables(self) -> None:
         """표 DB만 없어졌을 때. 표의 기록을 지우고 폴더의 표 파일을 다시 읽게 한다."""
         with self._writing() as conn:

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from autoetl.core.errors import InputError
 from autoetl.folder.data_store import SOURCE_COLUMN, DataStore
 from autoetl.folder.masking import hide_row
-from tests._folder_helpers import STOCK, Desk, names, write_xlsx
+from tests._folder_helpers import STOCK, Desk, names, write_docx, write_xlsx
+
+READ_ONLY = sqlite3.OperationalError("attempt to write a readonly database")
 
 
 @pytest.fixture
@@ -242,6 +246,22 @@ def test_a_kept_file_is_masked_like_the_others(desk: Desk, joined_first: bool) -
     ) == [("mask",)]
 
 
+def test_a_key_column_can_be_masked_when_joining(desk: Desk) -> None:
+    # 대표 키가 된 정수 열에는 가린 글자를 넣을 수 없다. 이은 표에는 대표 키가 없다.
+    desk.put("명부_1.csv", "연락,등급\n11,A\n12,B\n13,A\n")
+    desk.tidy()
+    assert "PRIMARY KEY" in str(desk.rows("SELECT sql FROM sqlite_master WHERE name = '명부_1'"))
+    _keep_deleted(desk, "명부_1.csv")
+    phones = "".join(f"010-0000-{n:04},A\n" for n in range(1, 9))
+    desk.put("명부_2.csv", "연락,등급\n" + phones)
+    desk.tidy()
+    desk.sync.answer(desk.ask("join").id, "together")
+    desk.tidy()
+    assert _per_file(desk, "명부") == {"명부_1.csv": 3, "명부_2.csv": 8}
+    kept = desk.rows(f'SELECT "연락" FROM "명부" WHERE "{SOURCE_COLUMN}" = \'명부_1.csv\'')
+    assert not {"11", "12", "13"} & {str(value) for (value,) in kept}
+
+
 def test_rows_set_aside_are_masked_too(desk: Desk) -> None:
     policies = {"연락": "mask", "이메일": "hash"}
     row = '{"번호": "1", "연락": "02-000-1234", "이메일": "a@example.com", "비고": null}'
@@ -331,12 +351,19 @@ def test_the_answers_outlive_a_rebuild(desk: Desk) -> None:
     assert names(report) == {"매출": ("매출_1월.csv", "매출_2월.csv")}
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), READ_ONLY])
 @pytest.mark.parametrize("choice", ["together", "apart"])
 @pytest.mark.parametrize("after", [False, True])
 def test_an_answer_cut_short_is_finished_next_time(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch, choice: str, after: bool
+    desk: Desk,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    after: bool,
+    error: BaseException,
 ) -> None:
+    # 폴더에서 지우고 남겨 둔 파일은 다시 읽어서 맞출 수 없다.
     asked = _two_months(desk)
+    _keep_deleted(desk, "매출_1월.csv")
     if choice == "apart":
         desk.sync.answer(asked, "together")
         desk.tidy()
@@ -346,19 +373,83 @@ def test_an_answer_cut_short_is_finished_next_time(
     def cut_short(*args: object) -> None:
         if after:
             real(*args)
+        raise error
+
+    with monkeypatch.context() as patched:
+        patched.setattr(DataStore, name, cut_short)
+        with pytest.raises((KeyboardInterrupt, InputError)):
+            desk.sync.answer(asked, choice)
+        if error is READ_ONLY:
+            write_docx(desk.folder / "안내.docx", "지어낸 글")
+            assert "쓸 수 없습니다" in desk.sync.run_until_settled().notice
+            assert [file.path for file in desk.report().documents] == ["안내.docx"]
+
+    report = desk.tidy()
+    assert not report.questions
+    assert {table.name: table.rows for table in report.tables} == (
+        {"매출": 8} if choice == "together" else {"매출_1월": 5, "매출_2월": 3}
+    )
+    assert desk.user_tables() == {table.name for table in report.tables}
+    if choice == "together":
+        assert _per_file(desk) == {"매출_1월.csv": 5, "매출_2월.csv": 3}
+
+
+@pytest.mark.parametrize(("first", "then"), [("together", "apart"), ("apart", "together")])
+def test_changing_an_answer_cut_short_keeps_deleted_files(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, first: str, then: str
+) -> None:
+    # DB는 답대로 고쳤지만 그것을 적기 전에 꺼졌고, 다시 켜서 반대로 답한다.
+    asked = _two_months(desk)
+    _keep_deleted(desk, "매출_1월.csv")
+    if first == "apart":
+        desk.sync.answer(asked, "together")
+    name = "join_tables" if first == "together" else "split_tables"
+    real = getattr(DataStore, name)
+
+    def cut_short(*args: object) -> None:
+        real(*args)
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patched:
         patched.setattr(DataStore, name, cut_short)
         with pytest.raises(KeyboardInterrupt):
-            desk.sync.answer(asked, choice)
-
-    report = desk.tidy()
-    assert not report.questions
-    assert sum(table.rows for table in report.tables) == 8
-    if choice == "together":
-        assert desk.user_tables() == {"매출"}
+            desk.sync.answer(asked, first)
+    desk.sync.answer(asked, then)
+    assert {table.name: table.rows for table in desk.tidy().tables} == (
+        {"매출": 8} if then == "together" else {"매출_1월": 5, "매출_2월": 3}
+    )
+    if then == "together":
         assert _per_file(desk) == {"매출_1월.csv": 5, "매출_2월.csv": 3}
     else:
-        assert desk.user_tables() == {"매출_1월", "매출_2월"}
         assert desk.rows('SELECT count(*) FROM "매출_1월"') == [(5,)]
+
+
+def test_removing_a_file_after_an_answer_cut_short(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _two_months(desk)
+    _keep_deleted(desk, "매출_1월.csv")
+    real = DataStore.join_tables
+
+    def cut_short(*args: Any) -> None:
+        real(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(DataStore, "join_tables", cut_short)
+        with pytest.raises(KeyboardInterrupt):
+            desk.sync.answer(asked, "together")
+    desk.sync.answer("gone", "remove", items=["매출_1월.csv"])
+    desk.tidy()
+    assert _per_file(desk) == {"매출_2월.csv": 3}
+
+
+def test_nothing_left_to_join(desk: Desk) -> None:
+    asked = _two_months(desk)
+    desk.sync.answer(asked, "apart")
+    for path in ("매출_1월.csv", "매출_2월.csv"):
+        (desk.folder / path).unlink()
+    desk.tidy()
+    desk.sync.answer("gone", "remove")
+    with pytest.raises(InputError, match="이을 표가 없습니다"):
+        desk.sync.answer(asked, "together")
