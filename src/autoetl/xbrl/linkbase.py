@@ -89,6 +89,8 @@ class NamesHandler(Handler):
         self._names = names
         self._depth = 0
         self._target: str | None = None
+        self._root_lang = ""
+        self._link_lang = ""
         self._locators: dict[str, list[str]] = {}
         self._resources: dict[str, list[tuple[tuple[int, int], str]]] = {}
         self._arcs: list[tuple[str, str]] = []
@@ -102,6 +104,7 @@ class NamesHandler(Handler):
         elif name == _SCHEMA_ELEMENT:
             self._add_element(attributes)
         elif name == _LABEL_LINK:
+            self._link_lang = attributes.get(_LANG, self._root_lang)
             self._locators, self._resources, self._arcs = {}, {}, []
         elif name == _LOC:
             _, _, fragment = attributes.get(_X_HREF, "").partition("#")
@@ -110,7 +113,7 @@ class NamesHandler(Handler):
         elif name == _LABEL:
             role = attributes.get(_X_ROLE, _STANDARD_ROLE)
             if not role.endswith(_EXPLANATORY_ROLES):
-                rank = self._names.rank(attributes.get(_LANG, ""), role)
+                rank = self._names.rank(attributes.get(_LANG, self._link_lang), role)
                 self._label = (attributes.get(_X_LABEL, ""), rank)
                 self._text = []
         elif name == _LABEL_ARC and attributes.get("use") != "prohibited":
@@ -126,6 +129,7 @@ class NamesHandler(Handler):
             self._label = None
         elif name == _LABEL_LINK:
             self._connect()
+            self._link_lang = self._root_lang
 
     def text(self, data: str) -> None:
         if self._label is not None:
@@ -138,6 +142,9 @@ class NamesHandler(Handler):
                 self._names.company_namespaces.add(self._target)
         elif name != _LINKBASE_ROOT:
             raise StopReading
+        else:
+            self._root_lang = attributes.get(_LANG, "")
+            self._link_lang = self._root_lang
 
     def _add_element(self, attributes: dict[str, str]) -> None:
         name, element_id = attributes.get("name"), attributes.get("id")
