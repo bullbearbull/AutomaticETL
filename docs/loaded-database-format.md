@@ -929,7 +929,7 @@ ZIP 옆에 이름이 같은 설명 JSON이 없으면, ZIP과 접수번호에서 
 | `period_end` | 날짜 | 있음 | 기간의 마지막 날이나 그 시점 |
 | `consolidation` | 글자 | 있음 | 한국 공시에서 연결이면 `CFS`, 별도면 `OFS`. 적혀 있지 않으면 NULL |
 | `dimensions` | 글자 | 있음 | 그 밖의 나눔(부문, 제품). `기준=구성원`을 `\|`로 이은 글. 전체의 값이면 NULL |
-| `unit` | 글자 | 있음 | 단위(`KRW`, `USD`, `shares`, `USD/shares`) |
+| `unit` | 글자 | 있음 | 단위(`KRW`, `USD`, `shares`, `USD/shares`). 숫자 값에는 언제나 있고 글자 값이면 NULL |
 | `value_number` | 숫자 | 있음 | 숫자 값 |
 | `value_text` | 글자 | 있음 | 글자 값. `value_number`와 둘 중 하나만 있음 |
 | `lang` | 글자 | 있음 | 글자 값의 언어(`ko`, `en-US`) |
@@ -939,7 +939,7 @@ ZIP 옆에 이름이 같은 설명 JSON이 없으면, ZIP과 접수번호에서 
 - `dimensions`에 `xbrli_identifier=<번호>`가 있으면 이 공시를 낸 회사가 아닌 다른 회사의 값입니다.
 - 문서 정보 계정(`dei_`, `dart-gcd_`)과 임원의 보수 계정(`ecd_`)에는 담당자나 임원의 이름과 연락처가 있어 값을 저장하지 않습니다.
 - 두 표에도 `--no-audit-columns`를 붙이지 않으면 3절의 이력 열이 있습니다.
-- `--mask-pii`를 붙이면 `value_text`에 든 이메일과 전화번호를 가립니다. 글에 든 사람 이름은 찾지 못합니다.
+- `--mask-pii`를 붙이면 `value_text`에 든 이메일과 전화번호를 가립니다. 글에 든 사람 이름은 찾지 못합니다. 한 번 가려 저장한 DB에 이 옵션 없이 공시를 더 넣으려 하면, 저장하지 않고 옵션을 붙이라고 알립니다.
 
 ### `xbrl_latest_filings`: 볼 공시를 고르는 뷰
 

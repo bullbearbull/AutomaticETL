@@ -193,6 +193,18 @@ class FilingTables:
         )
         return row is not None
 
+    def hides_contacts(self) -> bool:
+        """앞서 글 속의 이메일과 전화번호를 가려 저장한 적이 있는가."""
+        if not self._adapter.table_exists("_etl_column_registry"):
+            return False
+        p = self._adapter.placeholder
+        row = self._adapter.fetchone(
+            f'SELECT 1 FROM "_etl_column_registry" WHERE "target_table" = {p} '
+            f'AND "target_column" = {p} AND "masking_policy" = {p} LIMIT 1',
+            (FACTS_TABLE, "value_text", MaskingPolicy.MASK.value),
+        )
+        return row is not None
+
     def save(self, filing: OpenedFiling, stamp: AuditStamp, *, mask_contacts: bool) -> SavedFiling:
         """공시 하나를 넣는다. 이미 있으면 지우고 다시 넣는다."""
         info = filing.info
@@ -330,7 +342,8 @@ class FilingTables:
 def latest_filings_sql() -> str:
     """같은 회사, 보고서, 기간의 공시 가운데 재무 숫자가 든 가장 최근 것을 고르는 문장.
 
-    회사, 보고서, 기간 가운데 하나라도 모르면 다른 공시와 견주지 않고 그대로 둔다.
+    회사, 보고서, 기간 가운데 하나라도 모르면 다른 공시와 견주지 않고 그대로 둔다. 숫자는
+    단위가 있는 값으로 알아본다. 숫자 칸에 담지 못해 글자 칸에 넣은 숫자도 있기 때문이다.
     """
     columns = ", ".join(_qi(column.name) for column in FILING_COLUMNS)
     return (
@@ -347,7 +360,7 @@ def latest_filings_sql() -> str:
         "    WHERE EXISTS (\n"
         f'        SELECT 1 FROM "{FACTS_TABLE}" AS v\n'
         '        WHERE v."source" = f."source" AND v."filing_id" = f."filing_id"\n'
-        '            AND v."value_number" IS NOT NULL\n'
+        '            AND v."unit" IS NOT NULL\n'
         "    )\n"
         ") AS ranked\n"
         'WHERE "newest" = 1'

@@ -104,7 +104,8 @@ def load_filings(
         저장한 결과. 공시로 볼 수 있는 파일이 하나도 없으면 DB를 건드리지 않고 None.
 
     Raises:
-        InputError: 이 DB에 이름만 같은 다른 표가 있거나, 공시 표의 열을 바꾸려 할 때.
+        InputError: 이 DB에 이름만 같은 다른 표가 있거나, 공시 표의 열을 바꾸려 하거나,
+            앞서 연락처를 가려 저장한 DB에 가리지 않고 저장하려 할 때.
     """
     started = time.perf_counter()
     engine = _normalize_engine(engine)
@@ -253,6 +254,11 @@ class _Run:
             self._commit()
             self._add_outcome(file, FilingLoadStatus.SKIPPED)
             return
+        if not self._options.mask_contacts and self._tables.hides_contacts():
+            raise InputError(
+                "이 DB에는 공시의 글 속 이메일과 전화번호를 가려 저장했습니다. 이번에도 "
+                "--mask-pii를 붙여 주세요. 가리지 않고 저장하려면 다른 DB에 저장해 주세요."
+            )
         saved = self._tables.save(
             opened, self._record.stamp, mask_contacts=self._options.mask_contacts
         )

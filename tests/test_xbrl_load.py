@@ -352,6 +352,14 @@ def test_view_picks_the_newest_filing_with_numbers(db: AppendDb, inbox: Path) ->
     assert latest(db) == ["000002", "000004"]
 
 
+def test_view_counts_numbers_that_are_kept_as_text(db: AppendDb, inbox: Path) -> None:
+    sec(inbox, 1, filed_at="2099-03-01")
+    # DuckDB는 이 숫자를 숫자 칸에 담지 못해 글자 칸에 넣는다.
+    sec(inbox, 2, assets("0." + "1" * 15), filed_at="2099-05-01", amended=True)
+    load(db, inbox)
+    assert latest(db) == ["000002"]
+
+
 def test_view_does_not_bring_back_values_that_an_amendment_removed(
     db: AppendDb, inbox: Path
 ) -> None:
@@ -452,6 +460,31 @@ def test_contacts_in_text_are_hidden_when_asked(db: AppendDb, inbox: Path) -> No
         'SELECT "masking_policy", "pii_types" FROM "_etl_column_registry" '
         "WHERE \"target_column\" = 'value_text'"
     ) == [("mask", '["email", "phone_number"]')]
+
+
+def test_hidden_contacts_are_not_shown_by_a_later_load(db: AppendDb, inbox: Path) -> None:
+    sec(inbox, 1, text("Ask writer@example.com."))
+    load(db, inbox, mask_contacts=True)
+
+    with pytest.raises(InputError, match="mask-pii"):
+        load(db, inbox, force=True)
+    # 새로 넣을 공시가 없으면 가리라고 하지 않아도 그대로 지나간다.
+    assert statuses(load(db, inbox)) == ["skipped"]
+    sec(inbox, 2, text("Ask editor@example.com."))
+    with pytest.raises(InputError, match="mask-pii"):
+        load(db, inbox)
+
+    words = 'SELECT "value_text" FROM "xbrl_facts" ORDER BY "filing_id"'
+    assert db.rows(words) == [("Ask wr***@example.com.",)]
+    load(db, inbox, mask_contacts=True)
+    assert db.rows(words) == [("Ask wr***@example.com.",), ("Ask ed***@example.com.",)]
+
+
+def test_contacts_can_be_hidden_from_a_later_load_on(lite: AppendDb, inbox: Path) -> None:
+    sec(inbox, 1, text("Ask writer@example.com."))
+    load(lite, inbox)
+    load(lite, inbox, mask_contacts=True, force=True)
+    assert lite.rows('SELECT "value_text" FROM "xbrl_facts"') == [("Ask wr***@example.com.",)]
 
 
 @pytest.mark.parametrize(
