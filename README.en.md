@@ -40,8 +40,9 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 | **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV files, one Excel workbook with a sheet per table, RAG chunks, routing report |
 | **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL |
 | **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents |
+| **Tidy one folder**<br>`folder` | One folder with tables and documents mixed together | Tables in a SQLite DB, documents in a search index. Only new and changed files are read again |
 
-All three run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
+All four run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
 
 <details>
 <summary><b>Current status and feature details</b> (<code>v0.4.0</code>)</summary>
@@ -91,6 +92,7 @@ autoetl analyze ./sales_data --out ./etl_plan       # design a DB from Excel/CSV
 autoetl load ./sales_data --db ./warehouse.sqlite   # load into a DB
 autoetl index ./docs --out ./doc_index.sqlite       # index documents
 autoetl query ./doc_index.sqlite "retention period" # search original text
+autoetl folder sync                                 # tables to a DB, documents to an index
 ```
 
 ## Security & Personal Data
@@ -425,7 +427,33 @@ autoetl query ./doc_index.sqlite "personal data encryption retention" \
 </details>
 
 <details>
-<summary><b>7. Python API</b></summary>
+<summary><b>7. Tidy one folder</b></summary>
+
+Keep tables and documents in one folder and tidy it with one command. CSV, TSV, and Excel files go into a SQLite DB, and other documents go into a search index. Files in the folder are only read, never moved or changed.
+
+```bash
+autoetl folder sync                       # load new and changed files, then show what was loaded and what to check
+autoetl folder set ~/work-files           # choose another folder (default: Automatics/자료 in your home folder)
+autoetl folder status                     # show the result without scanning the folder again
+autoetl folder answer <id> <choice>       # answer a question (sync and status show the ids and choices)
+autoetl folder retry                      # read files that could not be loaded again
+autoetl folder rebuild                    # delete the DB and index, then make them again from the folder
+```
+
+- **A table always holds what its file holds now.** When a file changes, its table is replaced as a whole, so rows deleted from the file disappear from the DB. If the changed file cannot be read, the earlier rows stay.
+- **Table names come from the subfolder, file, and sheet names.** `sales/customers.csv` becomes `sales_customers`. If another file already uses the name, a number is added. A name stays the same after you rename or move the file.
+- **Columns that look like personal data are masked.** Use `autoetl folder set --no-mask-pii` to store them as they are. Each file is loaded on its own, so the same personal column can become a code in one table and partly masked text in another, and the two tables then cannot be joined on it.
+- **Files with the same content are loaded once.**
+- Hidden files, links, and unfinished downloads are skipped. Files that could not be loaded are listed with the reason.
+
+What cannot be decided automatically is asked, and the answer is remembered: whether to join tables that have the same columns (`together` or `apart`; joined rows keep their file name in the `원본_파일` column, and later files with the same columns follow the answer), what to do with Excel files that look like forms or reports (`table`, `document`, or `leave`), and whether to drop files that are gone from the folder (`remove` or `keep`).
+
+The DB and index are kept in `autoetl/folders` inside your user configuration folder, not in the folder you tidy. `status` shows where they are, and `AUTOETL_FOLDERS_DIR` changes the place. Links between tables (FKs) are not detected yet; load the files together with `autoetl load` if you need them.
+
+</details>
+
+<details>
+<summary><b>8. Python API</b></summary>
 
 ```python
 import autoetl
@@ -451,7 +479,7 @@ batch = autoetl.parse_batch("./docs", "./batch_out", workers=4, resume=True)
 </details>
 
 <details>
-<summary><b>8. Environment check</b></summary>
+<summary><b>9. Environment check</b></summary>
 
 ```bash
 autoetl doctor
