@@ -15,6 +15,7 @@ export function AiPanel({ ai, folder }: Readonly<{ ai: FolderAi; folder: FolderM
   const isOff = ai.state === 'off';
   const isOffered = isOff && !ai.decided;
   const isOpen = choosing || isOffered;
+  const skip = isOffered ? { onSkip: () => void run(() => dropAi()) } : {};
   return (
     <section className={styles.panel} aria-labelledby="folder-ai">
       <div className={styles.panelBody}>
@@ -38,7 +39,7 @@ export function AiPanel({ ai, folder }: Readonly<{ ai: FolderAi; folder: FolderM
             onUse={async (choice) => {
               if (await run(() => startAi(choice))) setChoosing(false);
             }}
-            {...(isOffered ? { onSkip: () => void run(() => dropAi()) } : {})}
+            {...skip}
           />
         ) : null}
       </div>
@@ -86,7 +87,7 @@ function AiChooser({ current, isPending, onUse, onSkip }: Readonly<AiChooserProp
   const [address, setAddress] = useState('');
   const [round, setRound] = useState(0);
   const [offer, setOffer] = useState<AiOffer | null>(null);
-  const [error, setError] = useState<AppError | null>(null);
+  const [trouble, setTrouble] = useState<AppError | null>(null);
   const [picked, setPicked] = useState('');
 
   useEffect(() => {
@@ -94,9 +95,9 @@ function AiChooser({ current, isPending, onUse, onSkip }: Readonly<AiChooserProp
     const look = async () => {
       try {
         setOffer(await offerAi(address, { signal: controller.signal }));
-        setError(null);
-      } catch (failure) {
-        if (!controller.signal.aborted && !isAbortError(failure)) setError(toAppError(failure));
+        setTrouble(null);
+      } catch (error) {
+        if (!controller.signal.aborted && !isAbortError(error)) setTrouble(toAppError(error));
       }
     };
     void look();
@@ -105,7 +106,7 @@ function AiChooser({ current, isPending, onUse, onSkip }: Readonly<AiChooserProp
 
   const lookAgain = () => {
     setOffer(null);
-    setError(null);
+    setTrouble(null);
     setRound((count) => count + 1);
   };
   const models = offer ? offeredModels(offer) : [];
@@ -114,11 +115,11 @@ function AiChooser({ current, isPending, onUse, onSkip }: Readonly<AiChooserProp
     models.find((one) => one.choice.model === current) ??
     models.find((one) => one.isSuggested) ??
     models[0];
-  const isLooking = offer === null && error === null;
+  const isLooking = offer === null && trouble === null;
   return (
     <div className={styles.picker}>
       {isLooking ? <output className={styles.note}>{aiCopy.looking}</output> : null}
-      {error ? <ErrorNotice error={error} /> : null}
+      {trouble ? <ErrorNotice error={trouble} /> : null}
       {offer ? <AiFound offer={offer} isFirst={onSkip !== undefined} /> : null}
       {chosen ? <ModelSelect models={models} chosen={chosen} onPick={setPicked} /> : null}
       <div className={styles.buttons}>
