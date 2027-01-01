@@ -134,7 +134,7 @@ Instead of sending every page to an expensive VLM, AutoETL runs a format-native 
 | **AI 2 — OCR & VLM Understanding** | Converts cropped scans, charts, diagrams, and equations into Markdown and tables | **Specialized OCR-VLMs** *(auto-detected from model name with built-in task prompts)*: `PaddleOCR-VL` (0.9B), `GLM-OCR` (0.9B), `DeepSeek-OCR` (3B)<br>**General VLMs**: any Vision model on Ollama / vLLM / llama-server / LM Studio (e.g. `Qwen2.5-VL`), or external OpenAI-compatible APIs (`gpt-4o`)<br>**Hybrid**: routes plain text scans to local `Tesseract` and only charts/figures to VLM | `--vision ollama\|openai-compat\|hybrid\|tesseract`<br>`--vision-model`<br>`--vision-prompt-preset auto` |
 
 - Lightweight OCR-VLMs (`PaddleOCR-VL`, `GLM-OCR`, `DeepSeek-OCR`) are detected automatically from `--vision-model`, switching to their official short task triggers (`OCR:`, `Table Recognition:`, etc.) and output cleaners.
-- Only loopback (`127.0.0.1`) and registered internal endpoints are allowed by default. Sending crops to an external API requires `--allow-external-vision` and an env var name (`--vision-api-key-env`).
+- Only loopback (`127.0.0.1`) and registered internal endpoints are allowed by default. Sending crops to an external API requires `--allow-external-vision` and an env var name (`--vision-api-key-env`). The same applies to Ollama cloud models (`name:cloud`): the address is local, but the model runs on an internet server.
 
 ---
 
@@ -446,6 +446,7 @@ autoetl folder status                     # show the result without scanning the
 autoetl folder answer <id> <choice>       # answer a question (sync and status show the ids and choices)
 autoetl folder retry                      # read files that could not be loaded again
 autoetl folder rebuild                    # delete the DB and index, then make them again from the folder
+autoetl folder fix <document|table> ...   # correct a document's type or date, or a table or column label (see below)
 ```
 
 - **A table always holds what its file holds now.** When a file changes, its table is replaced as a whole, so rows deleted from the file disappear from the DB. If the changed file cannot be read, the earlier rows stay.
@@ -455,6 +456,23 @@ autoetl folder rebuild                    # delete the DB and index, then make t
 - Hidden files, links, and unfinished downloads are skipped. Files that could not be loaded are listed with the reason.
 
 What cannot be decided automatically is asked, and the answer is remembered: whether to join tables that have the same columns (`together` or `apart`; joined rows keep their file name in the `원본_파일` column, and later files with the same columns follow the answer), what to do with Excel files that look like forms or reports (`table`, `document`, or `leave`), and whether to drop files that are gone from the folder (`remove` or `keep`).
+
+**Labels and a local AI.** Documents get a type (contract, quote, invoice or receipt, minutes, report, resume, official letter, policy, manual, letter) and a date. What is plainly written, such as the title or a labelled date, is set by rules without any AI. For the rest, and for hard-to-read table and column names such as `CUST_NM`, you can ask a model in [Ollama](https://ollama.com) or llama-server running on this computer. No AI is used until you choose one, and everything else works without it. Names are written in Korean.
+
+```bash
+autoetl folder ai                         # show running AI servers and the model that fits this computer's memory
+autoetl folder ai --use gemma4:e2b-it-qat # choose a model (turn off: --off, other port: --url)
+autoetl folder label                      # ask the AI about what rules could not decide
+autoetl folder accept                     # use every type and date the AI suggested
+autoetl folder fix contracts/acme.docx --type contract --date 2031-03-05
+autoetl folder fix cust_mst --column CUST_NM --name "고객 이름" --mask
+```
+
+- **Gemma 4 (E2B from 8 GB of memory, E4B from 16 GB)** labels document types and dates, tables, and columns. Everything is asked twice, used only when both answers agree, and marked `AI가 붙임` (added by AI). When the two answers about a document's type differ, you are asked.
+- **Other models, such as Qwen3.5 0.8B,** only suggest document types and dates. They are used after you confirm them with `accept` or `answer`.
+- **Labels are for display only.** Table and column names in the DB stay as they are. Your own corrections always come first, and also apply to documents of the same series and to columns with the same title.
+- **The AI can only add masked columns.** If the readable name it gives matches a personal-data rule, that column is masked too. It cannot unmask what the rules masked. Because the model sees unmasked text and values, only models running at this computer's own address (`127.0.0.1`) are asked, and Ollama cloud models are refused.
+- The AI can be wrong. Dates are picked only from those written in the document, but may not be the date of the document itself.
 
 The DB and index are kept in `autoetl/folders` inside your user configuration folder, not in the folder you tidy. `status` shows where they are, and `AUTOETL_FOLDERS_DIR` changes the place. Links between tables (FKs) are not detected yet; load the files together with `autoetl load` if you need them.
 

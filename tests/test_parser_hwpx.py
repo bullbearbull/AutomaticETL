@@ -782,6 +782,8 @@ def test_hwpx_scanned_page_layout_detector_and_vlm_pipeline(
         timeout_sec: float = 90.0,
     ) -> dict[str, object]:
         assert payload is not None
+        if url.endswith("/api/show"):
+            return {}
         msgs = payload["messages"]
         assert isinstance(msgs, list)
         user_content = msgs[-1]["content"]
@@ -1318,6 +1320,8 @@ def test_hwpx_review_regression_guards(
         timeout_sec: float = 90.0,
     ) -> dict[str, object]:
         assert payload is not None
+        if url.endswith("/api/show"):
+            return {}
         msgs = payload["messages"]
         assert isinstance(msgs, list)
         user_content = msgs[-1]["content"]

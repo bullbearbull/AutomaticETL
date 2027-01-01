@@ -10,11 +10,31 @@ from dataclasses import asdict
 
 from autoetl.core.errors import InputError
 from autoetl.error_reporting import report_current_exception
-from autoetl.folder.places import change_settings, check_folder, open_folder
+from autoetl.folder.ai_choice import advised, choice_for, is_full, labeler_for, memory_bytes
+from autoetl.folder.places import (
+    FolderSettings,
+    Workspace,
+    change_settings,
+    check_folder,
+    choose_ai,
+    open_folder,
+    read_settings,
+)
 from autoetl.folder.questions import Question
-from autoetl.folder.report import FileReport, FolderReport, folder_report
+from autoetl.folder.report import (
+    DocumentReport,
+    FileReport,
+    FolderReport,
+    NameTag,
+    TableReport,
+    folder_report,
+)
 from autoetl.folder.state import shown
 from autoetl.folder.sync import FolderSync, SyncResult
+from autoetl.localai import running_servers
+
+_MAKERS = {"rule": "", "ai": "AI가 붙임", "user": "직접 정함"}
+_LABEL_QUESTIONS = ("type", "date")
 
 
 def _print_files(title: str, files: Sequence[FileReport]) -> None:
@@ -26,12 +46,63 @@ def _print_files(title: str, files: Sequence[FileReport]) -> None:
         print(f"  {name}: {file.note}" if file.note else f"  {name}")
 
 
+def _tagged(tag: NameTag) -> str:
+    by = _MAKERS[tag.made_by]
+    return f"{tag.value}({by})" if by else tag.value
+
+
+def _print_documents(documents: Sequence[DocumentReport]) -> None:
+    if documents:
+        print(f"\n문서 {len(documents)}개")
+    for document in documents:
+        tags = ", ".join(_tagged(tag) for tag in (document.type, document.date) if tag)
+        said = " ".join(filter(None, (f"[{tags}]" if tags else "", document.note)))
+        name = shown(document.path)
+        print(f"  {name}: {said}" if said else f"  {name}")
+
+
+def _print_table(table: TableReport) -> None:
+    label = f" [{_tagged(table.label)}]" if table.label else ""
+    held = f", 담지 못한 행 {table.held_rows:,}개" if table.held_rows else ""
+    masked = f" [가린 컬럼: {', '.join(table.masked_columns)}]" if table.masked_columns else ""
+    print(f"  {table.name}{label}: {table.rows:,}행{held}{masked}")
+    named = [f"{one.name}={_tagged(one.label)}" for one in table.columns if one.label]
+    if named:
+        print(f"      읽을 이름: {', '.join(named)}")
+    for maker, who in (("ai", "AI가 이름을 읽어"), ("user", "직접 정해")):
+        hidden = [one.name for one in table.columns if one.hidden_by == maker]
+        if hidden:
+            print(f"      {who} 더 가린 컬럼: {', '.join(hidden)}")
+    for file in table.files:
+        print(f"      - {file}")
+
+
+def _print_label_questions(questions: Sequence[Question]) -> None:
+    """문서마다 한 줄씩 묻는다. 고를 수 있는 종류는 한 번만 보여 준다."""
+    if not questions:
+        return
+    print("  문서의 종류와 날짜")
+    for question in questions:
+        offered = next((c for c in question.choices if c.value == question.suggested), None)
+        said = ""
+        if offered and question.kind == "type":
+            said = f" AI 추천: {offered.label}"
+        print(f"  [{question.id}] {question.title}{said}")
+    kinds = next((one.choices for one in questions if one.kind == "type"), ())
+    if kinds:
+        print(f"      종류: {', '.join(f'{one.label}({one.value})' for one in kinds)}")
+    print("      답하기: autoetl folder answer <번호> <종류나 날짜>")
+    if any(one.suggested_by == "ai" for one in questions):
+        print("      AI 추천을 모두 그대로 쓰기: autoetl folder accept")
+
+
 def _print_question(question: Question) -> None:
     print(f"  [{question.id}] {question.title}")
     for item in question.items:
         print(f"      - {shown(item)}")
     for choice in question.choices:
-        print(f"      {choice.label}: autoetl folder answer {question.id} {choice.value}")
+        mark = " (추천)" if choice.value == question.suggested else ""
+        print(f"      {choice.label}{mark}: autoetl folder answer {question.id} {choice.value}")
     if question.suggested_name:
         print(f"      이을 때의 표 이름: {question.suggested_name} (--name으로 바꿀 수 있다)")
 
@@ -53,16 +124,14 @@ def _print_report(report: FolderReport) -> None:
     if report.tables:
         print(f"\n표 {len(report.tables)}개")
     for table in report.tables:
-        held = f", 담지 못한 행 {table.held_rows:,}개" if table.held_rows else ""
-        masked = f" [가린 컬럼: {', '.join(table.masked_columns)}]" if table.masked_columns else ""
-        print(f"  {table.name}: {table.rows:,}행{held}{masked}")
-        for file in table.files:
-            print(f"      - {file}")
-    _print_files("문서", report.documents)
+        _print_table(table)
+    _print_documents(report.documents)
     if report.questions:
         print(f"\n확인할 것 {len(report.questions)}개")
     for question in report.questions:
-        _print_question(question)
+        if question.kind not in _LABEL_QUESTIONS:
+            _print_question(question)
+    _print_label_questions([one for one in report.questions if one.kind in _LABEL_QUESTIONS])
     _print_answers(report)
     _print_files("넣지 못함", report.not_loaded)
     _print_files("다음에 다시 넣을 파일", report.waiting)
@@ -91,9 +160,80 @@ def _set_folder(args: argparse.Namespace) -> None:
     print(f"자료 폴더: {settings.folder} (개인정보로 보이는 컬럼: {how})")
 
 
+def _size(size_bytes: int) -> str:
+    return f", {size_bytes / 1e9:.1f}GB" if size_bytes else ""
+
+
+def _show_ai() -> None:
+    """켜져 있는 서버와 모델을 보여 준다."""
+    chosen = read_settings().ai
+    print(f"쓰는 AI: {chosen.model} ({chosen.url})" if chosen else "쓰는 AI: 없음")
+    servers = running_servers(chosen.url if chosen else "")
+    for server in servers:
+        print(f"\n{server.title} ({server.url})")
+        for model in server.models():
+            if model.is_cloud:
+                print(f"  {model.name}: 인터넷의 서버에서 도는 모델이라 쓸 수 없음")
+                continue
+            jobs = "문서와 표의 이름표" if is_full(model) else "문서의 종류와 날짜 추천만"
+            print(f"  {model.name}: {jobs}{_size(model.size_bytes)}")
+    if not servers:
+        print("\n켜져 있는 Ollama나 llama-server가 없습니다.")
+    advice = advised(memory_bytes())
+    print(f"\n이 컴퓨터의 메모리에 맞는 모델: {advice.title}")
+    print(f"  Ollama에 내려받기: ollama pull {advice.ollama_name}")
+    print(f"  쓰기: autoetl folder ai --use {advice.ollama_name}")
+
+
+def _set_ai(args: argparse.Namespace) -> None:
+    if args.off:
+        choose_ai(None)
+        print("AI를 쓰지 않습니다. 붙여 둔 이름표는 그대로 있습니다.")
+    elif args.use:
+        choice = choice_for(args.use, args.url)
+        choose_ai(choice)
+        print(f"쓰는 AI: {choice.model} ({choice.url})")
+        print("이름표 붙이기: autoetl folder label")
+    else:
+        _show_ai()
+
+
+def _fix(sync: FolderSync, args: argparse.Namespace) -> None:
+    of_document = bool(args.type or args.date)
+    of_table = bool(args.name or args.mask is not None)
+    if of_document == of_table:
+        raise InputError(
+            "문서는 --type이나 --date로, 표는 --name으로, 열은 --column과 함께 --name이나 "
+            "--mask로 고쳐 주세요."
+        )
+    if of_document:
+        sync.correct_document(args.target, kind=args.type, date=args.date)
+        return
+    if args.mask is not None and not args.column:
+        raise InputError("가릴 열을 --column으로 골라 주세요.")
+    sync.correct_table(args.target, column=args.column, name=args.name, hide=args.mask)
+
+
+def _label(workspace: Workspace, settings: FolderSettings) -> None:
+    """AI에게 묻는 동안 무엇을 묻는지 알린다. 멈춰도 그때까지 붙인 것은 남는다."""
+    labeler = labeler_for(workspace, settings)
+
+    def tell(about: str, number: int, total: int) -> None:
+        print(f"AI에게 묻는 중 {number}/{total}: {about}", file=sys.stderr)
+
+    result = labeler.run(telling=tell)
+    if result.busy:
+        raise InputError("다른 창이나 프로그램이 이미 AI에게 묻고 있습니다.")
+    if result.trouble:
+        raise InputError(result.trouble)
+
+
 def _run(args: argparse.Namespace) -> None:
     if args.folder_command == "set":
         _set_folder(args)
+        return
+    if args.folder_command == "ai":
+        _set_ai(args)
         return
     workspace, settings = open_folder(args.folder)
     sync = FolderSync(workspace, mask_personal=settings.mask_personal)
@@ -103,6 +243,13 @@ def _run(args: argparse.Namespace) -> None:
         sync.retry(args.file)
     elif args.folder_command == "rebuild":
         sync.rebuild()
+    elif args.folder_command == "fix":
+        _fix(sync, args)
+    elif args.folder_command == "accept":
+        sync.accept()
+    elif args.folder_command == "label":
+        _sync(sync)
+        _label(workspace, settings)
     if args.folder_command != "status":
         _sync(sync)
     report = folder_report(workspace)

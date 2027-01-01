@@ -134,11 +134,27 @@ def _sample_bbox() -> BBox:
     )
 
 
+def _sample_request() -> VisionRequest:
+    return VisionRequest(
+        region_id="p001_v01",
+        page=1,
+        element_kind=ElementKind.FIGURE_IMAGE,
+        recommended_strategy=ParseStrategy.VLM_REGION,
+        bbox=_sample_bbox(),
+        reason="그림",
+        image_bytes=_sample_png_bytes(),
+    )
+
+
 @contextmanager
 def _mock_vision_http_server(
     handler_fn: Any,
+    described: dict[str, Any] | None = None,
 ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
-    """127.0.0.1 임시 포트로 로컬 Mock VLM HTTP 서버를 띄운다."""
+    """127.0.0.1 임시 포트로 로컬 Mock VLM HTTP 서버를 띄운다.
+
+    ``described``는 Ollama가 모델을 알려 주는 답이다. 없으면 Ollama가 아닌 서버처럼 404를 준다.
+    """
     captured: list[dict[str, Any]] = []
 
     class _Handler(BaseHTTPRequestHandler):
@@ -164,6 +180,13 @@ def _mock_vision_http_server(
             length = int(self.headers.get("Content-Length") or "0")
             body_raw = self.rfile.read(length) if length > 0 else b"{}"
             payload = json.loads(body_raw.decode("utf-8"))
+            if self.path.endswith("/api/show"):
+                shown = json.dumps(described or {"error": "not found"}).encode("utf-8")
+                self.send_response(404 if described is None else 200)
+                self.send_header("Content-Length", str(len(shown)))
+                self.end_headers()
+                self.wfile.write(shown)
+                return
             captured.append(
                 {
                     "method": "POST",
@@ -383,6 +406,53 @@ def test_ollama_vision_adapter_end_to_end() -> None:
         assert res.adapter_name == "ollama:llama3.2-vision:11b"
         assert res.markdown == "Architecture diagram summary."
         assert res.metadata["completion_tokens"] == "15"
+
+
+_ADAPTERS = {"ollama": "", "openai-compat": "/v1"}
+
+
+def _never(method: str, path: str, payload: Any, headers: Any) -> tuple[int, dict[str, Any]]:
+    return 200, {"message": {"content": "읽음"}, "choices": [{"message": {"content": "읽음"}}]}
+
+
+@pytest.mark.parametrize("provider", sorted(_ADAPTERS))
+@pytest.mark.parametrize("model", ["big-model:cloud", "big-model:120b-cloud", "Big:Cloud "])
+def test_cloud_models_are_refused_by_name(provider: str, model: str) -> None:
+    """이 컴퓨터의 주소여도 클라우드 모델은 만들 때부터 거부하고, 명시하면 허용한다."""
+    with pytest.raises(VisionSecurityError, match="--allow-external-vision"):
+        create_vision_adapter(provider, model=model)
+    create_vision_adapter(provider, model=model, allow_external=True)
+
+
+@pytest.mark.parametrize("provider", sorted(_ADAPTERS))
+@pytest.mark.parametrize("key", ["remote_host", "remote_model"])
+def test_renamed_cloud_models_get_no_image(provider: str, key: str) -> None:
+    """이름을 바꿔 복사한 클라우드 모델에는 이미지를 보내지 않는다."""
+    with _mock_vision_http_server(_never, {key: "somewhere"}) as (base, captured):
+        url = base + _ADAPTERS[provider]
+        blocked = create_vision_adapter(provider, model="my-copy", base_url=url)
+        for _ in range(2):
+            result = blocked.parse_region(_sample_request())
+            assert (result.succeeded, result.error) == (False, "cloud_model_blocked")
+        assert captured == []
+
+        allowed = create_vision_adapter(
+            provider, model="my-copy", base_url=url, allow_external=True
+        )
+        assert allowed.parse_region(_sample_request()).succeeded
+        assert len(captured) == 1
+
+
+@pytest.mark.parametrize("provider", sorted(_ADAPTERS))
+@pytest.mark.parametrize("described", [None, {"details": {"family": "llama"}}])
+def test_models_on_this_computer_are_read(provider: str, described: dict[str, Any] | None) -> None:
+    """내려받은 모델과 Ollama가 아닌 서버의 모델은 그대로 쓴다."""
+    with _mock_vision_http_server(_never, described) as (base, captured):
+        adapter = create_vision_adapter(
+            provider, model="local:7b", base_url=base + _ADAPTERS[provider]
+        )
+        assert adapter.parse_region(_sample_request()).succeeded
+        assert len(captured) == 1
 
 
 # ---------------------------------------------------------------------------

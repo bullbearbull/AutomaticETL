@@ -538,6 +538,22 @@ def test_openai_error_mapping(
     assert res.metadata["prompt_preset"] == "generic"
 
 
+@pytest.mark.parametrize(("code", "expected"), [(500, "http_500"), (501, None), (403, None)])
+def test_model_check_stops_only_when_the_server_fails(
+    monkeypatch: pytest.MonkeyPatch, code: int, expected: str | None
+) -> None:
+    """모델을 확인하다 서버가 고장 나면 보내지 않고, 그런 주소가 없는 서버면 그대로 보낸다."""
+
+    def _fake(url: str, **_kwargs: Any) -> dict[str, Any]:
+        if url.endswith("/api/show"):
+            raise urllib.error.HTTPError(url, code, "no", Message(), None)
+        return {"choices": [{"message": {"content": "읽음"}}]}
+
+    monkeypatch.setattr(vision_mod, "_open_json_request", _fake)
+    result = _make_openai().parse_region(_request())
+    assert (result.succeeded, result.error) == (expected is None, expected)
+
+
 def test_openai_empty_response(monkeypatch: pytest.MonkeyPatch) -> None:
     """공백뿐인 본문은 empty_response 오류."""
     adapter = _make_openai()

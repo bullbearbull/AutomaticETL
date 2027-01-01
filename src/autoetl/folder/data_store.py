@@ -19,6 +19,7 @@ from autoetl.core.db_loader import (
     DEFAULT_MANAGEMENT_TABLES,
     load_tables,
     masking_key_id_for_database,
+    prepare_masking_key,
     render_management_tables_ddl,
 )
 from autoetl.core.errors import InputError
@@ -49,6 +50,9 @@ _CANNOT_READ = (
 _WIDTHS = {"INTEGER": 0, "REAL": 1, "NUMERIC": 2, "TEXT": 3}
 # 이보다 큰 정수를 REAL 열에 넣으면 끝자리가 바뀐다.
 _EXACT_IN_REAL = 2**53
+# 열에 무엇이 들었는지 볼 때 읽는 행과 값의 수.
+_LOOKED_ROWS = 2000
+_SAMPLE_VALUES = 200
 
 
 class MaskingKeyChangedError(InputError):
@@ -72,6 +76,14 @@ class Stored:
     joins: dict[str, JoinedTable] = field(default_factory=dict)
     # 함께 이은 다른 파일의 표 가운데 이번에 더 가린 것.
     hidden: list[TableEntry] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Sample:
+    """열 하나의 값 가운데 서로 다른 것 몇 개."""
+
+    values: tuple[str, ...] = ()
+    is_text: bool = True
 
 
 def _q(name: str) -> str:
@@ -186,6 +198,31 @@ class DataStore:
         key = read_masking_key()
         if key is None or key.key_id != ours:
             raise MaskingKeyChangedError(_KEY_CHANGED)
+
+    def sample(self, table: TableEntry) -> dict[str, Sample]:
+        """표의 열 제목마다 담긴 값 몇 개. 가려 저장한 열은 가린 값이다."""
+        name = table.joined or table.name
+        found: dict[str, Sample] = {}
+        with closing(sqlite3.connect(f"{self._path.as_uri()}?mode=ro", uri=True)) as conn:
+            kinds = _column_types(conn, name)
+            rows = conn.execute(
+                f'SELECT "source_column", "target_column" FROM "{_REGISTRY}" '
+                'WHERE "dataset_id" = ? AND "data_role" NOT IN (?, ?)',
+                (table.dataset_id, _SURROGATE_ROLE, SOURCE_FILE_ROLE),
+            ).fetchall()
+            for source, target in rows:
+                if target not in kinds:
+                    continue
+                column = _q(target)
+                values = conn.execute(
+                    f"SELECT DISTINCT {column} FROM (SELECT {column} FROM {_q(name)} "
+                    f"WHERE {column} IS NOT NULL AND {column} <> '' LIMIT {_LOOKED_ROWS}) "
+                    f"LIMIT {_SAMPLE_VALUES}"
+                )
+                found[source] = Sample(
+                    tuple(str(value) for (value,) in values), is_text=kinds[target] == "TEXT"
+                )
+        return found
 
     @contextmanager
     def _writing(self, staged: Path | None = None) -> Iterator[sqlite3.Connection]:
@@ -355,10 +392,48 @@ class DataStore:
         with self._writing() as conn:
             if not _exists(conn, joined.name):
                 return
-            for table in tables:
-                self._split(conn, table, joined)
-            conn.execute(f"DROP TABLE IF EXISTS main.{_q(joined.name)}")
-            self._forget_key_columns(conn, joined.name)
+            self._undo_join(conn, tables, joined)
+
+    def _undo_join(
+        self, conn: sqlite3.Connection, tables: Sequence[TableEntry], joined: JoinedTable
+    ) -> None:
+        for table in tables:
+            self._split(conn, table, joined)
+        conn.execute(f"DROP TABLE IF EXISTS main.{_q(joined.name)}")
+        self._forget_key_columns(conn, joined.name)
+
+    def hide_stored(
+        self, table: TableEntry, joined: JoinedTable | None, wanted: Mapping[str, str]
+    ) -> TableEntry:
+        """원본을 다시 읽지 않고, 넣어 둔 값에서 ``wanted``의 열(`column_key`)을 마저 가린다.
+
+        ``joined``는 이 파일의 행이 든 이은 표다.
+        """
+        if MaskingPolicy.HASH.value in wanted.values():
+            prepare_masking_key(self._path)
+        with self._writing() as conn:
+            # 가린 뒤 기록을 남기기 전에 꺼졌어도 가린 값을 또 가리지 않도록 DB의 기록을 본다.
+            table = table.having(masking=self._masking_of(conn, table))
+            if not stronger(by_key(table.masking), wanted) or not _exists(
+                conn, joined.name if joined else table.name
+            ):
+                return table
+            if joined:
+                return self._hide_member(conn, table, joined.having(masking=dict(wanted)))
+            # 대표 키가 된 열에는 가린 글자를 넣을 수 없다. 이었다가 되돌리면 대표 키가 빠진다.
+            passing = JoinedTable(table.header_key, f"{table.name}__hidden", "", {}, dict(wanted))
+            moved, passing = self._join(conn, table, passing)
+            self._undo_join(conn, [moved], passing)
+            return moved.having(joined="")
+
+    @staticmethod
+    def _masking_of(conn: sqlite3.Connection, table: TableEntry) -> dict[str, str]:
+        rows = conn.execute(
+            f'SELECT "source_column", "masking_policy" FROM "{_REGISTRY}" '
+            'WHERE "dataset_id" = ? AND "masking_policy" <> ?',
+            (table.dataset_id, MaskingPolicy.NONE.value),
+        )
+        return dict(rows.fetchall())
 
     @staticmethod
     def _source_column(conn: sqlite3.Connection, table: str) -> str:
@@ -598,6 +673,7 @@ __all__ = [
     "SOURCE_FILE_ROLE",
     "DataStore",
     "MaskingKeyChangedError",
+    "Sample",
     "Staged",
     "Stored",
     "stage_file",

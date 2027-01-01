@@ -844,6 +844,8 @@ def test_docx_scanned_page_layout_detector_and_vlm_pipeline(
         timeout_sec: float = 90.0,
     ) -> dict[str, object]:
         assert payload is not None
+        if url.endswith("/api/show"):
+            return {}
         msgs = payload["messages"]
         assert isinstance(msgs, list)
         user_content = msgs[-1]["content"]

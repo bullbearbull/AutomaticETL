@@ -7,27 +7,47 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from autoetl.core.errors import InputError
 from autoetl.error_reporting import report_current_exception
 from autoetl.folder.data_store import DataStore, MaskingKeyChangedError, Staged, stage_file
 from autoetl.folder.documents import put_document, remove_documents, text_sheets
+from autoetl.folder.labels import (
+    added_masking,
+    hide_column,
+    label_by_rules,
+    set_column_name,
+    set_date,
+    set_masking,
+    set_table_name,
+    set_type,
+)
 from autoetl.folder.lock import writer_lock
 from autoetl.folder.masking import by_key, stronger, strongest
 from autoetl.folder.places import Workspace
-from autoetl.folder.questions import joined_name, open_questions, question_id, taken_names
+from autoetl.folder.questions import (
+    QuestionKind,
+    joined_name,
+    open_questions,
+    question_id,
+    taken_names,
+)
 from autoetl.folder.scan import FolderView, SeenFile, scan_folder
 from autoetl.folder.state import (
+    PLAIN,
     FileEntry,
     FileStatus,
     FolderState,
@@ -166,13 +186,23 @@ class _Pass:
         self._stopping = stopping
         self._reading = reading
         self._store = DataStore(workspace.data_db)
+        # 규칙이 가리는 것에 더해, 이름표로 가리기로 한 열.
+        self._added = added_masking(state) if mask_personal else {}
         self.result = SyncResult()
 
-    def _made_with(self, kind: str) -> str:
+    def _made_with(self, entry: FileEntry) -> str:
         """지금 넣는 방법. 앞서 넣은 방법과 다르면 파일이 그대로여도 다시 넣는다."""
-        if kind != "table":
+        if entry.kind != "table":
             return str(_METHOD_VERSION)
-        return f"{_METHOD_VERSION}:{'mask' if self._mask else 'plain'}"
+        how = f"{_METHOD_VERSION}:{'mask' if self._mask else PLAIN}"
+        headers = (
+            {table.header_key for table in self._state.tables(entry.path)} if self._added else ()
+        )
+        added = {key: self._added[key] for key in headers if key in self._added}
+        if not added:
+            return how
+        said = json.dumps(added, ensure_ascii=False, sort_keys=True)
+        return f"{how}:{hashlib.sha256(said.encode()).hexdigest()[:8]}"
 
     def run(self) -> SyncResult:
         if self._view.unnamed:
@@ -223,6 +253,7 @@ class _Pass:
         """답을 받은 뒤 DB를 고치다가 멈춘 일이 있으면 마저 한다. 못 하면 까닭을 알린다."""
         try:
             follow_answers(self._state, self._store)
+            self._hide_stored()
         except InputError as exc:
             self.result.notice = str(exc)
             return False
@@ -230,6 +261,19 @@ class _Pass:
             self.result.notice = _BUSY_DB if _is_locked(exc) else _CANNOT_WRITE
             return False
         return True
+
+    def _hide_stored(self) -> None:
+        """이름표로 가리기로 한 열을 이미 넣은 값부터 가린다.
+
+        폴더에 있는 파일은 이어서 다시 읽는다. 지우거나 읽지 못하게 된 파일의 표는 다시 읽어서는
+        가릴 수 없다.
+        """
+        joins = self._state.joins()
+        for table in self._state.tables():
+            wanted = self._added.get(table.header_key, {})
+            if stronger(by_key(table.masking), wanted):
+                joined = joins.get(table.header_key) if table.joined else None
+                self._state.save_masking([self._store.hide_stored(table, joined, wanted)])
 
     def _start_over_if_removed(self) -> None:
         """사용자가 DB나 색인을 지웠으면 폴더의 파일로 다시 만든다."""
@@ -243,7 +287,8 @@ class _Pass:
     def _needs_reading(self, entry: FileEntry, seen: SeenFile) -> bool:
         if (entry.size, entry.mtime_ns) != (seen.size, seen.mtime_ns):
             return True
-        if entry.made_with != self._made_with(seen.kind) or entry.status in {"reading", "retry"}:
+        now = self._made_with(entry.having(kind=seen.kind))
+        if entry.made_with != now or entry.status in {"reading", "retry"}:
             return True
         if entry.status != "duplicate":
             return False
@@ -276,7 +321,7 @@ class _Pass:
                 reason = _FULL_DISK if exc.errno == errno.ENOSPC else _CANNOT_OPEN
                 self._state.save_file(base.having(status="retry", reason=reason))
                 return
-            made_so = base.made_with == self._made_with(base.kind)
+            made_so = base.made_with == self._made_with(base)
             if digest == base.sha256 and made_so and base.status in _SETTLED:
                 self._state.save_file(base)
                 return
@@ -292,7 +337,7 @@ class _Pass:
             self._set_aside(self._state.file(entry.path) or entry, exc, snapshot)
 
     def _save(self, entry: FileEntry) -> None:
-        self._state.save_file(entry.having(made_with=self._made_with(entry.kind), attempts=0))
+        self._state.save_file(entry.having(made_with=self._made_with(entry), attempts=0))
         self.result.changed.append(entry.path)
 
     def _pass_over(self, entry: FileEntry, reason: str) -> None:
@@ -403,7 +448,7 @@ class _Pass:
     def _stage(
         self, path: str, snapshot: Path, old: Collection[TableEntry], *, take_forms: bool
     ) -> tuple[Staged | None, list[str]]:
-        """임시 DB에 저장한다. 이은 표에서 가리는 열은 이 파일에서도 가린다."""
+        """임시 DB에 저장한다. 이은 표나 이름표에서 가리는 열은 이 파일에서도 가린다."""
         known = {table.part: table.name for table in old}
         taken = taken_names(self._state) - set(known.values())
         naming = FileTableNaming(path, known=known, taken=taken, take_forms=take_forms)
@@ -430,10 +475,13 @@ class _Pass:
         joins = self._state.joins()
         forced: dict[str, dict[str, str]] = {}
         for table in staged.tables:
-            joined = joins.get(table.header_key)
-            if joined is None or not self._mask:
+            if not self._mask:
                 continue
-            wanted = {name: joined.masking.get(column_key(name), "") for name in table.columns}
+            joined = joins.get(table.header_key)
+            masking = strongest(
+                [joined.masking if joined else {}, self._added.get(table.header_key, {})]
+            )
+            wanted = {name: masking.get(column_key(name), "") for name in table.columns}
             if more := stronger(table.masking, wanted):
                 forced[table.name] = more
         return forced
@@ -550,8 +598,14 @@ class FolderSync:
                     stopping=stopping,
                     reading=reading,
                 ).run()
+                self._label(state)
             result.scan_seconds = took
             return result
+
+    def _label(self, state: FolderState) -> None:
+        """규칙으로 문서의 종류와 날짜를 정한다. 색인을 읽을 수 없으면 다음에 한다."""
+        with contextlib.suppress(sqlite3.Error):
+            label_by_rules(state, self.workspace.documents_db)
 
     def run_until_settled(self, *, max_rounds: int = 6) -> SyncResult:
         """넣을 파일이 남지 않을 때까지 살핀다. 계속 바뀌는 파일은 남기고 끝낸다."""
@@ -566,20 +620,63 @@ class FolderSync:
                 time.sleep(self._settle_seconds)
         return total
 
-    def answer(
-        self, asked: str, choice: str, *, name: str = "", items: Collection[str] = ()
-    ) -> None:
-        """물은 것에 답한다. 이미 답한 `join`도 다시 고를 수 있다."""
+    @contextlib.contextmanager
+    def _changing(self) -> Iterator[FolderState]:
+        """사용자가 시킨 일을 하는 동안 폴더를 잠그고 기록을 연다."""
         with (
             writer_lock(self.workspace.lock_file, wait_seconds=_ANSWER_WAIT_SECONDS) as locked,
             FolderState(self.workspace.state_db) as state,
         ):
             if not locked:
                 raise InputError(_BUSY)
+            yield state
+
+    def answer(
+        self, asked: str, choice: str, *, name: str = "", items: Collection[str] = ()
+    ) -> None:
+        """물은 것에 답한다. 이미 답한 `join`도 다시 고를 수 있다."""
+        with self._changing() as state:
             try:
                 self._settle(state, asked, choice, name, items)
             except sqlite3.Error as exc:
                 raise InputError(_CANNOT_WRITE) from exc
+
+    def accept(self) -> int:
+        """AI가 권한 문서의 종류와 날짜를 모두 그대로 쓴다. 몇 개인지 돌려준다."""
+        with self._changing() as state:
+            offered = [one for one in open_questions(state) if one.suggested_by == "ai"]
+            for question in offered:
+                self._answer_label(state, question.kind, question.subject, question.suggested)
+        return len(offered)
+
+    def correct_document(self, path: str, *, kind: str = "", date: str = "") -> None:
+        """문서의 종류나 날짜를 사용자가 정한 것으로 바꾼다. 준 것만 바꾼다."""
+        with self._changing() as state:
+            picked = _picked(state.files(), [path])
+            if not picked:
+                raise InputError(f"그런 파일이 없습니다: {path}")
+            for entry in picked:
+                if kind:
+                    set_type(state, entry.path, kind)
+                if date:
+                    set_date(state, entry.path, date)
+
+    def correct_table(
+        self, table: str, *, column: str = "", name: str = "", hide: bool | None = None
+    ) -> None:
+        """표나 열의 이름표를 바꾸거나, 규칙이 가리지 않은 열을 가릴지 정한다."""
+        if hide and not self._mask:
+            raise InputError(
+                "개인정보를 가리지 않고 넣는 폴더입니다. 먼저 `autoetl folder set --mask-pii`로 "
+                "가리기를 켜 주세요."
+            )
+        with self._changing() as state:
+            if name and column:
+                set_column_name(state, table, column, name)
+            elif name:
+                set_table_name(state, table, name)
+            if hide is not None:
+                hide_column(state, table, column, hide=hide)
 
     def _settle(
         self, state: FolderState, asked: str, choice: str, name: str, items: Collection[str]
@@ -591,16 +688,30 @@ class FolderSync:
         elif (path := self._subject(state, asked, "form")) is not None:
             self._answer_form(state, path, choice)
         else:
+            for question in open_questions(state):
+                if question.id == asked:
+                    self._answer_label(state, question.kind, question.subject, choice)
+                    return
             raise InputError(f"그런 물음이 없습니다: {asked}")
 
     @staticmethod
-    def _subject(state: FolderState, asked: str, kind: str) -> str | None:
+    def _subject(state: FolderState, asked: str, kind: Literal["join", "form"]) -> str | None:
+        """이미 답한 것도 다시 고를 수 있게 함께 찾는다."""
         subjects = {q.id: q.subject for q in open_questions(state) if q.kind == kind}
-        if kind == "join":
-            subjects.update({question_id("join", key): key for key in state.answers("join")})
-        else:
-            subjects.update({question_id("form", path): path for path in state.answers("form")})
+        subjects.update({question_id(kind, key): key for key in state.answers(kind)})
         return subjects.get(asked)
+
+    @staticmethod
+    def _answer_label(state: FolderState, kind: QuestionKind, subject: str, choice: str) -> None:
+        if kind == "type":
+            set_type(state, subject, choice)
+        elif kind == "date":
+            set_date(state, subject, choice)
+        elif choice not in {"hide", "show"}:
+            raise InputError("hide(가리기)나 show(그대로 두기)로 답해 주세요.")
+        else:
+            header, _, column = subject.partition("/")
+            set_masking(state, header, column, hide=choice == "hide")
 
     def _answer_join(self, state: FolderState, key: str, choice: str, name: str) -> None:
         if choice not in {"together", "apart"}:
@@ -655,12 +766,7 @@ class FolderSync:
 
     def retry(self, paths: Collection[str] = ()) -> int:
         """넣지 못한 파일을 다음에 다시 읽게 한다. 고르지 않으면 모두다."""
-        with (
-            writer_lock(self.workspace.lock_file, wait_seconds=_ANSWER_WAIT_SECONDS) as locked,
-            FolderState(self.workspace.state_db) as state,
-        ):
-            if not locked:
-                raise InputError(_BUSY)
+        with self._changing() as state:
             files = state.files()
             picked = _picked(files, paths) if paths else files.values()
             again = [entry.path for entry in picked if entry.status == "failed"]
@@ -669,12 +775,7 @@ class FolderSync:
 
     def rebuild(self) -> None:
         """DB와 색인을 지우고 처음부터 다시 만들게 한다. 원본과 사용자의 답은 그대로 둔다."""
-        with (
-            writer_lock(self.workspace.lock_file, wait_seconds=_ANSWER_WAIT_SECONDS) as locked,
-            FolderState(self.workspace.state_db) as state,
-        ):
-            if not locked:
-                raise InputError(_BUSY)
+        with self._changing() as state:
             state.start_over()
             try:
                 for made in (self.workspace.data_db, self.workspace.documents_db):
