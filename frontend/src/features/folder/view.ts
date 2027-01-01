@@ -2,6 +2,14 @@
 import type { FolderQuestion, FolderReport, FolderTable, FolderView } from './api.ts';
 import { folderStatusCopy, listCopy, questionCopy } from './copy.ts';
 
+/**
+ * A file's name for the screen. A Mac stores Hangul in pieces that some fonts
+ * show apart. Requests send the name as the server gave it.
+ */
+export function shownName(path: string): string {
+  return path.normalize('NFC');
+}
+
 export interface StatusLine {
   message: string;
   /** One of the StatusBar's tones. */
@@ -38,16 +46,15 @@ export function questionText(question: FolderQuestion): { title: string; hint: s
   const { kind, items, subject, title } = question;
   if (kind === 'join') return { title: questionCopy.join.title(items.length), hint: questionCopy.join.hint };
   if (kind === 'form') {
-    return { title: questionCopy.form.title(subject.normalize('NFC')), hint: questionCopy.form.hint };
+    return { title: questionCopy.form.title(shownName(subject)), hint: questionCopy.form.hint };
   }
   if (kind === 'gone') return { title: questionCopy.gone.title(items.length), hint: questionCopy.gone.hint };
   return { title, hint: '' };
 }
 
-/** What the question is about, one line each. For a workbook these are its sheets. */
-export function questionItems(question: FolderQuestion): string[] {
-  const { kind, items } = question;
-  return kind === 'form' ? items.map((sheet) => questionCopy.form.sheet(sheet)) : [...items];
+/** One thing the question is about: a sheet of a workbook, or a file. */
+export function questionItem(kind: FolderQuestion['kind'], item: string): string {
+  return kind === 'form' ? questionCopy.form.sheet(item) : shownName(item);
 }
 
 /** The lines under a table's name: its size, files, hidden columns and set-aside rows. */

@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react';
 import type { FolderFile } from './api.ts';
 import styles from './FolderTab.module.css';
+import { shownName } from './view.ts';
 
 export interface SectionProps {
   title: string;
@@ -42,7 +43,7 @@ export function FileList({ files, note = (file) => file.note, action }: Readonly
       {files.map((file) => (
         <li key={file.path} className={styles.fileItem}>
           <div className={styles.fileText}>
-            <span className={styles.name}>{file.path}</span>
+            <span className={styles.name}>{shownName(file.path)}</span>
             {note(file) ? <span className={styles.note}>{note(file)}</span> : null}
           </div>
           {action?.(file)}

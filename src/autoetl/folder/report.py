@@ -24,7 +24,10 @@ class TableReport:
 
 @dataclass(frozen=True)
 class FileReport:
-    """파일 하나와 알릴 말."""
+    """파일 하나와 알릴 말.
+
+    ``path``는 디스크에 있는 이름 그대로여서 답할 때 그대로 쓴다. 보여 줄 때만 한글을 합친다.
+    """
 
     path: str
     note: str = ""
@@ -87,7 +90,7 @@ def _answers(state: FolderState) -> tuple[AnswerReport, ...]:
 
 def _listed(files: Iterable[FileEntry], *statuses: str) -> tuple[FileReport, ...]:
     return tuple(
-        FileReport(shown(entry.path), entry.reason, can_retry=entry.status == "failed")
+        FileReport(entry.path, entry.reason, can_retry=entry.status == "failed")
         for entry in files
         if entry.status in statuses
     )
@@ -103,19 +106,17 @@ def folder_report(workspace: Workspace) -> FolderReport:
             documents_db=str(workspace.documents_db),
             tables=_tables(state),
             documents=tuple(
-                FileReport(shown(entry.path), " ".join(entry.notes))
-                for entry in files
-                if entry.doc_id
+                FileReport(entry.path, " ".join(entry.notes)) for entry in files if entry.doc_id
             ),
             questions=tuple(open_questions(state)),
             not_loaded=_listed(files, "failed", "unsupported"),
             waiting=_listed(files, "reading", "retry"),
             copies=tuple(
-                FileReport(shown(entry.path), shown(entry.duplicate_of))
+                FileReport(entry.path, shown(entry.duplicate_of))
                 for entry in files
                 if entry.status == "duplicate"
             ),
-            kept=tuple(FileReport(shown(entry.path)) for entry in files if entry.kept),
+            kept=tuple(FileReport(entry.path) for entry in files if entry.kept),
             answers=_answers(state),
         )
 

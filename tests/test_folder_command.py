@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -84,6 +85,22 @@ def test_a_deleted_file_can_be_kept_by_name(
     assert _run("answer", "gone", "remove") == 0
     assert "폴더에는 없지만 그대로 둔 파일 1개" in capsys.readouterr().out
     assert [table["files"] for table in _status(capsys)["tables"]] == [["상담_1월.csv"]]
+
+
+def test_names_made_on_a_mac_are_printed_whole(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (folder / unicodedata.normalize("NFD", "깨진.xlsx")).write_text("엑셀이 아님", "utf-8")
+    file = folder / unicodedata.normalize("NFD", "비용.csv")
+    file.write_text("번호,비용\n1,2\n2,3\n", "utf-8")
+    _run("set", str(folder))
+    _run("sync")
+    file.unlink()
+    capsys.readouterr()
+    _run("sync")
+    out = capsys.readouterr().out
+    assert "  깨진.xlsx: " in out
+    assert "      - 비용.csv" in out
 
 
 def test_masking_can_be_turned_off(folder: Path, capsys: pytest.CaptureFixture[str]) -> None:

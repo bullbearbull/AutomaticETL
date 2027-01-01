@@ -19,6 +19,7 @@ from autoetl.folder.places import (
 )
 from autoetl.folder.questions import Question
 from autoetl.folder.report import FileReport, FolderReport, folder_report
+from autoetl.folder.state import shown
 from autoetl.folder.sync import FolderSync, SyncResult
 
 
@@ -27,13 +28,14 @@ def _print_files(title: str, files: Sequence[FileReport]) -> None:
         return
     print(f"\n{title} {len(files)}개")
     for file in files:
-        print(f"  {file.path}: {file.note}" if file.note else f"  {file.path}")
+        name = shown(file.path)
+        print(f"  {name}: {file.note}" if file.note else f"  {name}")
 
 
 def _print_question(question: Question) -> None:
     print(f"  [{question.id}] {question.title}")
     for item in question.items:
-        print(f"      - {item}")
+        print(f"      - {shown(item)}")
     for choice in question.choices:
         print(f"      {choice.label}: autoetl folder answer {question.id} {choice.value}")
     if question.suggested_name:

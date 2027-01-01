@@ -9,7 +9,7 @@ import { FolderPanel } from './FolderPanel.tsx';
 import styles from './FolderTab.module.css';
 import { QuestionCard } from './QuestionCard.tsx';
 import { useFolder, type FolderModel } from './useFolder.ts';
-import { isEmpty, tableLines } from './view.ts';
+import { isEmpty, shownName, tableLines } from './view.ts';
 
 /**
  * Entry of the "내 자료" tab: the folder the user puts files into, and what
@@ -121,7 +121,7 @@ function Report({ report, folder }: Readonly<{ report: FolderReport; folder: Fol
               <Button
                 variant="quiet"
                 isPending={acting}
-                aria-label={listCopy.retryLabel(file.path)}
+                aria-label={listCopy.retryLabel(shownName(file.path))}
                 onPress={() => void run(() => retryFiles([file.path]))}
               >
                 {listCopy.retry}

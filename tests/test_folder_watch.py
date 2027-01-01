@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from autoetl.core.errors import InputError
-from autoetl.folder import data_store, places, sync, watch
+from autoetl.folder import data_store, places, scan, sync, watch
 from autoetl.folder.lock import writer_lock
 from autoetl.folder.places import FolderSettings, default_folder, read_settings, save_settings
 from autoetl.folder.watch import FolderWatcher
@@ -157,6 +157,39 @@ def test_an_answer_does_not_wait_for_every_file(
         go_on.set()
         watcher.close()
     assert _tables(watcher.view())["매출"] == 6
+
+
+def test_a_long_read_does_not_put_off_the_next_look(
+    watcher: FolderWatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put("큰 파일.csv", range(1, 4))
+    real = data_store.stage_file
+
+    def slow(source: Path, *args: Any, **options: Any) -> Any:
+        time.sleep(0.5)
+        return real(source, *args, **options)
+
+    monkeypatch.setattr(sync, "stage_file", slow)
+    watcher.look_once()
+    assert list(_tables(watcher.view())) == ["큰_파일"]
+    # 읽은 시간까지 셌다면 5초 넘게 쉰다.
+    assert watcher._rest_seconds() < 5
+
+
+def test_a_folder_slow_to_scan_is_looked_at_less_often(
+    watcher: FolderWatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = scan.scan_folder
+
+    def slow(root: Path) -> Any:
+        time.sleep(0.1)
+        return real(root)
+
+    monkeypatch.setattr(sync, "scan_folder", slow)
+    watcher.look_once()
+    assert watcher._rest_seconds() >= 1
+    monkeypatch.setattr(watch, "_LONGEST_REST_SECONDS", 0.5)
+    assert watcher._rest_seconds() == 0.5
 
 
 def test_an_answer_gives_up_on_a_very_long_file(

@@ -4,7 +4,7 @@ import { Button, Details } from '../../components/index.ts';
 import type { FolderQuestion, QuestionAnswer } from './api.ts';
 import { choiceLabels, questionCopy } from './copy.ts';
 import styles from './FolderTab.module.css';
-import { questionItems, questionText } from './view.ts';
+import { questionItem, questionText } from './view.ts';
 
 const SHOWN_ITEMS = 5;
 
@@ -20,18 +20,17 @@ export function QuestionCard({ question, isPending, onAnswer }: Readonly<Questio
   const [name, setName] = useState(question.suggested_name);
   const titleId = useId();
   const { title, hint } = questionText(question);
-  const items = questionItems(question);
-  const first = items.slice(0, SHOWN_ITEMS);
-  const rest = items.slice(SHOWN_ITEMS);
+  const first = question.items.slice(0, SHOWN_ITEMS);
+  const rest = question.items.slice(SHOWN_ITEMS);
   return (
     <section aria-labelledby={titleId} className={styles.question}>
       <p id={titleId} className={styles.name}>
         {title}
       </p>
-      <Items items={first} />
+      <Items kind={question.kind} items={first} />
       {rest.length > 0 ? (
         <Details summary={questionCopy.more(rest.length)}>
-          <Items items={rest} />
+          <Items kind={question.kind} items={rest} />
         </Details>
       ) : null}
       {hint ? <p className={styles.note}>{hint}</p> : null}
@@ -65,11 +64,11 @@ export function QuestionCard({ question, isPending, onAnswer }: Readonly<Questio
   );
 }
 
-function Items({ items }: Readonly<{ items: readonly string[] }>) {
+function Items({ kind, items }: Readonly<Pick<FolderQuestion, 'kind' | 'items'>>) {
   return (
     <ul className={styles.questionItems}>
       {items.map((item) => (
-        <li key={item}>{item}</li>
+        <li key={item}>{questionItem(kind, item)}</li>
       ))}
     </ul>
   );

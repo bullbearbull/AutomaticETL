@@ -5,6 +5,7 @@ import { choiceLabels, listCopy, placesCopy, sectionCopy } from './copy.ts';
 import { FileList, Section } from './FileList.tsx';
 import styles from './FolderTab.module.css';
 import type { FolderModel } from './useFolder.ts';
+import { shownName } from './view.ts';
 
 /** The question about files that left the folder keeps one id, also when nothing is asked. */
 const GONE_ID = 'gone';
@@ -27,7 +28,7 @@ export function FolderDetails({ report, folder }: Readonly<{ report: FolderRepor
               <Button
                 variant="quiet"
                 isPending={acting}
-                aria-label={listCopy.removeLabel(file.path)}
+                aria-label={listCopy.removeLabel(shownName(file.path))}
                 onPress={() =>
                   void run(() => answerQuestion({ id: GONE_ID, choice: 'remove', items: [file.path] }))
                 }

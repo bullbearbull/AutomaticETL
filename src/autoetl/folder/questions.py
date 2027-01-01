@@ -40,7 +40,10 @@ class Choice:
 
 @dataclass(frozen=True)
 class Question:
-    """사용자에게 묻는 것 하나. ``subject``는 답을 기억하는 열쇠다."""
+    """사용자에게 묻는 것 하나. ``subject``는 답을 기억하는 열쇠다.
+
+    ``gone``의 ``items``는 답할 때 그대로 돌려줄 파일 이름이다. 보여 줄 때만 한글을 합친다.
+    """
 
     id: str
     kind: QuestionKind
@@ -122,7 +125,7 @@ def _form_questions(state: FolderState, files: Iterable[FileEntry]) -> list[Ques
 
 
 def _gone_question(files: Iterable[FileEntry]) -> list[Question]:
-    gone = [shown(entry.path) for entry in files if entry.gone and not entry.kept]
+    gone = [entry.path for entry in files if entry.gone and not entry.kept]
     if not gone:
         return []
     return [

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { FolderQuestion, FolderReport, FolderView } from '../../src/features/folder/api.ts';
 import { folderStatusCopy, questionCopy } from '../../src/features/folder/copy.ts';
-import { isEmpty, questionItems, questionText, statusLine, tableLines } from '../../src/features/folder/view.ts';
+import { isEmpty, questionItem, questionText, statusLine, tableLines } from '../../src/features/folder/view.ts';
 
 function view(changes: Partial<FolderView> = {}): FolderView {
   return {
@@ -79,8 +79,8 @@ test('each kind of question has its own sentence', () => {
 });
 
 test('a workbook question lists its sheets, the others list files', () => {
-  assert.deepEqual(questionItems(question({ kind: 'form', items: ['표지'] })), ['시트 "표지"']);
-  assert.deepEqual(questionItems(question({ kind: 'gone', items: ['가.csv'] })), ['가.csv']);
+  assert.equal(questionItem('form', '표지'), '시트 "표지"');
+  assert.equal(questionItem('gone', '매출.csv'.normalize('NFD')), '매출.csv');
 });
 
 test('a table says its size, files, hidden columns and set-aside rows', () => {

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-import time
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -32,8 +31,9 @@ from autoetl.folder.sync import FolderSync, SyncResult
 WatchState = Literal["starting", "ready", "reading", "busy", "missing", "stopped"]
 
 _EVERY_SECONDS = 3.0
-# 파일이 아주 많은 폴더에서는 살피는 데 든 시간의 이 배만큼 쉰다.
+# 파일이 아주 많은 폴더에서는 훑는 데 든 시간의 이 배만큼 쉰다.
 _REST_RATIO = 10
+_LONGEST_REST_SECONDS = 30.0
 _ANSWER_WAIT_SECONDS = 60.0
 _CLOSE_WAIT_SECONDS = 5.0
 _READING = "큰 파일을 읽고 있습니다. 잠시 뒤 다시 해 주세요."
@@ -84,12 +84,15 @@ class FolderWatcher:
 
     def _run(self) -> None:
         while not self._closing.is_set():
-            began = time.monotonic()
             with self._turn:
                 self.look_once()
-            took = time.monotonic() - began
-            self._wake.wait(max(self._every, took * _REST_RATIO))
+            self._wake.wait(self._rest_seconds())
             self._wake.clear()
+
+    def _rest_seconds(self) -> float:
+        """다음에 살필 때까지 쉴 시간. 파일을 읽은 시간은 세지 않는다."""
+        scan_seconds = self._result.scan_seconds if self._result else 0.0
+        return max(self._every, min(scan_seconds * _REST_RATIO, _LONGEST_REST_SECONDS))
 
     def look_once(self) -> None:
         """폴더를 한 번 살핀다. 무엇이 잘못되어도 다음에 다시 살필 수 있게 한다."""

@@ -16,6 +16,7 @@ export interface FolderTable {
 }
 
 export interface FolderFile {
+  /** As it is on the disk; also names the file in a request. */
   path: string;
   note: string;
   can_retry: boolean;
