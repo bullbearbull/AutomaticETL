@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ import pytest
 from autoetl.core.errors import InputError
 from autoetl.core.multi_context import SheetTable
 from autoetl.folder import places
+from autoetl.folder.lock import writer_lock
 from autoetl.folder.scan import scan_folder
 from autoetl.folder.table_names import FileTableNaming, base_name, common_name, is_form_sheet
 
@@ -35,7 +38,7 @@ def test_the_first_start_makes_the_default_folder(home: Path) -> None:
 def test_a_chosen_folder_is_remembered(home: Path) -> None:
     chosen = home / "업무"
     chosen.mkdir()
-    places.save_settings(places.FolderSettings(chosen, mask_personal=False))
+    places.change_settings(folder=chosen, mask_personal=False)
     workspace, settings = places.open_folder()
     assert workspace.folder == chosen.resolve()
     assert settings == places.FolderSettings(chosen, mask_personal=False)
@@ -47,6 +50,36 @@ def test_a_chosen_folder_is_remembered(home: Path) -> None:
     assert places.open_folder()[0].store == workspace.store
     with pytest.raises(InputError, match="폴더가 없습니다"):
         places.open_folder(chosen)
+
+
+def test_settings_changed_at_the_same_time_are_all_kept(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = places.read_settings
+
+    def slow() -> places.FolderSettings:
+        found = real()
+        time.sleep(0.05)
+        return found
+
+    monkeypatch.setattr(places, "read_settings", slow)
+    with ThreadPoolExecutor() as pool:
+        for done in (
+            pool.submit(places.change_settings, folder=home / "업무"),
+            pool.submit(places.change_settings, mask_personal=False),
+        ):
+            done.result()
+    assert real() == places.FolderSettings(home / "업무", mask_personal=False)
+
+
+def test_settings_another_program_is_changing_are_left_alone(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(places, "_SETTINGS_WAIT_SECONDS", 0.0)
+    lock_file = places.private_dir(places.stores_dir()) / "settings.json.lock"
+    with writer_lock(lock_file), pytest.raises(InputError, match="다른 프로그램이 설정을"):
+        places.change_settings(mask_personal=False)
+    assert places.read_settings().mask_personal
 
 
 @pytest.mark.parametrize("text", ["", "[]", "{}", '{"folder": 3}', '{"folder": ""}', "깨짐"])

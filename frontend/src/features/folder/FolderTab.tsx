@@ -51,12 +51,13 @@ export default function FolderTab({ isActive = true }: Readonly<Pick<TabProps, '
         ) : null}
         {view ? <FolderPanel view={view} folder={folder} /> : null}
         {actionError ? <ErrorNotice error={actionError} /> : null}
-        {view?.report ? <Report report={view.report} folder={folder} /> : null}
+        {view?.report ? <Report key={view.folder} report={view.report} folder={folder} /> : null}
       </div>
     </div>
   );
 }
 
+/** Keyed by the folder: a name being typed or an open dialog belongs to that folder alone. */
 function Report({ report, folder }: Readonly<{ report: FolderReport; folder: FolderModel }>) {
   const { acting, run } = folder;
   const waiting = report.waiting.filter((file) => file.note !== '');
@@ -78,7 +79,7 @@ function Report({ report, folder }: Readonly<{ report: FolderReport; folder: Fol
               key={question.id}
               question={question}
               isPending={acting}
-              onAnswer={(answer) => void run(() => answerQuestion(answer))}
+              onAnswer={(answer) => void run((place) => answerQuestion(place, answer))}
             />
           ))}
         </div>
@@ -108,7 +109,7 @@ function Report({ report, folder }: Readonly<{ report: FolderReport; folder: Fol
         count={report.not_loaded.length}
         action={
           canRetry.length > 1 ? (
-            <Button variant="quiet" isPending={acting} onPress={() => void run(() => retryFiles([]))}>
+            <Button variant="quiet" isPending={acting} onPress={() => void run((place) => retryFiles(place, []))}>
               {listCopy.retryAll}
             </Button>
           ) : null
@@ -122,7 +123,7 @@ function Report({ report, folder }: Readonly<{ report: FolderReport; folder: Fol
                   variant="quiet"
                   isPending={acting}
                   aria-label={listCopy.retryLabel(shownName(file.path))}
-                  onPress={() => void run(() => retryFiles([file.path]))}
+                  onPress={() => void run((place) => retryFiles(place, [file.path]))}
                 >
                   {listCopy.retry}
                 </Button>

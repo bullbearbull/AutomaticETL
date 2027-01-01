@@ -34,7 +34,7 @@ export function FolderDetails({ report, folder }: Readonly<{ report: FolderRepor
                   isPending={acting}
                   aria-label={listCopy.removeLabel(shownName(file.path))}
                   onPress={() =>
-                    void run(() => answerQuestion({ id: GONE_ID, choice: 'remove', items: [file.path] }))
+                    void run((place) => answerQuestion(place, { id: GONE_ID, choice: 'remove', items: [file.path] }))
                   }
                 >
                   {listCopy.remove}
@@ -51,7 +51,7 @@ export function FolderDetails({ report, folder }: Readonly<{ report: FolderRepor
                 key={answer.id}
                 answer={answer}
                 isPending={acting}
-                onChange={(choice) => void run(() => answerQuestion({ id: answer.id, choice }))}
+                onChange={(choice) => void run((place) => answerQuestion(place, { id: answer.id, choice }))}
               />
             ))}
           </ul>

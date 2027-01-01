@@ -19,11 +19,11 @@ from autoetl.error_reporting import report_current_exception
 from autoetl.folder.desktop import show_folder
 from autoetl.folder.places import (
     FolderSettings,
+    change_settings,
     check_folder,
     default_folder,
     open_folder,
     read_settings,
-    save_settings,
 )
 from autoetl.folder.report import folder_report
 from autoetl.folder.sync import FolderSync, SyncResult
@@ -38,7 +38,15 @@ _ANSWER_WAIT_SECONDS = 60.0
 _CLOSE_WAIT_SECONDS = 5.0
 _READING = "큰 파일을 읽고 있습니다. 잠시 뒤 다시 해 주세요."
 _FAILED = "자료 폴더를 살피는 중에 문제가 생겼습니다({})."
+_FOLDER_CHANGED = "그사이 자료 폴더가 바뀌어서 하지 않았습니다. 지금 폴더를 보고 다시 해 주세요."
 _NOT_ABSOLUTE = "폴더의 전체 경로를 적어 주세요."
+
+
+def _unquoted(written: str) -> str:
+    """윈도우의 "경로로 복사"가 앞뒤에 붙인 따옴표를 뗀다."""
+    text = written.strip()
+    quoted = len(text) > 1 and text[0] == text[-1] and text[0] in "\"'"
+    return text[1:-1].strip() if quoted else text
 
 
 @dataclass(frozen=True)
@@ -115,9 +123,8 @@ class FolderWatcher:
 
     def _opened(self) -> FolderSync:
         """지금 고른 폴더를 정리하는 프로그램. 명령으로 폴더를 바꿔도 따라간다."""
-        settings = read_settings()
-        if self._sync is None or settings != self._settings:
-            workspace, _ = open_folder()
+        if self._sync is None or read_settings() != self._settings:
+            workspace, settings = open_folder()
             self._sync = FolderSync(workspace, mask_personal=settings.mask_personal)
             self._settings = settings
             self._result = None
@@ -142,25 +149,35 @@ class FolderWatcher:
                 self._asked -= 1
             self._wake.set()
 
-    def answer(self, asked: str, choice: str, *, name: str, items: Collection[str]) -> None:
+    @contextmanager
+    def _my_turn_in(self, folder: str) -> Iterator[FolderSync]:
+        """화면이 보던 폴더에서 일을 한다. 그사이 다른 폴더로 바뀌었으면 하지 않는다."""
+        with self._my_turn():
+            sync = self._opened()
+            if str(sync.workspace.folder) != folder:
+                raise InputError(_FOLDER_CHANGED)
+            yield sync
+
+    def answer(
+        self, folder: str, asked: str, choice: str, *, name: str = "", items: Collection[str] = ()
+    ) -> None:
         """확인할 것에 답한다."""
-        with self._my_turn():
-            self._opened().answer(asked, choice, name=name, items=items)
+        with self._my_turn_in(folder) as sync:
+            sync.answer(asked, choice, name=name, items=items)
 
-    def retry(self, paths: Collection[str]) -> None:
+    def retry(self, folder: str, paths: Collection[str] = ()) -> None:
         """넣지 못한 파일을 다시 읽게 한다. 고르지 않으면 모두다."""
-        with self._my_turn():
-            self._opened().retry(paths)
+        with self._my_turn_in(folder) as sync:
+            sync.retry(paths)
 
-    def rebuild(self) -> None:
+    def rebuild(self, folder: str) -> None:
         """DB와 색인을 지우고 폴더의 파일로 새로 만들게 한다."""
-        with self._my_turn():
-            self._opened().rebuild()
+        with self._my_turn_in(folder) as sync:
+            sync.rebuild()
 
     def choose(self, written: str) -> None:
         """자료 폴더를 바꾼다. 비워 두면 기본 폴더로 돌아간다."""
-        # 윈도우의 "경로로 복사"는 앞뒤에 따옴표를 붙인다.
-        text = written.strip().strip("\"'").strip()
+        text = _unquoted(written)
         folder = Path(text).expanduser() if text else default_folder()
         if not folder.is_absolute():
             raise InputError(_NOT_ABSOLUTE)
@@ -169,7 +186,7 @@ class FolderWatcher:
                 folder.mkdir(parents=True, exist_ok=True)
             else:
                 folder = check_folder(folder)
-            save_settings(FolderSettings(folder, read_settings().mask_personal))
+            change_settings(folder=folder)
             self._opened()
 
     def show(self) -> None:

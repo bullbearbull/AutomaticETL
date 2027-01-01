@@ -92,13 +92,26 @@ async function act(action: string, body: unknown, options: RequestOptions): Prom
   }
 }
 
-export function answerQuestion(answer: QuestionAnswer, options: RequestOptions = {}): Promise<FolderView> {
-  return act('answer', answer, options);
+/*
+ * `folder` is the folder the user was looking at. The server refuses when
+ * another window or a command has switched to a different one meanwhile.
+ */
+
+export function answerQuestion(
+  folder: string,
+  answer: QuestionAnswer,
+  options: RequestOptions = {},
+): Promise<FolderView> {
+  return act('answer', { folder, ...answer }, options);
 }
 
 /** Reads the files again; an empty list means every file that could not be put in. */
-export function retryFiles(paths: readonly string[], options: RequestOptions = {}): Promise<FolderView> {
-  return act('retry', { paths }, options);
+export function retryFiles(
+  folder: string,
+  paths: readonly string[],
+  options: RequestOptions = {},
+): Promise<FolderView> {
+  return act('retry', { folder, paths }, options);
 }
 
 /** Uses another folder; an empty text goes back to the default one. */
@@ -110,6 +123,6 @@ export function openFolder(options: RequestOptions = {}): Promise<FolderView> {
   return act('open', {}, options);
 }
 
-export function rebuildFolder(options: RequestOptions = {}): Promise<FolderView> {
-  return act('rebuild', {}, options);
+export function rebuildFolder(folder: string, options: RequestOptions = {}): Promise<FolderView> {
+  return act('rebuild', { folder }, options);
 }

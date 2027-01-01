@@ -33,20 +33,24 @@ test('every request goes to its own address and returns the folder', async () =>
   const options = { fetchImpl };
   const answers = [
     await fetchFolder(options),
-    await answerQuestion({ id: 'join-1', choice: 'together', name: '매출' }, options),
-    await retryFiles(['가.pdf'], options),
+    await answerQuestion('/예시', { id: 'join-1', choice: 'together', name: '매출' }, options),
+    await retryFiles('/예시', ['가.pdf'], options),
     await chooseFolder('/다른 폴더', options),
     await openFolder(options),
-    await rebuildFolder(options),
+    await rebuildFolder('/예시', options),
   ];
   for (const answer of answers) assert.deepEqual(answer, view);
   assert.deepEqual(sent, [
     { url: '/api/folder', method: 'GET', body: undefined },
-    { url: '/api/folder/answer', method: 'POST', body: { id: 'join-1', choice: 'together', name: '매출' } },
-    { url: '/api/folder/retry', method: 'POST', body: { paths: ['가.pdf'] } },
+    {
+      url: '/api/folder/answer',
+      method: 'POST',
+      body: { folder: '/예시', id: 'join-1', choice: 'together', name: '매출' },
+    },
+    { url: '/api/folder/retry', method: 'POST', body: { folder: '/예시', paths: ['가.pdf'] } },
     { url: '/api/folder/choose', method: 'POST', body: { folder: '/다른 폴더' } },
     { url: '/api/folder/open', method: 'POST', body: {} },
-    { url: '/api/folder/rebuild', method: 'POST', body: {} },
+    { url: '/api/folder/rebuild', method: 'POST', body: { folder: '/예시' } },
   ]);
 });
 
@@ -63,7 +67,7 @@ test('a refusal shows the reason the server gave', async () => {
 
 test('other failures keep the shared error text', async () => {
   const { fetchImpl } = server(500, { error: '내부 오류' });
-  await assert.rejects(rebuildFolder({ fetchImpl }), (error: unknown) => {
+  await assert.rejects(rebuildFolder('/예시', { fetchImpl }), (error: unknown) => {
     assert.ok(error instanceof AppError);
     assert.notEqual(error.what, folderCopy.refused.what);
     assert.equal(error.status, 500);

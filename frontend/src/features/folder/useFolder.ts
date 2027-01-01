@@ -13,8 +13,11 @@ export interface FolderModel {
   actionError: AppError | null;
   /** True while something the user asked for runs. */
   acting: boolean;
-  /** Runs one request and shows the folder it answers with. Resolves to whether it worked. */
-  run: (action: () => Promise<FolderView>) => Promise<boolean>;
+  /**
+   * Runs one request for the folder on the screen and shows the folder it
+   * answers with. Resolves to whether it worked.
+   */
+  run: (action: (folder: string) => Promise<FolderView>) => Promise<boolean>;
   refresh: () => void;
 }
 
@@ -54,21 +57,25 @@ export function useFolder(isActive: boolean): FolderModel {
     };
   }, [isActive, round]);
 
-  const run = useCallback(async (action: () => Promise<FolderView>) => {
-    changes.current += 1;
-    setActing(true);
-    setActionError(null);
-    try {
-      setView(await action());
-      return true;
-    } catch (error) {
-      setActionError(toAppError(error));
-      return false;
-    } finally {
+  const shown = view?.folder ?? '';
+  const run = useCallback(
+    async (action: (folder: string) => Promise<FolderView>) => {
       changes.current += 1;
-      setActing(false);
-    }
-  }, []);
+      setActing(true);
+      setActionError(null);
+      try {
+        setView(await action(shown));
+        return true;
+      } catch (error) {
+        setActionError(toAppError(error));
+        return false;
+      } finally {
+        changes.current += 1;
+        setActing(false);
+      }
+    },
+    [shown],
+  );
 
   const refresh = useCallback(() => setRound((current) => current + 1), []);
 

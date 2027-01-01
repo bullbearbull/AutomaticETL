@@ -20,7 +20,7 @@ export function FolderPanel({ view, folder }: Readonly<{ view: FolderView; folde
         </h3>
         <p className={styles.path}>{view.folder}</p>
         <div className={styles.buttons}>
-          <Button variant="primary" isPending={acting} onPress={() => void run(openFolder)}>
+          <Button variant="primary" isPending={acting} onPress={() => void run(() => openFolder())}>
             {folderCopy.open}
           </Button>
           <Button aria-expanded={changing} onPress={() => setChanging((open) => !open)}>

@@ -20,7 +20,7 @@ import pytest
 from autoetl.core.errors import InputError
 from autoetl.folder import data_store, places, scan, sync, watch
 from autoetl.folder.lock import writer_lock
-from autoetl.folder.places import FolderSettings, default_folder, read_settings, save_settings
+from autoetl.folder.places import FolderSettings, change_settings, default_folder, read_settings
 from autoetl.folder.watch import FolderWatcher
 from autoetl.ui import create_ui_server, server
 from autoetl.ui.server import LocalParserUiServer
@@ -100,7 +100,7 @@ def test_a_file_still_being_copied_is_shown(
     watcher: FolderWatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(watch, "FolderSync", partial(sync.FolderSync, settle_seconds=3600.0))
-    save_settings(FolderSettings(default_folder(), mask_personal=False))
+    change_settings(folder=default_folder(), mask_personal=False)
     _put("매출.csv", range(1, 4))
     watcher.look_once()
     assert watcher.view()["changing"] == ["매출.csv"]
@@ -135,8 +135,7 @@ def test_an_answer_does_not_wait_for_every_file(
         assert view["reading"] == {"path": "기타0.csv", "number": 1, "total": 5}
         answering = threading.Thread(
             target=watcher.answer,
-            args=(question["id"], "together"),
-            kwargs={"name": "", "items": []},
+            args=(watcher.view()["folder"], question["id"], "together"),
         )
         answering.start()
         _until(lambda: watcher._asked == 1)
@@ -187,7 +186,8 @@ def test_a_folder_slow_to_scan_is_looked_at_less_often(
 
     monkeypatch.setattr(sync, "scan_folder", slow)
     watcher.look_once()
-    assert watcher._rest_seconds() >= 1
+    # 윈도우의 `sleep`은 조금 일찍 깨기도 한다.
+    assert watcher._rest_seconds() > 0.5
     monkeypatch.setattr(watch, "_LONGEST_REST_SECONDS", 0.5)
     assert watcher._rest_seconds() == 0.5
 
@@ -197,8 +197,8 @@ def test_an_answer_gives_up_on_a_very_long_file(
 ) -> None:
     monkeypatch.setattr(watch, "_ANSWER_WAIT_SECONDS", 0.01)
     with watcher._turn, pytest.raises(InputError, match="큰 파일을 읽고"):
-        watcher.retry([])
-    watcher.retry([])
+        watcher.retry(watcher.view()["folder"])
+    watcher.retry(watcher.view()["folder"])
 
 
 def test_choosing_another_folder(watcher: FolderWatcher, tmp_path: Path) -> None:
@@ -235,12 +235,62 @@ def test_a_folder_that_cannot_be_used_is_refused(
     assert read_settings().folder == default_folder()
 
 
+@pytest.mark.parametrize(
+    ("name", "quote"), [("영희's 자료'", ""), ("자료", "'"), ("'자료'", ""), ("자료'", '"')]
+)
+def test_only_quotes_around_the_whole_path_are_dropped(
+    watcher: FolderWatcher, tmp_path: Path, name: str, quote: str
+) -> None:
+    folder = tmp_path / name
+    folder.mkdir()
+    watcher.choose(f"{quote}{folder}{quote}")
+    assert read_settings().folder == folder.resolve()
+
+
+def test_work_asked_for_another_folder_is_not_done(
+    watcher: FolderWatcher, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = watcher.view()["folder"]
+    other = tmp_path / "다른 창에서 고른 폴더"
+    other.mkdir()
+    change_settings(folder=other)
+    done: list[str] = []
+    for work in ("answer", "retry", "rebuild"):
+        monkeypatch.setattr(sync.FolderSync, work, lambda *_args, **_options: done.append("함"))
+    asks: list[Callable[[], None]] = [
+        partial(watcher.answer, seen, "gone", "remove"),
+        partial(watcher.retry, seen),
+        partial(watcher.rebuild, seen),
+    ]
+    for ask in asks:
+        with pytest.raises(InputError, match="자료 폴더가 바뀌어서"):
+            ask()
+    assert not done
+    watcher.rebuild(watcher.view()["folder"])
+    assert done
+
+
+def test_masking_goes_with_the_folder_it_was_set_for(
+    watcher: FolderWatcher, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "가릴 자료"
+    other.mkdir()
+    change_settings(folder=default_folder(), mask_personal=False)
+    before = read_settings()
+    # 설정을 읽자마자 명령이 폴더와 가리기를 함께 바꾼 때.
+    change_settings(folder=other, mask_personal=True)
+    monkeypatch.setattr(watch, "read_settings", lambda: before)
+    opened = watcher._opened()
+    assert opened.workspace.folder == other.resolve()
+    assert opened._mask
+
+
 def test_a_folder_changed_by_the_command_is_followed(
     watcher: FolderWatcher, tmp_path: Path
 ) -> None:
     other = tmp_path / "명령으로 고른 폴더"
     other.mkdir()
-    save_settings(FolderSettings(other))
+    change_settings(folder=other)
     watcher.look_once()
     assert watcher.view()["folder"] == str(other.resolve())
 
@@ -259,19 +309,19 @@ def test_retrying_removing_and_rebuilding(watcher: FolderWatcher) -> None:
         "사진.heic": False,
     }
 
-    watcher.retry(["깨짐.csv"])
+    watcher.retry(watcher.view()["folder"], ["깨짐.csv"])
     with sqlite3.connect(watcher._opened().workspace.state_db) as conn:
         assert conn.execute("SELECT made_with FROM files ORDER BY path").fetchall()[0] == ("",)
 
     kept.unlink()
     watcher.look_once()
     (question,) = watcher.view()["report"]["questions"]
-    watcher.answer(question["id"], "remove", name="", items=[])
+    watcher.answer(watcher.view()["folder"], question["id"], "remove")
     assert _tables(watcher.view()) == {}
 
     _put("지출.csv", range(1, 3))
     watcher.look_once()
-    watcher.rebuild()
+    watcher.rebuild(watcher.view()["folder"])
     assert _tables(watcher.view()) == {}
     watcher.look_once()
     assert _tables(watcher.view()) == {"지출": 2}
@@ -287,7 +337,7 @@ def test_trouble_is_shown_and_the_next_look_goes_on(
     watcher.look_once()
     assert watcher.view()["state"] == "missing"
 
-    save_settings(FolderSettings(Path.home()))
+    change_settings(folder=Path.home())
     watcher.look_once()
     view = watcher.view()
     assert view["state"] == "stopped"
@@ -410,7 +460,8 @@ def test_the_screen_tidies_the_folder(
     for month in (1, 2):
         _put(f"매출_{month}월.csv", range(month, month + 3))
     write_docx(default_folder() / "안내.docx", "지어낸 글")
-    status, _ = _ask(ui, "/api/folder/retry", {"paths": []})
+    place = {"folder": _ask(ui, "/api/folder")[1]["folder"]}
+    status, _ = _ask(ui, "/api/folder/retry", {**place, "paths": []})
     assert status == 200
 
     def loaded() -> bool:
@@ -419,14 +470,14 @@ def test_the_screen_tidies_the_folder(
 
     _until(loaded)
     (question,) = _ask(ui, "/api/folder")[1]["report"]["questions"]
-    answer = {"id": question["id"], "choice": "together", "name": "월별매출"}
+    answer = {**place, "id": question["id"], "choice": "together", "name": "월별매출"}
     status, view = _ask(ui, "/api/folder/answer", answer)
     assert status == 200
     assert _tables(view) == {"월별매출": 6}
 
     monkeypatch.setattr(watch, "show_folder", lambda _folder: None)
     assert _ask(ui, "/api/folder/open", {})[0] == 200
-    assert _ask(ui, "/api/folder/rebuild", {})[0] == 200
+    assert _ask(ui, "/api/folder/rebuild", place)[0] == 200
     other = tmp_path / "다른 자료"
     other.mkdir()
     assert _ask(ui, "/api/folder/choose", {"folder": str(other)})[1]["folder"] == str(
@@ -438,18 +489,23 @@ def test_a_request_that_cannot_be_done_says_why(
     ui: LocalParserUiServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ui.watch_folder()
+    _until(lambda: _ask(ui, "/api/folder")[1]["state"] == "ready")
+    place = {"folder": _ask(ui, "/api/folder")[1]["folder"]}
     for action, body, why in (
-        ("answer", {"id": "join-없음", "choice": "together"}, "그런 물음이 없습니다"),
-        ("answer", {"id": 3}, "문자열이어야"),
-        ("retry", {"paths": "매출.csv"}, "문자열 목록이어야"),
-        ("retry", {"paths": [1]}, "문자열 목록이어야"),
+        ("answer", {**place, "id": "join-없음", "choice": "together"}, "그런 물음이 없습니다"),
+        ("answer", {**place, "id": 3}, "문자열이어야"),
+        ("retry", {**place, "paths": "매출.csv"}, "문자열 목록이어야"),
+        ("retry", {**place, "paths": [1]}, "문자열 목록이어야"),
+        ("retry", {}, "`folder`는 문자열이어야"),
+        ("rebuild", {"folder": "/다른 폴더"}, "자료 폴더가 바뀌어서"),
+        ("choose", {}, "`folder`는 문자열이어야"),
         ("choose", {"folder": "없는 폴더"}, "전체 경로"),
     ):
         status, answer = _ask(ui, f"/api/folder/{action}", body)
         assert status == 422
         assert why in answer["error"]
-    monkeypatch.setattr(FolderWatcher, "rebuild", lambda _self: 1 / 0)
-    status, answer = _ask(ui, "/api/folder/rebuild", {})
+    monkeypatch.setattr(FolderWatcher, "rebuild", lambda _self, _folder: 1 / 0)
+    status, answer = _ask(ui, "/api/folder/rebuild", place)
     assert status == 500
     assert "Zero" not in answer["error"]
 

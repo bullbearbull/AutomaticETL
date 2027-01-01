@@ -143,7 +143,7 @@ test('a broken file is tried again when asked, and everything can be made anew',
   await expect(failed).toContainText('보고서.docx', TIDIED);
   const retried = page.waitForRequest('**/api/folder/retry');
   await failed.getByRole('button', { name: listCopy.retryLabel('보고서.docx') }).click();
-  expect((await retried).postDataJSON()).toEqual({ paths: ['보고서.docx'] });
+  expect((await retried).postDataJSON()).toEqual({ folder, paths: ['보고서.docx'] });
   await expect(failed).toContainText('보고서.docx', TIDIED);
 
   await panel.getByRole('button', { name: '자세히' }).click();
@@ -177,6 +177,29 @@ test('another folder can be used, and a wrong path says why not', async ({ page,
   await expect(path).toHaveCount(0);
   await expect(panel.getByRole('alert')).toHaveCount(0);
   await expect(section(panel, sectionCopy.tables)).toContainText('비용', TIDIED);
+});
+
+test('a name being typed and an open dialog belong to their folder alone', async ({ page, request, folder }) => {
+  const places = { 매출: join(folder, '영업'), 비용: join(folder, '지출') };
+  for (const [name, place] of Object.entries(places)) {
+    await mkdir(place);
+    await writeFile(join(place, `${name}_1월.csv`), sales(1, name === '매출' ? 3 : 5));
+    await writeFile(join(place, `${name}_2월.csv`), sales(2, name === '매출' ? 3 : 5));
+  }
+  const panel = await openFolderTab(page);
+  const name = panel.getByLabel(questionCopy.join.name);
+  // Another window chooses the folder; both ask about the same columns.
+  await choose(request, places.매출);
+  await expect(name).toHaveValue('매출', TIDIED);
+  await choose(request, places.비용);
+  await expect(name).toHaveValue('비용', TIDIED);
+  await panel.getByRole('button', { name: '자세히' }).click();
+  await panel.getByRole('button', { name: placesCopy.rebuild }).click();
+  await expect(page.getByRole('alertdialog')).toBeVisible();
+
+  await choose(request, places.매출);
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(name).toHaveValue('매출');
 });
 
 test('[폴더 열기] asks the server to show the folder', async ({ page, folder }) => {
