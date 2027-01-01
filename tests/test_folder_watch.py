@@ -196,9 +196,10 @@ def test_an_answer_gives_up_on_a_very_long_file(
     watcher: FolderWatcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(watch, "_ANSWER_WAIT_SECONDS", 0.01)
+    folder = watcher.view()["folder"]
     with watcher._turn, pytest.raises(InputError, match="큰 파일을 읽고"):
-        watcher.retry(watcher.view()["folder"])
-    watcher.retry(watcher.view()["folder"])
+        watcher.retry(folder)
+    watcher.retry(folder)
 
 
 def test_choosing_another_folder(watcher: FolderWatcher, tmp_path: Path) -> None:
