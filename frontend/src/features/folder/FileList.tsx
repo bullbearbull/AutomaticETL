@@ -29,25 +29,33 @@ export function Section({ title, count, action = null, children }: Readonly<Sect
   );
 }
 
-export interface FileListProps {
-  files: readonly FolderFile[];
-  /** The line under a file's name. Defaults to the server's note. */
-  note?: (file: FolderFile) => string;
-  action?: (file: FolderFile) => ReactNode;
+export interface FileItemProps {
+  name: string;
+  /** The line under the name. */
+  note?: string;
+  /** A button at the right end. */
+  children?: ReactNode;
 }
 
-/** Files by their path in the folder, each with a line about it and a button. */
-export function FileList({ files, note = (file) => file.note, action }: Readonly<FileListProps>) {
+/** One line of a list: a name, something about it, and what can be done with it. */
+export function FileItem({ name, note = '', children = null }: Readonly<FileItemProps>) {
+  return (
+    <li className={styles.fileItem}>
+      <div className={styles.fileText}>
+        <span className={styles.name}>{name}</span>
+        {note ? <span className={styles.note}>{note}</span> : null}
+      </div>
+      {children}
+    </li>
+  );
+}
+
+/** Files by their path in the folder, each with the server's note about it. */
+export function FileList({ files }: Readonly<{ files: readonly FolderFile[] }>) {
   return (
     <ul className={styles.list}>
       {files.map((file) => (
-        <li key={file.path} className={styles.fileItem}>
-          <div className={styles.fileText}>
-            <span className={styles.name}>{shownName(file.path)}</span>
-            {note(file) ? <span className={styles.note}>{note(file)}</span> : null}
-          </div>
-          {action?.(file)}
-        </li>
+        <FileItem key={file.path} name={shownName(file.path)} note={file.note} />
       ))}
     </ul>
   );

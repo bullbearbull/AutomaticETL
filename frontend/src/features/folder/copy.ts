@@ -1,6 +1,11 @@
 /** Text for the folder tab ("내 자료"). 해요체, plain language. */
 import { sampleCopy, tabLabels } from '../../copy/common.ts';
-import { withParticle } from '../../lib/korean.ts';
+import { withParticle, type ParticlePair } from '../../lib/korean.ts';
+
+/** A file's name in quotes with the particle that fits it. */
+function named(path: string, particles: ParticlePair): string {
+  return withParticle(`"${path}"`, particles);
+}
 
 export const folderCopy = {
   title: '내 자료',
@@ -32,9 +37,9 @@ export const folderStatusCopy = {
   ready: '새 파일이 들어오는지 살피고 있어요',
   reading: (path: string, number: number, total: number) =>
     total > 1
-      ? `${withParticle(`"${path}"`, '을/를')} 정리하는 중이에요 · 파일 ${total}개 중 ${number}번째`
-      : `${withParticle(`"${path}"`, '을/를')} 정리하는 중이에요`,
-  askedWhileReading: (path: string) => `${withParticle(`"${path}"`, '을/를')} 다 읽으면 바로 할게요`,
+      ? `${named(path, '을/를')} 정리하는 중이에요 · 파일 ${total}개 중 ${number}번째`
+      : `${named(path, '을/를')} 정리하는 중이에요`,
+  askedWhileReading: (path: string) => `${named(path, '을/를')} 다 읽으면 바로 할게요`,
   changing: (count: number) => `파일 ${count}개가 다 복사되기를 기다리고 있어요`,
   busy: '다른 창이나 프로그램이 이 폴더를 정리하고 있어요',
   missing: '자료 폴더를 찾을 수 없어요. 외장 디스크라면 연결해 주세요. 앞서 정리한 것은 그대로 있어요.',
@@ -60,7 +65,7 @@ export const questionCopy = {
     name: '이은 표의 이름',
   },
   form: {
-    title: (path: string) => `${withParticle(`"${path}"`, '은/는')} 표로 보기 어려워요. 어떻게 할까요?`,
+    title: (path: string) => `${named(path, '은/는')} 표로 보기 어려워요. 어떻게 할까요?`,
     sheet: (name: string) => `시트 "${name}"`,
     hint: '문서로 검색하면 이름이나 전화번호도 가리지 않고 그대로 색인에 들어가요.',
   },
@@ -90,7 +95,7 @@ export const listCopy = {
   retry: '다시 하기',
   retryLabel: (path: string) => `${path} 다시 하기`,
   retryAll: '모두 다시 하기',
-  copyOf: (path: string) => `${withParticle(`"${path}"`, '과/와')} 내용이 같아요`,
+  copyOf: (path: string) => `${named(path, '과/와')} 내용이 같아요`,
   remove: '빼기',
   removeLabel: (path: string) => `${path} 빼기`,
   joined: '한 표로 이었어요',

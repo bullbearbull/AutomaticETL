@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Button, ConfirmDialog, Details } from '../../components/index.ts';
 import { answerQuestion, rebuildFolder, type FolderAnswer, type FolderReport } from './api.ts';
 import { choiceLabels, listCopy, placesCopy, sectionCopy } from './copy.ts';
-import { FileList, Section } from './FileList.tsx';
+import { FileItem, Section } from './FileList.tsx';
 import styles from './FolderTab.module.css';
 import type { FolderModel } from './useFolder.ts';
 import { shownName } from './view.ts';
@@ -18,25 +18,30 @@ export function FolderDetails({ report, folder }: Readonly<{ report: FolderRepor
     <Details className={styles.details}>
       <div className={styles.detailsBody}>
         <Section title={sectionCopy.copies} count={report.copies.length}>
-          <FileList files={report.copies} note={(file) => listCopy.copyOf(file.note)} />
+          <ul className={styles.list}>
+            {report.copies.map((file) => (
+              <FileItem key={file.path} name={shownName(file.path)} note={listCopy.copyOf(file.note)} />
+            ))}
+          </ul>
         </Section>
 
         <Section title={sectionCopy.kept} count={report.kept.length}>
-          <FileList
-            files={report.kept}
-            action={(file) => (
-              <Button
-                variant="quiet"
-                isPending={acting}
-                aria-label={listCopy.removeLabel(shownName(file.path))}
-                onPress={() =>
-                  void run(() => answerQuestion({ id: GONE_ID, choice: 'remove', items: [file.path] }))
-                }
-              >
-                {listCopy.remove}
-              </Button>
-            )}
-          />
+          <ul className={styles.list}>
+            {report.kept.map((file) => (
+              <FileItem key={file.path} name={shownName(file.path)}>
+                <Button
+                  variant="quiet"
+                  isPending={acting}
+                  aria-label={listCopy.removeLabel(shownName(file.path))}
+                  onPress={() =>
+                    void run(() => answerQuestion({ id: GONE_ID, choice: 'remove', items: [file.path] }))
+                  }
+                >
+                  {listCopy.remove}
+                </Button>
+              </FileItem>
+            ))}
+          </ul>
         </Section>
 
         <Section title={sectionCopy.answers} count={report.answers.length}>
@@ -93,11 +98,7 @@ function AnswerItem({
   const label = choiceLabels[other] ?? other;
   const tables = answer.tables.join(', ');
   return (
-    <li className={styles.fileItem}>
-      <div className={styles.fileText}>
-        <span className={styles.name}>{tables}</span>
-        <span className={styles.note}>{joined ? listCopy.joined : listCopy.apart}</span>
-      </div>
+    <FileItem name={tables} note={joined ? listCopy.joined : listCopy.apart}>
       <Button
         variant="quiet"
         isPending={isPending}
@@ -106,6 +107,6 @@ function AnswerItem({
       >
         {label}
       </Button>
-    </li>
+    </FileItem>
   );
 }

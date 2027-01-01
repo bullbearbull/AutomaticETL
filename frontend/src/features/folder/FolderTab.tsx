@@ -3,7 +3,7 @@ import type { TabProps } from '../../app/TabContent.tsx';
 import { Button, ErrorNotice } from '../../components/index.ts';
 import { answerQuestion, retryFiles, type FolderReport } from './api.ts';
 import { folderCopy, listCopy, sectionCopy } from './copy.ts';
-import { FileList, Section } from './FileList.tsx';
+import { FileItem, FileList, Section } from './FileList.tsx';
 import { FolderDetails } from './FolderDetails.tsx';
 import { FolderPanel } from './FolderPanel.tsx';
 import styles from './FolderTab.module.css';
@@ -114,21 +114,22 @@ function Report({ report, folder }: Readonly<{ report: FolderReport; folder: Fol
           ) : null
         }
       >
-        <FileList
-          files={report.not_loaded}
-          action={(file) =>
-            file.can_retry ? (
-              <Button
-                variant="quiet"
-                isPending={acting}
-                aria-label={listCopy.retryLabel(shownName(file.path))}
-                onPress={() => void run(() => retryFiles([file.path]))}
-              >
-                {listCopy.retry}
-              </Button>
-            ) : null
-          }
-        />
+        <ul className={styles.list}>
+          {report.not_loaded.map((file) => (
+            <FileItem key={file.path} name={shownName(file.path)} note={file.note}>
+              {file.can_retry ? (
+                <Button
+                  variant="quiet"
+                  isPending={acting}
+                  aria-label={listCopy.retryLabel(shownName(file.path))}
+                  onPress={() => void run(() => retryFiles([file.path]))}
+                >
+                  {listCopy.retry}
+                </Button>
+              ) : null}
+            </FileItem>
+          ))}
+        </ul>
       </Section>
 
       <Section title={sectionCopy.waiting} count={waiting.length}>
