@@ -94,7 +94,9 @@ def _type_label(entry: FileEntry, ends: DocumentEnds, learned: dict[str, Label])
 def _date_label(entry: FileEntry, ends: DocumentEnds) -> Label:
     dates = find_dates(f"{ends.head}\n{ends.tail}")
     value = date_by_rule(dates)
-    standing: LabelStanding = "used" if value else "waiting" if dates else "none"
+    # 날짜가 여럿이라 고르지 못했으면 AI를 기다린다.
+    otherwise: LabelStanding = "waiting" if dates else "none"
+    standing: LabelStanding = "used" if value else otherwise
     return Label(
         "date",
         entry.path,

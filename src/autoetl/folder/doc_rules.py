@@ -91,7 +91,7 @@ _DATE_LABEL_RE = re.compile(
 )
 _BIRTH_RE = re.compile(r"생년월일|생일|출생|birth", re.IGNORECASE)
 # 한 줄에 여러 칸이 있으면 칸마다 본다.
-_CELL_RE = re.compile(r"\s{2,}|\t|\|| / ")
+_CELL_RE = re.compile(r"\s\s+|[\t|]|\s/\s")
 
 
 def type_label(key: str) -> str:

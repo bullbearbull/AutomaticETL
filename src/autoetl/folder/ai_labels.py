@@ -106,6 +106,10 @@ def _object(fields: Mapping[str, object]) -> dict[str, Any]:
     }
 
 
+def _short_text() -> dict[str, object]:
+    return {"type": "string", "minLength": 1, "maxLength": _LONGEST_NAME}
+
+
 def _one_line(text: str, limit: int) -> str:
     return " ".join(text.split())[:limit]
 
@@ -332,13 +336,12 @@ class Labeler:
         self, system: str, question: Callable[[list[str]], str], names: Sequence[str]
     ) -> list[dict[str, Any]]:
         """이름을 지어 적게 한다. 두 번째에는 순서를 뒤집어 묻는다."""
-        short = {"type": "string", "minLength": 1, "maxLength": _LONGEST_NAME}
         return [
             self._server.ask(
                 self._model,
                 system=system,
                 question=question(order),
-                shape=_object(dict.fromkeys(order, short)),
+                shape=_object({name: _short_text() for name in order}),
             )
             for order in (list(names), list(names)[::-1])
         ]
@@ -398,9 +401,7 @@ class Labeler:
                 self._model,
                 system=_NAME_TABLE,
                 question=f"표 이름: {asked}\n표의 열: {_listed(order)}",
-                shape=_object(
-                    {"name": {"type": "string", "minLength": 1, "maxLength": _LONGEST_NAME}}
-                ),
+                shape=_object({"name": _short_text()}),
             )
             for order in (columns, columns[::-1])
         ]
