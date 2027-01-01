@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 import time
+import unicodedata
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -198,6 +199,16 @@ def test_copies_go_in_once(desk: Desk) -> None:
     report = desk.tidy()
     assert names(report) == {"매출": ("매출.csv",), "매출_사본": ("매출_사본.csv",)}
     assert not report.copies
+
+
+@pytest.mark.parametrize("copy", ["매출 사본.csv", "매출 (1).csv", "매출 - 복사본.csv"])
+def test_the_table_is_named_after_the_file_that_was_copied(desk: Desk, copy: str) -> None:
+    desk.put_sales(copy, [1, 2])
+    desk.put_sales("매출.csv", [1, 2])
+    report = desk.tidy()
+
+    assert names(report) == {"매출": ("매출.csv",)}
+    assert [file.path for file in report.copies] == [copy]
 
 
 def test_two_files_that_both_turn_unreadable_keep_their_rows(desk: Desk) -> None:
@@ -615,3 +626,55 @@ def test_only_the_new_file_is_read(desk: Desk, monkeypatch: pytest.MonkeyPatch) 
     assert desk.sync.run_once().changed == ["새 표.csv"]
     assert read == ["새 표.csv"]
     assert len(desk.report().tables) == 5
+
+
+def _put_twins(desk: Desk) -> tuple[str, str]:
+    """맥에서 만든 이름과 윈도우에서 만든 이름. 글자는 같아 보이지만 다른 파일이다."""
+    joined, split = "매출.csv", unicodedata.normalize("NFD", "매출.csv")
+    desk.put_sales(joined, [1, 2])
+    desk.put_sales(split, [3, 4, 5])
+    if len(list(desk.folder.iterdir())) < 2:
+        pytest.skip("두 이름을 한 파일로 보는 파일 시스템")
+    return joined, split
+
+
+@pytest.mark.parametrize("picked", [0, 1])
+def test_only_the_picked_one_of_two_names_that_look_alike_is_taken_out(
+    desk: Desk, picked: int
+) -> None:
+    twins = _put_twins(desk)
+    desk.tidy()
+    for name in twins:
+        (desk.folder / name).unlink()
+    desk.tidy()
+    assert set(desk.ask("gone").items) == set(twins)
+
+    desk.sync.answer("gone", "remove", items=[twins[picked]])
+
+    (left,) = desk.ask("gone").items
+    assert left == twins[1 - picked]
+    assert [table.rows for table in desk.report().tables] == [[3, 2][picked]]
+
+
+@pytest.mark.parametrize("picked", [0, 1])
+def test_only_the_picked_one_of_two_names_that_look_alike_is_read_again(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, picked: int
+) -> None:
+    twins = _put_twins(desk)
+
+    def broken(*_args: Any, **_options: Any) -> Any:
+        raise InputError("읽지 못함")
+
+    monkeypatch.setattr(sync, "stage_file", broken)
+    desk.tidy()
+    assert {file.path for file in desk.report().not_loaded} == set(twins)
+    assert desk.sync.retry([twins[picked]]) == 1
+
+
+def test_a_file_named_on_a_mac_can_be_picked_by_the_name_people_type(desk: Desk) -> None:
+    file = desk.put_sales(unicodedata.normalize("NFD", "매출.csv"), [1, 2])
+    desk.tidy()
+    file.unlink()
+    desk.tidy()
+    desk.sync.answer("gone", "remove", items=["매출.csv"])
+    assert not desk.report().tables

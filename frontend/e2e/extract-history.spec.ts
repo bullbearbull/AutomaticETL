@@ -232,7 +232,7 @@ test("the extract tab restores only its own formats from the shared history", as
   const listed = page.waitForResponse(
     (response) => new URL(response.url()).pathname === '/api/history',
   );
-  await page.goto(APP_PATH);
+  await page.goto(`${APP_PATH}extract`);
   expect((await listed).ok()).toBe(true);
 
   // The stored PDF is restored and read from its original; the CSV stays out.

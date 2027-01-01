@@ -2,10 +2,9 @@ import type { Dialog, Page } from '@playwright/test';
 import { appCopy, tabErrorCopy, tabLabels } from '../src/copy/common.ts';
 import { startCopy as databaseStartCopy } from '../src/features/database/copy.ts';
 import { startCopy } from '../src/features/extract/copy.ts';
-import { expectDocxRead, pickFile } from './support/app.ts';
+import { expectDocxRead, openApp, pickFile } from './support/app.ts';
 import { DOCX_NAME, docxFile } from './support/docx.ts';
 import { expect, test } from './support/fixtures.ts';
-import { APP_PATH } from './support/server.ts';
 
 /**
  * Reloads the page, collecting the leave confirmations the browser showed as
@@ -26,8 +25,7 @@ async function reloadAndCountDialogs(page: Page): Promise<Dialog[]> {
 test('nothing was read yet: reloading asks nothing', async ({ browser }) => {
   const page = await browser.newPage({ locale: 'ko-KR' });
   try {
-    await page.goto(APP_PATH);
-    await expect(page.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+    await openApp(page);
     // A browser shows `beforeunload` only after the user has interacted with
     // the page at least once. Without an interaction here, a reload would ask
     // nothing even if the page always attached its listener, so click another
@@ -51,8 +49,7 @@ test('nothing was read yet: reloading asks nothing', async ({ browser }) => {
 test('a file is read: reloading asks before the screen and its result are lost', async ({ browser }) => {
   const page = await browser.newPage({ locale: 'ko-KR' });
   try {
-    await page.goto(APP_PATH);
-    await expect(page.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+    await openApp(page);
     await pickFile(page, docxFile(DOCX_NAME));
     await expectDocxRead(page);
     expect(await reloadAndCountDialogs(page)).toHaveLength(1);

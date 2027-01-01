@@ -40,7 +40,7 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 | **문서 글·표 추출**<br>`parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV, 표마다 시트 하나인 엑셀 파일, RAG 청크, 처리 리포트 |
 | **엑셀·CSV로 DB 만들기**<br>`analyze` · `load` | CSV · TSV · 엑셀 여러 개 | 열 성격·표 연결(PK·FK), PostgreSQL DDL·ERD·적재 계획, SQLite·DuckDB·PostgreSQL 적재 |
 | **문서 내용 검색**<br>`index` · `query` | 문서 여러 개나 폴더 | 근거가 붙은 원문 섹션 전체, 문서 속 표 SQL 조회 |
-| **자료 폴더 정리**<br>`folder` | 표와 문서를 섞어 넣은 폴더 하나 | 표는 SQLite DB에, 문서는 검색용 색인에. 새 파일과 바뀐 파일만 다시 넣음 |
+| **자료 폴더 정리**<br>`ui` · `folder` | 표와 문서를 섞어 넣은 폴더 하나 | 표는 SQLite DB에, 문서는 검색용 색인에. 화면을 켜 두면 새 파일과 바뀐 파일을 저절로 넣음 |
 
 네 기능 모두 AI 모델 없이 돌아갑니다. 스캔·차트 해석(OCR·VLM)과 검색 결과 재정렬(CPU 리랭커)은 필요할 때만 켭니다.
 
@@ -51,7 +51,7 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 > - **문서 파서 (`parse`, `ui`, `doctor`)**: 8개 포맷 파싱, RAG 청킹, 폴더 일괄 처리, 로컬 웹 UI, 선택 레이아웃·OCR/VLM 연동까지 바로 사용 가능
 > - **결정론 정형 ETL (`analyze`, `ui`)**: 여러 CSV·TSV·XLSX 파일의 결측치·10종 칼럼 유형 분류·규칙 문자열 내부 분해·테이블 간 FK(숨은 문자열 슬롯 FK 포함)·최적 PK 선정·PostgreSQL DDL·Mermaid ERD·위상 적재 계획(Load Plan)을 **AI/LLM 없이(0MB)** 바로 생성
 > - **원문 문서 인덱스·리트리벌 (`index`, `query`)**: VectorDB·생성 LLM 없이 **SQLite FTS5(한글 2-gram) + 목차 트리 + DuckDB 표 SQL**(0MB 기본)과 선택 **초경량 CPU ONNX 리랭커**(100M–280M)로 청크 절단 없는 원문 `EvidencePack` 반환
-> - **웹 화면 (`autoetl ui`)**: `문서 글·표 추출` · `엑셀·CSV로 DB 만들기` · `문서 내용 검색` · `설정` 4개 탭을 모두 **넣기 → 확인·다듬기 → 내보내기** 순서로 씁니다.
+> - **웹 화면 (`autoetl ui`)**: 첫 탭 `내 자료`는 폴더에 넣은 파일을 저절로 정리합니다. `문서 글·표 추출` · `엑셀·CSV로 DB 만들기` · `문서 내용 검색` 탭은 **넣기 → 확인·다듬기 → 내보내기** 순서로 쓰고, `설정` 탭이 따로 있습니다.
 
 </details>
 
@@ -59,7 +59,8 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 
 <table>
 <tr>
-<td colspan="2" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-extract.png" alt="문서 글·표 추출 탭. PDF 보고서에서 뽑은 표 두 개가 쪽별로 보인다."><br><sub><b>문서 글·표 추출</b>. PDF 보고서의 표를 쪽마다 읽어 엑셀용으로 복사하거나 ZIP으로 저장합니다.</sub></td>
+<td width="50%" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-folder.png" alt="내 자료 탭. 자료 폴더의 자리와, 열이 같은 표 두 개를 한 표로 이을지 묻는 카드가 보인다."><br><sub><b>내 자료</b>. 폴더에 넣은 파일을 저절로 정리하고, 정하기 어려운 것만 물어봅니다.</sub></td>
+<td width="50%" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-extract.png" alt="문서 글·표 추출 탭. PDF 보고서에서 뽑은 표 두 개가 쪽별로 보인다."><br><sub><b>문서 글·표 추출</b>. PDF 보고서의 표를 쪽마다 읽어 엑셀용으로 복사하거나 ZIP으로 저장합니다.</sub></td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="https://raw.githubusercontent.com/bullbearbull/AutomaticETL/main/assets/screenshot-database.png" alt="엑셀·CSV로 DB 만들기 탭. 고객 표의 열 구조와 개인정보로 보이는 열이 표시된다."><br><sub><b>엑셀·CSV로 DB 만들기</b>. 여러 파일의 열 성격과 표 연결을 찾고, 개인정보로 보이는 열을 표시합니다.</sub></td>
@@ -76,6 +77,8 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 ```bash
 npx automatics
 ```
+
+처음 켜면 홈 폴더에 `Automatics/자료` 폴더가 생깁니다. 화면에서 **폴더 열기**를 누르고 그 안에 엑셀이나 문서를 넣으면, 화면이 켜져 있는 동안 표는 DB에, 문서는 검색용 색인에 저절로 들어갑니다. 파일 하나만 바로 읽어 보고 싶으면 다른 탭에 끌어 놓으면 됩니다.
 
 파이썬을 쓴다면 이렇게 설치합니다.
 
@@ -397,12 +400,13 @@ cd frontend && npm run dev
 
 토큰을 미리 정해 두고 싶으면 두 터미널 모두에서 같은 값으로 `export AUTOETL_UI_TOKEN=…`을 한 뒤 각각 실행합니다.
 
-모든 탭이 **넣기 → 확인·다듬기 → 내보내기** 같은 순서로 움직입니다. 탭 주소(`http://127.0.0.1:8765/#extract`, `#database`, `#search`, `#settings`)로 바로 열 수 있고, 넣은 파일이나 결과가 화면에 있을 때 새로 고치거나 창을 닫으려 하면 한 번 더 묻습니다. 미리 보기 때 쓰던 `/next/` 주소로도 같은 화면이 열립니다.
+첫 탭 **내 자료**는 폴더 하나를 살피고(아래 7번), 파일을 넣는 세 탭은 모두 **넣기 → 확인·다듬기 → 내보내기** 순서로 움직입니다. 탭 주소(`http://127.0.0.1:8765/#folder`, `#extract`, `#database`, `#search`, `#settings`)로 바로 열 수 있고, 넣은 파일이나 결과가 화면에 있을 때 새로 고치거나 창을 닫으려 하면 한 번 더 묻습니다. 미리 보기 때 쓰던 `/next/` 주소로도 같은 화면이 열립니다.
 
-화면에 넣은 파일은 이 PC의 사용자 설정 폴더 아래 `autoetl/history/`에 보관됩니다. Linux는 `~/.config/autoetl/history/`, macOS는 `~/Library/Application Support/autoetl/history/`, Windows는 `%APPDATA%\autoetl\history\`이고 `AUTOETL_HISTORY_DIR`로 바꿀 수 있습니다. 같은 이름의 파일을 다시 넣어도 덮어쓰지 않고 넣은 시각별로 남으며, 그중 쓸 버전을 **기준으로 쓰기**로 고정할 수 있습니다. 남은 기록은 설정 탭에서 하나씩 또는 모두 지울 수 있습니다.
+파일을 넣는 세 탭에 넣은 파일은 이 PC의 사용자 설정 폴더 아래 `autoetl/history/`에 보관됩니다. Linux는 `~/.config/autoetl/history/`, macOS는 `~/Library/Application Support/autoetl/history/`, Windows는 `%APPDATA%\autoetl\history\`이고 `AUTOETL_HISTORY_DIR`로 바꿀 수 있습니다. 같은 이름의 파일을 다시 넣어도 덮어쓰지 않고 넣은 시각별로 남으며, 그중 쓸 버전을 **기준으로 쓰기**로 고정할 수 있습니다. 남은 기록은 설정 탭에서 하나씩 또는 모두 지울 수 있습니다.
 
 | 탭 | 넣는 파일 | 할 수 있는 일 |
 | --- | --- | --- |
+| **내 자료** | 자료 폴더에 넣은 표와 문서 | 새 파일과 바뀐 파일을 저절로 DB와 색인에 넣고, 확인할 것에 답하고, 넣지 못한 파일의 까닭을 봄. 자세한 것은 아래 7번 |
 | **문서 글·표 추출** | PDF · 한글(HWP·HWPX) · 워드(DOC·DOCX) · 파워포인트(PPT·PPTX) · 엑셀(XLSX) | 본문·표·그림을 정리해 보여 주고 어떻게 읽었는지 확인, 표를 엑셀에 바로 붙여 넣을 수 있게 복사, 결과를 ZIP(표 CSV·엑셀 파일 포함)으로 저장 |
 | **엑셀·CSV로 DB 만들기** | CSV · TSV · 엑셀(XLSX) 여러 개 | 저장 목적(일반 서비스용, 통계·분석용, 원본 보관용)을 고르면 열 성격·표 연결·개인정보로 보이는 열을 살펴보고, 설계안 ZIP이나 SQLite(`.sqlite`)·DuckDB(`.duckdb`) 파일로 저장. 개인정보 열을 가리거나 알아볼 수 없게 바꾸고, 이 PC의 비밀 키 백업 파일도 여기서 저장 |
 | **문서 내용 검색** | 위 추출 탭과 같은 문서 여러 개 | 찾을 내용에 맞는 원문과 쪽(슬라이드·시트)을 근거와 함께 보여 줌. 법령·규정처럼 조항이 있는 문서는 조항 목록과 시행 기간도 보여 줌. 같은 뜻 단어 함께 찾기, 내 PC의 정밀 검색 모델(선택) 사용 |
@@ -430,7 +434,11 @@ autoetl query ./doc_index.sqlite "개인정보 암호화 보관 기간" \
 <details>
 <summary><b>7. 자료 폴더 하나로 정리하기</b></summary>
 
-표와 문서를 폴더 하나에 넣어 두고 명령 하나로 정리합니다. CSV·TSV·엑셀은 SQLite DB에, 다른 문서는 검색용 색인에 들어갑니다. 폴더의 파일은 읽기만 하고, 옮기거나 고치지 않습니다.
+표와 문서를 폴더 하나에 넣어 두면 CSV·TSV·엑셀은 SQLite DB에, 다른 문서는 검색용 색인에 들어갑니다. 폴더의 파일은 읽기만 하고, 옮기거나 고치지 않습니다.
+
+`autoetl ui`나 `npx automatics`로 화면을 켜 두면 몇 초마다 폴더를 살펴 새 파일과 바뀐 파일을 저절로 넣습니다. 화면의 **내 자료** 탭에서 폴더를 열거나 다른 폴더로 바꾸고, 확인할 것에 답하고, 넣지 못한 파일을 다시 읽게 할 수 있습니다. 화면을 끄면 살피기도 멈추고, 다음에 켤 때 그사이 바뀐 것을 넣습니다. 화면을 여러 개 켜도 한 번에 하나만 정리합니다.
+
+화면 없이 명령으로도 됩니다.
 
 ```bash
 autoetl folder sync                       # 새 파일과 바뀐 파일을 넣고, 넣은 것과 확인할 것을 보여 줌

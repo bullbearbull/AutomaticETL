@@ -10,15 +10,10 @@ from dataclasses import asdict
 
 from autoetl.core.errors import InputError
 from autoetl.error_reporting import report_current_exception
-from autoetl.folder.places import (
-    FolderSettings,
-    check_folder,
-    open_folder,
-    read_settings,
-    save_settings,
-)
+from autoetl.folder.places import change_settings, check_folder, open_folder
 from autoetl.folder.questions import Question
 from autoetl.folder.report import FileReport, FolderReport, folder_report
+from autoetl.folder.state import shown
 from autoetl.folder.sync import FolderSync, SyncResult
 
 
@@ -27,13 +22,14 @@ def _print_files(title: str, files: Sequence[FileReport]) -> None:
         return
     print(f"\n{title} {len(files)}개")
     for file in files:
-        print(f"  {file.path}: {file.note}" if file.note else f"  {file.path}")
+        name = shown(file.path)
+        print(f"  {name}: {file.note}" if file.note else f"  {name}")
 
 
 def _print_question(question: Question) -> None:
     print(f"  [{question.id}] {question.title}")
     for item in question.items:
-        print(f"      - {item}")
+        print(f"      - {shown(item)}")
     for choice in question.choices:
         print(f"      {choice.label}: autoetl folder answer {question.id} {choice.value}")
     if question.suggested_name:
@@ -89,12 +85,10 @@ def _sync(sync: FolderSync) -> SyncResult:
 
 
 def _set_folder(args: argparse.Namespace) -> None:
-    settings = read_settings()
-    folder = settings.folder if args.path is None else check_folder(args.path)
-    mask = settings.mask_personal if args.mask_pii is None else args.mask_pii
-    save_settings(FolderSettings(folder, mask_personal=mask))
-    how = "가려 저장" if mask else "그대로 저장"
-    print(f"자료 폴더: {folder} (개인정보로 보이는 컬럼: {how})")
+    folder = None if args.path is None else check_folder(args.path)
+    settings = change_settings(folder=folder, mask_personal=args.mask_pii)
+    how = "가려 저장" if settings.mask_personal else "그대로 저장"
+    print(f"자료 폴더: {settings.folder} (개인정보로 보이는 컬럼: {how})")
 
 
 def _run(args: argparse.Namespace) -> None:

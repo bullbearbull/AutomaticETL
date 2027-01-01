@@ -14,7 +14,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
@@ -70,10 +70,27 @@ class SyncResult:
     notice: str = ""
     changed: list[str] = field(default_factory=list)
     waiting: list[str] = field(default_factory=list)
+    # 폴더를 훑는 데만 든 시간. 파일을 읽은 시간은 넣지 않는다.
+    scan_seconds: float = 0.0
 
 
 def _never() -> bool:
     return False
+
+
+def _unnoticed(_path: str, _number: int, _total: int) -> None:
+    """읽는 파일을 알릴 곳이 없을 때."""
+
+
+def _picked(files: Mapping[str, FileEntry], names: Collection[str]) -> list[FileEntry]:
+    """이름으로 고른 파일. 이름이 꼭 같은 파일이 없을 때만 한글을 합친 이름으로도 찾는다.
+
+    맥에서 만든 이름은 사람이 적은 이름과 글자가 달라도 같아 보인다. 둘 다 있으면 꼭 같은
+    것만 고른다.
+    """
+    wanted = set(names)
+    alike = {shown(name) for name in wanted - files.keys()}
+    return [entry for path, entry in files.items() if path in wanted or shown(path) in alike]
 
 
 def _copy_settled(source: Path, target: Path, seen: SeenFile) -> str:
@@ -139,6 +156,7 @@ class _Pass:
         mask_personal: bool,
         settled: Collection[str],
         stopping: Callable[[], bool],
+        reading: Callable[[str, int, int], None],
     ) -> None:
         self._workspace = workspace
         self._state = state
@@ -146,6 +164,7 @@ class _Pass:
         self._mask = mask_personal
         self._settled = settled
         self._stopping = stopping
+        self._reading = reading
         self._store = DataStore(workspace.data_db)
         self.result = SyncResult()
 
@@ -162,25 +181,32 @@ class _Pass:
         tables_wait = self._key_changed() or not self._finish_answers()
         with_tables = {table.path for table in self._state.tables()}
         known = self._state.files()
-        for seen in self._view.files.values():
+        due = [
+            (known.get(seen.path), seen)
+            for seen in self._view.files.values()
+            if not (tables_wait and (seen.kind == "table" or seen.path in with_tables))
+            and self._is_due(known.get(seen.path), seen)
+        ]
+        for number, (entry, seen) in enumerate(due, start=1):
             if self._stopping():
                 return self.result
-            if not (tables_wait and (seen.kind == "table" or seen.path in with_tables)):
-                self._look_at(known.get(seen.path), seen)
+            self._reading(shown(seen.path), number, len(due))
+            self._take(entry, seen)
         # 이름을 바꾼 파일은 새 이름을 먼저 읽어야 알아볼 수 있다.
         if not tables_wait and known.keys() >= set(self.result.waiting):
             self._note_gone()
         return self.result
 
-    def _look_at(self, entry: FileEntry | None, seen: SeenFile) -> None:
-        """새 파일이거나 바뀐 파일이면 읽는다. 아직 바뀌고 있으면 다음으로 미룬다."""
+    def _is_due(self, entry: FileEntry | None, seen: SeenFile) -> bool:
+        """새 파일이거나 바뀐 파일인지 본다. 아직 바뀌고 있으면 다음으로 미룬다."""
         if entry is not None and not self._needs_reading(entry, seen):
             if entry.gone:
                 self._state.save_file(entry.having(gone=False, kept=False))
-        elif seen.path in self._settled:
-            self._take(entry, seen)
-        else:
+            return False
+        if seen.path not in self._settled:
             self.result.waiting.append(seen.path)
+            return False
+        return True
 
     def _key_changed(self) -> bool:
         """가리기 비밀 키가 바뀌었거나 볼 수 없으면 표는 넣지 않고 알리기만 한다."""
@@ -494,25 +520,38 @@ class FolderSync:
         for left in self.workspace.store.glob(f"{_WORK_PREFIX}*"):
             shutil.rmtree(left, ignore_errors=True)
 
-    def run_once(self, stopping: Callable[[], bool] = _never) -> SyncResult:
-        """폴더를 한 번 살핀다. 다른 프로그램이 정리하고 있으면 아무것도 하지 않는다."""
+    def run_once(
+        self,
+        stopping: Callable[[], bool] = _never,
+        reading: Callable[[str, int, int], None] = _unnoticed,
+    ) -> SyncResult:
+        """폴더를 한 번 살핀다. 다른 프로그램이 정리하고 있으면 아무것도 하지 않는다.
+
+        ``stopping``이 참이면 읽던 파일까지만 하고 멈춘다. ``reading``에는 파일을 읽기 전마다
+        경로와 이번에 읽을 파일 가운데 몇 번째인지를 알린다.
+        """
         with writer_lock(self.workspace.lock_file) as locked:
             if not locked:
                 return SyncResult(busy=True)
             self._clean_leftovers()
+            began = time.monotonic()
             try:
                 view = scan_folder(self.workspace.folder)
             except OSError:
                 return SyncResult(folder_missing=True)
+            took = time.monotonic() - began
             with FolderState(self.workspace.state_db) as state:
-                return _Pass(
+                result = _Pass(
                     self.workspace,
                     state,
                     view,
                     mask_personal=self._mask,
                     settled=self._settled(view),
                     stopping=stopping,
+                    reading=reading,
                 ).run()
+            result.scan_seconds = took
+            return result
 
     def run_until_settled(self, *, max_rounds: int = 6) -> SyncResult:
         """넣을 파일이 남지 않을 때까지 살핀다. 계속 바뀌는 파일은 남기고 끝낸다."""
@@ -600,10 +639,11 @@ class FolderSync:
             raise InputError("remove(빼기)나 keep(그대로 두기)으로 답해 주세요.")
         store = DataStore(self.workspace.data_db)
         follow_answers(state, store)
-        gone = [entry for entry in state.files().values() if entry.gone]
+        files = state.files()
         # 고르지 않으면 묻고 있는 것 모두다. 앞서 그대로 두기로 한 것은 골라야만 뺀다.
-        for entry in gone:
-            if entry.path not in items if items else entry.kept:
+        picked = _picked(files, items) if items else [e for e in files.values() if not e.kept]
+        for entry in picked:
+            if not entry.gone:
                 continue
             if choice == "keep":
                 state.save_file(entry.having(kept=True))
@@ -621,11 +661,9 @@ class FolderSync:
         ):
             if not locked:
                 raise InputError(_BUSY)
-            again = [
-                entry.path
-                for entry in state.files().values()
-                if entry.status == "failed" and (not paths or entry.path in paths)
-            ]
+            files = state.files()
+            picked = _picked(files, paths) if paths else files.values()
+            again = [entry.path for entry in picked if entry.status == "failed"]
             state.redo(again)
         return len(again)
 

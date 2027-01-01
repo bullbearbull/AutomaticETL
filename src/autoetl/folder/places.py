@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from autoetl.core.errors import InputError
+from autoetl.folder.lock import writer_lock
 from autoetl.user_dirs import config_dir
 
 _SETTINGS_FILE = "settings.json"
+_SETTINGS_WAIT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -114,13 +116,32 @@ def read_settings() -> FolderSettings:
     return FolderSettings(Path(folder), mask_personal=mask is not False)
 
 
-def save_settings(settings: FolderSettings) -> None:
-    """고른 폴더를 적어 둔다. 다음에 켤 때도 그 폴더를 살핀다."""
-    target = private_dir(stores_dir()) / _SETTINGS_FILE
+def _write_settings(target: Path, settings: FolderSettings) -> None:
     document = {"folder": str(settings.folder), "mask_personal": settings.mask_personal}
     staging = target.with_name(f".{_SETTINGS_FILE}.new")
     staging.write_text(json.dumps(document, ensure_ascii=False) + "\n", encoding="utf-8")
     staging.replace(target)
+
+
+def change_settings(
+    *, folder: Path | None = None, mask_personal: bool | None = None
+) -> FolderSettings:
+    """준 것만 바꾸어 적어 둔다. 다음에 켤 때도 그 폴더를 살핀다.
+
+    화면과 명령이 함께 바꿔도 서로가 바꾼 것을 되돌리지 않게, 읽고 적는 동안 잠근다.
+    """
+    target = private_dir(stores_dir()) / _SETTINGS_FILE
+    lock_file = target.with_name(f"{_SETTINGS_FILE}.lock")
+    with writer_lock(lock_file, wait_seconds=_SETTINGS_WAIT_SECONDS) as locked:
+        if not locked:
+            raise InputError("다른 프로그램이 설정을 바꾸고 있습니다. 잠시 뒤 다시 해 주세요.")
+        now = read_settings()
+        changed = FolderSettings(
+            folder=now.folder if folder is None else folder,
+            mask_personal=now.mask_personal if mask_personal is None else mask_personal,
+        )
+        _write_settings(target, changed)
+    return changed
 
 
 def open_folder(folder: Path | None = None) -> tuple[Workspace, FolderSettings]:
@@ -141,12 +162,12 @@ def open_folder(folder: Path | None = None) -> tuple[Workspace, FolderSettings]:
 __all__ = [
     "FolderSettings",
     "Workspace",
+    "change_settings",
     "check_folder",
     "default_folder",
     "open_folder",
     "private_dir",
     "read_settings",
-    "save_settings",
     "stores_dir",
     "workspace_for",
 ]

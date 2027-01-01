@@ -406,7 +406,7 @@ def test_next_spa_tab_subpaths_redirect_to_hash(
 ) -> None:
     """`/next/<tab>` 하위 경로는 해시 탭으로 리다이렉트하고 없는 에셋은 404를 유지한다."""
     srv, _ = isolated_ui_server
-    for slug in ("extract", "database", "search", "settings"):
+    for slug in ("folder", "extract", "database", "search", "settings"):
         st, headers, _ = _request(srv.port, "GET", f"/next/{slug}")
         assert st == 307
         assert headers.get("location") == f"/next/#{slug}"

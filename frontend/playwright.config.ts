@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
@@ -43,6 +43,20 @@ mkdirSync(HISTORY_DIR, { recursive: true });
 process.env.AUTOETL_E2E_MASKING_KEY_FILE ??= join(tmpdir(), `autoetl-e2e-key-${randomUUID()}`, 'masking_key.json');
 const MASKING_KEY_FILE = process.env.AUTOETL_E2E_MASKING_KEY_FILE;
 
+// The server looks after the user's own folder (the "내 자료" tab) while it
+// runs, and creates one in the home folder when there is none. Give it an
+// empty folder of this run and a place of its own for what it makes.
+if (process.env.AUTOETL_E2E_FOLDERS_DIR === undefined) {
+  const root = join(tmpdir(), `autoetl-e2e-folders-${randomUUID()}`);
+  const folder = join(root, 'files');
+  const stores = join(root, 'stores');
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(stores, { recursive: true });
+  writeFileSync(join(stores, 'settings.json'), JSON.stringify({ folder }));
+  process.env.AUTOETL_E2E_FOLDERS_DIR = stores;
+}
+const FOLDERS_DIR = process.env.AUTOETL_E2E_FOLDERS_DIR;
+
 export default defineConfig({
   testDir: './e2e',
   // The server keeps the last 10 ZIPs for all clients, so tests run one at a time.
@@ -81,6 +95,7 @@ export default defineConfig({
       AUTOETL_UI_TOKEN: ACCESS_TOKEN,
       AUTOETL_HISTORY_DIR: HISTORY_DIR,
       AUTOETL_MASKING_KEY_FILE: MASKING_KEY_FILE,
+      AUTOETL_FOLDERS_DIR: FOLDERS_DIR,
     },
   },
 });

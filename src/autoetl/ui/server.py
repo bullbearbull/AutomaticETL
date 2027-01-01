@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
 from autoetl.contracts import NameStyle
+from autoetl.core.errors import InputError
 from autoetl.doctor import collect_doctor_report
 from autoetl.error_reporting import report_current_exception
 from autoetl.parser.adapters import ParseOptions, ParserInputError, ProvidedTextVisionAdapter
@@ -50,6 +51,7 @@ from autoetl.parser.exporters import (
 )
 from autoetl.parser.layout_detector import create_layout_detector
 from autoetl.parser.pipeline import parse_and_export, parse_page_selection, supported_extensions
+from autoetl.ui.folder_api import FOLDER_ACTIONS
 from autoetl.ui.provision_snapshots import ProvisionSnapshotStore
 from autoetl.ui.static_files import STATIC_RESPONSE_HEADERS, load_static_bundle, lookup_static_file
 
@@ -58,6 +60,7 @@ if TYPE_CHECKING:
 
     from autoetl.docindex.contracts import ProvisionTreeNode
     from autoetl.docindex.doc_type import DocumentType
+    from autoetl.folder.watch import FolderWatcher
     from autoetl.ui.file_history import FileHistoryStore
 
 DEFAULT_PORT = 8765
@@ -124,6 +127,16 @@ _SCREEN_MISSING_HTML = (
     "</body></html>"
 )
 
+# 주소가 정해진 GET 경로와 처리 메서드 이름.
+_GET_HANDLERS = {
+    "/": "_send_first_page",
+    "/index.html": "_send_first_page",
+    "/api/doctor": "_handle_doctor",
+    "/api/etl/masking-key/status": "_handle_masking_key_status",
+    "/api/folder": "_handle_folder_view",
+    "/api/history": "_handle_history_list",
+    "/api/history/usage": "_handle_history_usage",
+}
 # JSON 객체를 받는 POST 경로와 처리 메서드 이름.
 _JSON_POST_HANDLERS = {
     "/api/parse": "_handle_parse",
@@ -142,7 +155,11 @@ _JSON_POST_HANDLERS = {
     "/api/docindex/table-sql": "_handle_docindex_table_sql",
     "/api/docindex/provisions": "_handle_docindex_provisions",
     "/api/docindex/provision-dates": "_handle_docindex_provision_dates",
+    **{f"/api/folder/{action}": "_handle_folder_action" for action in FOLDER_ACTIONS},
 }
+# 새 화면의 탭 이름. `/next/<이름>`을 그 탭의 주소로 보낸다.
+_TAB_SLUGS = frozenset({"folder", "extract", "database", "search", "settings"})
+_FOLDER_NOT_WATCHED = "자료 폴더를 살피고 있지 않다."
 _PROVISION_DATE_FIELDS = ("start_date", "end_date")
 _BASE64_DECODE_ERROR = "파일 Base64 디코딩에 실패했다."
 _DOCINDEX_DOWNLOAD_NAME = "autoetl_docindex.sqlite"
@@ -675,6 +692,9 @@ class _EtlSessionStore:
 class _ParserUiHttpServer(ThreadingHTTPServer):
     """번들·문서 인덱스·ETL 세션 스토어와 HTML 캐시를 보유하는 `ThreadingHTTPServer` 확장."""
 
+    # 자료 폴더를 살피는 일. `autoetl ui`로 켰을 때만 있다.
+    folder_watcher: FolderWatcher | None = None
+
     # Windows에서 이 값이 참이면 이미 쓰는 포트에도 열려서 두 서버가 한 주소를 나눠 갖는다.
     allow_reuse_address = sys.platform != "win32"
 
@@ -717,6 +737,8 @@ class _ParserUiHttpServer(ThreadingHTTPServer):
         try:
             super().server_close()
         finally:
+            if self.folder_watcher is not None:
+                self.folder_watcher.close()
             self.bundle_store.close()
             self.docindex_store.close()
             self.etl_session_store.close()
@@ -724,9 +746,12 @@ class _ParserUiHttpServer(ThreadingHTTPServer):
     def handle_error(self, request: Any, client_address: Any) -> None:
         """처리기 밖으로 새어 나온 예외를 개발용 오류 보고로 보낸 뒤 기본 처리(stderr 출력)를 한다.
 
-        브라우저가 연결을 먼저 끊은 경우(`ConnectionError`)는 버그가 아니므로 보내지 않는다.
+        브라우저가 연결을 먼저 끊은 경우(`ConnectionError`)는 버그가 아니므로 보내지도 출력하지도
+        않는다. 화면이 몇 초마다 물어보므로 탭을 닫거나 새로 고칠 때마다 생길 수 있다.
         """
-        report_current_exception("ui", ignore=(ConnectionError,))
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        report_current_exception("ui")
         super().handle_error(request, client_address)
 
 
@@ -998,7 +1023,7 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             found_static = lookup_static_file(self.server.static_bundle, path_only[len("/next/") :])
             if found_static is None:
                 tab_slug = path_only[len("/next/") :].strip("/")
-                if tab_slug in {"extract", "database", "search", "settings"}:
+                if tab_slug in _TAB_SLUGS:
                     self._send_bytes(
                         HTTPStatus.TEMPORARY_REDIRECT,
                         b"",
@@ -1017,25 +1042,9 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path_only in ("/", "/index.html"):
-            self._send_first_page()
-            return
-
-        if path_only == "/api/doctor":
-            report = collect_doctor_report()
-            self._send_json(HTTPStatus.OK, report.model_dump(mode="json"))
-            return
-
-        if path_only == "/api/etl/masking-key/status":
-            self._handle_masking_key_status()
-            return
-
-        if path_only == "/api/history":
-            self._handle_history_list()
-            return
-
-        if path_only == "/api/history/usage":
-            self._handle_history_usage()
+        handler = _GET_HANDLERS.get(path_only)
+        if handler is not None:
+            getattr(self, handler)()
             return
 
         if path_only.startswith("/api/download/"):
@@ -1055,6 +1064,11 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             _PAGE_NOT_FOUND_HTML.encode("utf-8"),
             content_type=_HTML_CONTENT_TYPE,
         )
+
+    def _handle_doctor(self) -> None:
+        """이 PC에서 쓸 수 있는 기능을 돌려준다."""
+        report = collect_doctor_report()
+        self._send_json(HTTPStatus.OK, report.model_dump(mode="json"))
 
     def _handle_download(self, token: str) -> None:
         snapshot = self.server.docindex_store.provision_snapshots.read(token)
@@ -2107,6 +2121,34 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.OK, {})
 
+    # 자료 폴더 ------------------------------------------------------------
+
+    def _handle_folder_view(self) -> None:
+        """자료 폴더의 지금 모습을 돌려준다."""
+        watcher = self.server.folder_watcher
+        if watcher is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": _FOLDER_NOT_WATCHED})
+            return
+        self._send_json(HTTPStatus.OK, watcher.view())
+
+    def _handle_folder_action(self, req: dict[str, Any]) -> None:
+        """화면에서 시킨 일을 하고, 그 뒤의 모습을 돌려준다."""
+        watcher = self.server.folder_watcher
+        if watcher is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": _FOLDER_NOT_WATCHED})
+            return
+        act = FOLDER_ACTIONS[self.path.split("?", 1)[0].rsplit("/", 1)[-1]]
+        try:
+            act(watcher, req)
+            self._send_json(HTTPStatus.OK, watcher.view())
+        except InputError as exc:
+            self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
+        except Exception:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "자료 폴더를 정리하는 중 내부 오류가 발생했다."},
+            )
+
     def _handle_etl_load_db(self, req: dict[str, Any]) -> None:
         from autoetl.contracts import Purpose
         from autoetl.core.db_loader import (
@@ -2457,6 +2499,13 @@ class LocalParserUiServer:
     def url(self) -> str:
         return f"http://{self.host}:{self.port}"
 
+    def watch_folder(self) -> None:
+        """자료 폴더를 뒤에서 살피기 시작한다. 처음이면 기본 폴더를 만든다."""
+        from autoetl.folder.watch import FolderWatcher
+
+        self._httpd.folder_watcher = FolderWatcher()
+        self._httpd.folder_watcher.start()
+
     def start_background(self) -> str:
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,
@@ -2553,10 +2602,13 @@ def serve_ui(
 ) -> None:
     """`autoetl ui` CLI용 포그라운드 로컬 웹 UI 서버를 기동한다.
 
+    켜져 있는 동안 자료 폴더를 살펴 새 파일을 저절로 넣는다.
+
     `port`를 정하지 않으면 `DEFAULT_PORT`에서 열고, 거기서 열 수 없으면(이미 켜 둔 화면이
     있을 때 등) 빈 포트에서 연다.
     """
     srv = _start_on(host, port, access_token)
+    srv.watch_folder()
     login_url = f"{srv.url}/?token={srv.access_token}"
     # 다른 프로그램이 출력을 이어받아 주소를 읽을 때도 바로 보이게 한다.
     print(f"Auto Parser 로컬 웹 UI 실행 중: {login_url} (종료: Ctrl+C)", flush=True)

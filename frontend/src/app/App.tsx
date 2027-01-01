@@ -34,6 +34,7 @@ import { hashForTab, tabFromHash, titleForTab } from './tabAddress.ts';
  * `file` is that name; TabContent uses it to ask for the files again.
  */
 const tabSources: Record<TabId, TabSource> = {
+  folder: { file: 'FolderTab', load: () => import('../features/folder/FolderTab.tsx') },
   extract: { file: 'ExtractTab', load: () => import('../features/extract/ExtractTab.tsx') },
   database: { file: 'DatabaseTab', load: () => import('../features/database/DatabaseTab.tsx') },
   search: { file: 'SearchTab', load: () => import('../features/search/SearchTab.tsx') },
@@ -57,11 +58,16 @@ function blockStrayFileDrop(event: DragEvent) {
   if (event.type === 'dragover') event.dataTransfer.dropEffect = 'none';
 }
 
-export function App() {
+export interface AppProps {
+  /** The tabs this page shows, in order. The in-browser demo has no folder to look at. */
+  tabs?: readonly TabId[];
+}
+
+export function App({ tabs = tabIds }: Readonly<AppProps>) {
   // The fragment names the tab. The server sends the old per-tab addresses
   // (/next/database) to /next/#<tab>; a missing or unknown fragment opens the
-  // extract tab.
-  const [selected, setSelected] = useState<TabId>(() => tabFromHash(window.location.hash));
+  // first tab.
+  const [selected, setSelected] = useState<TabId>(() => tabFromHash(window.location.hash, tabs));
   // Set while the tab is about to change because the address did (back, forward
   // or the address bar). The effect then leaves the address alone: that address
   // already brought the user here, so writing a new entry would make one back
@@ -71,6 +77,7 @@ export function App() {
   // asks the browser's own leave confirmation first.
   const [holding, setHolding] = useState<ReadonlySet<TabId>>(() => new Set());
   const [activities, setActivities] = useState<Record<TabId, AppTabStatus>>({
+    folder: 'idle',
     extract: 'idle',
     database: 'idle',
     search: 'idle',
@@ -183,7 +190,7 @@ export function App() {
 
   useEffect(() => {
     const followAddress = () => {
-      const id = tabFromHash(window.location.hash);
+      const id = tabFromHash(window.location.hash, tabs);
       setSelected((current) => {
         if (current === id) {
           // The address names the tab already open, so the effect does not run;
@@ -202,9 +209,9 @@ export function App() {
       window.removeEventListener('popstate', followAddress);
       window.removeEventListener('hashchange', followAddress);
     };
-  }, []);
+  }, [tabs]);
 
-  const items: AppTabItem<TabId>[] = tabIds.map((id) => ({
+  const items: AppTabItem<TabId>[] = tabs.map((id) => ({
     id,
     label: tabLabels[id],
     placement: id === 'settings' ? 'end' : 'start',

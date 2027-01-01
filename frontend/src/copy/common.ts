@@ -17,10 +17,11 @@ export const appCopy = {
 } as const;
 
 /** Tab ids in display order. `settings` sits at the right end. */
-export const tabIds = ['extract', 'database', 'search', 'settings'] as const;
+export const tabIds = ['folder', 'extract', 'database', 'search', 'settings'] as const;
 export type TabId = (typeof tabIds)[number];
 
 export const tabLabels: Record<TabId, string> = {
+  folder: '내 자료',
   extract: '문서 글·표 추출',
   database: '엑셀·CSV로 DB 만들기',
   search: '문서 내용 검색',

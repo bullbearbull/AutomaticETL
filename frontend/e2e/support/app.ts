@@ -14,9 +14,12 @@ export interface FilePayload {
   buffer: Buffer;
 }
 
-/** Opens /next/ and waits for the extract tab's start screen. */
+/**
+ * Opens the extract tab and waits for its start screen. The tab's own address
+ * is a page load every time, also when the tab is already open.
+ */
 export async function openApp(page: Page): Promise<void> {
-  await page.goto(APP_PATH);
+  await page.goto(`${APP_PATH}extract`);
   await expect(page.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
 }
 

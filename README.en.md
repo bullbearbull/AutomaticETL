@@ -40,7 +40,7 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 | **Extract text & tables**<br>`parse` | PDF · HWP/HWPX · Word · PowerPoint · Excel | Markdown body, per-table CSV files, one Excel workbook with a sheet per table, RAG chunks, routing report |
 | **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL |
 | **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents |
-| **Tidy one folder**<br>`folder` | One folder with tables and documents mixed together | Tables in a SQLite DB, documents in a search index. Only new and changed files are read again |
+| **Tidy one folder**<br>`ui` · `folder` | One folder with tables and documents mixed together | Tables in a SQLite DB, documents in a search index. While the screen is running, new and changed files go in by themselves |
 
 All four run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
 
@@ -51,7 +51,7 @@ All four run without an AI model. Scan and chart reading (OCR/VLM) and search re
 > - **Document parser (`parse`, `ui`, `doctor`)**: ready to use across 8 formats, with RAG chunking, folder batching, a local web UI, and optional ONNX layout / OCR-VLM backends.
 > - **Deterministic Structured ETL (`analyze`, `ui`)**: zero-AI (0MB) multi-file CSV/TSV/XLSX analysis — missing values, 10-role column classification, structured string pattern decomposition, cross-table FKs (including hidden string-slot FKs), optimal PK selection, verified PostgreSQL DDL, Mermaid ERD, and topological Load Plan.
 > - **Original-Text Document Index & Retrieval (`index`, `query`)**: VectorDB-free, LLM-free **SQLite FTS5 (Korean 2-gram) + outline tree + sandboxed DuckDB table SQL** (0MB default) plus optional **ultra-lightweight CPU ONNX Cross-Encoder reranker** (100M–280M) returning full unbroken original-text `EvidencePack`s and agent/MCP tool schemas.
-> - **Web screen (`autoetl ui`)**: four tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents · Settings) that all follow the same **Add → Review & adjust → Export** steps.
+> - **Web screen (`autoetl ui`)**: the first tab (My files) tidies the files you put into one folder. Three tabs (Extract text & tables · Build a DB from Excel/CSV · Search documents) follow the same **Add → Review & adjust → Export** steps, and Settings has its own tab.
 
 </details>
 
@@ -59,7 +59,8 @@ All four run without an AI model. Scan and chart reading (OCR/VLM) and search re
 
 <table>
 <tr>
-<td colspan="2" valign="top"><img src="assets/screenshot-extract.png" alt="The Extract text and tables tab, showing two tables read page by page from a PDF report."><br><sub><b>Extract text &amp; tables</b>. Each table in a PDF report is read page by page, ready to copy into Excel or save as a ZIP.</sub></td>
+<td width="50%" valign="top"><img src="assets/screenshot-folder.png" alt="The My files tab, showing where the folder is and a card asking whether to join two tables with the same columns."><br><sub><b>My files</b>. Tidies the files you put into one folder by itself, and asks only what it cannot decide.</sub></td>
+<td width="50%" valign="top"><img src="assets/screenshot-extract.png" alt="The Extract text and tables tab, showing two tables read page by page from a PDF report."><br><sub><b>Extract text &amp; tables</b>. Each table in a PDF report is read page by page, ready to copy into Excel or save as a ZIP.</sub></td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="assets/screenshot-database.png" alt="The Build a DB from Excel/CSV tab, showing the column structure of a customer table and columns that look like personal data."><br><sub><b>Build a DB from Excel/CSV</b>. Finds column roles and links between tables, and flags columns that look like personal data.</sub></td>
@@ -76,6 +77,8 @@ With [Node.js](https://nodejs.org/), one line opens the screen. You do not need 
 ```bash
 npx automatics
 ```
+
+The first run creates an `Automatics/자료` folder in your home folder. Press **폴더 열기** (Open folder) on the screen and put Excel files or documents in it: while the screen is running, tables go into a DB and documents into a search index by themselves. To read just one file right away, drop it on one of the other tabs.
 
 If you use Python, install it like this.
 
@@ -396,12 +399,13 @@ cd frontend && npm run dev
 
 If you want to choose the token in advance, run `export AUTOETL_UI_TOKEN=…` with the same value in both terminals before starting the respective servers.
 
-Every tab follows the same **Add → Review & adjust → Export** steps. Each tab has its own address (`http://127.0.0.1:8765/#extract`, `#database`, `#search`, `#settings`), and the browser asks before a reload or close while files or results are on screen. The preview address `/next/` opens the same screen. The screen text is in Korean.
+The first tab looks after one folder (see 7 below). The three tabs you add files to follow the same **Add → Review & adjust → Export** steps. Each tab has its own address (`http://127.0.0.1:8765/#folder`, `#extract`, `#database`, `#search`, `#settings`), and the browser asks before a reload or close while files or results are on screen. The preview address `/next/` opens the same screen. The screen text is in Korean.
 
-Files you add on the screen are kept on this PC in `autoetl/history/` under your user configuration folder: `~/.config/autoetl/history/` on Linux, `~/Library/Application Support/autoetl/history/` on macOS and `%APPDATA%\autoetl\history\` on Windows. Set `AUTOETL_HISTORY_DIR` to use another folder. Adding a file with the same name again keeps both, listed by the time you added them, and you can pin the version to use. Delete one or all of them in the settings tab.
+Files you add to those three tabs are kept on this PC in `autoetl/history/` under your user configuration folder: `~/.config/autoetl/history/` on Linux, `~/Library/Application Support/autoetl/history/` on macOS and `%APPDATA%\autoetl\history\` on Windows. Set `AUTOETL_HISTORY_DIR` to use another folder. Adding a file with the same name again keeps both, listed by the time you added them, and you can pin the version to use. Delete one or all of them in the settings tab.
 
 | Tab | Input | What you can do |
 | --- | --- | --- |
+| **My files** (내 자료) | Tables and documents in your folder | New and changed files go into the DB and the index by themselves; answer what is asked and see why a file could not be loaded. More in 7 below |
 | **Extract text & tables** (문서 글·표 추출) | PDF · Hangul (HWP, HWPX) · Word (DOC, DOCX) · PowerPoint (PPT, PPTX) · Excel (XLSX) | See body text, tables and figures and how each page was read, copy a table for pasting into Excel, save the result as a ZIP (including table CSVs and the Excel workbook) |
 | **Build a DB from Excel/CSV** (엑셀·CSV로 DB 만들기) | Several CSV · TSV · Excel (XLSX) files | Pick a purpose (service, statistics/analysis, or archive), review column roles, table links and columns that look like personal data, then save a design ZIP or a SQLite (`.sqlite`) / DuckDB (`.duckdb`) file. Mask or hash personal columns, and save a backup of this PC's secret key here |
 | **Search documents** (문서 내용 검색) | Several documents of the same formats as the extract tab | Show the matching original text and its page (slide, sheet) with evidence, list the articles of laws and rules with their periods of effectiveness (start and end dates), search with synonyms, and optionally use a local reranker model |
@@ -429,7 +433,11 @@ autoetl query ./doc_index.sqlite "personal data encryption retention" \
 <details>
 <summary><b>7. Tidy one folder</b></summary>
 
-Keep tables and documents in one folder and tidy it with one command. CSV, TSV, and Excel files go into a SQLite DB, and other documents go into a search index. Files in the folder are only read, never moved or changed.
+Keep tables and documents in one folder. CSV, TSV, and Excel files go into a SQLite DB, and other documents go into a search index. Files in the folder are only read, never moved or changed.
+
+While the screen (`autoetl ui` or `npx automatics`) is running, it looks at the folder every few seconds and loads new and changed files by itself. On the first tab, **내 자료** (My files), you can open the folder, choose another one, answer questions, and have files that could not be loaded read again. When you close the screen it stops looking, and the next time it loads what changed in between. With several screens open, only one works on the folder at a time.
+
+It also works from the command line:
 
 ```bash
 autoetl folder sync                       # load new and changed files, then show what was loaded and what to check
