@@ -282,26 +282,35 @@ class FilingTables:
         return f'CREATE TABLE "{table}" (\n    ' + ",\n    ".join(lines) + "\n)"
 
     def _create_view(self) -> None:
-        # 앞서 만든 뷰가 옛 정의로 남아 있으면 고친 규칙이 닿지 않으므로 늘 바꾼다.
+        # 앞서 만든 뷰가 옛 정의로 남아 있으면 고친 규칙이 닿지 않으므로 바꾼다.
+        if not self._may_replace_view():
+            return
         if self._adapter.engine == "sqlite":
             self._adapter.execute(f'DROP VIEW IF EXISTS "{LATEST_VIEW}"')
             guard = ""
         else:
-            if self._adapter.engine == "postgres" and not self._may_replace_view():
-                return
             guard = "OR REPLACE "
         self._adapter.execute(f'CREATE {guard}VIEW "{LATEST_VIEW}" AS\n{latest_filings_sql()}')
 
     def _may_replace_view(self) -> bool:
-        """뷰가 없거나 내 것일 때만 바꾼다. PostgreSQL은 남의 뷰를 바꾸면 오류를 낸다."""
+        """그 이름이 비었거나 내 뷰일 때만 바꾼다. 표나 남의 뷰를 바꾸려 하면 오류가 난다."""
         if not self._adapter.table_exists(LATEST_VIEW):
             return True
-        mine = self._adapter.fetchone(
-            "SELECT 1 FROM pg_views WHERE schemaname = current_schema() "
-            f"AND viewname = {self._adapter.placeholder} AND pg_has_role(viewowner, 'USAGE')",
-            (LATEST_VIEW,),
-        )
-        return mine is not None
+        if self._adapter.engine == "sqlite":
+            # SQLite의 table_exists는 표만 보므로 같은 이름의 표가 있다는 뜻이다.
+            return False
+        p = self._adapter.placeholder
+        if self._adapter.engine == "duckdb":
+            query = (
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = 'main' "
+                f"AND table_name = {p} AND table_type = 'VIEW'"
+            )
+        else:
+            query = (
+                "SELECT 1 FROM pg_views WHERE schemaname = current_schema() "
+                f"AND viewname = {p} AND pg_has_role(viewowner, 'USAGE')"
+            )
+        return self._adapter.fetchone(query, (LATEST_VIEW,)) is not None
 
     def _insert(self, table: str, rows: Sequence[tuple[Any, ...]], stamp: AuditStamp) -> None:
         if not rows:

@@ -1555,6 +1555,7 @@ class RhwpDocumentAdapter:
                     )
 
             # 각주·미주 안 그림도 본문 그림처럼 시각 영역으로 낸다.
+            note_region_ids: set[str] = set()
             for note_pic in note_pics:
                 order_idx += 1
                 page_vis_seq += 1
@@ -1572,7 +1573,9 @@ class RhwpDocumentAdapter:
                     include_comments=options.include_comments,
                 )
                 page_visuals.append(vis_reg)
-                page_doc_blocks.append(doc_blk)
+                note_region_ids.add(reg_id)
+                # 설명과 캡션은 각주·미주 글에 이미 있으므로 블록 글로 또 내지 않는다.
+                page_doc_blocks.append(doc_blk.model_copy(update={"text": ""}))
                 page_region_routes.append(reg_route)
                 if raw_entry is not None:
                     visual_raw_images[reg_id] = raw_entry
@@ -1869,7 +1872,11 @@ class RhwpDocumentAdapter:
                             "text": (
                                 vis_map[blk.visual_region_id].vision_markdown
                                 or vis_map[blk.visual_region_id].vision_text
-                                or vis_map[blk.visual_region_id].caption
+                                or (
+                                    None
+                                    if blk.visual_region_id in note_region_ids
+                                    else vis_map[blk.visual_region_id].caption
+                                )
                                 or blk.text
                             )
                         }

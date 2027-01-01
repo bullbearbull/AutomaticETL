@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from autoetl.contracts import CandidateKey, TableProfileBundle
 from autoetl.core.multi_context import MultiTableContext, NamedTableInput, profile_all_tables
 from autoetl.core.pk_selector import select_primary_key
@@ -99,3 +101,22 @@ def test_approximate_distinct_count_does_not_reject_a_key() -> None:
     result = select_primary_key(approximated, [candidate], [])
 
     assert result.columns == ["item_code"]
+
+
+@pytest.mark.parametrize(
+    ("value", "usable"),
+    [(" B/C ", True), (" X/Y ", True), (" N/a ", False), (" n/A ", False), ("N/A ", False)],
+)
+def test_only_padded_missing_markers_disqualify_a_column(value: str, usable: bool) -> None:
+    """형태가 비슷한 코드는 남기고, 빈칸이 붙은 결측 표기만 거른다."""
+    codes = ("A-1", "A-2", value, "A-4", "A-5", "A-6")
+    items = NamedTableInput(
+        name="items",
+        headers=("item_code", "item_name"),
+        rows=tuple((code, f"상품{i}") for i, code in enumerate(codes)),
+    )
+    candidate = CandidateKey(columns=["item_code"], unique=True, violation_count=0)
+
+    result = select_primary_key(_bundle(items), [candidate], [])
+
+    assert (result.columns == ["item_code"]) is usable

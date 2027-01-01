@@ -212,16 +212,25 @@ def _column_layout(page: RawDocxPage) -> tuple[list[float], float]:
     # 본문 배치에서 쓰는 여백 제한과 같아야 경계가 본문 영역 밖으로 나가지 않는다.
     m_left = clamp(page.margin_left_pt, 18.0, pw * 0.25)
     m_right = clamp(page.margin_right_pt, 18.0, pw * 0.25)
-    usable_w = max(40.0, pw - m_left - m_right)
     n_cols = min(6, page.column_count)
+
+    # 문서에 적힌 여백과 간격으로 낸 경계가 본문 영역 안에 들면 적힌 그대로 쓴다.
+    stated_w = pw - page.margin_left_pt - page.margin_right_pt
+    space = page.column_space_pt
+    if space >= 0.0 and stated_w > space * (n_cols - 1):
+        gutters = _gutters(page.margin_left_pt, stated_w, n_cols, space)
+        if m_left < gutters[0] and gutters[-1] < pw - m_right:
+            return gutters, space
+
+    usable_w = max(40.0, pw - m_left - m_right)
     # 간격이 본문 너비를 다 먹으면 단이 사라지므로 전체 간격을 절반까지로 제한한다.
-    space = clamp(page.column_space_pt, 0.0, usable_w / (2.0 * (n_cols - 1)))
-    col_w = (usable_w - space * (n_cols - 1)) / n_cols
-    gutters: list[float] = []
-    for i in range(1, n_cols):
-        gx = m_left + i * col_w + (i - 0.5) * space
-        gutters.append(round(gx, 1))
-    return gutters, space
+    space = clamp(space, 0.0, usable_w / (2.0 * (n_cols - 1)))
+    return _gutters(m_left, usable_w, n_cols, space), space
+
+
+def _gutters(left: float, width: float, n_cols: int, space: float) -> list[float]:
+    col_w = (width - space * (n_cols - 1)) / n_cols
+    return [round(left + i * col_w + (i - 0.5) * space, 1) for i in range(1, n_cols)]
 
 
 def _compute_column_gutters(page: RawDocxPage) -> list[float]:

@@ -327,6 +327,8 @@ class _FactBuilder:
         self._entity = entity
         #: 회사가 만든 이름 공간에 붙인 접두어. 공시 안에서 하나씩만 쓴다.
         self._company_prefixes: dict[str, str] = {}
+        #: 회사가 만든 단위의 이름 공간에 붙인 접두어.
+        self._unit_prefixes: dict[str, str] = {}
         #: 표준 계정이 이미 쓰는 접두어. 회사 계정에 다시 붙이지 않는다.
         self._reserved_prefixes: set[str] = set()
         self._facts: dict[FactKey, list[FilingFact]] = {}
@@ -351,7 +353,9 @@ class _FactBuilder:
         places = {
             identifier: self._place(context) for identifier, context in instance.contexts.items()
         }
-        units = {identifier: unit.label() for identifier, unit in instance.units.items()}
+        units = {
+            identifier: unit.label(self._measure_id) for identifier, unit in instance.units.items()
+        }
         for raw in instance.facts:
             if is_document_info(raw.name, numeric=raw.unit is not None):
                 self.counts.document_info += 1
@@ -415,6 +419,16 @@ class _FactBuilder:
             prefix = next(candidate for candidate in candidates if candidate not in taken)
             self._company_prefixes[name.namespace] = prefix
         return item_id(name._replace(prefix=prefix))
+
+    def _measure_id(self, name: QName) -> str:
+        """회사가 만든 단위. 계정처럼 이름 공간마다 접두어를 하나로 맞춘다."""
+        prefix = self._unit_prefixes.get(name.namespace)
+        if prefix is None:
+            taken = set(self._unit_prefixes.values())
+            candidates = chain([name.prefix], (f"{name.prefix}-{index}" for index in count(2)))
+            prefix = next(candidate for candidate in candidates if candidate not in taken)
+            self._unit_prefixes[name.namespace] = prefix
+        return f"{prefix}:{name.local}"
 
     def _add_fact(
         self,

@@ -6,6 +6,8 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from autoetl.core.db_loader import _DbAdapter
 from autoetl.xbrl.models import FilingFact, FilingInfo, OpenedFiling
 from autoetl.xbrl.tables import AuditStamp, FilingTables, hide_contacts
@@ -136,3 +138,19 @@ def test_postgres_leaves_a_view_owned_by_someone_else() -> None:
     tables._create_view()
 
     assert adapter.executed == []
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_a_table_that_took_the_view_name_is_left_alone(tmp_path: Path, engine: str) -> None:
+    adapter = _DbAdapter(str(tmp_path / "공시.db"), engine)
+    try:
+        adapter.begin()
+        adapter.execute('CREATE TABLE "xbrl_latest_filings" ("메모" TEXT)')
+        adapter.execute("INSERT INTO \"xbrl_latest_filings\" VALUES ('남길 값')")
+        tables = FilingTables(adapter)
+        tables.prepare(audit=False)
+        tables.prepare(audit=False)
+        adapter.commit()
+        assert adapter.fetchall('SELECT "메모" FROM "xbrl_latest_filings"') == [("남길 값",)]
+    finally:
+        adapter.close()

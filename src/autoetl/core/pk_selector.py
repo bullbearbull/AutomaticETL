@@ -18,7 +18,7 @@ from autoetl.contracts import (
     PrimaryKeyRecommendation,
     TableProfileBundle,
 )
-from autoetl.core.stages.s02_profile import APPROX_NOTE
+from autoetl.core.stages.s02_profile import APPROX_NOTE, PADDED_MARKER_NOTE
 
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SEPARATOR_RE = re.compile(r"[\W_]+")
@@ -263,13 +263,8 @@ def _is_usable(
             prof is not None and prof.missing_count > 0
         ):
             return False
-        # 공백이 붙은 `-`·`N/A`는 결측 수에 안 잡혀도 결측 표기다.
-        # 형태 마스크는 공백과 구두점을 그대로 남기므로 여기서 알아본다.
-        if prof is not None and any(
-            "".join(pattern.mask.split()) in {"-", "A/A", "a/a"}
-            and any(ch.isspace() for ch in pattern.mask)
-            for pattern in prof.top_patterns
-        ):
+        # 빈칸이 붙은 `-`·`N/A`는 결측 수에 안 잡혀도 결측 표기다.
+        if prof is not None and PADDED_MARKER_NOTE in prof.notes:
             return False
     # 프로파일의 고유값 수 곱이 행 수에 못 미치면 유일할 수 없다.
     # 메모리가 모자라 어림한 고유값 수는 실제보다 작을 수 있어 쓰지 않는다.

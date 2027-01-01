@@ -53,9 +53,14 @@ def _clamp(value: float, low: float, high: float) -> float:
 def _looks_normalized(coords: Sequence[float]) -> bool:
     """페이지 밖으로 조금 넘친 정규화 좌표도 픽셀 좌표로 오해하지 않는다.
 
-    모든 좌표가 이 범위 안인 픽셀 상자는 너비·높이가 4px 미만이라 어차피 버려진다.
+    1.05를 넘는 값은 0과 1 사이의 좌표가 함께 있을 때만 정규화 좌표로 본다. `0, 0, 2, 2`
+    같은 아주 작은 픽셀 상자가 페이지 전체로 늘어나지 않게 한다.
     """
-    return bool(coords) and min(coords) >= -1.0 and max(coords) <= 2.0
+    if not coords:
+        return False
+    if max(coords) <= 1.05:
+        return True
+    return min(coords) >= -1.0 and max(coords) <= 2.0 and any(0.0 < c < 1.0 for c in coords)
 
 
 def _make_bbox(
@@ -1439,7 +1444,7 @@ class OnnxDocLayoutDetector:
 
         # 좌표 공간 자동 판별: 가장자리를 넘친 값까지 정규화 좌표로 본다.
         all_coords = [coord for r in rows for coord in r[2:6]]
-        is_normalized = orig_w > 4 and orig_h > 4 and _looks_normalized(all_coords)
+        is_normalized = _looks_normalized(all_coords)
         detected: list[DetectedLayoutBox] = []
         for cls_id, score, x0, y0, x1, y1, order_val in rows:
             if score < self._score_threshold:
@@ -1643,8 +1648,6 @@ class HttpLayoutDetector:
                 y0, y1 = (y0 / 1000.0) * img_h, (y1 / 1000.0) * img_h
             elif coord_space == "normalized" or (
                 coord_space not in ("pixel", "pixels", "px", "absolute")
-                and img_w > 4.0
-                and img_h > 4.0
                 and _looks_normalized((x0, y0, x1, y1))
             ):
                 x0, x1 = x0 * img_w, x1 * img_w

@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 
 from autoetl.parser.contracts import PageCategory
 from autoetl.parser.pptx.elements import RawPptxImage, RawSlideData
-from autoetl.parser.pptx.ooxml import EMU_PER_PT, PptxPackage
+from autoetl.parser.pptx.ooxml import (
+    EMU_PER_PT,
+    PlaceholderLookup,
+    PptxPackage,
+    _collect_placeholders_from_xml,
+)
 from autoetl.parser.pptx.router import analyze_slide
 
 _NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -170,3 +176,50 @@ def test_picture_only_slide_is_not_blank_when_picture_is_small_or_narrow(
     assert result.route.category != PageCategory.BLANK
     assert len(result.visuals) == 1
     assert result.visual_images[result.visuals[0].region_id] is image
+
+
+def test_master_area_is_inherited_whatever_the_order_of_layout_placeholders() -> None:
+    """앞선 레이아웃 placeholder의 자리를 마스터 자리로 잘못 물려받지 않는다."""
+    master = ET.fromstring(
+        f'<p:sldMaster xmlns:p="{_NS_P}" xmlns:a="{_NS_A}"><p:cSld><p:spTree>'
+        + _placeholder_sp(3, 'type="body" idx="1"', xfrm_pt=(40, 120, 880, 380))
+        + "</p:spTree></p:cSld></p:sldMaster>"
+    )
+    layout = ET.fromstring(
+        f'<p:sldLayout xmlns:p="{_NS_P}" xmlns:a="{_NS_A}"><p:cSld><p:spTree>'
+        + _placeholder_sp(3, 'type="body" idx="1"', xfrm_pt=(40, 120, 400, 380))
+        + _placeholder_sp(4, 'type="pic" idx="5"')
+        + "</p:spTree></p:cSld></p:sldLayout>"
+    )
+    lookup = PlaceholderLookup()
+    _collect_placeholders_from_xml(master, lookup, overwrite=False)
+    _collect_placeholders_from_xml(layout, lookup, overwrite=True)
+
+    assert lookup.resolve("pic", "5")[0] == (40.0, 120.0, 920.0, 500.0)
+
+
+def test_a_repeating_logo_alone_still_leaves_the_slide_blank() -> None:
+    image = RawPptxImage(
+        shape_id="7",
+        name="로고",
+        alt_text="",
+        media_part="ppt/media/image7.png",
+        extension=".png",
+        rect_pt=(400.0, 250.0, 500.0, 300.0),
+        raw_bytes=b"made-up",
+        pixel_width=400,
+        pixel_height=200,
+    )
+    slide = RawSlideData(
+        slide_number=1,
+        slide_id="256",
+        part_path="ppt/slides/slide1.xml",
+        width_pt=960,
+        height_pt=540,
+        images=[image],
+    )
+
+    result = analyze_slide(slide, deck_body_font_size=14.0, repeating_logos={image.media_part})
+
+    assert result.route.category == PageCategory.BLANK
+    assert result.visuals == []

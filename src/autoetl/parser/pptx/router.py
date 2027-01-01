@@ -677,10 +677,10 @@ def analyze_slide(
         ih = rect[3] - rect[1]
         cov = (iw * ih) / slide_area
         if iw < 24.0 or ih < 24.0 or cov < 0.004:
-            skipped_imgs.append((img, rect))
+            if img.media_part not in repeating_logos:
+                skipped_imgs.append((img, rect))
             continue
         if img.media_part in repeating_logos and cov < 0.08:
-            skipped_imgs.append((img, rect))
             continue
         if cov >= 0.85:
             # 전체 배경 벽지 여부는 그림 상자 위에 얹힌 내용만 보고 판단한다.
@@ -699,7 +699,6 @@ def analyze_slide(
                 _rect_center_inside(rect, _clip_rect(sa.rect_pt, sw, sh)) for sa in slide.smartarts
             )
             if overlay_chars >= 25 or (overlay_title and overlay_chars >= 6) or overlay_objects:
-                skipped_imgs.append((img, rect))
                 continue
         meaningful_imgs.append((img, rect))
 

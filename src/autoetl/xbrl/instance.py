@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Container
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import NamedTuple
@@ -80,15 +80,29 @@ class Context:
 class Unit:
     """값의 단위. 나눗셈이면 분모가 있다."""
 
-    numerator: list[str] = field(default_factory=list)
-    denominator: list[str] = field(default_factory=list)
+    #: 규격 단위는 이름만, 회사가 만든 단위는 이름 공간까지 담는다.
+    numerator: list[str | QName] = field(default_factory=list)
+    denominator: list[str | QName] = field(default_factory=list)
 
-    def label(self) -> str:
-        """`KRW`, `USD/shares`처럼 적는다. 같은 단위가 늘 같은 글자가 되게 차례를 맞춘다."""
-        text = "*".join(sorted(self.numerator))
+    def label(self, name_of: Callable[[QName], str] | None = None) -> str:
+        """`KRW`, `USD/shares`처럼 적는다. 같은 단위가 늘 같은 글자가 되게 차례를 맞춘다.
+
+        `name_of`는 회사가 만든 단위의 적는 법을 정한다. 없으면 적힌 접두어를 쓴다.
+        """
+        name_of = name_of or _as_written
+        text = "*".join(sorted(_measure_text(measure, name_of) for measure in self.numerator))
         if self.denominator:
-            text += "/" + "*".join(sorted(self.denominator))
+            below = sorted(_measure_text(measure, name_of) for measure in self.denominator)
+            text += "/" + "*".join(below)
         return text
+
+
+def _as_written(name: QName) -> str:
+    return f"{name.prefix}:{name.local}"
+
+
+def _measure_text(measure: str | QName, name_of: Callable[[QName], str]) -> str:
+    return measure if isinstance(measure, str) else name_of(measure)
 
 
 @dataclass(slots=True)
@@ -300,12 +314,12 @@ class InstanceHandler(Handler):
     def _end_in_unit(self, unit: Unit, name: str) -> None:
         if name == _MEASURE:
             qname = self.namespaces.resolve(self._take_text())
-            # 규격 단위가 아니면 접두어를 남겨 같은 이름의 다른 단위와 섞이지 않게 한다.
-            measure = (
-                qname.local
-                if qname.namespace in _LOCAL_MEASURES or not qname.prefix
-                else f"{qname.prefix}:{qname.local}"
-            )
+            # 규격 단위가 아니면 이름 공간을 남겨 같은 이름의 다른 단위와 섞이지 않게 한다.
+            measure: str | QName = qname
+            if qname.namespace in _LOCAL_MEASURES or not qname.prefix:
+                measure = qname.local
+            elif not qname.namespace:
+                measure = f"{qname.prefix}:{qname.local}"
             (unit.denominator if self._in_denominator else unit.numerator).append(measure)
         elif name == _DENOMINATOR:
             self._in_denominator = False

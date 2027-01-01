@@ -64,3 +64,33 @@ def test_language_tag_case_does_not_split_the_same_text(tmp_path: Path) -> None:
     assert filing.facts[0].value_text == "Note"
     assert filing.counts.merged == 1
     assert filing.counts.conflicting == 0
+
+
+def _own_unit_filing(tmp_path: Path, first: tuple[str, str], second: tuple[str, str]) -> Path:
+    files: dict[str, str | bytes] = {}
+    for name, (prefix, namespace) in (("a_htm.xml", first), ("b_htm.xml", second)):
+        body = (
+            x.context("now", "2099-12-31")
+            + x.unit("own", f"{prefix}:USD")
+            + '<us-gaap:Assets contextRef="now" unitRef="own">100</us-gaap:Assets>'
+        )
+        files[name] = x.instance(body, {"us-gaap": x.US_GAAP, prefix: namespace})
+    return x.write_zip(tmp_path / f"{x.SEC_ID}.zip", files)
+
+
+def test_own_units_are_told_apart_by_namespace_not_prefix(tmp_path: Path) -> None:
+    """접두어가 같아도 이름 공간이 다르면 다른 단위다."""
+    path = _own_unit_filing(
+        tmp_path, ("acme", "http://example.com/one"), ("acme", "http://example.com/two")
+    )
+    assert sorted(fact.unit or "" for fact in open_filing(path).facts) == [
+        "acme-2:USD",
+        "acme:USD",
+    ]
+
+
+def test_own_units_of_one_namespace_are_merged_across_prefixes(tmp_path: Path) -> None:
+    path = _own_unit_filing(
+        tmp_path, ("acme", "http://example.com/one"), ("own", "http://example.com/one")
+    )
+    assert [fact.unit for fact in open_filing(path).facts] == ["acme:USD"]

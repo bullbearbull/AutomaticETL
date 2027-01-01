@@ -172,3 +172,32 @@ def test_nested_table_without_summary_text_keeps_cell_text() -> None:
         prov=_prov(),
     )
     assert _flatten_block_text(inner) == "첫 값 둘째 값 셋째 값 마지막 값"
+
+
+def test_footnote_picture_description_appears_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nodes = _nodes()
+    ir = nodes.HwpDocument(
+        sections=[nodes.Section(section_idx=0)],
+        body=[_para("본문 문장", para_idx=0, page=0)],
+        furniture=nodes.Furniture(
+            footnotes=[
+                nodes.FootnoteBlock(
+                    number=1,
+                    blocks=[
+                        _para("각주 글"),
+                        nodes.PictureBlock(description="그림 설명", prov=_prov()),
+                    ],
+                    marker_prov=_prov(para_idx=0, page=0),
+                    prov=_prov(),
+                )
+            ],
+        ),
+    )
+    parsed = _parse(
+        tmp_path, monkeypatch, ir, page_count=1, options=ParseOptions(extract_crops=False)
+    )
+    texts = [block.text for block in parsed.pages[0].blocks]
+    assert sum(text.count("그림 설명") for text in texts) == 1
+    assert parsed.pages[0].visual_regions[0].caption == "그림 설명"

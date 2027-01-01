@@ -356,11 +356,14 @@ def _collect_placeholders_from_xml(
     if sp_tree is None:
         return
 
+    # 레이아웃의 placeholder가 by_type을 덮어쓰기 전의 마스터 값을 잡아 둔다.
+    master_by_type = dict(lookup.by_type)
+
     def _inherited(ph_type: str | None) -> PlaceholderStyle | None:
         # 가운데 제목·콘텐츠·그림 등은 마스터의 제목·본문 placeholder에서 물려받는다.
         if not overwrite:
             return None
-        return lookup.by_type.get(_master_placeholder_type(ph_type))
+        return master_by_type.get(_master_placeholder_type(ph_type))
 
     for elem in iter_children_resolving_mc(sp_tree):
         if local_name(elem.tag) != "sp":
