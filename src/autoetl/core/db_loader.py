@@ -101,6 +101,7 @@ from autoetl.core.load_planner import (
 from autoetl.core.multi_context import (
     MultiTableContext,
     NamedTableInput,
+    TableNaming,
     TableSlotContext,
     profile_all_tables,
 )
@@ -3613,12 +3614,15 @@ def load_tables(
     min_inclusion_rate: float = MIN_INCLUSION_RATE,
     notes: str = "",
     name_style: NameStyle | str = NameStyle.ORIGINAL,
+    naming: TableNaming | None = None,
 ) -> tuple[MultiTableAnalysisBundle, DbLoadResult]:
     """여러 표 파일을 결정론 분석하고 실제 DB(SQLite/DuckDB/PostgreSQL)에 적재한다.
 
     기본적으로 4개의 데이터 관리 테이블(``_etl_load_batches``, ``_etl_datasets``,
     ``_etl_column_registry``, ``_etl_quarantine_rows``)과 행 단위 이력 컬럼
     (``_etl_batch_id``, ``_etl_dataset_id``, ``_etl_loaded_at``)을 함께 생성·기록한다.
+
+    ``naming``은 파일 하나를 넣을 때 그 파일과 시트의 표 이름을 정한다.
     """
     t0 = time.perf_counter()
     norm_engine = _normalize_engine(engine)
@@ -3637,6 +3641,7 @@ def load_tables(
         extra_tables=extra_tables,
         recursive=recursive,
         name_style=resolved_name_style,
+        naming=naming,
     ) as mctx:
         tables = profile_all_tables(mctx)
         relations = analyze_multi_table_relations(

@@ -1189,7 +1189,8 @@ class DocumentIndex:
         if version is not None:
             self._relink_provisions_in_tx(str(version["name_key"]))
 
-    def _delete_document(self, doc_id: str) -> None:
+    def delete_document(self, doc_id: str) -> None:
+        """문서와 거기서 나온 섹션·표·조항을 인덱스에서 지운다. 없으면 그대로 둔다."""
         with self._conn:
             self._delete_document_in_tx(doc_id)
 

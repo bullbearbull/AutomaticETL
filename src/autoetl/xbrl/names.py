@@ -15,7 +15,8 @@ from autoetl.xbrl.xml_stream import QName
 
 #: 주소에서 표준 계정 체계의 이름과 판을 바로 읽을 수 있는 곳.
 #: 예: `http://fasb.org/us-gaap/2023`, `http://xbrl.ifrs.org/taxonomy/2023-03-23/ifrs-full`.
-_NAMED_HOSTS = frozenset({"fasb.org", "xbrl.sec.gov", "xbrl.ifrs.org", "xbrl.us"})
+#: `xbrl.iasb.org`는 IFRS 계정 체계의 옛 주소이고, 옛 한국 공시에 있다.
+_NAMED_HOSTS = frozenset({"fasb.org", "xbrl.sec.gov", "xbrl.ifrs.org", "xbrl.iasb.org", "xbrl.us"})
 #: 표준 계정 체계를 내는 그 밖의 곳. 이름은 파일에 적힌 접두어를 쓴다.
 _OTHER_HOSTS = frozenset({"dart.fss.or.kr", "xbrl.fss.or.kr", "xbrl.org"})
 _STANDARD_PREFIXES = frozenset({"dart", "dart-gcd", "ifrs-full"})
@@ -83,10 +84,15 @@ def account_origin(name: QName, company_namespaces: Collection[str]) -> AccountO
     return "company"
 
 
+def is_dart_document_info(name: QName) -> bool:
+    """한국 공시의 문서 정보(`dart-gcd`) 계정인가."""
+    return _DOCUMENT_NAMESPACE.search(name.namespace) is not None
+
+
 def is_document_info(name: QName, *, numeric: bool) -> bool:
     """사람의 이름이나 연락처가 섞여 있어 값을 저장하지 않을 계정인가."""
     prefixes = {name.prefix.lower(), item_id(name).partition("_")[0].lower()}
-    if not prefixes.isdisjoint(_PERSONAL_PREFIXES) or _DOCUMENT_NAMESPACE.search(name.namespace):
+    if not prefixes.isdisjoint(_PERSONAL_PREFIXES) or is_dart_document_info(name):
         return True
     return not numeric and _CONTACT_NAME.search(name.local) is not None
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import date
 from decimal import Decimal, localcontext
 from itertools import chain, count
@@ -36,6 +36,7 @@ from autoetl.xbrl.names import (
     account_origin,
     consolidation_of,
     escape_member,
+    is_dart_document_info,
     is_document_info,
     item_id,
     taxonomy_of,
@@ -46,7 +47,8 @@ from autoetl.xbrl.xml_stream import QName, read_xml
 _SKIPPED_SUFFIXES = ("_cal.xml", "_def.xml", "_pre.xml", "_ref.xml")
 _LANGUAGES: dict[FilingSource, tuple[str, ...]] = {"opendart": ("ko", "en"), "sec": ("en",)}
 #: `taxonomy` 칸에 적을 계정 체계. 재무제표의 계정이 들어 있는 것만 적는다.
-_MAIN_TAXONOMIES = frozenset({"us-gaap", "ifrs-full"})
+#: `ifrs`는 `ifrs-full`의 옛 이름이다.
+_MAIN_TAXONOMIES = frozenset({"us-gaap", "ifrs-full", "ifrs"})
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d{1,4})?", re.ASCII | re.IGNORECASE)
 #: 풀어 쓴 자릿수가 이보다 긴 숫자는 글자로 둔다.
@@ -54,7 +56,15 @@ _MAX_DIGITS = 1_000
 _DECIMALS = re.compile(r"-?\d{1,3}", re.ASCII)
 
 _DART_COMPANY = re.compile(r"entity(\d{8})", re.ASCII | re.IGNORECASE)
-_DART_PERIOD = re.compile(r"_(\d{4}-\d{2}-\d{2})\.xbrl$", re.ASCII | re.IGNORECASE)
+#: `entity<고유번호>_<기간의 마지막 날>.xbrl`. 옛 공시의 `<고유번호>_<날짜>.xbrl`은 회사의 계정
+#: 체계를 만든 날이라 보고서의 기간이 아니다.
+_DART_PERIOD = re.compile(r"entity\d{8}_(\d{4}-\d{2}-\d{2})\.xbrl$", re.ASCII | re.IGNORECASE)
+_DART_REPORT = re.compile(r"(?:사업|반기|분기)보고서")
+#: 문서 정보는 이번 기와 지난 기의 것이 함께 적혀 있다. 이번 보고서의 것에 붙은 나눔.
+_DART_THIS_REPORT = (
+    "PeriodAxis",
+    "PeriodCoveredbytheReportofCurrentFiscalYearorQuarterorHalfYearMember",
+)
 
 #: 이 공시의 회사가 아닌 다른 회사의 값에 붙이는 나눔.
 _ENTITY_AXIS = "xbrli_identifier"
@@ -198,37 +208,76 @@ def _sec_info(key: FilingKey, contents: _Contents) -> FilingInfo:
     )
 
 
+def _cover_facts(instances: list[Instance]) -> Iterator[tuple[RawFact, Context]]:
+    """글자가 적혀 있고 어느 기간의 것인지 아는 값."""
+    for instance in instances:
+        for fact in instance.facts:
+            context = instance.contexts.get(fact.context)
+            if fact.text and not fact.nil and context is not None:
+                yield fact, context
+
+
 def _sec_cover(instances: list[Instance]) -> dict[str, str]:
     """표지 값 가운데 공시 표에 쓸 것만 고른다. 담당자와 연락처는 읽지 않는다."""
     wanted = {"EntityRegistrantName", "DocumentType", "AmendmentFlag", "DocumentPeriodEndDate"}
     cover: dict[str, str] = {}
-    for instance in instances:
-        for fact in instance.facts:
-            taxonomy = taxonomy_of(fact.name.namespace)
-            if taxonomy is None or taxonomy[0] != "dei" or fact.name.local not in wanted:
-                continue
-            context = instance.contexts.get(fact.context)
-            if fact.nil or not fact.text or context is None or context.dimensions:
-                continue
+    for fact, context in _cover_facts(instances):
+        taxonomy = taxonomy_of(fact.name.namespace)
+        if taxonomy is None or taxonomy[0] != "dei" or fact.name.local not in wanted:
+            continue
+        if not context.dimensions:
             cover.setdefault(fact.name.local, " ".join(fact.text.split()))
     return cover
 
 
 def _dart_info(key: FilingKey, contents: _Contents) -> FilingInfo:
-    """손으로 둔 한국 공시의 정보. 접수번호와 값 파일의 이름에서 알 수 있는 것만 채운다."""
+    """손으로 둔 한국 공시의 정보. 접수번호, 문서 정보, 값 파일의 이름에서 읽는다.
+
+    `amended`는 채우지 않는다. 문서 정보의 `Amendment`가 `false`인 정정공시가 있다.
+    """
+    cover = _dart_cover(contents.instances)
     entity = _main_entity(contents.instances)
     company_id = entity if re.fullmatch(r"\d{8}", entity, re.ASCII) else None
-    period = _first_group(_DART_PERIOD, contents.members)
+    report = _DART_REPORT.search("".join(cover.get("DocumentTitle", "").split()))
+    period = parse_date(cover.get("DocumentPeriodEndDate", ""))
     filed = key.filing_id
     return FilingInfo(
         source=key.source,
         filing_id=filed,
         company_id=company_id or _first_group(_DART_COMPANY, contents.members),
-        period_end=parse_date(period) if period is not None else None,
+        company_name=cover.get("EntityRegistrantName"),
+        report=report[0] if report is not None else None,
+        period_end=period or parse_date(_first_group(_DART_PERIOD, contents.members) or ""),
         filed_at=parse_date(f"{filed[:4]}-{filed[4:6]}-{filed[6:8]}"),
         zip_bytes=contents.size,
         zip_sha256=contents.sha256,
         taxonomy=_main_taxonomy(contents.instances),
+    )
+
+
+def _dart_cover(instances: list[Instance]) -> dict[str, str]:
+    """문서 정보 가운데 공시 표에 쓸 것만 고른다. 담당자와 연락처는 읽지 않는다.
+
+    한국어와 영어로 함께 적혀 있으면 한국어를 쓴다.
+    """
+    wanted = {"EntityRegistrantName", "DocumentTitle", "DocumentPeriodEndDate"}
+    korean: dict[str, str] = {}
+    english: dict[str, str] = {}
+    for fact, context in _cover_facts(instances):
+        if fact.name.local not in wanted or not is_dart_document_info(fact.name):
+            continue
+        if _is_this_report(context):
+            cover = english if (fact.lang or "").lower().startswith("en") else korean
+            cover.setdefault(fact.name.local, " ".join(fact.text.split()))
+    return english | korean
+
+
+def _is_this_report(context: Context) -> bool:
+    """지난 기가 아니라 이번 보고서에 대한 문서 정보인가."""
+    return all(
+        isinstance(dimension.member, QName)
+        and (dimension.axis.local, dimension.member.local) == _DART_THIS_REPORT
+        for dimension in context.dimensions
     )
 
 

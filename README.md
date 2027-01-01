@@ -40,8 +40,9 @@ PDF, Office 문서, 한글(HWP/HWPX) 파일에서 코드로 읽을 수 있는 �
 | **문서 글·표 추출**<br>`parse` | PDF · 한글(HWP·HWPX) · 워드 · 파워포인트 · 엑셀 | 본문 Markdown, 표별 CSV, 표마다 시트 하나인 엑셀 파일, RAG 청크, 처리 리포트 |
 | **엑셀·CSV로 DB 만들기**<br>`analyze` · `load` | CSV · TSV · 엑셀 여러 개 | 열 성격·표 연결(PK·FK), PostgreSQL DDL·ERD·적재 계획, SQLite·DuckDB·PostgreSQL 적재 |
 | **문서 내용 검색**<br>`index` · `query` | 문서 여러 개나 폴더 | 근거가 붙은 원문 섹션 전체, 문서 속 표 SQL 조회 |
+| **자료 폴더 정리**<br>`folder` | 표와 문서를 섞어 넣은 폴더 하나 | 표는 SQLite DB에, 문서는 검색용 색인에. 새 파일과 바뀐 파일만 다시 넣음 |
 
-세 기능 모두 AI 모델 없이 돌아갑니다. 스캔·차트 해석(OCR·VLM)과 검색 결과 재정렬(CPU 리랭커)은 필요할 때만 켭니다.
+네 기능 모두 AI 모델 없이 돌아갑니다. 스캔·차트 해석(OCR·VLM)과 검색 결과 재정렬(CPU 리랭커)은 필요할 때만 켭니다.
 
 <details>
 <summary><b>지금 상태와 기능 자세히</b> (<code>v0.4.0</code>)</summary>
@@ -91,6 +92,7 @@ autoetl analyze ./sales_data --out ./etl_plan       # 엑셀·CSV로 DB 설계
 autoetl load ./sales_data --db ./warehouse.sqlite   # DB에 적재
 autoetl index ./docs --out ./doc_index.sqlite       # 문서 색인
 autoetl query ./doc_index.sqlite "개인정보 보관 기간"  # 원문 검색
+autoetl folder sync                                  # 자료 폴더의 표는 DB에, 문서는 색인에
 ```
 
 ## 보안과 개인정보
@@ -229,13 +231,13 @@ CSV와 엑셀 표의 첫 줄은 열 제목으로 읽습니다. 첫 줄이 문서
 
 한국 DART와 미국 SEC의 공시 원본 ZIP을 인터넷 연결 없이 열어 표로 저장합니다. ZIP이나 ZIP이 든 폴더를 `autoetl load`에 주면 됩니다. 폴더에 CSV나 엑셀이 함께 있으면 그것도 저장합니다. 지금은 명령줄에서만 됩니다.
 
-- ZIP의 이름은 접수번호여야 합니다(`20260320000045.zip`, `0000320193-23-000106.zip`). 받는 일은 하지 않으니 ZIP은 미리 받아 두세요.
+- ZIP의 이름은 접수번호여야 합니다(`20260320000045.zip`, `0000320193-23-000106.zip`). 받는 일은 하지 않으니 ZIP은 미리 받아 두세요. DART에서 직접 받은 ZIP은 이름이 회사와 보고서로 되어 있으니 접수번호로 바꿔 주세요. 접수번호는 그 공시를 연 화면의 주소에서 `rcpNo=` 뒤에 있는 숫자 열네 자리입니다.
 - 공시는 `xbrl_filings`에, 공시에 적힌 값은 `xbrl_facts`에 들어갑니다. 정정공시까지 여러 번 낸 보고서는 `xbrl_latest_filings` 뷰가 볼 것 하나를 골라 줍니다.
 - 이미 저장한 공시는 다시 열지 않고, 열지 못한 공시가 있어도 나머지는 저장합니다.
 - 숫자는 부호와 단위를 바꾸지 않고 적힌 그대로 저장합니다.
 - 담당자나 임원의 이름과 연락처가 드는 문서 정보 계정은 저장하지 않습니다.
 
-아직 실제 공시로는 확인하지 못했고, 지어낸 공시로만 시험했습니다. 열지 못하거나 값이 다르면 알려 주세요. 열의 뜻은 [적재한 DB와 적재 계획의 형식](https://github.com/bullbearbull/AutomaticETL/blob/main/docs/loaded-database-format.md) 11절에 있습니다.
+한국 공시는 실제 공시 다섯 건으로 확인했고, 미국 공시는 아직 지어낸 공시로만 시험했습니다. 열지 못하거나 값이 다르면 알려 주세요. 열의 뜻은 [적재한 DB와 적재 계획의 형식](https://github.com/bullbearbull/AutomaticETL/blob/main/docs/loaded-database-format.md) 11절에 있습니다.
 
 #### 개인정보를 가리고 저장하기
 
@@ -426,7 +428,39 @@ autoetl query ./doc_index.sqlite "개인정보 암호화 보관 기간" \
 </details>
 
 <details>
-<summary><b>7. Python에서 불러 쓰기</b></summary>
+<summary><b>7. 자료 폴더 하나로 정리하기</b></summary>
+
+표와 문서를 폴더 하나에 넣어 두고 명령 하나로 정리합니다. CSV·TSV·엑셀은 SQLite DB에, 다른 문서는 검색용 색인에 들어갑니다. 폴더의 파일은 읽기만 하고, 옮기거나 고치지 않습니다.
+
+```bash
+autoetl folder sync                       # 새 파일과 바뀐 파일을 넣고, 넣은 것과 확인할 것을 보여 줌
+autoetl folder set ~/업무자료              # 다른 폴더 고르기(기본: 홈 폴더의 Automatics/자료)
+autoetl folder status                     # 폴더를 다시 살피지 않고 보기만 하기
+autoetl folder answer <번호> <답>          # 확인할 것에 답하기(번호와 답은 sync와 status가 보여 줌)
+autoetl folder retry                      # 넣지 못한 파일 다시 읽기
+autoetl folder rebuild                    # DB와 색인을 지우고 폴더의 파일로 새로 만들기
+```
+
+- **표에는 언제나 파일의 지금 내용이 들어 있습니다.** 파일이 바뀌면 그 파일의 표를 통째로 바꾸므로, 파일에서 지운 행은 DB에서도 없어집니다. 바뀐 파일을 읽지 못하면 앞의 내용이 그대로 남습니다.
+- **표 이름은 폴더와 파일, 시트 이름으로 짓습니다.** `영업/고객.csv`는 `영업_고객`, `창고.xlsx`의 `재고` 시트는 `창고_재고`입니다. 다른 파일이 이미 쓰는 이름이면 뒤에 번호를 붙입니다. 한 번 지은 이름은 파일 이름을 바꾸거나 파일을 옮겨도 그대로입니다.
+- **개인정보로 보이는 열은 가려서 넣습니다.** 그대로 넣으려면 `autoetl folder set --no-mask-pii`를 씁니다. 표마다 따로 넣기 때문에, 한 표에서는 코드로 바뀌고 다른 표에서는 일부 글자만 남아 두 표를 그 열로 이을 수 없는 때가 있습니다.
+- **내용이 같은 파일은 한 번만 넣습니다.**
+- 숨긴 파일, 바로가기(링크), 내려받는 중인 파일은 넣지 않습니다. 넣지 못한 파일은 까닭과 함께 보여 줍니다.
+
+저절로 정하기 어려운 것은 묻고, 답을 기억합니다.
+
+| 확인할 것 | 답 |
+| --- | --- |
+| 열이 같은 표가 둘 이상 있음(`매출_1월.csv`, `매출_2월.csv`) | `together`: 한 표로 잇고 어느 파일의 행인지 `원본_파일` 열에 적음. 나중에 넣은 `매출_3월.csv`도 묻지 않고 이음<br>`apart`: 파일마다 표를 따로 둠 |
+| 양식이나 보고서처럼 표로 보기 어려운 엑셀 | `table`: 표로 넣기, `document`: 문서로 검색하기, `leave`: 넣지 않기 |
+| 폴더에서 없어진 파일 | `remove`: DB와 색인에서 빼기, `keep`: 그대로 두기 |
+
+DB와 색인은 자료 폴더가 아니라 마스킹 키와 같은 사용자 설정 폴더의 `autoetl/folders`에 만들고, 자리는 `status`가 알려 줍니다. `AUTOETL_FOLDERS_DIR`로 다른 곳을 정할 수 있습니다. 표 사이의 연결(FK)은 아직 찾지 않습니다. 연결이 필요하면 `autoetl load`로 파일들을 함께 저장해 주세요.
+
+</details>
+
+<details>
+<summary><b>8. Python에서 불러 쓰기</b></summary>
 
 ```python
 import autoetl
@@ -453,7 +487,7 @@ batch = autoetl.parse_batch("./docs", "./batch_out", workers=4, resume=True)
 </details>
 
 <details>
-<summary><b>8. 환경 점검</b></summary>
+<summary><b>9. 환경 점검</b></summary>
 
 ```bash
 autoetl doctor

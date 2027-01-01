@@ -493,6 +493,52 @@ def test_filing_info_of_a_hand_placed_korean_zip(tmp_path: Path) -> None:
     assert info.amended is None
 
 
+def _old_korean_zip(folder: Path, document_info: str) -> Path:
+    """옛 한국 공시. 값 파일의 이름에 보고서의 기간이 아닌 날짜가 있다."""
+    body = (
+        document_info
+        + x.context("now", "2099-12-31", entity=x.DART_COMPANY)
+        + x.unit("krw", "iso4217:KRW")
+        + '<ifrs:Assets contextRef="now" unitRef="krw" decimals="0">1000</ifrs:Assets>'
+    )
+    namespaces = {"ifrs": x.OLD_IFRS, "dart-gcd": x.DART_GCD}
+    return x.write_zip(
+        folder / f"{x.DART_ID}.zip",
+        {f"{x.DART_COMPANY}_2091-05-24.xbrl": x.instance(body, namespaces)},
+    )
+
+
+def test_korean_filing_info_is_read_from_the_document_info(tmp_path: Path) -> None:
+    filing = open_filing(_old_korean_zip(tmp_path, x.dart_document_info()))
+    info = filing.info
+    assert (info.company_id, info.company_name) == ("00999999", "가나다전자")
+    assert (info.report, info.period_end) == ("사업보고서", date(2099, 12, 31))
+    # 정정이 아니라고 적힌 정정공시가 있어 믿을 수 없다.
+    assert info.amended is None
+    assert info.taxonomy == "ifrs/2010-04-30"
+    assert [(fact.account_id, fact.account_origin) for fact in filing.facts] == [
+        ("ifrs_Assets", "standard")
+    ]
+
+
+def test_date_in_an_old_korean_file_name_is_not_the_period(tmp_path: Path) -> None:
+    assert open_filing(_old_korean_zip(tmp_path, "")).info.period_end is None
+
+
+@pytest.mark.parametrize(
+    ("title", "report"),
+    [
+        ("3분기보고서", "분기보고서"),
+        ("반 기 보 고 서", "반기보고서"),
+        ("[기재정정]사업보고서", "사업보고서"),
+        ("그 밖의 문서", None),
+    ],
+)
+def test_korean_report_kind(tmp_path: Path, title: str, report: str | None) -> None:
+    path = _old_korean_zip(tmp_path, x.dart_document_info(title=title))
+    assert open_filing(path).info.report == report
+
+
 def test_cover_only_filing_has_no_facts_but_a_taxonomy(tmp_path: Path) -> None:
     body = x.context("c", "2099-01-01/2099-12-31") + (
         '<dei:DocumentType contextRef="c">10-K/A</dei:DocumentType>'

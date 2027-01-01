@@ -20,6 +20,8 @@ ACME = "http://www.example.com/20991231"
 IFRS = "http://xbrl.ifrs.org/taxonomy/2023-03-23/ifrs-full"
 DART = "http://dart.fss.or.kr/taxonomy/2023/dart"
 DART_GCD = "http://dart.fss.or.kr/taxonomy/2023/dart-gcd"
+#: 옛 한국 공시가 쓰는 IFRS 계정 체계의 주소.
+OLD_IFRS = "http://xbrl.iasb.org/taxonomy/2010-04-30/ifrs"
 ENTITY = f"http://dart.fss.or.kr/xbrl/entity{DART_COMPANY}"
 
 STANDARD_ROLE = "http://www.xbrl.org/2003/role/label"
@@ -194,6 +196,43 @@ def dart_zip(folder: Path, body: str, *, name: str = DART_ID, **extra: str | byt
     members: dict[str, str | bytes] = {f"{stem}.xbrl": instance(body, DART_NAMESPACES)}
     members.update({f"{stem}{key}": value for key, value in _with_suffix(extra).items()})
     return write_zip(folder / f"{name}.zip", members)
+
+
+def dart_document_info(
+    *,
+    title: str = "사업보고서",
+    period_end: str = "2099-12-31",
+    last_period_end: str = "2098-12-31",
+) -> str:
+    """한국 공시의 문서 정보. 이번 기보다 지난 기를, 한국어보다 영어를 먼저 적는다."""
+    year = "2099-01-01/2099-12-31"
+    this_report = "PeriodCoveredbytheReportofCurrentFiscalYearorQuarterorHalfYearMember"
+    axis = "dart-gcd:PeriodAxis"
+    return (
+        context("info", year, entity=DART_COMPANY)
+        + context(
+            "last",
+            year,
+            entity=DART_COMPANY,
+            members=member(axis, "dart-gcd:PeriodCoveredbyLastFiscalYearMember"),
+        )
+        + context(
+            "this", year, entity=DART_COMPANY, members=member(axis, f"dart-gcd:{this_report}")
+        )
+        + _document_fact("EntityRegistrantName", "info", "GND Electronics", "en")
+        + _document_fact("EntityRegistrantName", "info", "가나다전자", "ko")
+        + _document_fact("AuthorName", "info", "나담당", "ko")
+        + _document_fact("DocumentPeriodEndDate", "last", last_period_end)
+        + _document_fact("DocumentPeriodEndDate", "this", period_end)
+        + _document_fact("DocumentTitle", "this", "Annual Report", "en")
+        + _document_fact("DocumentTitle", "this", title, "ko")
+        + _document_fact("Amendment", "this", "false")
+    )
+
+
+def _document_fact(name: str, context_id: str, value: str, language: str | None = None) -> str:
+    lang = f' xml:lang="{language}"' if language is not None else ""
+    return f'<dart-gcd:{name} contextRef="{context_id}"{lang}>{value}</dart-gcd:{name}>'
 
 
 def _with_suffix(extra: dict[str, str | bytes]) -> dict[str, str | bytes]:

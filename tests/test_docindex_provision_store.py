@@ -222,7 +222,7 @@ def test_deleting_a_version_cascades_and_restores_the_remaining_timeline(tmp_pat
         previous_ids = {p.provision_id for p in index.list_provisions(old_id)}
         assert previous_ids
         assert index.list_provision_references(new_id)
-        index._delete_document(new_id)
+        index.delete_document(new_id)
         assert index.list_provisions(new_id) == []
         assert index.list_provision_references(new_id) == []
         remaining = index.list_provisions(old_id)

@@ -23,7 +23,6 @@ import json
 import os
 import re
 import shutil
-import sys
 import tempfile
 import threading
 import time
@@ -34,6 +33,8 @@ from contextlib import contextmanager, suppress
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeAlias, TypedDict, cast
+
+from autoetl.user_dirs import config_dir
 
 HistoryPolicy: TypeAlias = Literal["latest", "oldest"]
 _Entry: TypeAlias = dict[str, Any]
@@ -123,23 +124,12 @@ _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 
 
-def _platform_config_dir() -> Path:
-    """Return the per-user configuration folder, following the platform convention."""
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support"
-    if sys.platform == "win32":
-        appdata = os.environ.get("APPDATA")
-        return Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
-    xdg_config = os.environ.get("XDG_CONFIG_HOME")
-    return Path(xdg_config) if xdg_config else Path.home() / ".config"
-
-
 def history_dir() -> Path:
     """Return the override folder or the platform-specific default history folder."""
     override = os.environ.get("AUTOETL_HISTORY_DIR")
     if override:
         return Path(override).expanduser()
-    return _platform_config_dir() / "autoetl" / "history"
+    return config_dir() / "autoetl" / "history"
 
 
 def name_key(name: str) -> str:

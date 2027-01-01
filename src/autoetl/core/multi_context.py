@@ -24,7 +24,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import takewhile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import duckdb
 
@@ -57,7 +57,7 @@ from autoetl.core.csv_rows import (
 from autoetl.core.errors import InputError
 from autoetl.core.hangul import compose_hangul
 from autoetl.core.header_rows import column_titles, holds_codes, mostly_untitled
-from autoetl.core.naming import original_ident
+from autoetl.core.naming import ascii_lower, original_ident
 from autoetl.core.naming_english import english_ident
 from autoetl.core.personal_values import starts_with_a_person
 from autoetl.core.stages import (
@@ -78,7 +78,7 @@ from autoetl.core.stages.s00_ingest import (
 )
 
 if TYPE_CHECKING:
-    from autoetl.parser.contracts import ExtractedTable
+    from autoetl.parser.contracts import ExtractedTable, ParsedPage
 
 SUPPORTED_TABLE_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx"})
 _INTERNAL_SCHEMA_RE = re.compile(r"^t\d+$")
@@ -98,6 +98,31 @@ class NamedTableInput:
     source_path: str = "<memory>"
     sheet_name: str | None = None
     source_kind: TableSourceKind = TableSourceKind.EXTRACTED_TABLE
+
+
+@dataclass(frozen=True)
+class SheetTable:
+    """엑셀 시트에서 찾은, 자료 행이 있는 표 하나."""
+
+    position: int
+    titles: Sequence[Sequence[str]]
+    rows: Sequence[Sequence[str]]
+    has_merged_cells: bool
+
+
+class TableNaming(Protocol):
+    """파일 하나에서 찾은 표의 DB 이름을 부르는 쪽에서 정할 때 쓴다.
+
+    돌려준 이름은 고치지 않고 그대로 쓴다. ``None``이면 그 표를 저장하지 않는다.
+    """
+
+    def file_table(self) -> str:
+        """CSV·TSV 파일의 표 이름."""
+
+    def sheet_tables(
+        self, sheet: str, tables: Sequence[SheetTable], *, has_text: bool
+    ) -> Sequence[str | None]:
+        """시트에서 찾은 표마다의 이름. ``has_text``는 표 밖에 글이 있는지다."""
 
 
 def sanitize_table_names(
@@ -344,6 +369,82 @@ def _xlsx_table_names(
     return f"{xlsx_path.name}::{label}", raw_name
 
 
+@dataclass(frozen=True)
+class _SheetTableToStore:
+    """시트에서 찾은 표 가운데 저장할 것."""
+
+    display: str
+    raw_name: str
+    titles: list[list[str]]
+    rows: list[list[str]]
+    title_rows: int
+
+
+def _chosen_sheet_names(
+    naming: TableNaming,
+    sheet_title: str,
+    page: ParsedPage,
+    tables: Sequence[SheetTable],
+) -> dict[int, str]:
+    """부르는 쪽이 정한 표 이름. 키는 시트 안의 표 자리이고, 저장하지 않을 표는 없다."""
+    from autoetl.parser.contracts import ElementKind
+
+    has_text = any(block.kind is ElementKind.PARAGRAPH for block in page.blocks)
+    names = naming.sheet_tables(sheet_title, tables, has_text=has_text)
+    return {
+        table.position: name for table, name in zip(tables, names, strict=True) if name is not None
+    }
+
+
+def _sheet_tables_to_store(
+    xlsx_path: Path,
+    sheet_title: str,
+    page: ParsedPage,
+    *,
+    single_file_mode: bool,
+    warnings: list[str],
+    naming: TableNaming | None,
+) -> list[_SheetTableToStore]:
+    """시트의 표를 읽어 이름을 붙인다. 자료 행이 없는 표는 알리고 뺀다."""
+    tables = [t for t in page.tables if t.row_count > 0 and t.col_count > 0]
+    if not tables:
+        warnings.append(
+            f"{xlsx_path.name}::{sheet_title} 시트에 데이터 행이 있는 표가 없어 건너뛰었다."
+        )
+        return []
+    found: list[_SheetTableToStore] = []
+    seen: list[SheetTable] = []
+    for t_idx, table in enumerate(tables):
+        display, raw_name = _xlsx_table_names(
+            xlsx_path, sheet_title, t_idx, len(tables), single_file_mode=single_file_mode
+        )
+        titles, rows, title_rows = _titles_and_rows(table)
+        if not rows:
+            warnings.append(f"{display} 표에 데이터 행이 없어 건너뛰었다.")
+            continue
+        seen.append(SheetTable(len(found), titles, rows, table.has_merged_cells))
+        found.append(_SheetTableToStore(display, raw_name, titles, rows, title_rows))
+    if naming is None or not found:
+        return found
+    chosen = _chosen_sheet_names(naming, sheet_title, page, seen)
+    return [replace(found[position], raw_name=name) for position, name in chosen.items()]
+
+
+def _file_table_name(path: Path, naming: TableNaming | None) -> str:
+    return path.stem if naming is None else naming.file_table()
+
+
+def _stored_table_names(
+    raw_names: Sequence[str], naming: TableNaming | None, name_style: NameStyle
+) -> list[str]:
+    """DB에 쓸 표 이름. 부르는 쪽이 정한 이름은 그대로 쓰되, 겹치면 멈춘다."""
+    if naming is None:
+        return sanitize_table_names(raw_names, name_style=name_style)
+    if len({ascii_lower(name) for name in raw_names}) != len(raw_names):
+        raise InputError("표 이름이 서로 겹쳐 저장할 수 없다.")
+    return list(raw_names)
+
+
 def _stage_xlsx_tables(
     xlsx_path: Path,
     *,
@@ -351,6 +452,7 @@ def _stage_xlsx_tables(
     single_file_mode: bool,
     warnings: list[str],
     counter_start: int,
+    naming: TableNaming | None = None,
 ) -> list[_StagedTable]:
     """무의존성 `XlsxDocumentAdapter`로 `.xlsx` 시트별 표를 추출해 스테이징한다."""
     from autoetl.parser.adapters import ParseOptions, ParserInputError
@@ -372,25 +474,15 @@ def _stage_xlsx_tables(
             (b.text.strip() for b in page.blocks if b.text.strip()),
             f"sheet_{page.page}",
         )
-        non_empty_tables = [t for t in page.tables if t.row_count > 0 and t.col_count > 0]
-        if not non_empty_tables:
-            warnings.append(
-                f"{xlsx_path.name}::{sheet_title} 시트에 데이터 행이 있는 표가 없어 건너뛰었다."
-            )
-            continue
-
-        for t_idx, tbl in enumerate(non_empty_tables):
-            display, raw_table_name = _xlsx_table_names(
-                xlsx_path,
-                sheet_title,
-                t_idx,
-                len(non_empty_tables),
-                single_file_mode=single_file_mode,
-            )
-            titles, rows, title_rows = _titles_and_rows(tbl)
-            if not rows:
-                warnings.append(f"{display} 표에 데이터 행이 없어 건너뛰었다.")
-                continue
+        for table in _sheet_tables_to_store(
+            xlsx_path,
+            sheet_title,
+            page,
+            single_file_mode=single_file_mode,
+            warnings=warnings,
+            naming=naming,
+        ):
+            display, titles, rows = table.display, table.titles, table.rows
             headers = column_names(titles)
             untitled = mostly_untitled(titles, rows)
             csv_path, _ = _write_rows_to_temp_csv(
@@ -406,7 +498,7 @@ def _stage_xlsx_tables(
                 converted=True,
                 encoding="utf-8",
                 delimiter=",",
-                header_row_count=title_rows,
+                header_row_count=table.title_rows,
                 skip_lines=1,
                 header=[
                     h.replace("\r", " ").replace("\n", " ").strip() or f"col_{i + 1}"
@@ -415,13 +507,13 @@ def _stage_xlsx_tables(
                 row_count=len(rows),
                 size_bytes=doc.document.file_size_bytes,
                 applied_normalizations=["xlsx_sheet_extracted"],
-                warnings=title_row_warnings(display, title_rows, untitled),
+                warnings=title_row_warnings(display, table.title_rows, untitled),
                 upper_titles=[found[1:] for found in titles],
                 untitled=untitled,
             )
             staged.append(
                 _StagedTable(
-                    raw_name=raw_table_name,
+                    raw_name=table.raw_name,
                     display_name=display,
                     source_path=xlsx_path.name,
                     source_kind=TableSourceKind.XLSX_SHEET,
@@ -447,6 +539,7 @@ class MultiTableContext:
         memory_limit: str | None = None,
         threads: int | None = None,
         name_style: NameStyle | str = NameStyle.ORIGINAL,
+        naming: TableNaming | None = None,
     ) -> None:
         resolved_name_style = NameStyle(name_style)
         self._temp_dir = Path(tempfile.mkdtemp(prefix="autoetl-multi-duckdb-"))
@@ -491,6 +584,7 @@ class MultiTableContext:
                         single_file_mode=single_xlsx_mode,
                         warnings=self.warnings,
                         counter_start=xlsx_counter,
+                        naming=naming,
                     )
                     xlsx_counter += len(xlsx_tables)
                     for item in xlsx_tables:
@@ -510,7 +604,7 @@ class MultiTableContext:
                     kind = TableSourceKind.TSV if ext == ".tsv" else TableSourceKind.CSV
                     staged.append(
                         _StagedTable(
-                            raw_name=path.stem,
+                            raw_name=_file_table_name(path, naming),
                             display_name=path.name,
                             source_path=path.name,
                             source_kind=kind,
@@ -571,9 +665,8 @@ class MultiTableContext:
             if not staged:
                 raise InputError("적재할 유효한 테이블(데이터 행 ≥ 1)이 하나도 없다.")
 
-            safe_names = sanitize_table_names(
-                [item.raw_name for item in staged], name_style=resolved_name_style
-            )
+            raw_names = [item.raw_name for item in staged]
+            safe_names = _stored_table_names(raw_names, naming, resolved_name_style)
             self.connection = duckdb.connect(database=":memory:", config=config)
 
             for index, (item, safe_name) in enumerate(zip(staged, safe_names, strict=True)):
