@@ -126,3 +126,36 @@ def test_fullwidth_config_values_are_normalized() -> None:
         lang="\uff2b\uff2f\uff32\uff0b\uff25\uff2e\uff27", binary_path="/nonexistent/tesseract"
     )
     assert tesseract._requested_lang == "kor+eng"
+
+
+@pytest.mark.parametrize("strategy", [ParseStrategy.EMBEDDED_IMAGE_OCR, ParseStrategy.VLM_REGION])
+def test_markdown_only_vlm_result_is_kept(strategy: ParseStrategy) -> None:
+    """마크다운만 채운 VLM 성공 결과를 버리고 OCR로 바꾸지 않는다."""
+    only = VisionResult(adapter_name="vlm", succeeded=True, markdown="| 항목 | 값 |")
+    router = RoutedVisionAdapter(
+        ocr_adapter=_StubAdapter("ocr", _ok("ocr", "")),
+        vlm_adapter=_StubAdapter("vlm", only),
+        inject_ocr_hints_to_vlm=False,
+    )
+
+    result = router.parse_region(_request(strategy))
+
+    assert result.markdown == "| 항목 | 값 |"
+
+
+def test_empty_ocr_placeholder_still_falls_back_to_vlm() -> None:
+    """못 읽은 OCR의 안내 문구는 읽은 결과로 치지 않는다."""
+    empty = VisionResult(
+        adapter_name="ocr",
+        succeeded=True,
+        markdown="*(OCR 추출 텍스트 없음)*",
+        metadata={"empty_ocr": "true"},
+    )
+    router = RoutedVisionAdapter(
+        ocr_adapter=_StubAdapter("ocr", empty),
+        vlm_adapter=_StubAdapter("vlm", _ok("vlm", "차트 설명")),
+    )
+
+    result = router.parse_region(_request(ParseStrategy.EMBEDDED_IMAGE_OCR))
+
+    assert result.text == "차트 설명"

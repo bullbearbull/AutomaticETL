@@ -185,10 +185,12 @@ class Fit:
     def _moment(self, text: str) -> _Cell | None:
         kind, note = self.stored.kind, ""
         found: date | time | None
+        # Python 3.10은 소수 초가 여섯 자리를 넘으면 읽지 못해, 잘라서 읽고 원문으로 반올림한다.
+        clipped = _FRACTION_RE.sub(lambda match: match[0][:7], text)
         if kind is PhysicalType.TIME:
-            found = parse_temporal_time(text) if ":" in text else None
+            found = parse_temporal_time(clipped) if ":" in clipped else None
         else:
-            found, note = self._read_date(text)
+            found, note = self._read_date(clipped)
         # 시간대를 담지 않는 열에 시간대가 붙은 값을 넣으면 DB가 다른 시각으로 바꿀 수 있다.
         zoned = getattr(found, "tzinfo", None) is not None
         if found is None or (zoned and kind is not PhysicalType.TIMESTAMPTZ):

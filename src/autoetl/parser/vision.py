@@ -85,6 +85,16 @@ def _nfkc(text: str) -> str:
     return unicodedata.normalize("NFKC", text)
 
 
+def _has_content(result: VisionResult) -> bool:
+    """글자나 마크다운 가운데 하나라도 있으면 읽은 결과로 본다.
+
+    Tesseract는 글자를 못 읽으면 마크다운에 안내 문구를 넣고 `empty_ocr`를 남기므로 빼고 본다.
+    """
+    if result.text.strip():
+        return True
+    return bool(result.markdown.strip()) and result.metadata.get("empty_ocr") != "true"
+
+
 def _marker_positions(text: str, marker: str) -> list[int]:
     positions: list[int] = []
     search_position = 0
@@ -1190,7 +1200,7 @@ class RoutedVisionAdapter:
 
         if use_ocr_primary:
             ocr_res = self._run_ocr(request)
-            if ocr_res is not None and ocr_res.succeeded and ocr_res.text.strip():
+            if ocr_res is not None and ocr_res.succeeded and _has_content(ocr_res):
                 meta = {**ocr_res.metadata, "routed_via": "ocr_primary"}
                 return VisionResult(
                     adapter_name=ocr_res.adapter_name,
@@ -1200,7 +1210,7 @@ class RoutedVisionAdapter:
                     metadata=meta,
                 )
             vlm_res = self._run_vlm(request)
-            if vlm_res is not None and vlm_res.succeeded and vlm_res.text.strip():
+            if vlm_res is not None and vlm_res.succeeded and _has_content(vlm_res):
                 meta = {**vlm_res.metadata, "routed_via": "vlm_fallback"}
                 return VisionResult(
                     adapter_name=vlm_res.adapter_name,
@@ -1273,7 +1283,7 @@ class RoutedVisionAdapter:
                 )
 
         vlm_res = self._run_vlm(enriched_req)
-        if vlm_res is not None and vlm_res.succeeded and vlm_res.text.strip():
+        if vlm_res is not None and vlm_res.succeeded and _has_content(vlm_res):
             meta = {
                 **vlm_res.metadata,
                 "routed_via": "vlm_primary",
