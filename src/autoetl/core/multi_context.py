@@ -43,6 +43,7 @@ from autoetl.core.context import (
     RAW_TABLE,
     AnalysisContext,
     ContextColumn,
+    quote_identifier,
 )
 from autoetl.core.csv_rows import (
     RESAVE_CAUTION,
@@ -717,6 +718,14 @@ class MultiTableContext:
                 # 칸 수는 고르지만 따옴표가 표준과 달라 DuckDB가 읽지 못한 파일이다.
                 self.connection.execute(f"DROP TABLE IF EXISTS {RAW_TABLE}")
             else:
+                if len(slot.columns) == 1:
+                    # 한 열 파일은 DuckDB가 빈 줄을 값이 NULL인 행으로 읽는다.
+                    # probe는 빈 줄을 데이터 행으로 세지 않으므로 지운다
+                    # (따옴표로 감싼 빈 값 ''은 NULL이 아니라 남는다).
+                    self.connection.execute(
+                        f"DELETE FROM {RAW_TABLE} "
+                        f"WHERE {quote_identifier(slot.columns[0].column_id)} IS NULL"
+                    )
                 self._check_loaded_rows(slot, slot.spec.row_count)
                 return
         self._load_aligned_rows(slot, columns_spec)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import math
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,17 @@ from pathlib import Path
 from autoetl.parser.adapters import PageRenderer, ParserInputError, resolve_default_page_renderer
 from autoetl.parser.contracts import BBox
 from autoetl.parser.image_io import EncodedImage
+
+
+def _check_timeout(timeout_seconds: float) -> None:
+    """제한 시간이 0보다 큰 유한한 숫자인지 본다."""
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+    ):
+        raise ParserInputError("제한 시간은 0보다 큰 유한한 숫자여야 한다.")
 
 
 def find_libreoffice_binary(binary: str | None = None) -> str | None:
@@ -40,6 +52,7 @@ def convert_ppt_to_pptx(
 
     외부 프로세스 실행이 필요한 선택 기능으로, 호출자가 명시적으로 요청할 때만 동작한다.
     """
+    _check_timeout(timeout_seconds)
     src = Path(ppt_path)
     if not src.is_file():
         raise ParserInputError(f"변환할 PPT 파일이 존재하지 않는다: {src.name}")
@@ -72,8 +85,10 @@ def convert_ppt_to_pptx(
                 "--convert-to",
                 "pptx",
                 "--outdir",
-                str(target_dir),
-                str(src),
+                str(target_dir.resolve()),
+                # 대시로 시작하는 상대 경로가 옵션으로 읽히지 않게 절대 경로로 넘긴다.
+                # 결과 이름이 이 경로의 이름을 따르므로 심볼릭 링크는 풀지 않는다.
+                str(src.absolute()),
             ]
             try:
                 proc = subprocess.run(
@@ -119,6 +134,7 @@ class LibreOfficePptxRenderer:
         pdf_renderer: PageRenderer | None = None,
         timeout_seconds: float = 60.0,
     ) -> None:
+        _check_timeout(timeout_seconds)
         self._binary = find_libreoffice_binary(binary)
         self._pdf_renderer = (
             pdf_renderer if pdf_renderer is not None else resolve_default_page_renderer()

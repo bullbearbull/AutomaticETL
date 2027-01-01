@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import subprocess
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -74,6 +75,24 @@ _DEEPSEEK_DET_OPEN = "<|det|>"
 _DEEPSEEK_DET_CLOSE = "<|/det|>"
 _DEEPSEEK_STRAY_TAG_RE = re.compile(r"<\|/?(?:ref|det|grounding)\|>")
 _CUT_DET_TAIL_RE = re.compile(r"[\s0-9,.\[\]\-]*\Z")
+# 추론 모델이 본문 앞에 붙이는 생각 블록은 문서 내용이 아니다.
+_THINK_BLOCK_RE = re.compile(r"\A\s*<(think|thinking)>.*?</\1>\s*", re.DOTALL | re.IGNORECASE)
+_THINK_UNCLOSED_RE = re.compile(r"\A\s*<(?:think|thinking)>.*\Z", re.DOTALL | re.IGNORECASE)
+
+
+def _nfkc(text: str) -> str:
+    """전각 글자를 반각으로 접어 설정값을 같은 뜻으로 읽는다."""
+    return unicodedata.normalize("NFKC", text)
+
+
+def _has_content(result: VisionResult) -> bool:
+    """글자나 마크다운 가운데 하나라도 있으면 읽은 결과로 본다.
+
+    Tesseract는 글자를 못 읽으면 마크다운에 안내 문구를 넣고 `empty_ocr`를 남기므로 빼고 본다.
+    """
+    if result.text.strip():
+        return True
+    return bool(result.markdown.strip()) and result.metadata.get("empty_ocr") != "true"
 
 
 def _marker_positions(text: str, marker: str) -> list[int]:
@@ -203,19 +222,19 @@ def resolve_prompt_preset(
     if isinstance(preset, VisionPromptPreset):
         parsed = preset
     else:
-        norm = preset.strip().lower()
+        norm = _nfkc(preset).strip().lower()
         try:
             parsed = VisionPromptPreset(norm)
         except ValueError as exc:
             valid = ", ".join(p.value for p in VisionPromptPreset)
             raise ParserInputError(
-                f"지원하지 않는 비전 프롬프트 프리셋이다: '{preset}' (지원: {valid})"
+                f"지원하지 않는 비전 프롬프트 프리셋이다. (지원: {valid})"
             ) from exc
 
     if parsed is not VisionPromptPreset.AUTO:
         return parsed
 
-    lower_model = model.strip().lower().replace("_", "-")
+    lower_model = re.sub(r"[\s_-]+", "-", _nfkc(model).strip().lower())
     if "glm-ocr" in lower_model:
         return VisionPromptPreset.GLM_OCR
     if "paddleocr-vl" in lower_model:
@@ -228,6 +247,10 @@ def resolve_prompt_preset(
 def _clean_vlm_output(content: str, preset: VisionPromptPreset) -> str:
     """OCR 특화 모델 출력의 특수 태그(예: DeepSeek grounding 태그)를 정리한다."""
     cleaned = content.strip()
+    while _THINK_BLOCK_RE.match(cleaned):
+        cleaned = _THINK_BLOCK_RE.sub("", cleaned, count=1).strip()
+    if _THINK_UNCLOSED_RE.match(cleaned):
+        return ""
     if preset is VisionPromptPreset.DEEPSEEK_OCR:
         cleaned = _strip_deepseek_grounding_tags(cleaned)
         cleaned = _drop_cut_det_fragment(cleaned)
@@ -359,7 +382,8 @@ def build_vision_prompts(
             return None, "<|grounding|>Convert the document to markdown."
         return None, "Free OCR."
 
-    is_ko = language.lower().startswith("ko")
+    lang_norm = _nfkc(language).strip().lower()
+    is_ko = lang_norm.startswith(("ko", "한국어", "korean"))
     if is_ko:
         system = (
             "당신은 문서 구조 복원 전문 VLM 파서다. 이미지에 실제로 보이는 내용만 "
@@ -553,7 +577,9 @@ class TesseractOcrAdapter:
         strict_lang: bool = False,
     ) -> None:
         self._binary = binary_path or shutil.which("tesseract")
-        self._requested_lang = lang.strip() or "eng"
+        # 대문자로만 적은 언어 코드는 소문자로 읽는다. `Hangul` 같은 문자 체계 이름은 그대로 둔다.
+        parts = _nfkc(lang).strip().split("+")
+        self._requested_lang = "+".join(p.lower() if p.isupper() else p for p in parts) or "eng"
         self._psm = psm
         self._min_word_confidence = max(0.0, min(100.0, float(min_word_confidence)))
         self._timeout_sec = max(1.0, float(timeout_sec))
@@ -1174,7 +1200,7 @@ class RoutedVisionAdapter:
 
         if use_ocr_primary:
             ocr_res = self._run_ocr(request)
-            if ocr_res is not None and ocr_res.succeeded:
+            if ocr_res is not None and ocr_res.succeeded and _has_content(ocr_res):
                 meta = {**ocr_res.metadata, "routed_via": "ocr_primary"}
                 return VisionResult(
                     adapter_name=ocr_res.adapter_name,
@@ -1184,7 +1210,7 @@ class RoutedVisionAdapter:
                     metadata=meta,
                 )
             vlm_res = self._run_vlm(request)
-            if vlm_res is not None:
+            if vlm_res is not None and vlm_res.succeeded and _has_content(vlm_res):
                 meta = {**vlm_res.metadata, "routed_via": "vlm_fallback"}
                 return VisionResult(
                     adapter_name=vlm_res.adapter_name,
@@ -1192,6 +1218,27 @@ class RoutedVisionAdapter:
                     text=vlm_res.text,
                     markdown=vlm_res.markdown,
                     metadata=meta,
+                    error=vlm_res.error,
+                )
+            if ocr_res is not None and ocr_res.succeeded:
+                # 빈 OCR 성공은 VLM도 읽지 못했을 때만 그대로 돌려준다.
+                meta = {**ocr_res.metadata, "routed_via": "ocr_primary"}
+                if vlm_res is not None and vlm_res.error:
+                    meta["vlm_error"] = vlm_res.error
+                return VisionResult(
+                    adapter_name=ocr_res.adapter_name,
+                    succeeded=True,
+                    text=ocr_res.text,
+                    markdown=ocr_res.markdown,
+                    metadata=meta,
+                )
+            if vlm_res is not None:
+                return VisionResult(
+                    adapter_name=vlm_res.adapter_name,
+                    succeeded=vlm_res.succeeded,
+                    text=vlm_res.text,
+                    markdown=vlm_res.markdown,
+                    metadata={**vlm_res.metadata, "routed_via": "vlm_fallback"},
                     error=vlm_res.error,
                 )
             if ocr_res is not None:
@@ -1236,7 +1283,7 @@ class RoutedVisionAdapter:
                 )
 
         vlm_res = self._run_vlm(enriched_req)
-        if vlm_res is not None and vlm_res.succeeded:
+        if vlm_res is not None and vlm_res.succeeded and _has_content(vlm_res):
             meta = {
                 **vlm_res.metadata,
                 "routed_via": "vlm_primary",
@@ -1301,7 +1348,7 @@ def create_vision_adapter(
 
     지원 프로바이더: `none`, `tesseract`, `openai-compat`, `ollama`, `hybrid`.
     """
-    norm = provider.strip().lower()
+    norm = _nfkc(provider).strip().lower()
     if norm in ("", "none", "noop"):
         return NoopVisionAdapter()
     if norm == "tesseract":
@@ -1346,6 +1393,5 @@ def create_vision_adapter(
         return RoutedVisionAdapter(ocr_adapter=ocr, vlm_adapter=vlm)
 
     raise ParserInputError(
-        f"지원하지 않는 비전 어댑터다: '{provider}' "
-        "(지원: none, tesseract, openai-compat, ollama, hybrid)"
+        "지원하지 않는 비전 어댑터다. (지원: none, tesseract, openai-compat, ollama, hybrid)"
     )

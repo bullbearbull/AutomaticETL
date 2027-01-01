@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import Field, NonNegativeInt
+from pydantic import Field, NonNegativeInt, model_validator
 
 from autoetl.contracts.common import (
     CONTRACTS_VERSION,
@@ -48,6 +48,15 @@ class TargetColumn(ContractModel):
     )
     key_hash_currency: bool = Field(default=False, description="통화 형식 정수 키의 정규화 여부")
     description: str = Field(default="")
+
+    @model_validator(mode="after")
+    def _check_precision_scale(self) -> TargetColumn:
+        """자릿수는 둘 다 적거나 둘 다 비우고, 소수 자릿수는 전체를 넘지 않는다."""
+        if (self.precision is None) != (self.scale is None):
+            raise ValueError("전체 자릿수와 소수 자릿수는 함께 적어야 합니다")
+        if self.precision is not None and self.scale is not None and self.scale > self.precision:
+            raise ValueError("소수 자릿수는 전체 자릿수를 넘을 수 없습니다")
+        return self
 
 
 class TargetTable(ContractModel):
@@ -120,7 +129,7 @@ class Scorecard(ContractModel):
 
 class RankedCandidate(ContractModel):
     candidate_id: str
-    rank: NonNegativeInt
+    rank: int = Field(ge=1, description="1부터 매기는 순위")
     reasons: list[Evidence] = Field(min_length=1, description="점수표 항목을 인용한 사유")
 
 
@@ -132,6 +141,19 @@ class Recommendation(ContractModel):
     recommended_id: str
     tradeoffs: str = Field(description="후보 간 장단점 요약")
     caution: str = Field(default="", description="선택 전 확인할 사항")
+
+    @model_validator(mode="after")
+    def _check_ranking(self) -> Recommendation:
+        """후보와 순위는 겹치지 않고, 권고 후보는 순위 안에 있어야 한다."""
+        candidate_ids = [item.candidate_id for item in self.ranking]
+        if len(set(candidate_ids)) != len(candidate_ids):
+            raise ValueError("순위에 같은 후보가 두 번 나올 수 없습니다")
+        ranks = [item.rank for item in self.ranking]
+        if len(set(ranks)) != len(ranks):
+            raise ValueError("순위에 같은 순위가 두 번 나올 수 없습니다")
+        if self.recommended_id not in candidate_ids:
+            raise ValueError("권고 후보는 순위 안에 있어야 합니다")
+        return self
 
 
 class SchemaModification(ContractModel):

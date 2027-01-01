@@ -86,10 +86,13 @@ class XlsxDocumentAdapter:
             file_sha256 = pkg.sha256
 
         if options.pages is not None:
+            # 빈 선택과 정수가 아닌 번호는 범위 검사 전에 입력 오류로 거절한다.
+            if not options.pages or any(type(p) is not int for p in options.pages):
+                raise ParserInputError("선택한 시트 번호가 올바르지 않다.")
             invalid = [p for p in options.pages if p < 1 or p > total_sheets]
             if invalid:
                 raise ParserInputError(
-                    f"선택한 시트 번호가 워크북 범위(1~{total_sheets})를 벗어났다: {invalid}"
+                    f"선택한 시트 번호가 워크북 범위(1~{total_sheets})를 벗어났다."
                 )
             selected_set = set(options.pages)
             target_pages = [p for p in raw_pages if p.page_number in selected_set]

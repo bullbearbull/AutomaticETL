@@ -14,6 +14,7 @@ from pathlib import Path
 # Flate 해제 시 압축 폭탄(수 KB → 수 GB)을 막기 위한 상한.
 _MAX_PDF_IMAGE_STREAM_BYTES = 64 * 1024 * 1024  # 해제 후 스트림 크기 상한(64 MiB)
 _MAX_PDF_FLATE_LAYERS = 4  # 허용하는 최대 Flate 계층 수
+_MAX_PNG_DECODED_BYTES = 256 * 1024 * 1024  # PNG 해제 후 스캔라인 크기 상한(256 MiB)
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,9 @@ def decode_pdf_image_stream(
                 return None
             if decompressor.unconsumed_tail or not decompressor.eof:
                 return None
+        # 빈 바이트를 그림으로 돌려주면 렌더러 폴백을 못 탄다.
+        if not data:
+            return None
         extension = ".jp2" if last_filter == "/JPXDecode" else ".jpg"
         return EncodedImage(data=data, extension=extension, width=width, height=height)
 
@@ -168,11 +172,56 @@ def decode_pdf_image_stream(
     return None
 
 
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """글자를 UTF-8 바이트 한도 안에서 자른다."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _safe_image_stem(stem: str) -> str:
+    """파일 이름에 쓸 수 있는 글자만 남긴다."""
+    safe_stem = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in stem)
+    if not safe_stem:
+        safe_stem = "image"
+    # 윈도우에서 쓸 수 없는 예약 이름은 뒤에 밑줄을 붙여 피한다.
+    if safe_stem.upper() in {"CON", "PRN", "AUX", "NUL"} or (
+        len(safe_stem) == 4
+        and safe_stem[:3].upper() in {"COM", "LPT"}
+        and safe_stem[3] in "123456789"
+    ):
+        safe_stem += "_"
+    return safe_stem
+
+
+def _safe_image_suffix(extension: str) -> str:
+    """확장자에 경로 구분자가 섞여도 저장 폴더 밖으로 나가지 않게 한다."""
+    safe_ext = "".join(ch if ch.isalnum() or ch == "." else "_" for ch in extension)
+    safe_ext = safe_ext.strip(".")
+    return f".{_truncate_utf8(safe_ext, 31)}" if safe_ext else ""
+
+
 def save_encoded_image(image: EncodedImage, target_dir: Path, stem: str) -> Path:
     """이미지를 지정 디렉터리에 UTF-8 경로로 안전하게 저장한다."""
     target_dir.mkdir(parents=True, exist_ok=True)
-    safe_stem = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in stem)
-    out_path = target_dir / f"{safe_stem}{image.extension}"
+    safe_stem = _safe_image_stem(stem)
+    safe_ext = _safe_image_suffix(image.extension)
+    suffix = 1
+    while True:
+        tail = "" if suffix == 1 else f"-{suffix}"
+        name_stem = _truncate_utf8(safe_stem, 255 - len(safe_ext.encode("utf-8")) - len(tail))
+        out_path = target_dir / f"{name_stem}{tail}{safe_ext}"
+        if not out_path.exists() and not out_path.is_symlink():
+            break
+        # 같은 내용이 이미 있으면 그 자리를 쓰고, 다르면 앞 그림을 덮지 않는다.
+        if (
+            out_path.is_file()
+            and out_path.stat().st_size == len(image.data)
+            and out_path.read_bytes() == image.data
+        ):
+            return out_path
+        suffix += 1
     out_path.write_bytes(image.data)
     return out_path
 
@@ -315,15 +364,27 @@ def decode_png(data: bytes) -> DecodedImage | None:
     if color_type not in (0, 2, 3, 4, 6):
         return None
 
+    # 풀린 크기를 먼저 재어 압축 폭탄이 메모리를 다 쓰기 전에 거절한다.
+    ch_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    ch = ch_map[color_type]
+    if bit_depth == 8:
+        row_bytes = width * ch
+    elif bit_depth == 1 and color_type == 0:
+        row_bytes = (width + 7) // 8
+    else:
+        return None
+    expected = (row_bytes + 1) * height
+    if expected > _MAX_PNG_DECODED_BYTES:
+        return None
+    decompressor = zlib.decompressobj()
     try:
-        raw = zlib.decompress(b"".join(idat_parts))
+        raw = decompressor.decompress(b"".join(idat_parts), expected + 1)
     except zlib.error:
+        return None
+    if decompressor.unconsumed_tail or not decompressor.eof:
         return None
 
     if bit_depth == 8:
-        ch_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
-        ch = ch_map[color_type]
-        row_bytes = width * ch
         unfiltered = _unfilter_scanlines(raw, height=height, row_bytes=row_bytes, bpp=ch)
         if unfiltered is None:
             return None

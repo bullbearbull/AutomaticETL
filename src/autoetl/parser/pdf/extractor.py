@@ -73,7 +73,8 @@ class _ShownRun:
     glyph_cuts: list[tuple[int, float]] = field(default_factory=list)
     space_cuts: list[tuple[int, float]] = field(default_factory=list)
     td_lead: tuple[float, float] | None = None
-    td_jumps: list[tuple[float, float]] = field(default_factory=list)
+    # Td/Tm 점프: (점프 전까지 그린 공백 아닌 글자 수, 새 x, 새 y)
+    td_jumps: list[tuple[int, float, float]] = field(default_factory=list)
 
 
 def _uses_two_byte_codes(font_dict: Any) -> bool:
@@ -942,7 +943,7 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
                 if not run.nonspace_count and dx >= max(12.0, eff_fs * 1.1):
                     run.td_lead = (new_trm[4], new_trm[5])
                 elif run.nonspace_count and dx >= max(24.0, eff_fs * 2.2):
-                    run.td_jumps.append((new_trm[4], new_trm[5]))
+                    run.td_jumps.append((run.nonspace_count, new_trm[4], new_trm[5]))
 
     _WINGDING_BULLETS = frozenset({"n", "l", "u", "v", "q", "p", "Ÿ", "Ø", "§", "¨", "ü", "þ", "w"})
 
@@ -1198,8 +1199,14 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
                 valid_cuts.sort(key=lambda item: item[0])
                 cur_x = base_x
                 start_i = 0
-                em_scale = eff_size * (
-                    scale_x / scale_y if scale_x > 1e-4 and scale_y > 1e-4 else 1.0
+                # Tz 수평 축척은 글자 폭처럼 TJ 점프 거리에도 곱해진다.
+                tc_scale = last_draw_h_scale / 100.0
+                if not 0.1 <= tc_scale <= 5.0:
+                    tc_scale = 1.0
+                em_scale = (
+                    eff_size
+                    * (scale_x / scale_y if scale_x > 1e-4 and scale_y > 1e-4 else 1.0)
+                    * tc_scale
                 )
                 for pos, jump_em in valid_cuts:
                     if pos < start_i:
@@ -1243,12 +1250,64 @@ def extract_page_primitives(page: pypdf.PageObject, page_number: int) -> RawPage
                     )
                 return
 
-        # 2) 같은 글꼴에서 Td/Tm 수평 대점프로 합쳐진 두 셀 문자열 분할(예: ' (1) AI ')
-        td_jumps = [(a, b) for a, b in run.td_jumps if a > base_x + 12.0]
+        # 2) 같은 글꼴에서 Td/Tm 수평 대점프로 합쳐진 셀 문자열 분할(예: ' (1) AI ')
+        td_jumps = [(cut, jx, jy) for cut, jx, jy in run.td_jumps if jx > base_x + 12.0]
         if orientation == 0 and td_jumps and len(cleaned.strip().split()) >= 2:
-            tokens = cleaned.strip().split()
+            body_td = cleaned.strip()
+            nonspace_pos = [i for i, ch in enumerate(body_td) if ch != " "]
+            # 점프한 자리까지 그린 글자 수로 나누면 여러 낱말인 셀도 제자리에 놓인다.
+            if len(nonspace_pos) == run.nonspace_count:
+                cuts: list[tuple[int, float, float]] = []
+                for cut, jump_x, jump_y in td_jumps:
+                    if 1 <= cut < len(nonspace_pos):
+                        cuts.append((nonspace_pos[cut - 1] + 1, jump_x, jump_y))
+                if cuts:
+                    cuts.sort(key=lambda item: item[0])
+                    cur_x, cur_y = base_x, base_y
+                    start_i = 0
+                    for pos, jump_x, jump_y in cuts:
+                        if pos < start_i:
+                            continue
+                        chunk = body_td[start_i:pos].strip()
+                        if chunk:
+                            _emit_single_span(
+                                chunk,
+                                cur_x,
+                                cur_y,
+                                eff_size,
+                                scale_x,
+                                scale_y,
+                                orientation,
+                                font_name,
+                                font_dict,
+                                is_bold,
+                                is_italic,
+                                allow_pen_advance=(allow_pen and start_i == 0),
+                            )
+                        cur_x, cur_y = jump_x, jump_y
+                        start_i = pos
+                        while start_i < len(body_td) and body_td[start_i] == " ":
+                            start_i += 1
+                    tail = body_td[start_i:].strip()
+                    if tail:
+                        _emit_single_span(
+                            tail,
+                            cur_x,
+                            cur_y,
+                            eff_size,
+                            scale_x,
+                            scale_y,
+                            orientation,
+                            font_name,
+                            font_dict,
+                            is_bold,
+                            is_italic,
+                            allow_pen_advance=False,
+                        )
+                    return
             if len(td_jumps) == 1:
-                jump_x, jump_y = td_jumps[0]
+                jump_x, jump_y = td_jumps[0][1], td_jumps[0][2]
+                tokens = body_td.split()
                 left_txt = " ".join(tokens[:-1])
                 right_txt = tokens[-1]
                 _emit_single_span(

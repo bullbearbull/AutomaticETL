@@ -280,7 +280,8 @@ def _closing_quotes(
 
 def _opened_a_field(line: str, index: int, *, delimiter: str) -> bool:
     """`index`의 따옴표가 칸을 여는 자리에 있고 그 뒤에 글자가 이어지는가."""
-    before = line[:index].rstrip(" \t")
+    # 닫는 따옴표 앞에서도 구분자가 아닌 빈칸만 지운다. 구분자인 탭은 남긴다.
+    before = line[:index].rstrip(" \t".replace(delimiter, ""))
     rest = line[index + 1 :]
     # 닫는 따옴표 뒤의 빈칸만 있는 것은 글이 이어진 것이 아니다. 구분자인 탭은 남긴다.
     after = rest.lstrip(" \t".replace(delimiter, ""))

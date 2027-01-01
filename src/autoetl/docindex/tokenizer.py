@@ -12,8 +12,8 @@ import unicodedata
 
 _WORD_RE = re.compile(r"[0-9A-Za-z가-힣]+(?:[-_./][0-9A-Za-z가-힣]+)*")
 _ASCII_RUN_RE = re.compile(r"[0-9a-z]+")
-_DECIMAL_PREFIX_RE = re.compile(r"([0-9]+)\.([0-9]+)")
-_THOUSANDS_RE = re.compile(r"(?<![0-9,.])[0-9]{1,3}(?:,[0-9]{3})+(?![0-9]|,[0-9])")
+_DECIMAL_RE = re.compile(r"([0-9]+)\.([0-9]+)")
+_THOUSANDS_RE = re.compile(r"(?<![0-9.])(?<![0-9],)[0-9]{1,3}(?:,[0-9]{3})+(?![0-9]|,[0-9])")
 _HANGUL_RUN_RE = re.compile(r"[가-힣]{2,}")
 _STOPWORDS = frozenset(
     {
@@ -58,19 +58,18 @@ def extract_index_tokens(text: str) -> list[str]:
         tokens.append(raw)
         word_parts = {raw}
         # 소수 뒤에 단위가 붙으면 소수 전체를 색인하고 소수 부분만 떼지 않는다.
-        decimal = _DECIMAL_PREFIX_RE.match(raw)
-        has_unit = (
-            decimal is not None and decimal.end() < len(raw) and raw[decimal.end()] not in "-_./"
-        )
-        fraction_start = decimal.start(2) if has_unit and decimal is not None else -1
-        if has_unit and decimal is not None:
-            tokens.append(decimal.group(0))
-            word_parts.add(decimal.group(0))
+        fraction_starts: set[int] = set()
+        for decimal in _DECIMAL_RE.finditer(raw):
+            if decimal.end() < len(raw) and raw[decimal.end()] not in "-_./":
+                fraction_starts.add(decimal.start(2))
+                if decimal.group(0) not in word_parts:
+                    tokens.append(decimal.group(0))
+                    word_parts.add(decimal.group(0))
         # 하이픈·점·슬래시로 이어진 코드/식별자는 하위 조각도 함께 색인
         if any(sep in raw for sep in ("-", "_", ".", "/")):
             for part_match in re.finditer(r"[^_./-]+", raw):
                 part = part_match.group(0)
-                if part_match.start() == fraction_start:
+                if part_match.start() in fraction_starts:
                     continue
                 if len(part) >= 2 and part not in word_parts:
                     tokens.append(part)
@@ -78,7 +77,7 @@ def extract_index_tokens(text: str) -> list[str]:
         # 한글 바로 옆에 붙은 영문·숫자 구간도 질의에서 찾을 수 있게 함께 색인
         for part_match in _ASCII_RUN_RE.finditer(raw):
             part = part_match.group(0)
-            if part_match.start() == fraction_start:
+            if part_match.start() in fraction_starts:
                 continue
             if len(part) >= 2 and part not in word_parts:
                 tokens.append(part)

@@ -40,7 +40,7 @@ class ChunkOptions:
 
 def estimate_token_count(text: str) -> int:
     """한국어/CJK(~2자/토큰)와 영문/숫자(~4자/토큰) 비율을 반영한 경량 토큰 추정."""
-    if not text:
+    if not text or not text.strip():
         return 0
     cjk_chars = 0
     other_chars = 0
@@ -134,6 +134,10 @@ def _split_table_markdown_preserving_rows(
     prefix_lines: list[str] = []
     if table.caption:
         prefix_lines.extend([f"*{table.caption}*", ""])
+    elif table.continued_from_table_id:
+        prefix_lines.extend(
+            [f"*(이전 페이지 표 `{table.continued_from_table_id}`에서 이어짐)*", ""]
+        )
     hdr_line = "| " + " | ".join(_escape_md_cell(h) for h in headers) + " |"
     sep_line = "| " + " | ".join("---" for _ in range(n_cols)) + " |"
     header_block = "\n".join([*prefix_lines, hdr_line, sep_line])

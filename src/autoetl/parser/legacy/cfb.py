@@ -487,10 +487,14 @@ def _wrap_dib_as_bmp(dib_bytes: bytes) -> bytes:
     if len(dib_bytes) < 40:
         return dib_bytes
     bit_count = struct.unpack_from("<H", dib_bytes, 14)[0]
+    compression = struct.unpack_from("<I", dib_bytes, 16)[0]
     colors_used = struct.unpack_from("<I", dib_bytes, 32)[0]
     palette_bytes = 0
     if bit_count <= 8:
         palette_bytes = (colors_used if colors_used > 0 else (1 << bit_count)) * 4
+    elif compression == 3 and header_size == 40:
+        # BI_BITFIELDS는 40바이트 헤더 뒤에 색 마스크 3개(12바이트)가 붙는다.
+        palette_bytes = 12
     pixel_offset = 14 + header_size + palette_bytes
     file_size = 14 + len(dib_bytes)
     return struct.pack("<2sIHHI", b"BM", file_size, 0, 0, pixel_offset) + dib_bytes
@@ -531,6 +535,20 @@ def _tiff_dimensions(data: bytes) -> tuple[int | None, int | None]:
     if width and height:
         return width, height
     return None, None
+
+
+def _png_end_offset(blob: bytes, start: int) -> int | None:
+    """PNG 서명 위치에서 청크를 따라가 IEND 청크가 끝나는 위치를 돌려준다."""
+    pos = start + 8
+    while pos + 8 <= len(blob):
+        chunk_len = int(struct.unpack_from(">I", blob, pos)[0])
+        chunk_end = pos + 12 + chunk_len
+        if chunk_end > len(blob):
+            return None
+        if blob[pos + 4 : pos + 8] == b"IEND":
+            return chunk_end
+        pos = chunk_end
+    return None
 
 
 def extract_officeart_blips(
@@ -614,10 +632,12 @@ def extract_officeart_blips(
         idx = blob.find(b"\x89PNG\r\n\x1a\n", scan)
         if idx < 0:
             break
-        iend = blob.find(b"IEND", idx + 8)
-        if iend < 0 or iend + 8 > n:
-            break
-        end_pos = iend + 8
+        # 글자 청크 안의 "IEND"를 끝으로 오인하지 않게 청크를 하나씩 건너뛴다.
+        end_pos = _png_end_offset(blob, idx)
+        if end_pos is None:
+            # 서명처럼 보이는 바이트일 수 있으니 그 뒤에서 계속 찾는다.
+            scan = idx + 8
+            continue
         if end_pos - idx <= MAX_MEDIA_BYTES:
             img_bytes = blob[idx:end_pos]
             px_w, px_h = probe_image_dimensions(img_bytes, ".png")

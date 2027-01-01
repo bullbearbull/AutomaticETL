@@ -34,8 +34,9 @@ _ARTICLE = re.compile(_ARTICLE_FORM.format(digits=_ASCII_DIGITS.pattern))
 # Match fullwidth article labels in-place so commencement evidence keeps the original text.
 _ARTICLE_TEXT = _ARTICLE_FORM.format(digits=r"[0-9\uff10-\uff19]+")
 _SUPPLEMENT = re.compile(
-    r"^부\s*칙(?=$|\s|[<(\[\u3014])"
+    r"^부\s*칙(?=$|\s|[<(\[\u3014:.。])\s*[:]?"
     r"(?:\s*(?:<[^>]*>|\([^)]*\)|\[[^\]]*\]|\u3014[^\u3015]*\u3015))*"
+    r"\s*[:.。]?"
 )
 _ANNEX = re.compile(r"^별\s*[표지](?=$|\s|[0-9<(\[\u3014])")
 _ARTICLE_HEADING = rf"{_ARTICLE_TEXT}\s*[(\uff08][^)\uff09\n]*[)\uff09]\s*"
@@ -48,10 +49,14 @@ _DOCUMENT_SUBJECT = (
 _QUOTE_PAIRS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "「": "」", "『": "』"}
 _QUOTE_OPENERS = re.compile(f"[{re.escape(''.join(_QUOTE_PAIRS))}]")
 _ASCII_ALNUM = frozenset(ascii_letters + digits)
-_TARGET_TEXT = (
+_TARGET_ITEM = (
     rf"{_ARTICLE_TEXT}(?:\s*부터\s*{_ARTICLE_TEXT}\s*까지"
-    rf"|\s*내지\s*{_ARTICLE_TEXT}(?:\s*까지)?"
-    rf"|(?:\s*(?:및|와|과|또는|·|,)\s*{_ARTICLE_TEXT})*)"
+    rf"|\s*내지\s*{_ARTICLE_TEXT}(?:\s*까지)?)?"
+)
+_TARGET_TEXT = rf"{_TARGET_ITEM}(?:\s*(?:및|와|과|또는|·|,)\s*{_TARGET_ITEM})*"
+_TARGET_ITEM_COMPACT = re.compile(
+    rf"(?P<first>{_ARTICLE.pattern})(?:부터(?P<range_end>{_ARTICLE.pattern})까지"
+    rf"|내지(?P<naeji_end>{_ARTICLE.pattern})(?:까지)?)?"
 )
 _TARGETS = "targets"
 _RULE_PREFIX = (
@@ -63,9 +68,10 @@ _RULE_PREFIX = (
 )
 _RULE_END = r"(?=[ \t]*(?:[.。!?;]|$))"
 _START_RULE = re.compile(
-    rf"{_RULE_PREFIX}(?:(?P<date>{_DATE_TEXT})|(?P<same>공포한\s*날|공포\s*일)"
+    rf"{_RULE_PREFIX}(?:(?:(?P<date>{_DATE_TEXT})|(?P<same>공포한\s*날|공포\s*일)"
     rf"|공포\s*후\s*(?P<count>[0-9\uff10-\uff19]+)\s*(?P<unit>년|개월|일)\s*(?:이|가)?\s*"
-    rf"(?:경과한|지난)\s*날)\s*부터\s*시행(?:한다|합니다){_RULE_END}",
+    rf"(?:경과한|지난)\s*날)\s*부터|(?P<simultaneous>공포와\s*동시에))"
+    rf"\s*시행(?:한다|합니다){_RULE_END}",
     re.MULTILINE,
 )
 _END_RULE = re.compile(
@@ -242,7 +248,7 @@ def _promulgation_date(lines: Sequence[str]) -> tuple[date | None, bool]:
 def _start_value(match: re.Match[str], promulgation: date | None) -> date | None:
     if match.group("date"):
         return _date_from_text(match.group("date"))
-    if promulgation is None or match.group("same"):
+    if promulgation is None or match.group("same") or match.group("simultaneous"):
         return promulgation
     try:
         count = int(match.group("count"))
@@ -411,6 +417,31 @@ def _article_labels(provisions: Sequence[Provision]) -> dict[str, tuple[tuple[in
     return labels
 
 
+def _target_labels(
+    target_text: str, labels: dict[str, tuple[tuple[int, str], ...]]
+) -> tuple[list[str], set[str]]:
+    """조항 나열과 범위를 조 번호로 펼친다. 거꾸로 적은 범위의 양 끝은 따로 돌려준다."""
+    targets: list[str] = []
+    backwards: set[str] = set()
+    target_text = unicodedata.normalize("NFKC", target_text)
+    for item in _TARGET_ITEM_COMPACT.finditer(re.sub(r"\s+", "", target_text)):
+        endpoints = [
+            _ASCII_DIGITS.sub(lambda number: number[0].lstrip("0") or "0", label)
+            for label in (item["first"], item["range_end"] or item["naeji_end"])
+            if label is not None
+        ]
+        if len(endpoints) == 1:
+            targets.extend(endpoints)
+            continue
+        left, right = (_article_order(label) for label in endpoints)
+        if left > right:
+            backwards.update(endpoints)
+            continue
+        targets.extend(endpoints)
+        targets.extend(label for label, order in labels.items() if left <= order <= right)
+    return targets, backwards
+
+
 def _by_article(
     rules: Iterable[re.Match[str]], labels: dict[str, tuple[tuple[int, str], ...]]
 ) -> tuple[dict[str, list[re.Match[str]]], set[str]]:
@@ -420,17 +451,8 @@ def _by_article(
         target_text = match[_TARGETS]
         if target_text is None or match["supplement_target"] is not None:
             continue
-        target_text = unicodedata.normalize("NFKC", target_text)
-        targets = [
-            _ASCII_DIGITS.sub(lambda number: number[0].lstrip("0") or "0", article.group())
-            for article in _ARTICLE.finditer(re.sub(r"\s+", "", target_text))
-        ]
-        if "부터" in target_text or "내지" in target_text:
-            left, right = (_article_order(label) for label in targets)
-            if left > right:
-                reversed_endpoints.update(targets)
-                continue
-            targets.extend(label for label, order in labels.items() if left <= order <= right)
+        targets, backwards = _target_labels(target_text, labels)
+        reversed_endpoints.update(backwards)
         for label in dict.fromkeys(targets):
             found[label].append(match)
     return found, reversed_endpoints

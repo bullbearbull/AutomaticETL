@@ -14,10 +14,12 @@ import hashlib
 import struct
 import tempfile
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from autoetl.parser.adapters import (
     NoopLayoutDetector,
+    NoopVisionAdapter,
     PageLayoutDetector,
     PageRenderer,
     ParseOptions,
@@ -754,10 +756,11 @@ class PptDocumentAdapter:
             file_sha256 = cfb.sha256
 
         if options.pages is not None:
-            invalid = [p for p in options.pages if p < 1 or p > total_slides]
-            if invalid:
+            if not options.pages or any(
+                type(p) is not int or p < 1 or p > total_slides for p in options.pages
+            ):
                 raise ParserInputError(
-                    f"선택한 슬라이드 번호가 문서 범위(1~{total_slides})를 벗어났다: {invalid}"
+                    f"선택한 슬라이드 번호가 문서 범위(1~{total_slides})를 벗어났다."
                 )
             selected_set = set(options.pages)
             target_slides = [s for s in raw_slides if s.slide_number in selected_set]
@@ -896,6 +899,13 @@ class PptDocumentAdapter:
             options,
             layout_detector=layout_detector,
         )
+        # 크롭을 저장하지 않아도 비전에는 그림을 건넨다.
+        if (
+            vision_adapter is not None
+            and not isinstance(vision_adapter, NoopVisionAdapter)
+            and not options.extract_crops
+        ):
+            options = replace(options, extract_crops=True, crop_dir=None)
         parsed_pages: list[ParsedPage] = []
         all_tables: list[ExtractedTable] = []
         all_visuals: list[VisualRegion] = []

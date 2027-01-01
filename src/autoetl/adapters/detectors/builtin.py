@@ -161,7 +161,18 @@ def _detect_time(sample: ColumnSample) -> TypeGuess | None:
 
 
 def _detect_timestamp(sample: ColumnSample) -> TypeGuess | None:
-    fit = _fit(sample.values, lambda v: _TIMESTAMP.fullmatch(v) is not None)
+    def is_timestamp(value: str) -> bool:
+        if _TIMESTAMP.fullmatch(value) is None:
+            return False
+        head = value.split(".", 1)[0].replace("T", " ")
+        fmt = "%Y-%m-%d %H:%M:%S" if head.count(":") == 2 else "%Y-%m-%d %H:%M"
+        try:
+            datetime.strptime(head, fmt)
+        except ValueError:
+            return False
+        return True
+
+    fit = _fit(sample.values, is_timestamp)
     if fit <= 0.0:
         return None
     return TypeGuess(
@@ -246,6 +257,8 @@ def _detect_decimal(sample: ColumnSample) -> TypeGuess | None:
     # precision = max(정수부 자릿수) + max(소수부 자릿수), 상한 38.
     int_digits = max(part[0] for part in matched)
     scale = max(part[1] for part in matched)
+    precision = min(int_digits + scale, 38)
+    scale = min(scale, precision)
     semantic = (
         SemanticType.AMOUNT
         if hint_matches(sample.column, "amount")
@@ -256,7 +269,7 @@ def _detect_decimal(sample: ColumnSample) -> TypeGuess | None:
         semantic_type=semantic,
         confidence=fit,
         normalization=NormalizationRule.DECIMAL,
-        precision=min(int_digits + scale, 38),
+        precision=precision,
         scale=scale,
     )
 

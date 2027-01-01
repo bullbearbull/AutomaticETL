@@ -77,7 +77,12 @@ def _is_supplement_heading(line: str) -> bool:
     if match is None:
         return False
     position = match.end()
+    # 제목 뒤에 붙은 쌍점이나 마침표는 제목의 일부로 본다.
+    if position < len(line) and line[position] == ":":
+        position += 1
     while position < len(line):
+        if line[position:] in {".", "。", ":"}:
+            return True
         note = _SUPPLEMENT_NOTE.match(line, position)
         if note is None:
             return False

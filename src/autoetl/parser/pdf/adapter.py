@@ -381,9 +381,14 @@ def _extract_crop_for_visual(
     crop_path_str: str | None = None
     status = CropStatus.EMBEDDED_EXTRACTED if via_embedded else CropStatus.SAVED
     if options.extract_crops and options.crop_dir is not None:
-        saved = save_encoded_image(encoded, options.crop_dir, region.region_id)
-        crop_path_str = saved.as_posix()
-        status = CropStatus.SAVED
+        try:
+            saved = save_encoded_image(encoded, options.crop_dir, region.region_id)
+        except OSError:
+            # 저장에 실패해도 문서 전체를 잃지 않고 이 영역만 실패로 남긴다.
+            status = CropStatus.FAILED
+        else:
+            crop_path_str = saved.as_posix()
+            status = CropStatus.SAVED
     elif not options.extract_crops and not via_embedded:
         status = CropStatus.SKIPPED
 

@@ -259,13 +259,15 @@ def _detect_vector_diagram_clusters(
     page: RawPageData,
     table_boxes: tuple[tuple[float, float, float, float], ...],
     figure_boxes: list[tuple[float, float, float, float]],
-) -> tuple[list[tuple[tuple[float, float, float, float], int, int]], int]:
+) -> tuple[list[tuple[tuple[float, float, float, float], int, int, int]], int]:
     """표 외부의 벡터 도형·곡선·대각선을 공간 군집화해 도식/차트 영역을 탐지한다.
 
-    반환: ([(cluster_bbox, primitive_count, curve_count), ...], non_table_vector_count)
+    반환: ([(cluster_bbox, primitive_count, curve_count, solid_rect_count), ...],
+    non_table_vector_count)
     """
     page_area = max(1.0, page.width * page.height)
-    primitives: list[tuple[tuple[float, float, float, float], bool]] = []  # (box, is_curve)
+    # (box, is_curve, is_solid_rect) — 막대·상자처럼 맞닿은 작은 사각형을 구분한다.
+    primitives: list[tuple[tuple[float, float, float, float], bool, bool]] = []
 
     def inside_table(box: tuple[float, float, float, float]) -> bool:
         return any(rect_contains_center(tb, box, margin=4.0) for tb in table_boxes)
@@ -281,7 +283,7 @@ def _detect_vector_diagram_clusters(
             and (ln.top <= page.height * 0.14 or ln.bottom >= page.height * 0.86)
         ):
             continue
-        primitives.append((box, False))
+        primitives.append((box, False, False))
 
     for rect in page.rects:
         box = (rect.x0, rect.top, rect.x1, rect.bottom)
@@ -298,13 +300,13 @@ def _detect_vector_diagram_clusters(
             and (rect.top <= page.height * 0.14 or rect.bottom >= page.height * 0.86)
         ):
             continue
-        primitives.append((box, False))
+        primitives.append((box, False, rect.width >= 8.0 and rect.height >= 8.0))
 
     for crv in page.curves:
         box = (crv.x0, crv.top, crv.x1, crv.bottom)
         if inside_table(box):
             continue
-        primitives.append((box, True))
+        primitives.append((box, True, False))
 
     non_table_count = len(primitives)
     if non_table_count < 4:
@@ -335,10 +337,11 @@ def _detect_vector_diagram_clusters(
     for i in range(n):
         groups.setdefault(find(i), []).append(i)
 
-    clusters: list[tuple[tuple[float, float, float, float], int, int]] = []
+    clusters: list[tuple[tuple[float, float, float, float], int, int, int]] = []
     for idxs in groups.values():
         prim_count = len(idxs)
         curve_count = sum(1 for i in idxs if primitives[i][1])
+        solid_rect_count = sum(1 for i in idxs if primitives[i][2])
         if prim_count < 5 and not (curve_count >= 2 and prim_count >= 4):
             continue
         cx0 = clamp(min(primitives[i][0][0] for i in idxs), 0.0, page.width)
@@ -352,7 +355,7 @@ def _detect_vector_diagram_clusters(
         cbox = (cx0, ctop, cx1, cbot)
         if any(bbox_iou(cbox, fb) > 0.6 for fb in figure_boxes):
             continue
-        clusters.append((cbox, prim_count, curve_count))
+        clusters.append((cbox, prim_count, curve_count, solid_rect_count))
 
     clusters.sort(key=lambda item: (item[0][1], item[0][0]))
     return clusters, non_table_count
@@ -477,7 +480,7 @@ def detect_page_visuals(
 
     # 3. 벡터 도식·차트 군집 탐지
     clusters, non_table_vec_count = _detect_vector_diagram_clusters(page, table_boxes, figure_boxes)
-    for cbox, prim_count, curve_count in clusters:
+    for cbox, prim_count, curve_count, solid_rect_count in clusters:
         # 곡선·대각선이 전혀 없는 순수 직선/사각형 군집 안에 긴 본문·연락처 텍스트가
         # 밀집돼 있다면 차트/도식이 아니라 장식용 콜아웃/저자/면책 문구 상자로 본다.
         inner_indices = [
@@ -493,7 +496,10 @@ def detect_page_visuals(
             has_prose_sentence = any(
                 marker in inner_text for marker in ("다.", "요.", "니다", ". ", "@", "Tel.")
             )
-            if len(non_space) >= 55 and (has_prose_sentence or prim_count <= 20):
+            # 사각형 상자 여럿이 놓인 군집은 막대그래프·흐름도이지 글 상자가 아니다.
+            if len(non_space) >= 55 and (
+                has_prose_sentence or (prim_count <= 20 and solid_rect_count <= 2)
+            ):
                 continue
 
         region_id = f"p{page.page:03d}_v{len(regions) + 1:02d}"

@@ -535,12 +535,12 @@ def _expand_query_terms(
     terms = extract_query_terms(query)
     if not synonyms or not query.strip():
         return terms
-    low_q = query.lower()
+    low_q = unicodedata.normalize("NFKC", query).lower()
     seen = set(terms)
     expanded = list(terms)
 
     def contains(item: str) -> bool:
-        text = item.strip().lower()
+        text = unicodedata.normalize("NFKC", item.strip()).lower()
         if not text:
             return False
         # 영문 동의어는 단어 중간이 아니라 경계에서만 일치시킨다.
@@ -721,12 +721,26 @@ def _strip_currency_prefix(raw: str) -> str:
     return s
 
 
+def _fold_fullwidth_number(text: str) -> str:
+    """전각 숫자·기호만 반각으로 접고 다른 글자는 그대로 둔다."""
+    folded = []
+    for char in text:
+        code = ord(char)
+        if 0xFF01 <= code <= 0xFF5E:
+            folded.append(chr(code - 0xFEE0))
+        elif char == "￦":
+            folded.append("₩")
+        else:
+            folded.append(char)
+    return "".join(folded)
+
+
 def _infer_duckdb_col_type(values: Sequence[str]) -> tuple[str, list[Any]]:
     """정수·실수(천단위 쉼표·통화기호 포함) 표 칼럼을 수치형으로 변환해 집계 SQL을 지원한다."""
     col_type = "VARCHAR"
     numbers: list[str | None] = []
     for value in values:
-        text = value.strip()
+        text = _fold_fullwidth_number(value.strip())
         if not text:
             numbers.append(None)
             continue
@@ -1569,6 +1583,7 @@ class DocumentIndex:
         synonyms: Mapping[str, Sequence[str]] | None = None,
     ) -> list[IndexedTableInfo]:
         """질의와 관련된 추출 표 후보를 FTS5 BM25로 탐색한다."""
+        top_k = max(0, top_k)
         terms = _expand_query_terms(query, synonyms)
         match_expr = build_fts5_match_expr(terms)
         if not match_expr:
@@ -1615,6 +1630,8 @@ class DocumentIndex:
     ) -> EvidencePack:
         """2단계 원문 리트리벌(0MB FTS5 BM25+목차 → 선택 초경량 CPU ONNX 리랭커 → EvidencePack)."""
         t0 = time.perf_counter()
+        top_k = max(0, top_k)
+        candidate_k = max(0, candidate_k)
         query_terms = _expand_query_terms(query, synonyms)
         match_expr = build_fts5_match_expr(query_terms)
         fetch_k = max(top_k, candidate_k)
@@ -1698,7 +1715,7 @@ class DocumentIndex:
             bm25_score = round(raw_bm25, 6)
 
             haystack_raw = f"{title} {' '.join(sec_path)} {full_text}"
-            haystack = haystack_raw.lower()
+            haystack = unicodedata.normalize("NFKC", haystack_raw).lower()
             matched = [t for t in query_terms if t in haystack][:12]
             outline_boost = compute_outline_overlap(query_terms, title, sec_path)
 

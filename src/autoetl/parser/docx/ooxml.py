@@ -237,6 +237,43 @@ def _rels_path_for(part_path: str) -> str:
     return f"_rels/{filename}.rels"
 
 
+def _starts_word(label: str, index: int) -> bool:
+    """앞에 글자가 있을 때 이 대문자에서 새 낱말이 시작하는지 본다(`codeBlock`, `HTMLCode`)."""
+    if not label[index].isupper():
+        return False
+    previous = label[index - 1]
+    following = label[index + 1] if index + 1 < len(label) else ""
+    return previous.islower() or previous.isdigit() or (previous.isupper() and following.islower())
+
+
+def _label_tokens(label: str) -> set[str]:
+    """스타일 이름·식별자를 낱말 단위로 나눈다. `Barcode` 속 `code`는 낱말이 아니다."""
+    tokens: set[str] = set()
+    current: list[str] = []
+    for index, char in enumerate(label):
+        if current and (not char.isalnum() or _starts_word(label, index)):
+            tokens.add("".join(current).lower())
+            current = []
+        if char.isalnum():
+            current.append(char)
+    if current:
+        tokens.add("".join(current).lower())
+    return tokens
+
+
+def _is_code_label(label: str) -> bool:
+    joined = "".join(char for char in label.lower() if char.isalnum())
+    # 띄어 쓰지 않고 소문자로만 적은 흔한 이름은 낱말로 나뉘지 않는다.
+    if any(name in joined for name in ("sourcecode", "codeblock", "htmlcode", "htmlpre")):
+        return True
+    return bool(_label_tokens(label) & set(_CODE_STYLE_TOKENS))
+
+
+def _is_list_label(label: str) -> bool:
+    tokens = _label_tokens(label)
+    return bool(tokens & {"list", "bullet"}) or any(token.startswith("목록") for token in tokens)
+
+
 def _parse_heading_level_from_label(label: str) -> int | None:
     cleaned = label.strip().lower()
     if not cleaned:
@@ -343,8 +380,9 @@ class StyleCatalog:
                     if raw_out is not None:
                         with contextlib.suppress(ValueError):
                             val = int(raw_out)
-                            if 0 <= val <= 8:
-                                outline_lvl = min(6, val + 1)
+                            if 0 <= val <= 9:
+                                # 9는 본문 수준이라 제목이 아니라는 뜻으로 그대로 둔다.
+                                outline_lvl = val
                 num_pr = ppr.find(qn(NS_W, "numPr"))
                 if num_pr is not None:
                     num_id_el = num_pr.find(qn(NS_W, "numId"))
@@ -388,14 +426,13 @@ class StyleCatalog:
             return self._cache[style_id]
         if style_id not in self._raw:
             inferred_lvl = _parse_heading_level_from_label(style_id)
-            low = style_id.lower()
             resolved = ResolvedParagraphStyle(
                 style_id=style_id,
                 name=style_id,
                 heading_level=inferred_lvl,
                 font_size_pt=self.default_font_size_pt,
-                is_code_style=any(tok in low for tok in _CODE_STYLE_TOKENS),
-                is_list_style=("list" in low or "목록" in low),
+                is_code_style=_is_code_label(style_id),
+                is_list_style=_is_list_label(style_id),
             )
             self._cache[style_id] = resolved
             return resolved
@@ -409,7 +446,7 @@ class StyleCatalog:
             chain.append(st)
             cur_id = st.based_on
 
-        top = chain[0]
+        top = self._raw[style_id]
         heading_lvl: int | None = None
         font_size: float | None = None
         is_bold: bool | None = None
@@ -420,13 +457,18 @@ class StyleCatalog:
         is_code = False
         is_list = False
 
+        heading_found = False
         for st in chain:
-            if heading_lvl is None:
-                heading_lvl = (
-                    _parse_heading_level_from_label(st.name)
-                    or _parse_heading_level_from_label(st.style_id)
-                    or st.outline_lvl
-                )
+            if not heading_found:
+                if st.outline_lvl is not None:
+                    # 적힌 개요 수준이 이름에서 짐작한 수준보다 앞선다.
+                    heading_lvl = min(6, st.outline_lvl + 1) if st.outline_lvl <= 8 else None
+                    heading_found = True
+                else:
+                    heading_lvl = _parse_heading_level_from_label(
+                        st.name
+                    ) or _parse_heading_level_from_label(st.style_id)
+                    heading_found = heading_lvl is not None
             if font_size is None and st.font_size_pt is not None:
                 font_size = st.font_size_pt
             if is_bold is None and st.is_bold is not None:
@@ -439,10 +481,10 @@ class StyleCatalog:
                 num_id = st.num_id
             if ilvl is None and st.ilvl is not None:
                 ilvl = st.ilvl
-            combined_label = f"{st.style_id} {st.name}".lower().replace(" ", "")
-            if any(tok in combined_label for tok in _CODE_STYLE_TOKENS):
+            combined_label = f"{st.style_id} {st.name}"
+            if _is_code_label(combined_label):
                 is_code = True
-            if "list" in combined_label or "bullet" in combined_label or "목록" in combined_label:
+            if _is_list_label(combined_label):
                 is_list = True
 
         if font_family and font_family.lower() in _MONOSPACE_FONTS:
@@ -714,6 +756,11 @@ class DocxPackage:
                         cand = _resolve_zip_path("", raw_target)
                         if cand and cand in self._names:
                             return cand
+                        # 이름에 `%`가 그대로 든 파트가 없을 때만 퍼센트 해독한 이름을 쓴다.
+                        if "%" in raw_target:
+                            decoded = _resolve_zip_path("", unquote(raw_target))
+                            if decoded and decoded in self._names:
+                                return decoded
         if "word/document.xml" in self._names:
             return "word/document.xml"
         return None

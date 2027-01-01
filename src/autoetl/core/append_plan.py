@@ -186,8 +186,21 @@ class _KeyFollower:
                 f"이 표는 {_listed(stored.primary_key)} 값으로 행을 구분하는데 이번 파일에는 "
                 f"{_listed(lacking)} 열이 없습니다. {_CHECK_FILE}",
             )
-        if self._upserts_by_unique(pk, missing):
-            return pk, None
+        unique = self._upserts_by_unique(pk, missing)
+        if unique is not None:
+            masked = [source for source in unique if source in self.partly_masked]
+            if masked:
+                raise _refusal(
+                    stored,
+                    f"{_listed(masked)} 열은 이 표에서 행을 구분하는 키라서 일부만 가려 저장할 수 "
+                    "없습니다. 해시(hash)를 고르거나 새 DB에 저장해 주세요.",
+                )
+            if unique == pk.columns and not pk.recommend_surrogate:
+                return pk, None
+            return (
+                self._changed(pk, _SAME_KEY, columns=unique, is_composite=len(unique) > 1),
+                None,
+            )
         number = next((column for column in missing if column in stored.numbered), None)
         if number is not None:
             return self._numbered(pk, number), None
@@ -207,14 +220,31 @@ class _KeyFollower:
         )
         return self.stored.column(name)
 
-    def _upserts_by_unique(self, pk: PrimaryKeyRecommendation, missing: Sequence[str]) -> bool:
-        """파일의 키가 표에 따로 걸린 유일 제약과 같아 그 값으로 행을 찾을 수 있는지 본다."""
-        sources = set(pk.columns)
-        planned = {column for column, source in self.columns.items() if source in sources}
+    def _upserts_by_unique(
+        self, pk: PrimaryKeyRecommendation, missing: Sequence[str]
+    ) -> list[str] | None:
+        """표에 따로 걸린 유일 제약과 같은 파일의 키를 찾아 그 원본 열을 돌려준다.
+
+        파일만 보고 뽑은 키가 다른 열이어도, 대안 키 가운데 유일 제약과 같은 것이 있으면
+        그 값으로 행을 찾을 수 있다.
+        """
         filled = all(
             c in self.stored.numbered_by_db or c not in self.stored.required for c in missing
         )
-        return bool(planned) and filled and planned in map(set, self.stored.unique_sets)
+        if not filled:
+            return None
+        candidates = [pk.columns, *pk.alternative_keys] if pk.columns else pk.alternative_keys
+        for candidate in candidates:
+            sources = set(candidate)
+            planned = {column for column, source in self.columns.items() if source in sources}
+            if (
+                sources
+                and sources <= set(self.columns.values())
+                and len(planned) == len(sources)
+                and planned in map(set, self.stored.unique_sets)
+            ):
+                return list(candidate)
+        return None
 
     def _natural(self, pk: PrimaryKeyRecommendation) -> PrimaryKeyRecommendation:
         sources = [self.columns[column] for column in self.stored.primary_key]

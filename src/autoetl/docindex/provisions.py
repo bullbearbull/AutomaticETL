@@ -51,11 +51,11 @@ _PREVIOUS = (
     r"|부터|까지|내지|및|단서|전단|후단|각)"
 )
 _SCOPE = r"(?:본\s*칙|부\s*칙)"
-_CATEGORY_HEAD = re.compile(r"^\s*(제\s*[0-9]+\s*([편장절관]))(?=\s|$)")
-_SUPPLEMENT_HEAD = re.compile(r"^\s*부\s*칙(?=\s|[<(\[\u3014]|$)")
+_CATEGORY_HEAD = re.compile(r"^\s*(제\s*[0-9]+\s*([편장절관]))(?=\s|[:\uff1a.]|$)")
+_SUPPLEMENT_HEAD = re.compile(r"^\s*부\s*칙(?=\s|[<(\[\u3014:\uff1a.]|$)")
 _SUPPLEMENT_CITATION = re.compile(rf"^\s*{_ARTICLE}")
 _CIRCLED_PARAGRAPH_HEAD = re.compile(r"^\s*([①-⑳㉑-㉟㊱-㊿])")
-_PARAGRAPH_HEAD = re.compile(rf"^\s*({_PARAGRAPH})(?=\s|$)")
+_PARAGRAPH_HEAD = re.compile(rf"^\s*({_PARAGRAPH})(?=\s|[:\uff1a]|$)")
 _NUMBER_HEAD = re.compile(r"^\s*([0-9]+)\.(?![0-9])")
 _SUBITEM_HEAD = re.compile(rf"^\s*([{_KOREAN_ITEMS}])\.")
 _CITATION = (
@@ -66,7 +66,8 @@ _CITATION = (
 )
 _REFERENCE = re.compile(
     rf"(?:「(?P<law>[^」\n]+)」\s*(?:의\s*)?|(?<![0-9A-Za-z가-힣]))"
-    rf"(?P<first>{_CITATION})(?:\s*부터\s*(?P<last>{_CITATION})\s*까지)?"
+    rf"(?P<first>{_CITATION})"
+    rf"(?:\s*부터\s*(?P<last>{_CITATION})\s*까지|\s*내지\s*(?P<last2>{_CITATION}))?"
 )
 _CITATION_TOKEN = re.compile(
     rf"{_ARTICLE}|{_PARAGRAPH}|{_NUMBER}|{_SUBITEM}|같은조|동조|본조|이조|전조|전항"
@@ -156,7 +157,7 @@ def _heading(line: str) -> _Heading | None:
         return _Heading(
             cast(ProvisionKind, found[2]),
             _number_label(found[1]),
-            line[source_offset(line, normalized, found.end()) :].strip(),
+            line[source_offset(line, normalized, found.end()) :].strip().lstrip(":\uff1a.").strip(),
             len(line),
         )
     if found := _SUPPLEMENT_HEAD.match(normalized):
@@ -178,11 +179,14 @@ def _heading(line: str) -> _Heading | None:
 
 
 def _supplement_heading(line: str, normalized: str, end: int) -> _Heading | None:
-    offset = source_offset(line, normalized, end)
+    # "부칙:"처럼 구두점이 붙어도 부칙 제목이다. 구두점 뒤 조문이 오면 그 조문부터 나눈다.
+    punctuation = re.match(r"\s*[:\uff1a.]\s*", normalized[end:])
+    start = end + (punctuation.end() if punctuation else 0)
+    stripped = normalized[start:]
+    offset = source_offset(line, normalized, start)
     suffix = line[offset:]
-    normalized_suffix = normalized[end:]
-    if _SUPPLEMENT_CITATION.match(normalized_suffix):
-        article = article_heading(suffix, normalized_suffix)
+    if _SUPPLEMENT_CITATION.match(stripped):
+        article = article_heading(suffix, stripped)
         if article is None or not article[1]:
             return None
         return _Heading("부칙", "부칙", "", offset)
@@ -685,6 +689,12 @@ def _continues_previous(
     )
 
 
+def _reference_row(source: int, raw: str, target: _ResolvedCitation) -> ProvisionReference:
+    """읽어 낸 인용 하나를 참조 기록으로 만든다."""
+    seq = target.target.seq if target.target else None
+    return ProvisionReference(source, raw, target.label, seq, target.law)
+
+
 def _references_for_provision(
     index: _ReferenceIndex, provision: Provision, law_aliases: dict[str, str]
 ) -> Iterator[ProvisionReference]:
@@ -701,16 +711,12 @@ def _references_for_provision(
         inherited = previous.law if previous is not None else None
         named = _source_match(body, normalized, match, "law") if match["law"] else bare_law
         law = named or inherited
-        endpoints = index.endpoints(match["first"], match["last"], provision, law, previous)
+        endpoints = index.endpoints(
+            match["first"], match["last"] or match["last2"], provision, law, previous
+        )
         raw = _source_match(body, normalized, match, 0)
         for target in endpoints:
-            yield ProvisionReference(
-                provision.seq,
-                raw,
-                target.label,
-                target.target.seq if target.target else None,
-                target.law,
-            )
+            yield _reference_row(provision.seq, raw, target)
         previous = endpoints[-1]
         previous_end = match.end()
 

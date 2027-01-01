@@ -49,7 +49,7 @@ _COMPANY_ID: dict[FilingSource, re.Pattern[str]] = {
     "sec": re.compile(r"\d{10}", re.ASCII),
 }
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
-_SHA256 = re.compile(r"[0-9a-f]{64}")
+_SHA256 = re.compile(r"[0-9a-f]{64}", re.ASCII | re.IGNORECASE)
 
 
 def filing_key_from_name(path: Path) -> FilingKey | None:
@@ -152,7 +152,7 @@ class _SidecarReader:
             received_at=self._datetime("received_at"),
             source_urls=self._texts("source_urls"),
             zip_bytes=self._count("zip_bytes"),
-            zip_sha256=self._matching("zip_sha256", _SHA256),
+            zip_sha256=self._matching("zip_sha256", _SHA256).lower(),
         )
 
     def _format(self) -> int:

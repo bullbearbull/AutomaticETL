@@ -1418,7 +1418,7 @@ def parse_temporal_date(raw: str, *, korean: bool) -> date | None:
 
 def parse_temporal_timestamp(raw: str) -> datetime | None:
     s = raw.strip()
-    iso_s = s[:-1] + "+00:00" if s.endswith("Z") else s
+    iso_s = s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s
     try:
         return datetime.fromisoformat(iso_s)
     except ValueError:
