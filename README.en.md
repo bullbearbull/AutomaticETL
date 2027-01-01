@@ -469,7 +469,7 @@ autoetl folder fix cust_mst --column CUST_NM --name "고객 이름" --mask
 ```
 
 - **Gemma 4 (E2B from 8 GB of memory, E4B from 16 GB)** labels document types and dates, tables, and columns. Everything is asked twice, used only when both answers agree, and marked `AI가 붙임` (added by AI). When the two answers about a document's type differ, you are asked.
-- **Other models, such as Qwen3.5 0.8B,** only suggest document types and dates. They are used after you confirm them with `accept` or `answer`.
+- **Other models, such as Qwen3.5 0.8B,** only suggest document types and dates. They are used after you confirm them on the screen or with `accept` or `answer`.
 - **Labels are for display only.** Table and column names in the DB stay as they are. Your own corrections always come first, and also apply to documents of the same series and to columns with the same title.
 - **The AI can only add masked columns.** If the readable name it gives matches a personal-data rule, that column is masked too. It cannot unmask what the rules masked. Because the model sees unmasked text and values, only models running at this computer's own address (`127.0.0.1`) are asked, and Ollama cloud models are refused.
 - The AI can be wrong. Dates are picked only from those written in the document, but may not be the date of the document itself.

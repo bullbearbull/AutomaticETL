@@ -44,7 +44,6 @@ _FORM_CHOICES = (
     ("leave", "넣지 않기"),
 )
 _GONE_CHOICES = (("remove", "DB와 검색에서 빼기"), ("keep", "그대로 두기"))
-_TYPE_CHOICES = tuple((key, type_label(key)) for key in (*DOCUMENT_TYPES, OTHER))
 _MASK_CHOICES = (("hide", "가리기"), ("show", "그대로 두기"))
 
 
@@ -56,12 +55,17 @@ class Choice:
     label: str
 
 
+#: 고를 수 있는 문서의 종류.
+TYPE_CHOICES = tuple(Choice(key, type_label(key)) for key in (*DOCUMENT_TYPES, OTHER))
+
+
 @dataclass(frozen=True)
 class Question:
     """사용자에게 묻는 것 하나. ``subject``는 답을 기억하는 열쇠다.
 
     ``gone``의 ``items``는 답할 때 그대로 돌려줄 파일 이름이다. 보여 줄 때만 한글을 합친다.
     ``suggested``는 권하는 답이고, ``suggested_by``는 누가 권하는지다. 없으면 비어 있다.
+    ``about``은 사람에게 보일 문서나 열의 이름이다.
     """
 
     id: str
@@ -73,6 +77,7 @@ class Question:
     suggested_name: str = ""
     suggested: str = ""
     suggested_by: Literal["", "rule", "ai"] = ""
+    about: str = ""
 
 
 def question_id(kind: QuestionKind, subject: str) -> str:
@@ -190,9 +195,10 @@ def _label_questions(state: FolderState, files: Iterable[FileEntry]) -> list[Que
                     subject=entry.path,
                     title=f"어떤 문서인가요? ({shown(entry.path)})",
                     items=(),
-                    choices=_choices(_TYPE_CHOICES),
+                    choices=TYPE_CHOICES,
                     suggested=suggested,
                     suggested_by=by,
+                    about=shown(entry.path),
                 )
             )
         if day is not None and day.standing == "offered":
@@ -206,6 +212,7 @@ def _label_questions(state: FolderState, files: Iterable[FileEntry]) -> list[Que
                     choices=_choices([(day.value, "맞음"), (NO_DATE, "날짜 없음")]),
                     suggested=day.value,
                     suggested_by="ai",
+                    about=shown(entry.path),
                 )
             )
     return found
@@ -229,7 +236,8 @@ def _mask_questions(state: FolderState) -> list[Question]:
             subject = column_subject(table.header_key, column)
             if subject in asked:
                 label = names.find(table.header_key, column)
-                called = f"{shown(column)}({label.value})" if label and label.value else column
+                title = shown(column)
+                called = f"{title}({label.value})" if label and label.value else title
                 _, _, tables = where.setdefault(subject, (subject, called, []))
                 tables.append(shown(table.joined or table.name))
     return [
@@ -240,6 +248,7 @@ def _mask_questions(state: FolderState) -> list[Question]:
             title=f"`{called}` 열에 개인정보가 들어 있을 수 있습니다. 가릴까요?",
             items=tuple(dict.fromkeys(tables)),
             choices=_choices(_MASK_CHOICES),
+            about=called,
         )
         for subject, called, tables in where.values()
     ]
@@ -258,6 +267,7 @@ def open_questions(state: FolderState) -> list[Question]:
 
 
 __all__ = [
+    "TYPE_CHOICES",
     "Choice",
     "Question",
     "QuestionKind",

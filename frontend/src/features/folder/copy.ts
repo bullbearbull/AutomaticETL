@@ -73,7 +73,71 @@ export const questionCopy = {
     title: (count: number) => `폴더에서 없어진 파일 ${count}개를 DB와 검색에서도 뺄까요?`,
     hint: '그대로 두면 정리한 내용은 남지만, 새로 고칠 수는 없어요.',
   },
+  mask: {
+    title: (column: string) => `"${column}" 열에 개인정보가 들어 있을 수 있어요. 가릴까요?`,
+    hint: '가리면 값을 알아볼 수 없게 바꿔 다시 넣어요. 원본 파일은 그대로예요.',
+  },
   more: (count: number) => `${count}개 더 보기`,
+  suggested: (choice: string) => `${choice}(추천)`,
+} as const;
+
+export const labelCopy = {
+  title: (count: number) => `문서 ${count}개의 종류와 날짜를 확인해 주세요`,
+  hint: '이 컴퓨터의 AI가 추천한 것을 골라 두었어요. 다르면 바꿔 주세요. 확인하기 전에는 쓰지 않아요.',
+  hintUnsure: '이 컴퓨터의 AI가 정하지 못했어요. 골라 주세요. 고르지 않은 것은 그대로 남아요.',
+  later: (count: number) => `확인하면 남은 문서 ${count}개가 나와요.`,
+  use: (count: number) => (count > 0 ? `문서 ${count}개 확인하기` : '고른 것 확인하기'),
+  type: '종류',
+  date: '날짜',
+  typeOf: (name: string) => `${name} 종류`,
+  dateOf: (name: string) => `${name} 날짜`,
+  choose: '골라 주세요',
+  byAi: 'AI가 붙임',
+  suggestedByAi: 'AI 추천',
+  columns: (names: string) => `열 이름: ${names}`,
+  hiddenByAi: (columns: string) => `AI가 이름을 읽고 더 가린 열: ${columns}`,
+  hiddenByUser: (columns: string) => `직접 정해 더 가린 열: ${columns}`,
+  moreColumns: (shown: string, more: number) => `${shown} 외 ${more}개`,
+  fix: '고치기',
+  fixOf: (name: string) => `${name} 고치기`,
+  save: '저장하기',
+  cancel: '취소',
+  noType: '정하지 않음',
+  tableName: '표를 부를 이름',
+  columnName: (column: string) => `${column} 열을 부를 이름`,
+  hide: (column: string) => `${column} 열 가리기`,
+  documentHint: '고친 종류는 이름과 첫 줄이 비슷한 문서에도 먼저 써요.',
+  tableHint: 'DB의 표 이름과 열 이름은 바뀌지 않아요. 고친 열 이름은 제목이 같은 다른 표의 열에도 써요.',
+} as const;
+
+export const aiCopy = {
+  heading: '이 컴퓨터의 AI',
+  lead: '문서의 종류와 날짜를 정하고, CUST_NM 같은 이름을 읽기 쉽게 풀어 줘요. 자료를 인터넷으로 보내지 않아요.',
+  found: (server: string) => `켜져 있는 ${withParticle(server, '을/를')} 찾았어요. 쓸까요?`,
+  looking: '켜져 있는 AI를 찾는 중이에요',
+  none: '켜져 있는 AI를 찾지 못했어요. 없어도 폴더 정리는 그대로 돼요.',
+  advice: (model: string) => `이 컴퓨터의 메모리에는 ${withParticle(model, '이/가')} 맞아요. Ollama에 받아 두면 여기에 나와요.`,
+  cloud: (count: number) => `인터넷의 서버에서 도는 모델 ${count}개는 빼고 보여 줘요.`,
+  model: '쓸 모델',
+  sized: (model: string, size: string) => `${model} (${size})`,
+  full: '문서의 종류와 날짜, 표와 열의 이름까지 붙여요. 둘로 갈리는 것만 물어봐요.',
+  small: '문서의 종류와 날짜를 추천하기만 해요. 확인한 것만 써요.',
+  use: '이 AI 쓰기',
+  skip: '쓰지 않기',
+  again: '다시 찾기',
+  otherAddress: '다른 주소에 켜 두었다면',
+  address: 'AI 서버의 주소',
+  addressHint: 'http://127.0.0.1:11434처럼 이 컴퓨터의 주소만 쓸 수 있어요.',
+  find: '이 주소에서 찾기',
+  off: '쓰지 않고 있어요. 폴더 정리는 그대로 돼요.',
+  turnOn: 'AI 고르기',
+  ready: '새 자료가 들어오면 이름표를 붙여요',
+  asking: (about: string, number: number, total: number) =>
+    `"${about}"에 이름표를 붙이는 중이에요 · ${total}개 중 ${number}번째`,
+  stopped: '이름표를 붙이지 못하고 있어요',
+  change: '다른 모델 쓰기',
+  stop: '그만 쓰기',
+  retry: '다시 하기',
 } as const;
 
 /** Button text by the answer's value; an answer added later keeps the server's label. */
@@ -85,6 +149,8 @@ export const choiceLabels: Readonly<Record<string, string>> = {
   leave: '넣지 않기',
   remove: 'DB와 검색에서 빼기',
   keep: '그대로 두기',
+  hide: '가리기',
+  show: '그대로 두기',
 };
 
 export const listCopy = {

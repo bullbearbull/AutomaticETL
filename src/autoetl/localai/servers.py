@@ -99,6 +99,8 @@ class Model:
     family: str = ""
     size_bytes: int = 0
     is_cloud: bool = False
+    # 글을 숫자로 바꾸기만 하는 모델이면 거짓이다.
+    can_answer: bool = True
 
 
 @dataclass(frozen=True)
@@ -134,6 +136,10 @@ class Server:
         described = self._ask(f"{self.url}/api/show", {"model": model}, _LOOK_SECONDS * 5)
         if runs_elsewhere(model, described):
             raise CloudModelError(model)
+        if not _can_answer(described):
+            raise LocalAiError(
+                f"`{model}`은 물음에 답하는 모델이 아닙니다. 다른 모델을 골라 주세요."
+            )
 
     def ask(
         self, model: str, *, system: str, question: str, shape: Mapping[str, Any]
@@ -212,12 +218,22 @@ def _size(row: Mapping[str, Any]) -> int:
     return size if isinstance(size, int) else 0
 
 
+def _can_answer(described: Mapping[str, Any]) -> bool:
+    """물음에 답하는 모델인가. 오래된 Ollama는 알려 주지 않아서 그렇다고 본다."""
+    can = described.get("capabilities")
+    return not (isinstance(can, list) and can) or "completion" in can
+
+
 def _ollama_model(row: Mapping[str, Any]) -> Model:
     name = str(row.get("name") or row.get("model") or "")
     details = row.get("details")
     family = details.get("family") if isinstance(details, dict) else ""
     return Model(
-        name, family=str(family or ""), size_bytes=_size(row), is_cloud=runs_elsewhere(name, row)
+        name,
+        family=str(family or ""),
+        size_bytes=_size(row),
+        is_cloud=runs_elsewhere(name, row),
+        can_answer=_can_answer(row),
     )
 
 

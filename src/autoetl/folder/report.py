@@ -35,6 +35,7 @@ class ColumnReport:
 
     name: str
     label: NameTag | None = None
+    is_hidden: bool = False
     # 규칙이 아니라 AI나 사용자가 가리기로 한 열이면 누가 정했는지.
     hidden_by: LabelMaker | None = None
 
@@ -118,10 +119,11 @@ def _columns(
         label = _tag(names.find(table.header_key, column))
         mask = masks.get(column_subject(table.header_key, column))
         # 가리기로 했어도 아직 다시 읽지 않은 표의 열은 가렸다고 하지 않는다.
-        hides = mask is not None and mask.value == HIDE and column_key(column) in hidden
+        is_hidden = column_key(column) in hidden
+        hides = is_hidden and mask is not None and mask.value == HIDE
         if label or hides:
             hidden_by = mask.made_by if mask is not None and hides else None
-            found.append(ColumnReport(shown(column), label, hidden_by))
+            found.append(ColumnReport(shown(column), label, is_hidden, hidden_by))
     return tuple(found)
 
 

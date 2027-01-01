@@ -261,6 +261,27 @@ def test_what_was_labelled_stays_when_the_model_goes_away(desk: Desk) -> None:
     assert _tags(desk)["가.docx"] == (NameTag("계약서", "ai"), None)
 
 
+def test_one_answer_that_does_not_come_is_passed_over(desk: Desk) -> None:
+    for name in ("가.docx", "나.docx", "다.docx", "라.docx", "마.docx"):
+        write_docx(desk.folder / name, f"{name} 지어낸 글")
+    desk.tidy()
+
+    def only(good: str) -> Answering:
+        def answering(system: str, question: str, shape: dict[str, Any]) -> object:
+            if good not in question:
+                raise LocalAiError("답을 받지 못했습니다.")
+            return _steady(system, question, shape)
+
+        return answering
+
+    _, result = _label(desk, only("나.docx"))
+    # 잇달아 셋을 못 받으면 서버가 꺼진 것으로 보고 멈춘다.
+    assert (result.done, result.left) == (1, 4)
+    server, result = _label(desk, only("라고 적힌 글"))
+    assert (result.done, result.trouble) == (0, "답을 받지 못했습니다.")
+    assert len(server.asked) == 3
+
+
 @pytest.mark.parametrize(
     ("first", "second", "agreed"),
     [

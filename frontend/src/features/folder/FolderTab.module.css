@@ -128,8 +128,142 @@
   border-color: var(--color-text);
 }
 
+.select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--color-border-input);
+  border-radius: var(--radius-control);
+  background: var(--color-bg);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.select:hover {
+  border-color: var(--color-text);
+}
+
 .nameInput {
   max-width: 20rem;
+}
+
+/* The AI on this computer */
+.aiLine {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  overflow-wrap: anywhere;
+}
+
+.aiIcon {
+  flex: none;
+  margin-top: 0.2em;
+}
+
+/* Labels: a document's type and date, readable names of tables and columns */
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+}
+
+.tag {
+  overflow-wrap: anywhere;
+}
+
+.byAi {
+  display: inline-block;
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-divider);
+  border-radius: var(--radius-control);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-tiny);
+  line-height: var(--line-height-tiny);
+  white-space: nowrap;
+}
+
+.itemHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.itemHead > :last-child {
+  flex: none;
+}
+
+.fixForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) 0 var(--space-2);
+}
+
+.fixFields,
+.columnFix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.columnFix > :first-child {
+  flex: 0 1 20rem;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  font-size: var(--font-size-small);
+  overflow-wrap: anywhere;
+}
+
+.check > input {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--color-text);
+}
+
+.labelRows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.labelRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) 0;
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.labelRow > .name {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.labelFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 /* Lists */

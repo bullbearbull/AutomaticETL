@@ -2132,15 +2132,15 @@ class _ParserUiRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, watcher.view())
 
     def _handle_folder_action(self, req: dict[str, Any]) -> None:
-        """화면에서 시킨 일을 하고, 그 뒤의 모습을 돌려준다."""
+        """화면에서 시킨 일을 하고, 물어본 것이나 그 뒤의 모습을 돌려준다."""
         watcher = self.server.folder_watcher
         if watcher is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": _FOLDER_NOT_WATCHED})
             return
         act = FOLDER_ACTIONS[self.path.split("?", 1)[0].rsplit("/", 1)[-1]]
         try:
-            act(watcher, req)
-            self._send_json(HTTPStatus.OK, watcher.view())
+            found = act(watcher, req)
+            self._send_json(HTTPStatus.OK, watcher.view() if found is None else found)
         except InputError as exc:
             self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
         except Exception:

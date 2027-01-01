@@ -66,7 +66,10 @@ def _until(reached: Callable[[], bool]) -> None:
 
 def test_the_first_look_makes_the_default_folder(home: Path) -> None:
     watcher = FolderWatcher()
-    assert watcher.view() == {
+    view = watcher.view()
+    assert view.pop("ai")["state"] == "off"
+    assert view.pop("document_types")
+    assert view == {
         "folder": str(home / "Automatics" / "자료"),
         "is_default": True,
         "state": "starting",

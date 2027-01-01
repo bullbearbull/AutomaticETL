@@ -1,6 +1,19 @@
 /** What the folder tab shows for a state of the folder. Plain functions, no React. */
-import type { FolderQuestion, FolderReport, FolderTable, FolderView } from './api.ts';
-import { folderStatusCopy, listCopy, questionCopy } from './copy.ts';
+import type {
+  AiChoice,
+  AiOffer,
+  DocumentFix,
+  FolderAi,
+  FolderChoice,
+  FolderDocument,
+  FolderQuestion,
+  FolderReport,
+  FolderTable,
+  FolderView,
+  OfferedModel,
+  TableFix,
+} from './api.ts';
+import { aiCopy, folderStatusCopy, labelCopy, listCopy, questionCopy } from './copy.ts';
 
 /**
  * A file's name for the screen. A Mac stores Hangul in pieces that some fonts
@@ -43,12 +56,13 @@ export function isEmpty(report: FolderReport): boolean {
 
 /** The question and what the answer means. A kind added later keeps the server's own sentence. */
 export function questionText(question: FolderQuestion): { title: string; hint: string } {
-  const { kind, items, subject, title } = question;
+  const { kind, items, subject, title, about } = question;
   if (kind === 'join') return { title: questionCopy.join.title(items.length), hint: questionCopy.join.hint };
   if (kind === 'form') {
     return { title: questionCopy.form.title(shownName(subject)), hint: questionCopy.form.hint };
   }
   if (kind === 'gone') return { title: questionCopy.gone.title(items.length), hint: questionCopy.gone.hint };
+  if (kind === 'mask') return { title: questionCopy.mask.title(about), hint: questionCopy.mask.hint };
   return { title, hint: '' };
 }
 
@@ -64,6 +78,175 @@ export function tableLines(table: FolderTable): string[] {
   return [
     `${listCopy.rows(table.rows)} · ${files}`,
     ...(table.masked_columns.length > 0 ? [listCopy.masked(table.masked_columns.join(', '))] : []),
+    ...hiddenLines(table),
     ...(table.held_rows > 0 ? [listCopy.held(table.held_rows)] : []),
   ];
+}
+
+/** Columns no rule hides, by who chose to hide them. */
+function hiddenLines(table: FolderTable): string[] {
+  const hiddenBy = (maker: string) =>
+    table.columns.filter((column) => column.hidden_by === maker).map((column) => column.name);
+  const byAi = hiddenBy('ai');
+  const byUser = hiddenBy('user');
+  return [
+    ...(byAi.length > 0 ? [labelCopy.hiddenByAi(byAi.join(', '))] : []),
+    ...(byUser.length > 0 ? [labelCopy.hiddenByUser(byUser.join(', '))] : []),
+  ];
+}
+
+const SHOWN_COLUMNS = 6;
+
+/** The readable names of a table's columns in one line, and whether the AI gave any of them. */
+export function columnsLine(table: FolderTable): { names: string; byAi: boolean } | null {
+  const named = table.columns.filter((column) => column.label !== null);
+  if (named.length === 0) return null;
+  const names = named
+    .slice(0, SHOWN_COLUMNS)
+    .map((column) => `${column.name}(${column.label?.value})`)
+    .join(', ');
+  const more = named.length - SHOWN_COLUMNS;
+  return {
+    names: more > 0 ? labelCopy.moreColumns(names, more) : names,
+    byAi: named.some((column) => column.label?.made_by === 'ai'),
+  };
+}
+
+// Types and dates of documents
+
+/** One document of the checklist with what is asked about it. */
+export interface LabelRow {
+  path: string;
+  name: string;
+  type: FolderQuestion | null;
+  date: FolderQuestion | null;
+}
+
+export function isLabelQuestion(question: FolderQuestion): boolean {
+  return question.kind === 'type' || question.kind === 'date';
+}
+
+/** Brings the questions about one document together, in the server's order. */
+export function labelRows(questions: readonly FolderQuestion[]): LabelRow[] {
+  const rows = new Map<string, LabelRow>();
+  for (const question of questions) {
+    const { kind, subject, about } = question;
+    if (kind !== 'type' && kind !== 'date') continue;
+    const row = rows.get(subject) ?? { path: subject, name: about, type: null, date: null };
+    rows.set(subject, { ...row, [kind]: question });
+  }
+  return [...rows.values()];
+}
+
+/** What to send for the rows: a type that was not chosen is left out, an empty date means no date. */
+export function chosenLabels(
+  rows: readonly LabelRow[],
+  edits: Readonly<Record<string, string>>,
+): { answers: Record<string, string>; count: number } {
+  const answers: Record<string, string> = {};
+  let count = 0;
+  for (const { type, date } of rows) {
+    const kind = type ? (edits[type.id] ?? type.suggested) : '';
+    if (type && kind) answers[type.id] = kind;
+    if (date) answers[date.id] = (edits[date.id] ?? date.suggested) || NO_DATE;
+    if (kind || date) count += 1;
+  }
+  return { answers, count };
+}
+
+const NO_DATE = 'none';
+
+export interface DocumentLabels {
+  /** A value of the server's `document_types`, or an empty text. */
+  type: string;
+  date: string;
+}
+
+export function documentLabels(file: FolderDocument, types: readonly FolderChoice[]): DocumentLabels {
+  const type = types.find((one) => one.label === file.type?.value);
+  return { type: type?.value ?? '', date: file.date?.value ?? '' };
+}
+
+/** Only what the user changed, or null when nothing was. */
+export function documentFix(file: FolderDocument, now: DocumentLabels, written: DocumentLabels): DocumentFix | null {
+  const fix: DocumentFix = {
+    path: file.path,
+    ...(written.type && written.type !== now.type ? { type: written.type } : {}),
+    ...(written.date === now.date ? {} : { date: written.date || NO_DATE }),
+  };
+  return fix.type || fix.date ? fix : null;
+}
+
+// Names of tables and columns
+
+export interface TableLabels {
+  name: string;
+  columns: Readonly<Record<string, { name: string; isHidden: boolean }>>;
+}
+
+export function tableLabels(table: FolderTable): TableLabels {
+  return {
+    name: table.label?.value ?? '',
+    columns: Object.fromEntries(
+      table.columns.map((column) => [column.name, { name: column.label?.value ?? '', isHidden: column.is_hidden }]),
+    ),
+  };
+}
+
+/** One request for each thing the user changed. A name that was emptied stays as it was. */
+export function tableFixes(table: FolderTable, now: TableLabels, written: TableLabels): TableFix[] {
+  const fixes: TableFix[] = [];
+  const name = written.name.trim();
+  if (name && name !== now.name) fixes.push({ table: table.name, name });
+  for (const [column, before] of Object.entries(now.columns)) {
+    const after = written.columns[column] ?? before;
+    const called = after.name.trim();
+    const isRenamed = called !== '' && called !== before.name;
+    const isSwitched = after.isHidden !== before.isHidden;
+    if (!isRenamed && !isSwitched) continue;
+    fixes.push({
+      table: table.name,
+      column,
+      ...(isRenamed ? { name: called } : {}),
+      ...(isSwitched ? { hide: after.isHidden } : {}),
+    });
+  }
+  return fixes;
+}
+
+// The AI on this computer
+
+/** What the AI is doing, in one line. */
+export function aiLine(ai: FolderAi): { message: string; isBusy: boolean } {
+  const { state, asking } = ai;
+  if (state === 'asking' && asking) {
+    return { message: aiCopy.asking(asking.about, asking.number, asking.total), isBusy: true };
+  }
+  return { message: state === 'stopped' ? aiCopy.stopped : aiCopy.ready, isBusy: false };
+}
+
+export interface OfferedChoice {
+  /** Tells the models of all servers apart. */
+  key: string;
+  choice: AiChoice;
+  model: OfferedModel;
+  isSuggested: boolean;
+}
+
+/** The models of every running server in one list. */
+export function offeredModels(offer: AiOffer): OfferedChoice[] {
+  const { servers, suggested } = offer;
+  return servers.flatMap(({ url, models }) =>
+    models.map((model) => ({
+      key: `${url} ${model.name}`,
+      choice: { url, model: model.name },
+      model,
+      isSuggested: suggested?.url === url && suggested.model === model.name,
+    })),
+  );
+}
+
+/** A model with its size in the units its makers use (1000-based), such as `3.3GB`. */
+export function modelText({ name, size_bytes: size }: OfferedModel): string {
+  return size > 0 ? aiCopy.sized(name, `${(size / 1e9).toFixed(1)}GB`) : name;
 }

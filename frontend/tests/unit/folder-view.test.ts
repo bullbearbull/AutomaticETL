@@ -1,8 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FolderQuestion, FolderReport, FolderView } from '../../src/features/folder/api.ts';
-import { folderStatusCopy, questionCopy } from '../../src/features/folder/copy.ts';
-import { isEmpty, questionItem, questionText, statusLine, tableLines } from '../../src/features/folder/view.ts';
+import type {
+  AiOffer,
+  FolderAi,
+  FolderDocument,
+  FolderQuestion,
+  FolderReport,
+  FolderTable,
+  FolderView,
+} from '../../src/features/folder/api.ts';
+import { aiCopy, folderStatusCopy, questionCopy } from '../../src/features/folder/copy.ts';
+import {
+  aiLine,
+  chosenLabels,
+  columnsLine,
+  documentFix,
+  documentLabels,
+  isEmpty,
+  isLabelQuestion,
+  labelRows,
+  modelText,
+  offeredModels,
+  questionItem,
+  questionText,
+  statusLine,
+  tableFixes,
+  tableLabels,
+  tableLines,
+} from '../../src/features/folder/view.ts';
 
 function view(changes: Partial<FolderView> = {}): FolderView {
   return {
@@ -12,9 +37,32 @@ function view(changes: Partial<FolderView> = {}): FolderView {
     reading: null,
     notice: '',
     changing: [],
+    ai: ai(),
+    document_types: [],
     report: null,
     ...changes,
   };
+}
+
+function ai(changes: Partial<FolderAi> = {}): FolderAi {
+  return { state: 'off', model: '', decided: false, asking: null, notice: '', ...changes };
+}
+
+function table(changes: Partial<FolderTable> = {}): FolderTable {
+  return {
+    name: '매출',
+    files: ['1월.csv'],
+    rows: 1234,
+    held_rows: 0,
+    masked_columns: [],
+    label: null,
+    columns: [],
+    ...changes,
+  };
+}
+
+function document(changes: Partial<FolderDocument> = {}): FolderDocument {
+  return { path: '가.pdf', note: '', can_retry: false, type: null, date: null, ...changes };
 }
 
 function report(changes: Partial<FolderReport> = {}): FolderReport {
@@ -34,7 +82,19 @@ function report(changes: Partial<FolderReport> = {}): FolderReport {
 }
 
 function question(changes: Partial<FolderQuestion>): FolderQuestion {
-  return { id: 'q', kind: 'join', subject: '', title: '서버 문장', items: [], choices: [], suggested_name: '', ...changes };
+  return {
+    id: 'q',
+    kind: 'join',
+    subject: '',
+    title: '서버 문장',
+    items: [],
+    choices: [],
+    suggested_name: '',
+    suggested: '',
+    suggested_by: '',
+    about: '',
+    ...changes,
+  };
 }
 
 test('the status line says which file is being read', () => {
@@ -62,7 +122,7 @@ test('a folder is empty until a file shows up anywhere the user should look', ()
   assert.equal(isEmpty(report()), true);
   assert.equal(isEmpty(report({ copies: [file], kept: [file] })), true);
   assert.equal(isEmpty(report({ not_loaded: [file] })), false);
-  assert.equal(isEmpty(report({ documents: [file] })), false);
+  assert.equal(isEmpty(report({ documents: [document()] })), false);
   assert.equal(isEmpty(report({ waiting: [file] })), false);
 });
 
@@ -74,6 +134,8 @@ test('each kind of question has its own sentence', () => {
   assert.equal(form.title, '"주간 보고서"는 표로 보기 어려워요. 어떻게 할까요?');
   const gone = questionText(question({ kind: 'gone', items: ['가.csv'] }));
   assert.equal(gone.title, questionCopy.gone.title(1));
+  const mask = questionText(question({ kind: 'mask', about: 'TCH(강사 이름)' }));
+  assert.equal(mask.title, '"TCH(강사 이름)" 열에 개인정보가 들어 있을 수 있어요. 가릴까요?');
   const later = questionText(question({ kind: 'later' as FolderQuestion['kind'] }));
   assert.deepEqual(later, { title: '서버 문장', hint: '' });
 });
@@ -84,10 +146,139 @@ test('a workbook question lists its sheets, the others list files', () => {
 });
 
 test('a table says its size, files, hidden columns and set-aside rows', () => {
-  const table = { name: '매출', files: ['1월.csv'], rows: 1234, held_rows: 0, masked_columns: [] };
-  assert.deepEqual(tableLines(table), ['1,234행 · 1월.csv']);
+  assert.deepEqual(tableLines(table()), ['1,234행 · 1월.csv']);
   assert.deepEqual(
-    tableLines({ ...table, files: ['1월.csv', '2월.csv', '3월.csv'], held_rows: 2, masked_columns: ['이름', '전화번호'] }),
+    tableLines(table({ files: ['1월.csv', '2월.csv', '3월.csv'], held_rows: 2, masked_columns: ['이름', '전화번호'] })),
     ['1,234행 · 1월.csv 외 2개', '가린 열: 이름, 전화번호', '형식이 달라 따로 적어 둔 행 2개'],
   );
+});
+
+const NAMED = table({
+  masked_columns: ['tel', 'TCH'],
+  label: { value: '고객 명부', made_by: 'ai' },
+  columns: [
+    { name: 'TCH', label: { value: '강사 이름', made_by: 'ai' }, is_hidden: true, hidden_by: 'ai' },
+    { name: 'tel', label: { value: '전화번호', made_by: 'user' }, is_hidden: true, hidden_by: null },
+    { name: 'memo', label: null, is_hidden: true, hidden_by: 'user' },
+  ],
+});
+
+test('a table says who chose to hide more columns and what the columns mean', () => {
+  assert.deepEqual(tableLines(NAMED).slice(2), [
+    'AI가 이름을 읽고 더 가린 열: TCH',
+    '직접 정해 더 가린 열: memo',
+  ]);
+  assert.deepEqual(columnsLine(NAMED), { names: 'TCH(강사 이름), tel(전화번호)', byAi: true });
+  assert.equal(columnsLine(table()), null);
+  const wide = Array.from({ length: 9 }, (_, n) => ({
+    name: `C${n}`,
+    label: { value: `열${n}`, made_by: 'user' as const },
+    is_hidden: false,
+    hidden_by: null,
+  }));
+  const line = columnsLine(table({ columns: wide }));
+  assert.equal(line?.names, 'C0(열0), C1(열1), C2(열2), C3(열3), C4(열4), C5(열5) 외 3개');
+  assert.equal(line?.byAi, false);
+});
+
+test('only what was changed about a table is sent', () => {
+  const now = tableLabels(NAMED);
+  assert.deepEqual(tableFixes(NAMED, now, now), []);
+  const written = {
+    name: ' 고객 ',
+    columns: {
+      TCH: { name: '담당자', isHidden: false },
+      tel: { name: ' ', isHidden: true },
+      memo: { name: '', isHidden: false },
+    },
+  };
+  assert.deepEqual(tableFixes(NAMED, now, written), [
+    { table: '매출', name: '고객' },
+    { table: '매출', column: 'TCH', name: '담당자', hide: false },
+    { table: '매출', column: 'memo', hide: false },
+  ]);
+  assert.deepEqual(tableFixes(NAMED, now, { name: '', columns: {} }), []);
+});
+
+const TYPES = [
+  { value: 'contract', label: '계약서' },
+  { value: 'report', label: '보고서' },
+];
+
+test('only what was changed about a document is sent', () => {
+  const file = document({
+    type: { value: '계약서', made_by: 'ai' },
+    date: { value: '2031-03-05', made_by: 'rule' },
+  });
+  const now = documentLabels(file, TYPES);
+  assert.deepEqual(now, { type: 'contract', date: '2031-03-05' });
+  assert.equal(documentFix(file, now, now), null);
+  assert.deepEqual(documentFix(file, now, { ...now, type: 'report' }), { path: '가.pdf', type: 'report' });
+  assert.deepEqual(documentFix(file, now, { ...now, date: '' }), { path: '가.pdf', date: 'none' });
+  const plain = document();
+  const none = documentLabels(plain, TYPES);
+  assert.deepEqual(none, { type: '', date: '' });
+  assert.deepEqual(documentFix(plain, none, { type: '', date: '2031-04-01' }), {
+    path: '가.pdf',
+    date: '2031-04-01',
+  });
+});
+
+test('questions about one document are one row of the checklist', () => {
+  const asked = [
+    question({ id: 't1', kind: 'type', subject: '가.pdf', about: '가.pdf', suggested: 'contract', suggested_by: 'ai' }),
+    question({ id: 'd1', kind: 'date', subject: '가.pdf', about: '가.pdf', suggested: '2031-03-05', suggested_by: 'ai' }),
+    question({ id: 't2', kind: 'type', subject: '나.pdf', about: '나.pdf' }),
+    question({ id: 'd3', kind: 'date', subject: '다.pdf', about: '다.pdf', suggested: '2031-05-01', suggested_by: 'ai' }),
+    question({ id: 'j', kind: 'join' }),
+  ];
+  assert.deepEqual(asked.map(isLabelQuestion), [true, true, true, true, false]);
+  const rows = labelRows(asked);
+  assert.deepEqual(
+    rows.map(({ name, type, date }) => [name, type?.id, date?.id]),
+    [
+      ['가.pdf', 't1', 'd1'],
+      ['나.pdf', 't2', undefined],
+      ['다.pdf', undefined, 'd3'],
+    ],
+  );
+  // The type nobody chose is not sent.
+  assert.deepEqual(chosenLabels(rows, {}), {
+    answers: { t1: 'contract', d1: '2031-03-05', d3: '2031-05-01' },
+    count: 2,
+  });
+  assert.deepEqual(chosenLabels(rows, { t1: 'report', d1: '', t2: 'report' }), {
+    answers: { t1: 'report', d1: 'none', t2: 'report', d3: '2031-05-01' },
+    count: 3,
+  });
+});
+
+test('the AI line says what it is doing', () => {
+  const asking = ai({ state: 'asking', asking: { about: '가.pdf', number: 3, total: 12 } });
+  assert.deepEqual(aiLine(asking), {
+    message: '"가.pdf"에 이름표를 붙이는 중이에요 · 12개 중 3번째',
+    isBusy: true,
+  });
+  assert.deepEqual(aiLine(ai({ state: 'ready' })), { message: aiCopy.ready, isBusy: false });
+  assert.deepEqual(aiLine(ai({ state: 'stopped' })), { message: aiCopy.stopped, isBusy: false });
+});
+
+test('the models of all servers are in one list with their sizes', () => {
+  const small = { name: 'small', size_bytes: 0, is_full: false };
+  const large = { name: 'large', size_bytes: 3_349_516_256, is_full: true };
+  const offer: AiOffer = {
+    servers: [
+      { title: 'Ollama', url: 'http://127.0.0.1:1', models: [small, large], cloud_models: 1 },
+      { title: 'llama-server', url: 'http://127.0.0.1:2', models: [large], cloud_models: 0 },
+    ],
+    suggested: { url: 'http://127.0.0.1:2', model: 'large' },
+    advice: { title: '예시', ollama_name: '예시' },
+  };
+  const found = offeredModels(offer);
+  assert.deepEqual(
+    found.map((one) => one.isSuggested),
+    [false, false, true],
+  );
+  assert.equal(new Set(found.map((one) => one.key)).size, 3);
+  assert.deepEqual(found.map((one) => modelText(one.model)), ['small', 'large (3.3GB)', 'large (3.3GB)']);
 });

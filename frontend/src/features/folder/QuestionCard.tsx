@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Input, Label, TextField } from 'react-aria-components';
 import { Button, Details } from '../../components/index.ts';
-import type { FolderQuestion, QuestionAnswer } from './api.ts';
+import type { FolderChoice, FolderQuestion, QuestionAnswer } from './api.ts';
 import { choiceLabels, questionCopy } from './copy.ts';
 import styles from './FolderTab.module.css';
 import { questionItem, questionText } from './view.ts';
@@ -56,12 +56,17 @@ export function QuestionCard({ question, isPending, onAnswer }: Readonly<Questio
               })
             }
           >
-            {choiceLabels[choice.value] ?? choice.label}
+            {choiceText(question, choice)}
           </Button>
         ))}
       </div>
     </section>
   );
+}
+
+function choiceText(question: FolderQuestion, choice: FolderChoice): string {
+  const label = choiceLabels[choice.value] ?? choice.label;
+  return choice.value === question.suggested ? questionCopy.suggested(label) : label;
 }
 
 function Items({ kind, items }: Readonly<Pick<FolderQuestion, 'kind' | 'items'>>) {

@@ -1,15 +1,19 @@
 import { useEffect, useRef } from 'react';
 import type { TabProps } from '../../app/TabContent.tsx';
 import { Button, ErrorNotice } from '../../components/index.ts';
-import { answerQuestion, retryFiles, type FolderReport } from './api.ts';
+import { AiPanel } from './AiPanel.tsx';
+import { answerLabels, answerQuestion, retryFiles, type FolderReport, type FolderView } from './api.ts';
 import { folderCopy, listCopy, sectionCopy } from './copy.ts';
+import { DocumentItem } from './DocumentItem.tsx';
 import { FileItem, FileList, Section } from './FileList.tsx';
 import { FolderDetails } from './FolderDetails.tsx';
 import { FolderPanel } from './FolderPanel.tsx';
 import styles from './FolderTab.module.css';
+import { LabelChecklist } from './LabelChecklist.tsx';
 import { QuestionCard } from './QuestionCard.tsx';
+import { TableItem } from './TableItem.tsx';
 import { useFolder, type FolderModel } from './useFolder.ts';
-import { isEmpty, shownName, tableLines } from './view.ts';
+import { isEmpty, isLabelQuestion, shownName } from './view.ts';
 
 /**
  * Entry of the "내 자료" tab: the folder the user puts files into, and what
@@ -50,17 +54,24 @@ export default function FolderTab({ isActive = true }: Readonly<Pick<TabProps, '
           <output className={styles.loading}>{folderCopy.loading}</output>
         ) : null}
         {view ? <FolderPanel view={view} folder={folder} /> : null}
+        {view ? <AiPanel ai={view.ai} folder={folder} /> : null}
         {actionError ? <ErrorNotice error={actionError} /> : null}
-        {view?.report ? <Report key={view.folder} report={view.report} folder={folder} /> : null}
+        {view?.report ? <Report key={view.folder} report={view.report} types={view.document_types} folder={folder} /> : null}
       </div>
     </div>
   );
 }
 
 /** Keyed by the folder: a name being typed or an open dialog belongs to that folder alone. */
-function Report({ report, folder }: Readonly<{ report: FolderReport; folder: FolderModel }>) {
+function Report({
+  report,
+  types,
+  folder,
+}: Readonly<{ report: FolderReport; types: FolderView['document_types']; folder: FolderModel }>) {
   const { acting, run } = folder;
   const waiting = report.waiting.filter((file) => file.note !== '');
+  const aboutLabels = report.questions.filter(isLabelQuestion);
+  const questions = report.questions.filter((question) => !isLabelQuestion(question));
   const canRetry = report.not_loaded.filter((file) => file.can_retry);
   return (
     <>
@@ -72,9 +83,9 @@ function Report({ report, folder }: Readonly<{ report: FolderReport; folder: Fol
         </div>
       ) : null}
 
-      <Section title={sectionCopy.questions} count={report.questions.length}>
+      <Section title={sectionCopy.questions} count={questions.length + (aboutLabels.length > 0 ? 1 : 0)}>
         <div className={styles.questions}>
-          {report.questions.map((question) => (
+          {questions.map((question) => (
             <QuestionCard
               key={question.id}
               question={question}
@@ -82,26 +93,30 @@ function Report({ report, folder }: Readonly<{ report: FolderReport; folder: Fol
               onAnswer={(answer) => void run((place) => answerQuestion(place, answer))}
             />
           ))}
+          {aboutLabels.length > 0 ? (
+            <LabelChecklist
+              questions={aboutLabels}
+              isPending={acting}
+              onAnswer={(answers) => void run((place) => answerLabels(place, answers))}
+            />
+          ) : null}
         </div>
       </Section>
 
       <Section title={sectionCopy.tables} count={report.tables.length}>
         <ul className={styles.list}>
           {report.tables.map((table) => (
-            <li key={table.name} className={styles.item}>
-              <span className={styles.name}>{table.name}</span>
-              {tableLines(table).map((line) => (
-                <span key={line} className={`${styles.note} tabular-nums`}>
-                  {line}
-                </span>
-              ))}
-            </li>
+            <TableItem key={table.name} table={table} folder={folder} />
           ))}
         </ul>
       </Section>
 
       <Section title={sectionCopy.documents} count={report.documents.length}>
-        <FileList files={report.documents} />
+        <ul className={styles.list}>
+          {report.documents.map((file) => (
+            <DocumentItem key={file.path} file={file} types={types} folder={folder} />
+          ))}
+        </ul>
       </Section>
 
       <Section
