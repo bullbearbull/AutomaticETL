@@ -122,7 +122,7 @@ def _form_questions(state: FolderState, files: Iterable[FileEntry]) -> list[Ques
 
 
 def _gone_question(files: Iterable[FileEntry]) -> list[Question]:
-    gone = [entry.path for entry in files if entry.gone and not entry.kept]
+    gone = [shown(entry.path) for entry in files if entry.gone and not entry.kept]
     if not gone:
         return []
     return [

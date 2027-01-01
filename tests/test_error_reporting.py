@@ -342,7 +342,9 @@ def test_ui_server_reports_uncaught_handler_errors_but_not_disconnects(
                 server._httpd.handle_error(None, ("127.0.0.1", 0))
     finally:
         server.close()
-    capsys.readouterr()  # the default handler still prints the traceback locally
+    printed = capsys.readouterr().err  # the default handler still prints the traceback locally
+    assert "RuntimeError" in printed
+    assert "ConnectionResetError" not in printed
     error_reporting.shutdown_error_reporting()
 
     (event,) = capture.events()

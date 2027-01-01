@@ -200,6 +200,16 @@ def test_copies_go_in_once(desk: Desk) -> None:
     assert not report.copies
 
 
+@pytest.mark.parametrize("copy", ["매출 사본.csv", "매출 (1).csv", "매출 - 복사본.csv"])
+def test_the_table_is_named_after_the_file_that_was_copied(desk: Desk, copy: str) -> None:
+    desk.put_sales(copy, [1, 2])
+    desk.put_sales("매출.csv", [1, 2])
+    report = desk.tidy()
+
+    assert names(report) == {"매출": ("매출.csv",)}
+    assert [file.path for file in report.copies] == [copy]
+
+
 def test_two_files_that_both_turn_unreadable_keep_their_rows(desk: Desk) -> None:
     desk.put_sales("가.csv", [1, 2])
     desk.put_sales("나.csv", [3, 4, 5])

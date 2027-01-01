@@ -113,6 +113,11 @@ def _entries(folder: Path) -> tuple[list[os.DirEntry[str]], int]:
     return sorted(named, key=lambda entry: entry.name), len(entries) - len(named)
 
 
+def _without_ending(path: str) -> tuple[str, str]:
+    """`매출.csv`가 `매출 사본.csv`, `매출 (1).csv`보다 앞에 오게 하는 순서."""
+    return os.path.splitext(path)
+
+
 def scan_folder(root: Path) -> FolderView:
     """하위 폴더까지 훑는다. 숨긴 파일과 폴더는 보지 않고, 링크는 따라가지 않는다."""
     view = FolderView()
@@ -134,7 +139,7 @@ def scan_folder(root: Path) -> FolderView:
                 waiting.append(path)
             elif (seen := _look_at(entry, path)) is not None:
                 found[path] = seen
-    view.files = dict(sorted(found.items()))
+    view.files = {path: found[path] for path in sorted(found, key=_without_ending)}
     return view
 
 

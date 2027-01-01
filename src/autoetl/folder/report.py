@@ -28,6 +28,8 @@ class FileReport:
 
     path: str
     note: str = ""
+    # 다시 읽게 하면 들어갈 수도 있는 파일인지. 읽지 못하는 형식은 다시 해도 같다.
+    can_retry: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,9 @@ def _answers(state: FolderState) -> tuple[AnswerReport, ...]:
 
 def _listed(files: Iterable[FileEntry], *statuses: str) -> tuple[FileReport, ...]:
     return tuple(
-        FileReport(shown(entry.path), entry.reason) for entry in files if entry.status in statuses
+        FileReport(shown(entry.path), entry.reason, can_retry=entry.status == "failed")
+        for entry in files
+        if entry.status in statuses
     )
 
 
