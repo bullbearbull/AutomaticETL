@@ -59,7 +59,30 @@ CREATE TABLE IF NOT EXISTS answers (
     choice TEXT NOT NULL,
     PRIMARY KEY (kind, subject)
 );
+CREATE TABLE IF NOT EXISTS labels (
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    value TEXT NOT NULL,
+    made_by TEXT NOT NULL,
+    standing TEXT NOT NULL,
+    model TEXT NOT NULL,
+    basis TEXT NOT NULL,
+    series TEXT NOT NULL,
+    PRIMARY KEY (kind, subject)
+);
 """
+
+#: 이름표를 붙이는 것. ``type``과 ``date``는 문서(경로)에, ``table``은 표(이름)에,
+#: ``column``과 ``mask``는 열(`column_subject`)에 붙인다. 끝의 둘은 사용자가 고친 것에서 배운
+#: 것으로, 비슷한 문서(`series`)의 종류와 제목이 같은 열의 이름이다.
+LabelKind = Literal["type", "date", "table", "column", "mask", "type_like", "column_like"]
+LabelMaker = Literal["rule", "ai", "user"]
+#: ``used``: 쓰고 있다. ``offered``: AI가 권했고 사용자가 확인하지 않았다. ``open``: 사용자에게
+#: 묻는다. ``none``: 붙일 것이 없다. ``waiting``: 규칙으로 정하지 못해 AI를 기다린다.
+LabelStanding = Literal["used", "offered", "open", "none", "waiting"]
+
+
+_OF_DOCUMENT = "kind IN ('type', 'date') AND subject = ?"
 
 
 def shown(name: str) -> str:
@@ -70,6 +93,11 @@ def shown(name: str) -> str:
 def column_key(name: str) -> str:
     """열 제목을 견줄 때 쓰는 글자. 앞뒤 빈칸과 영어 대소문자는 가리지 않는다."""
     return " ".join(shown(name).split()).casefold()
+
+
+def column_subject(header: str, column: str) -> str:
+    """이름표에서 열 하나를 가리키는 말. 열 제목이 같은 표끼리는 같은 열로 본다."""
+    return f"{header}/{column_key(column)}"
 
 
 def header_key(columns: Iterable[str]) -> str:
@@ -150,8 +178,34 @@ class JoinedTable:
         return JoinedTable(**values)
 
 
+@dataclass(frozen=True)
+class Label:
+    """문서나 표, 열에 붙인 이름표 하나."""
+
+    kind: LabelKind
+    subject: str
+    value: str = ""
+    made_by: LabelMaker = "ai"
+    standing: LabelStanding = "used"
+    # 답한 모델. 다른 모델로 바꾸면 사용자가 확인하지 않은 것을 다시 묻는다.
+    model: str = ""
+    # 무엇을 보고 붙였는지. 문서는 내용의 해시다.
+    basis: str = ""
+    # 비슷한 문서끼리 같은 값. 알 수 없으면 비운다.
+    series: str = ""
+
+    def having(self, **changes: Any) -> Label:
+        """몇 칸만 바꾼 새 이름표."""
+        values: dict[str, Any] = {**vars(self), **changes}
+        return Label(**values)
+
+
 def _dump(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+def _is_settled_by_rule(label: Label) -> bool:
+    return label.made_by == "rule" and label.standing != "waiting"
 
 
 def _file_from(row: sqlite3.Row) -> FileEntry:
@@ -244,6 +298,7 @@ class FolderState:
             conn.execute("DELETE FROM tables WHERE path = ?", (path,))
             conn.execute("DELETE FROM files WHERE path = ?", (path,))
             conn.execute("DELETE FROM answers WHERE kind = 'form' AND subject = ?", (path,))
+            conn.execute(f"DELETE FROM labels WHERE {_OF_DOCUMENT}", (path,))
 
     def move_file(self, old: str, new: str) -> None:
         """이름이 바뀌거나 옮겨진 파일의 기록을 새 경로로 옮긴다."""
@@ -254,6 +309,9 @@ class FolderState:
             conn.execute(
                 "UPDATE OR REPLACE answers SET subject = ? WHERE kind = 'form' AND subject = ?",
                 (new, old),
+            )
+            conn.execute(
+                f"UPDATE OR REPLACE labels SET subject = ? WHERE {_OF_DOCUMENT}", (new, old)
             )
 
     def redo(self, paths: Iterable[str]) -> None:
@@ -351,6 +409,46 @@ class FolderState:
                 self.save_join(joined)
             self.save_answer("join", key, choice)
 
+    # 이름표
+
+    def labels(self, kind: LabelKind) -> dict[str, Label]:
+        rows = self._conn.execute("SELECT * FROM labels WHERE kind = ?", (kind,))
+        return {row["subject"]: Label(**dict(row)) for row in rows.fetchall()}
+
+    def label(self, kind: LabelKind, subject: str) -> Label | None:
+        row = self._conn.execute(
+            "SELECT * FROM labels WHERE kind = ? AND subject = ?", (kind, subject)
+        ).fetchone()
+        return None if row is None else Label(**dict(row))
+
+    def save_labels(self, labels: Iterable[Label]) -> None:
+        with self._writing():
+            for label in labels:
+                self._put("labels", dict(vars(label)))
+
+    def save_ai_labels(self, labels: Iterable[Label]) -> None:
+        """AI의 답을 적는다. 묻는 사이에 사용자나 규칙이 정했거나 문서가 바뀌었으면 버린다."""
+        with self._writing():
+            for label in labels:
+                now = self.label(label.kind, label.subject)
+                of_document = label.kind in {"type", "date"}
+                if now is None:
+                    if of_document:
+                        continue
+                elif now.made_by == "user" or (
+                    of_document and (now.basis != label.basis or _is_settled_by_rule(now))
+                ):
+                    continue
+                self._put("labels", dict(vars(label)))
+
+    def label_series(self, series: str, value: str) -> None:
+        """비슷한 문서의 종류를 사용자가 고른 것으로 맞춘다. 사용자가 따로 정한 것은 둔다."""
+        self._conn.execute(
+            "UPDATE labels SET value = ?, made_by = 'rule', standing = 'used', model = '' "
+            "WHERE kind = 'type' AND series = ? AND made_by <> 'user'",
+            (value, series),
+        )
+
     def forget_tables(self) -> None:
         """표 DB만 없어졌을 때. 표의 기록을 지우고 폴더의 표 파일을 다시 읽게 한다."""
         with self._writing() as conn:
@@ -380,8 +478,13 @@ __all__ = [
     "FileStatus",
     "FolderState",
     "JoinedTable",
+    "Label",
+    "LabelKind",
+    "LabelMaker",
+    "LabelStanding",
     "TableEntry",
     "column_key",
+    "column_subject",
     "header_key",
     "shown",
 ]

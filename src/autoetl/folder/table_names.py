@@ -106,9 +106,14 @@ class FileTableNaming:
         return names
 
 
+def without_numbers(name: str) -> str:
+    """번호와 날짜를 뺀 이름. `매출_1월`과 `매출_2월`은 같은 이름이 된다."""
+    return _NUMBERED_RE.sub(" ", name)
+
+
 def common_name(names: Sequence[str]) -> str:
     """파일 이름에 모두 들어 있는 낱말. `매출_1월`과 `매출_2월`이면 `매출`이다."""
-    listed = [_WORD_RE.findall(_NUMBERED_RE.sub(" ", name)) for name in names]
+    listed = [_WORD_RE.findall(without_numbers(name)) for name in names]
     if not listed:
         return ""
     shared = [
@@ -119,4 +124,4 @@ def common_name(names: Sequence[str]) -> str:
     return "_".join(shared)
 
 
-__all__ = ["FileTableNaming", "base_name", "common_name", "is_form_sheet"]
+__all__ = ["FileTableNaming", "base_name", "common_name", "is_form_sheet", "without_numbers"]

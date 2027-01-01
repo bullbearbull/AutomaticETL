@@ -14,6 +14,7 @@
 - 원문 이미지 크롭은 기본적으로 루프백(`127.0.0.1`, `::1`) 또는 명시적으로 등록한
   사내 사설 IP(`registered_internal`)로만 전송한다(`autoetl.security.levels.trust_zone`).
 - 외부 엔드포인트(`TrustZone.EXTERNAL`)는 `allow_external=True`를 명시하지 않으면 거부한다.
+- 로컬 Ollama가 인터넷의 서버로 넘기는 클라우드 모델도 같은 이유로 거부한다.
 - 오류 메시지·메타데이터에는 API 키, 이미지 바이트, 문서 원문을 절대 담지 않는다.
 """
 
@@ -36,6 +37,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from autoetl.localai.cloud import has_cloud_name, runs_elsewhere
 from autoetl.parser.adapters import (
     NoopVisionAdapter,
     ParserInputError,
@@ -502,6 +504,76 @@ def _open_json_request(
     return parsed
 
 
+def _failure_code(exc: OSError | ValueError) -> str:
+    """요청이 실패한 까닭을 원문이나 주소 없이 짧은 코드로 바꾼다."""
+    if isinstance(exc, VisionSecurityError):
+        return "cloud_model_blocked"
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"http_{exc.code}"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    return "connection_error" if isinstance(exc, OSError) else "invalid_response"
+
+
+def _failed_result(
+    name: str, error: str, *, zone: TrustZone, model: str, preset: VisionPromptPreset
+) -> VisionResult:
+    return VisionResult(
+        adapter_name=name,
+        succeeded=False,
+        error=error,
+        metadata={"trust_zone": zone.value, "model": model, "prompt_preset": preset.value},
+    )
+
+
+_NOT_IMPLEMENTED = 501
+
+
+class _CloudModelGuard:
+    """주소는 이 컴퓨터나 사내여도 모델이 인터넷의 서버에서 돌면 이미지를 보내지 않는다."""
+
+    def __init__(self, model: str, base_url: str, *, zone: TrustZone, allow_external: bool) -> None:
+        self._model = model
+        self._show_url = f"{base_url.removesuffix('/v1')}/api/show"
+        self._zone = zone
+        # 외부로 보내기를 허락받았으면 확인할 것이 없다.
+        self._is_confirmed = allow_external
+        if not allow_external and has_cloud_name(model):
+            raise self._refusal()
+
+    def _refusal(self) -> VisionSecurityError:
+        return VisionSecurityError(
+            f"`{self._model}`은 인터넷의 서버에서 도는 클라우드 모델이라 문서 이미지 전송이 "
+            "보안 기본값으로 차단됐다. 이 컴퓨터에 내려받은 모델을 쓰거나, 외부로 보내려면 "
+            "allow_external=True(--allow-external-vision)를 명시해야 한다."
+        )
+
+    def confirm(self, headers: dict[str, str] | None = None, *, timeout_sec: float) -> None:
+        """첫 이미지를 보내기 전에 모델의 정보를 한 번 확인한다.
+
+        Ollama가 아닌 서버에는 이 주소가 없다. 그런 서버에는 클라우드 모델도 없으므로 지나간다.
+        """
+        if self._is_confirmed:
+            return
+        try:
+            described = _open_json_request(
+                self._show_url,
+                zone=self._zone,
+                payload={"model": self._model},
+                headers=headers,
+                timeout_sec=min(10.0, timeout_sec),
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code >= 500 and exc.code != _NOT_IMPLEMENTED:
+                raise
+            described = {}
+        except ValueError:
+            described = {}
+        if runs_elsewhere(self._model, described):
+            raise self._refusal()
+        self._is_confirmed = True
+
+
 def _parse_tesseract_tsv(
     tsv_text: str,
     *,
@@ -801,6 +873,9 @@ class OpenAICompatibleVlmAdapter:
             allow_external=allow_external,
             registered_internal=registered_internal,
         )
+        self._cloud_guard = _CloudModelGuard(
+            self._model, self._base_url, zone=self._zone, allow_external=allow_external
+        )
         resolved_key = api_key
         if not resolved_key and api_key_env:
             resolved_key = os.environ.get(api_key_env.strip())
@@ -846,6 +921,11 @@ class OpenAICompatibleVlmAdapter:
         except ValueError:
             return False, "invalid_response"
 
+    def _failed(self, error: str) -> VisionResult:
+        return _failed_result(
+            self.name, error, zone=self._zone, model=self._model, preset=self._prompt_preset
+        )
+
     def parse_region(self, request: VisionRequest) -> VisionResult:
         resolved_img = _resolve_request_image(request)
         if resolved_img is None:
@@ -885,6 +965,7 @@ class OpenAICompatibleVlmAdapter:
 
         url = f"{self._base_url}/chat/completions"
         try:
+            self._cloud_guard.confirm(self._auth_headers(), timeout_sec=self._timeout_sec)
             resp = _open_json_request(
                 url,
                 zone=self._zone,
@@ -892,64 +973,13 @@ class OpenAICompatibleVlmAdapter:
                 headers=self._auth_headers(),
                 timeout_sec=self._timeout_sec,
             )
-        except urllib.error.HTTPError as exc:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error=f"http_{exc.code}",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
-        except TimeoutError:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error="timeout",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
-        except OSError:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error="connection_error",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
-        except ValueError:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error="invalid_response",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
+        except (OSError, ValueError) as exc:
+            return self._failed(_failure_code(exc))
 
         raw_content = _extract_chat_content(resp)
         content = _clean_vlm_output(raw_content, self._prompt_preset) if raw_content else ""
         if not content:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error="empty_response",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
+            return self._failed("empty_response")
 
         meta: dict[str, str] = {
             "model": str(resp.get("model") or self._model),
@@ -997,6 +1027,9 @@ class OllamaVisionAdapter:
             allow_external=allow_external,
             registered_internal=registered_internal,
         )
+        self._cloud_guard = _CloudModelGuard(
+            self._model, self._base_url, zone=self._zone, allow_external=allow_external
+        )
         self._timeout_sec = max(1.0, float(timeout_sec))
         self._temperature = float(temperature)
         self._language = language
@@ -1013,6 +1046,11 @@ class OllamaVisionAdapter:
     @property
     def prompt_preset(self) -> VisionPromptPreset:
         return self._prompt_preset
+
+    def _failed(self, error: str) -> VisionResult:
+        return _failed_result(
+            self.name, error, zone=self._zone, model=self._model, preset=self._prompt_preset
+        )
 
     def parse_region(self, request: VisionRequest) -> VisionResult:
         resolved_img = _resolve_request_image(request)
@@ -1044,72 +1082,22 @@ class OllamaVisionAdapter:
 
         url = f"{self._base_url}/api/chat"
         try:
+            self._cloud_guard.confirm(timeout_sec=self._timeout_sec)
             resp = _open_json_request(
                 url,
                 zone=self._zone,
                 payload=payload,
                 timeout_sec=self._timeout_sec,
             )
-        except urllib.error.HTTPError as exc:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error=f"http_{exc.code}",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
-        except TimeoutError:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error="timeout",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
-        except OSError:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error="connection_error",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
-        except ValueError:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error="invalid_response",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
+        except (OSError, ValueError) as exc:
+            return self._failed(_failure_code(exc))
 
         msg = resp.get("message")
         raw_content = msg.get("content") if isinstance(msg, dict) else None
         extracted = _extract_text_content(raw_content)
         content = _clean_vlm_output(extracted, self._prompt_preset) if extracted else ""
         if not content:
-            return VisionResult(
-                adapter_name=self.name,
-                succeeded=False,
-                error="empty_response",
-                metadata={
-                    "trust_zone": self._zone.value,
-                    "model": self._model,
-                    "prompt_preset": self._prompt_preset.value,
-                },
-            )
+            return self._failed("empty_response")
 
         meta: dict[str, str] = {
             "model": str(resp.get("model") or self._model),

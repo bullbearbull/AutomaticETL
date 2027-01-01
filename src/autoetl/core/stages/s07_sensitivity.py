@@ -1012,6 +1012,19 @@ def _detect_columns(
     return SensitivityMap(assignments=assignments, notes=notes)
 
 
+def detect_titled_column(
+    title: str, samples: Sequence[str], *, is_text: bool = True
+) -> SensitivityAssignment | None:
+    """열 제목을 다른 말로 풀어 읽었을 때 개인정보 열인지 같은 규칙으로 본다.
+
+    `CUST_NM`처럼 줄여 적어 규칙이 알아보지 못한 열을 `고객 이름`으로 읽은 뒤에 쓴다.
+    """
+    found, _ = _classify_column(title, None, samples)
+    if found is None or (not is_text and found.types == [SensitiveType.NAME]):
+        return None
+    return found
+
+
 def detect_table_sensitivity(
     bundle: TableProfileBundle,
     slot: AnalysisContext | None = None,
@@ -1041,6 +1054,7 @@ def run(ctx: AnalysisContext) -> SensitivityMap:
 
 __all__ = [
     "detect_table_sensitivity",
+    "detect_titled_column",
     "masking_recommendation",
     "run",
 ]

@@ -34,6 +34,32 @@ def add_folder_command(subparsers: argparse._SubParsersAction[argparse.ArgumentP
     retry = commands.add_parser("retry", parents=[shared], help="넣지 못한 파일을 다시 읽기")
     retry.add_argument("file", nargs="*", help="다시 읽을 파일(기본: 모두)")
 
+    fix = commands.add_parser(
+        "fix", parents=[shared], help="문서의 종류와 날짜, 표와 열의 이름표 고치기"
+    )
+    fix.add_argument("target", help="고칠 문서(파일)나 표의 이름(status에 나온다)")
+    fix.add_argument("--type", default="", help="문서의 종류(예: 계약서)")
+    fix.add_argument("--date", default="", help="문서의 날짜(예: 2031-03-05, 없으면 none)")
+    fix.add_argument("--column", default="", help="표에서 고칠 열의 제목")
+    fix.add_argument("--name", default="", help="표나 열에 붙일 읽기 쉬운 이름")
+    fix.add_argument(
+        "--mask",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="--column으로 고른 열을 가릴지. 규칙이 개인정보로 본 열은 풀 수 없다",
+    )
+
+    ai = commands.add_parser("ai", help="이 컴퓨터의 AI 보기와 고르기")
+    ai.add_argument("--use", metavar="MODEL", default="", help="쓸 모델(예: gemma4:e2b)")
+    ai.add_argument("--url", default="", help="Ollama나 llama-server의 주소(이 컴퓨터만)")
+    ai.add_argument("--off", action="store_true", help="AI를 쓰지 않기")
+    commands.add_parser(
+        "label", parents=[shared], help="규칙으로 정하지 못한 종류와 이름을 이 컴퓨터의 AI에게 묻기"
+    )
+    commands.add_parser(
+        "accept", parents=[shared], help="AI가 권한 문서의 종류와 날짜를 모두 그대로 쓰기"
+    )
+
     commands.add_parser(
         "rebuild", parents=[shared], help="DB와 색인을 지우고 폴더의 파일로 새로 만들기"
     )

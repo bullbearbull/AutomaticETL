@@ -86,10 +86,14 @@ def test_think_block_is_not_document_text(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(
         vision_mod,
         "_open_json_request",
-        lambda *a, **k: {
-            "model": "합성-모델",
-            "choices": [{"message": {"content": next(answers)}}],
-        },
+        lambda url, **_: (
+            {
+                "model": "합성-모델",
+                "choices": [{"message": {"content": next(answers)}}],
+            }
+            if url.endswith("/chat/completions")
+            else {}
+        ),
     )
     from autoetl.parser import OpenAICompatibleVlmAdapter
 

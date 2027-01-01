@@ -11,7 +11,8 @@ import contextlib
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from autoetl.core.errors import InputError
@@ -23,11 +24,21 @@ _SETTINGS_WAIT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
+class AiChoice:
+    """사용자가 쓰기로 한 이 컴퓨터의 AI. 서버의 주소와 모델 이름이다."""
+
+    url: str
+    model: str
+
+
+@dataclass(frozen=True)
 class FolderSettings:
     """사용자가 고른 자료 폴더와 저장 방법."""
 
     folder: Path
     mask_personal: bool = True
+    # 없으면 AI를 쓰지 않는다.
+    ai: AiChoice | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +67,11 @@ class Workspace:
     def lock_file(self) -> Path:
         """쓰는 프로그램을 하나로 묶는 잠금 파일."""
         return self.store / "writer.lock"
+
+    @property
+    def ai_lock_file(self) -> Path:
+        """이 폴더의 자료를 AI에게 묻는 프로그램을 하나로 묶는 잠금 파일."""
+        return self.store / "ai.lock"
 
 
 def stores_dir() -> Path:
@@ -113,20 +129,32 @@ def read_settings() -> FolderSettings:
     if not isinstance(folder, str) or not folder:
         return FolderSettings(default_folder())
     # 모르는 값이면 가리는 쪽으로 읽는다.
-    return FolderSettings(Path(folder), mask_personal=mask is not False)
+    return FolderSettings(
+        Path(folder), mask_personal=mask is not False, ai=_read_choice(raw.get("ai"))
+    )
+
+
+def _read_choice(raw: object) -> AiChoice | None:
+    url, model = (raw.get("url"), raw.get("model")) if isinstance(raw, dict) else (None, None)
+    if not (isinstance(url, str) and isinstance(model, str) and url and model):
+        return None
+    return AiChoice(url, model)
 
 
 def _write_settings(target: Path, settings: FolderSettings) -> None:
-    document = {"folder": str(settings.folder), "mask_personal": settings.mask_personal}
+    document: dict[str, object] = {
+        "folder": str(settings.folder),
+        "mask_personal": settings.mask_personal,
+    }
+    if settings.ai is not None:
+        document["ai"] = asdict(settings.ai)
     staging = target.with_name(f".{_SETTINGS_FILE}.new")
     staging.write_text(json.dumps(document, ensure_ascii=False) + "\n", encoding="utf-8")
     staging.replace(target)
 
 
-def change_settings(
-    *, folder: Path | None = None, mask_personal: bool | None = None
-) -> FolderSettings:
-    """준 것만 바꾸어 적어 둔다. 다음에 켤 때도 그 폴더를 살핀다.
+def _change(how: Callable[[FolderSettings], FolderSettings]) -> FolderSettings:
+    """설정을 고쳐 적는다.
 
     화면과 명령이 함께 바꿔도 서로가 바꾼 것을 되돌리지 않게, 읽고 적는 동안 잠근다.
     """
@@ -135,20 +163,34 @@ def change_settings(
     with writer_lock(lock_file, wait_seconds=_SETTINGS_WAIT_SECONDS) as locked:
         if not locked:
             raise InputError("다른 프로그램이 설정을 바꾸고 있습니다. 잠시 뒤 다시 해 주세요.")
-        now = read_settings()
-        changed = FolderSettings(
+        changed = how(read_settings())
+        _write_settings(target, changed)
+    return changed
+
+
+def change_settings(
+    *, folder: Path | None = None, mask_personal: bool | None = None
+) -> FolderSettings:
+    """준 것만 바꾸어 적어 둔다. 다음에 켤 때도 그 폴더를 살핀다."""
+    return _change(
+        lambda now: replace(
+            now,
             folder=now.folder if folder is None else folder,
             mask_personal=now.mask_personal if mask_personal is None else mask_personal,
         )
-        _write_settings(target, changed)
-    return changed
+    )
+
+
+def choose_ai(choice: AiChoice | None) -> FolderSettings:
+    """쓸 AI를 바꾸거나(``None``이면) 끈다. 붙여 둔 이름표는 그대로 둔다."""
+    return _change(lambda now: replace(now, ai=choice))
 
 
 def open_folder(folder: Path | None = None) -> tuple[Workspace, FolderSettings]:
     """쓸 폴더를 정하고 자리를 만든다. 고르지 않았으면 기본 폴더를 새로 만든다."""
     settings = read_settings()
     if folder is not None:
-        settings = FolderSettings(folder, settings.mask_personal)
+        settings = replace(settings, folder=folder)
     elif settings.folder == default_folder():
         settings.folder.mkdir(parents=True, exist_ok=True)
     workspace = workspace_for(settings.folder)
@@ -160,10 +202,12 @@ def open_folder(folder: Path | None = None) -> tuple[Workspace, FolderSettings]:
 
 
 __all__ = [
+    "AiChoice",
     "FolderSettings",
     "Workspace",
     "change_settings",
     "check_folder",
+    "choose_ai",
     "default_folder",
     "open_folder",
     "private_dir",

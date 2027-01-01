@@ -831,7 +831,9 @@ def test_pptx_scanned_slide_layout_detection_and_vlm_routing(tmp_path: Path) -> 
     deck = _build_rich_demo_pptx(tmp_path / "vision_deck.pptx")
     prompts_by_call: list[str] = []
 
-    def vlm_handler(_path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def vlm_handler(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if path == "/api/show":
+            return 404, {}
         prompt = body["messages"][-1]["content"][0]["text"]
         prompts_by_call.append(prompt)
         return 200, {

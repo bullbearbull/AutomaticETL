@@ -134,7 +134,7 @@ autoetl folder sync                                  # 자료 폴더의 표는 D
 | **AI ② OCR · VLM 시각 해석** | 크롭된 스캔 영역·차트·도식·수식을 Markdown과 표로 변환 | **경량 문서 특화 OCR-VLM** *(모델명 자동 감지·전용 프롬프트 내장)*: `PaddleOCR-VL` (0.9B), `GLM-OCR` (0.9B), `DeepSeek-OCR` (3B)<br>**범용 VLM**: Ollama / vLLM / llama-server / LM Studio의 `Qwen2.5-VL` 등 모든 Vision 모델, 외부 OpenAI 호환 API (`gpt-4o` 등)<br>**하이브리드**: 단순 텍스트는 로컬 `Tesseract` OCR, 차트·도식만 VLM으로 자동 분배 | `--vision ollama\|openai-compat\|hybrid\|tesseract`<br>`--vision-model`<br>`--vision-prompt-preset auto` |
 
 - `PaddleOCR-VL`, `GLM-OCR`, `DeepSeek-OCR` 같은 경량 문서 특화 모델은 `--vision-model` 이름만 주면 공식 짧은 태스크 프롬프트(`OCR:`, `Table Recognition:` 등)와 출력 정제 규칙이 자동으로 맞춰집니다.
-- 로컬(`127.0.0.1`)·사내 등록 서버만 기본 허용되며, 외부 API 엔드포인트로 이미지를 보내려면 `--allow-external-vision`과 API 키 환경변수 이름(`--vision-api-key-env`)을 직접 지정해야 합니다.
+- 로컬(`127.0.0.1`)·사내 등록 서버만 기본 허용되며, 외부 API 엔드포인트로 이미지를 보내려면 `--allow-external-vision`과 API 키 환경변수 이름(`--vision-api-key-env`)을 직접 지정해야 합니다. 로컬 Ollama로 부르더라도 인터넷의 서버에서 도는 클라우드 모델(`이름:cloud`)이면 똑같이 막습니다.
 
 ---
 
@@ -447,6 +447,7 @@ autoetl folder status                     # 폴더를 다시 살피지 않고 �
 autoetl folder answer <번호> <답>          # 확인할 것에 답하기(번호와 답은 sync와 status가 보여 줌)
 autoetl folder retry                      # 넣지 못한 파일 다시 읽기
 autoetl folder rebuild                    # DB와 색인을 지우고 폴더의 파일로 새로 만들기
+autoetl folder fix <문서나 표> ...         # 문서의 종류·날짜, 표·열의 이름표 고치기(아래에 설명)
 ```
 
 - **표에는 언제나 파일의 지금 내용이 들어 있습니다.** 파일이 바뀌면 그 파일의 표를 통째로 바꾸므로, 파일에서 지운 행은 DB에서도 없어집니다. 바뀐 파일을 읽지 못하면 앞의 내용이 그대로 남습니다.
@@ -462,6 +463,25 @@ autoetl folder rebuild                    # DB와 색인을 지우고 폴더의 
 | 열이 같은 표가 둘 이상 있음(`매출_1월.csv`, `매출_2월.csv`) | `together`: 한 표로 잇고 어느 파일의 행인지 `원본_파일` 열에 적음. 나중에 넣은 `매출_3월.csv`도 묻지 않고 이음<br>`apart`: 파일마다 표를 따로 둠 |
 | 양식이나 보고서처럼 표로 보기 어려운 엑셀 | `table`: 표로 넣기, `document`: 문서로 검색하기, `leave`: 넣지 않기 |
 | 폴더에서 없어진 파일 | `remove`: DB와 색인에서 빼기, `keep`: 그대로 두기 |
+| AI가 정하지 못했거나 권하기만 한 문서의 종류와 날짜 | 종류의 이름이나 날짜 |
+| 개인정보가 들어 있는지 AI의 답이 갈린 열 | `hide`: 가리기, `show`: 그대로 두기 |
+
+**이름표와 이 컴퓨터의 AI.** 문서에는 종류(계약서, 견적서, 세금계산서·영수증, 회의록, 보고서, 이력서, 공문, 사내 규정, 설명서, 편지·메일)와 날짜를 붙입니다. 제목이나 `작성일`처럼 분명히 적힌 것은 AI 없이 규칙으로 정합니다. 규칙으로 정하지 못한 것과 `CUST_NM`처럼 읽기 어려운 표·열 이름은 이 컴퓨터에 켜져 있는 [Ollama](https://ollama.com)나 llama-server의 모델에게 물을 수 있습니다. AI는 고르기 전까지 쓰지 않고, 없어도 나머지는 모두 됩니다.
+
+```bash
+autoetl folder ai                         # 켜져 있는 AI와 이 컴퓨터의 메모리에 맞는 모델 보기
+autoetl folder ai --use gemma4:e2b-it-qat # 쓸 모델 고르기(끄기: --off, 다른 포트: --url)
+autoetl folder label                      # 정하지 못한 것을 AI에게 묻기
+autoetl folder accept                     # AI가 권한 종류와 날짜를 모두 그대로 쓰기
+autoetl folder fix 계약/가나상사.docx --type 계약서 --date 2031-03-05
+autoetl folder fix cust_mst --column CUST_NM --name "고객 이름" --mask
+```
+
+- **Gemma 4(E2B는 메모리 8GB, E4B는 16GB부터)**: 문서의 종류와 날짜, 표와 열의 이름을 붙입니다. 같은 것을 두 번 물어 답이 같을 때만 쓰고 `AI가 붙임`이라고 표시합니다. 문서의 종류는 답이 갈리면 확인할 것으로 묻습니다.
+- **Qwen3.5 0.8B를 비롯한 다른 모델**: 문서의 종류와 날짜만 권합니다. `accept`나 `answer`로 확인해야 쓰입니다.
+- **이름표는 보여 줄 때만 씁니다.** DB의 표 이름과 열 이름은 그대로입니다. 직접 고친 것은 언제나 먼저 쓰고, 이어지는 문서(`견적_0312.pdf`, `견적_0401.pdf`)와 제목이 같은 열에도 씁니다.
+- **가릴 열은 AI가 더하기만 합니다.** AI가 읽기 쉽게 바꾼 이름이 개인정보 규칙에 걸리면 그 열도 가립니다. 규칙이 가린 열을 AI가 풀 수는 없습니다. 가리기 전의 문서와 값을 보여 주므로 이 컴퓨터의 주소(`127.0.0.1`)에서 도는 모델에만 묻고, Ollama의 클라우드 모델은 쓰지 않습니다.
+- AI의 답은 틀릴 수 있습니다. 날짜는 문서에 적힌 것 가운데서만 고르지만, 그 문서의 날짜가 아닐 수 있습니다.
 
 DB와 색인은 자료 폴더가 아니라 마스킹 키와 같은 사용자 설정 폴더의 `autoetl/folders`에 만들고, 자리는 `status`가 알려 줍니다. `AUTOETL_FOLDERS_DIR`로 다른 곳을 정할 수 있습니다. 표 사이의 연결(FK)은 아직 찾지 않습니다. 연결이 필요하면 `autoetl load`로 파일들을 함께 저장해 주세요.
 

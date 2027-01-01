@@ -494,6 +494,8 @@ def test_heuristic_detector_segments_scanned_pdf_and_routes_vlm_prompts(tmp_path
     def handler(
         path: str, _headers: dict[str, str], body: dict[str, Any]
     ) -> tuple[int, dict[str, Any]]:
+        if path == "/api/show":
+            return 404, {}
         assert path == "/v1/chat/completions"
         msgs = body["messages"]
         roles = [m["role"] for m in msgs]
@@ -775,8 +777,10 @@ def test_cli_layout_detector_plan_only_and_two_stage_glm_ocr(
         }
 
     def vlm_handler(
-        _path: str, _headers: dict[str, str], body: dict[str, Any]
+        path: str, _headers: dict[str, str], body: dict[str, Any]
     ) -> tuple[int, dict[str, Any]]:
+        if path == "/api/show":
+            return 404, {}
         prompt = body["messages"][-1]["content"][0]["text"]
         glm_prompts.append(prompt)
         return 200, {
