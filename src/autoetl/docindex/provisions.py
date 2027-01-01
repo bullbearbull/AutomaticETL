@@ -689,6 +689,12 @@ def _continues_previous(
     )
 
 
+def _reference_row(source: int, raw: str, target: _ResolvedCitation) -> ProvisionReference:
+    """읽어 낸 인용 하나를 참조 기록으로 만든다."""
+    seq = target.target.seq if target.target else None
+    return ProvisionReference(source, raw, target.label, seq, target.law)
+
+
 def _references_for_provision(
     index: _ReferenceIndex, provision: Provision, law_aliases: dict[str, str]
 ) -> Iterator[ProvisionReference]:
@@ -710,13 +716,7 @@ def _references_for_provision(
         )
         raw = _source_match(body, normalized, match, 0)
         for target in endpoints:
-            yield ProvisionReference(
-                provision.seq,
-                raw,
-                target.label,
-                target.target.seq if target.target else None,
-                target.law,
-            )
+            yield _reference_row(provision.seq, raw, target)
         previous = endpoints[-1]
         previous_end = match.end()
 

@@ -63,12 +63,14 @@ def test_decode_pdf_image_stream_rejects_empty_dct_and_jpx() -> None:
     # 진짜 모양의 JPEG·JP2·JPEG2000 코드스트림은 종전대로 통과한다.
     jpeg = b"\xff\xd8\xff\xe0synthetic\xff\xd9"
     img = decode_pdf_image_stream(jpeg, filters=["/DCTDecode"], color_space=None, width=8, height=8)
-    assert img is not None and img.data == jpeg
+    assert img is not None
+    assert img.data == jpeg
     codestream = b"\xff\x4f\xff\x51synthetic"
     img = decode_pdf_image_stream(
         codestream, filters=["/JPXDecode"], color_space=None, width=8, height=8
     )
-    assert img is not None and img.data == codestream
+    assert img is not None
+    assert img.data == codestream
 
 
 def test_save_encoded_image_keeps_names_inside_dir_and_avoids_overwrite(

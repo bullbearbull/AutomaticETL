@@ -47,34 +47,39 @@ PATTERN_FETCH_ROWS = 10_000
 """형태 마스크 집계에서 한 번에 가져오는 (값, 개수) 묶음 크기."""
 
 
+def _is_hangul(code: int) -> bool:
+    """한글 음절·자모(호환·확장 포함)인지 본다."""
+    return (
+        0xAC00 <= code <= 0xD7A3
+        or 0x1100 <= code <= 0x11FF
+        or 0x3130 <= code <= 0x318F
+        or 0xA960 <= code <= 0xA97F
+        or 0xD7B0 <= code <= 0xD7FF
+    )
+
+
+def _mask_char(ch: str) -> str:
+    """글자 하나를 형태 마스크 글자로 바꾼다."""
+    if ch.isdecimal():
+        return "9"
+    if ch.isascii() and ch.isalpha():
+        return "A" if ch.isupper() else "a"
+    if "\uff21" <= ch <= "\uff3a":  # 전각 영문 대문자
+        return "A"
+    if "\uff41" <= ch <= "\uff5a":  # 전각 영문 소문자
+        return "a"
+    if _is_hangul(ord(ch)):
+        return "가"
+    if ch.isspace():
+        return ch
+    if unicodedata.category(ch)[0] in {"P", "S"}:  # 구두점·기호는 그대로
+        return ch
+    return "X"
+
+
 def pattern_mask(value: str) -> str:
     """값 하나를 형태 마스크로 바꾼다(원문 글자는 남지 않는다)."""
-
-    def mask_char(ch: str) -> str:
-        if ch.isdecimal():
-            return "9"
-        if ch.isascii() and ch.isalpha():
-            return "A" if ch.isupper() else "a"
-        if "\uff21" <= ch <= "\uff3a":  # 전각 영문 대문자
-            return "A"
-        if "\uff41" <= ch <= "\uff5a":  # 전각 영문 소문자
-            return "a"
-        code = ord(ch)
-        if (
-            0xAC00 <= code <= 0xD7A3
-            or 0x1100 <= code <= 0x11FF
-            or 0x3130 <= code <= 0x318F
-            or 0xA960 <= code <= 0xA97F
-            or 0xD7B0 <= code <= 0xD7FF
-        ):  # 한글 음절·자모(호환·확장 포함)
-            return "가"
-        if ch.isspace():
-            return ch
-        if unicodedata.category(ch)[0] in {"P", "S"}:  # 구두점·기호는 그대로
-            return ch
-        return "X"
-
-    return "".join(mask_char(ch) for ch in value)
+    return "".join(_mask_char(ch) for ch in value)
 
 
 class _Executor(Protocol):

@@ -127,7 +127,10 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 
 def _escape_md_cell(value: str) -> str:
-    escaped = re.sub(r"(\\*)\|", lambda m: m.group(1) * 2 + r"\|", value)
+    # `|` 앞의 역슬래시는 두 배로 적어야 표 칸이 갈리지 않는다.
+    parts = value.split("|")
+    doubled = [part + "\\" * (len(part) - len(part.rstrip("\\"))) for part in parts[:-1]]
+    escaped = "\\|".join([*doubled, parts[-1]])
     return escaped.replace("\r\n", "\n").replace("\r", " ").replace("\n", "<br>").strip()
 
 

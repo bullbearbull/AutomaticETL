@@ -180,9 +180,8 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
     return encoded[:max_bytes].decode("utf-8", errors="ignore")
 
 
-def save_encoded_image(image: EncodedImage, target_dir: Path, stem: str) -> Path:
-    """이미지를 지정 디렉터리에 UTF-8 경로로 안전하게 저장한다."""
-    target_dir.mkdir(parents=True, exist_ok=True)
+def _safe_image_stem(stem: str) -> str:
+    """파일 이름에 쓸 수 있는 글자만 남긴다."""
     safe_stem = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in stem)
     if not safe_stem:
         safe_stem = "image"
@@ -193,10 +192,21 @@ def save_encoded_image(image: EncodedImage, target_dir: Path, stem: str) -> Path
         and safe_stem[3] in "123456789"
     ):
         safe_stem += "_"
-    # 확장자에 경로 구분자가 섞여도 저장 폴더 밖으로 나가지 않게 한다.
-    safe_ext = "".join(ch if ch.isalnum() or ch == "." else "_" for ch in image.extension)
+    return safe_stem
+
+
+def _safe_image_suffix(extension: str) -> str:
+    """확장자에 경로 구분자가 섞여도 저장 폴더 밖으로 나가지 않게 한다."""
+    safe_ext = "".join(ch if ch.isalnum() or ch == "." else "_" for ch in extension)
     safe_ext = safe_ext.strip(".")
-    safe_ext = f".{_truncate_utf8(safe_ext, 31)}" if safe_ext else ""
+    return f".{_truncate_utf8(safe_ext, 31)}" if safe_ext else ""
+
+
+def save_encoded_image(image: EncodedImage, target_dir: Path, stem: str) -> Path:
+    """이미지를 지정 디렉터리에 UTF-8 경로로 안전하게 저장한다."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = _safe_image_stem(stem)
+    safe_ext = _safe_image_suffix(image.extension)
     suffix = 1
     while True:
         tail = "" if suffix == 1 else f"-{suffix}"

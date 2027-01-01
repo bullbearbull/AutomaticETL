@@ -108,6 +108,15 @@ def _type_size(numbers: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in parts)
 
 
+def _fits_kind(kind: PhysicalType, size: tuple[int, ...]) -> bool:
+    """괄호 안 숫자의 개수와 값이 그 형식에 맞는지 본다."""
+    if kind is PhysicalType.STRING:
+        return len(size) <= 1 and (not size or size[0] != 0)
+    if kind is PhysicalType.DECIMAL and size:
+        return len(size) <= 2 and size[0] != 0
+    return True
+
+
 def parse_column_type(label: str) -> ColumnType | None:
     """형식 이름을 읽는다. 적재기가 만들지 않는 형식이면 None이다."""
     name, opening, rest = label.strip().lower().partition("(")
@@ -119,9 +128,7 @@ def parse_column_type(label: str) -> ColumnType | None:
     size = _type_size(numbers) if opening else ()
     if size is None or (opening and not closing):
         return None
-    if kind is PhysicalType.STRING and (len(size) > 1 or (size and size[0] == 0)):
-        return None
-    if kind is PhysicalType.DECIMAL and size and (len(size) > 2 or size[0] == 0):
+    if not _fits_kind(kind, size):
         return None
     if kind is PhysicalType.INTEGER:
         return ColumnType(kind, short, (_INTEGER_BITS[short],))

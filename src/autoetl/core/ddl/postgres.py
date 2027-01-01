@@ -226,6 +226,14 @@ def _fk_references(
     return references
 
 
+def _check_identity(column: TargetColumn) -> None:
+    """IDENTITY는 정수 타입에만 붙을 수 있다 — 잘못된 DDL을 만들지 않는다."""
+    if column.is_identity and (
+        column.physical_type is not PhysicalType.INTEGER or column.key_hash_source_type
+    ):
+        raise ValueError("IDENTITY는 정수 컬럼에만 쓸 수 있다")
+
+
 def _postgres_type(
     column: TargetColumn,
     length_max: int | None,
@@ -249,9 +257,7 @@ def _postgres_type(
       모르거나 상한을 넘으면 TEXT.
     """
     kind = column.physical_type
-    if column.is_identity and (kind is not PhysicalType.INTEGER or column.key_hash_source_type):
-        # IDENTITY는 정수 타입에만 붙을 수 있다 — 잘못된 DDL을 만들지 않는다.
-        raise ValueError("IDENTITY는 정수 컬럼에만 쓸 수 있다")
+    _check_identity(column)
     if column.key_hash_source_type is not None:
         return exp.DataType.build("TEXT", dialect="postgres")
     if kind is PhysicalType.INTEGER:

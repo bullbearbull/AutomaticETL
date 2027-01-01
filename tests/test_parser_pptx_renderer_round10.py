@@ -88,6 +88,7 @@ def test_xlsx_write_follows_symlink_and_keeps_readonly_file(tmp_path: Path) -> N
     readonly = tmp_path / "readonly.xlsx"
     readonly.write_bytes(b"old")
     readonly.chmod(0o444)
+    sheets = [XlsxSheet("s", [[XlsxText("값")]])]
     with pytest.raises(PermissionError):
-        write_xlsx_workbook(readonly, [XlsxSheet("s", [[XlsxText("값")]])])
+        write_xlsx_workbook(readonly, sheets)
     assert readonly.read_bytes() == b"old"

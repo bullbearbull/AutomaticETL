@@ -417,6 +417,31 @@ def _article_labels(provisions: Sequence[Provision]) -> dict[str, tuple[tuple[in
     return labels
 
 
+def _target_labels(
+    target_text: str, labels: dict[str, tuple[tuple[int, str], ...]]
+) -> tuple[list[str], set[str]]:
+    """조항 나열과 범위를 조 번호로 펼친다. 거꾸로 적은 범위의 양 끝은 따로 돌려준다."""
+    targets: list[str] = []
+    backwards: set[str] = set()
+    target_text = unicodedata.normalize("NFKC", target_text)
+    for item in _TARGET_ITEM_COMPACT.finditer(re.sub(r"\s+", "", target_text)):
+        endpoints = [
+            _ASCII_DIGITS.sub(lambda number: number[0].lstrip("0") or "0", label)
+            for label in (item["first"], item["range_end"] or item["naeji_end"])
+            if label is not None
+        ]
+        if len(endpoints) == 1:
+            targets.extend(endpoints)
+            continue
+        left, right = (_article_order(label) for label in endpoints)
+        if left > right:
+            backwards.update(endpoints)
+            continue
+        targets.extend(endpoints)
+        targets.extend(label for label, order in labels.items() if left <= order <= right)
+    return targets, backwards
+
+
 def _by_article(
     rules: Iterable[re.Match[str]], labels: dict[str, tuple[tuple[int, str], ...]]
 ) -> tuple[dict[str, list[re.Match[str]]], set[str]]:
@@ -426,23 +451,8 @@ def _by_article(
         target_text = match[_TARGETS]
         if target_text is None or match["supplement_target"] is not None:
             continue
-        target_text = unicodedata.normalize("NFKC", target_text)
-        targets: list[str] = []
-        for item in _TARGET_ITEM_COMPACT.finditer(re.sub(r"\s+", "", target_text)):
-            endpoints = [
-                _ASCII_DIGITS.sub(lambda number: number[0].lstrip("0") or "0", label)
-                for label in (item["first"], item["range_end"] or item["naeji_end"])
-                if label is not None
-            ]
-            if len(endpoints) == 1:
-                targets.extend(endpoints)
-                continue
-            left, right = (_article_order(label) for label in endpoints)
-            if left > right:
-                reversed_endpoints.update(endpoints)
-                continue
-            targets.extend(endpoints)
-            targets.extend(label for label, order in labels.items() if left <= order <= right)
+        targets, backwards = _target_labels(target_text, labels)
+        reversed_endpoints.update(backwards)
         for label in dict.fromkeys(targets):
             found[label].append(match)
     return found, reversed_endpoints

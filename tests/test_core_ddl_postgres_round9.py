@@ -29,8 +29,9 @@ def test_identity_requires_integer_type() -> None:
         name="회원",
         columns=[_col("이름", PhysicalType.STRING, is_identity=True, nullable=False)],
     )
+    candidate = _candidate([table])
     with pytest.raises(ValueError, match="IDENTITY"):
-        generate_ddl(_candidate([table]))
+        generate_ddl(candidate)
 
 
 def test_empty_schema_is_rejected_and_verify_checks_qualification() -> None:

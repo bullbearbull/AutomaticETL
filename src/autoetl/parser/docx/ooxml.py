@@ -237,27 +237,25 @@ def _rels_path_for(part_path: str) -> str:
     return f"_rels/{filename}.rels"
 
 
+def _starts_word(label: str, index: int) -> bool:
+    """앞에 글자가 있을 때 이 대문자에서 새 낱말이 시작하는지 본다(`codeBlock`, `HTMLCode`)."""
+    if not label[index].isupper():
+        return False
+    previous = label[index - 1]
+    following = label[index + 1] if index + 1 < len(label) else ""
+    return previous.islower() or previous.isdigit() or (previous.isupper() and following.islower())
+
+
 def _label_tokens(label: str) -> set[str]:
     """스타일 이름·식별자를 낱말 단위로 나눈다. `Barcode` 속 `code`는 낱말이 아니다."""
     tokens: set[str] = set()
     current: list[str] = []
     for index, char in enumerate(label):
-        if not char.isalnum():
-            if current:
-                tokens.add("".join(current).lower())
-                current = []
-            continue
-        if current and char.isupper():
-            previous = label[index - 1]
-            following = label[index + 1] if index + 1 < len(label) else ""
-            if (
-                previous.islower()
-                or previous.isdigit()
-                or (previous.isupper() and following.islower())
-            ):
-                tokens.add("".join(current).lower())
-                current = []
-        current.append(char)
+        if current and (not char.isalnum() or _starts_word(label, index)):
+            tokens.add("".join(current).lower())
+            current = []
+        if char.isalnum():
+            current.append(char)
     if current:
         tokens.add("".join(current).lower())
     return tokens
@@ -448,7 +446,7 @@ class StyleCatalog:
             chain.append(st)
             cur_id = st.based_on
 
-        top = chain[0]
+        top = self._raw[style_id]
         heading_lvl: int | None = None
         font_size: float | None = None
         is_bold: bool | None = None
