@@ -144,7 +144,7 @@ def _missing_instance_message(name: str, members: Iterable[str]) -> str:
     if any(member.lower().endswith((".htm", ".html")) for member in members):
         return (
             f"{name}에는 값이 섞인 본문(HTML)만 있고 값을 뽑아 둔 파일이 없습니다. "
-            "공시 폴더에서 이름이 _htm.xml로 끝나는 파일을 받아 함께 넣어 주세요."
+            "SEC의 그 공시 폴더에서 이름이 _htm.xml로 끝나는 파일을 받아 이 ZIP 안에 넣어 주세요."
         )
     return f"{name}에 XBRL 값 파일이 없습니다."
 
