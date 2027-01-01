@@ -2,6 +2,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { APIRequestContext, Locator } from '@playwright/test';
+import type { FolderQuestion, FolderView } from '../src/features/folder/api.ts';
 import { aiCopy, folderCopy, labelCopy, sectionCopy } from '../src/features/folder/copy.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { linesDocxFile } from './support/docx.ts';
@@ -115,6 +116,66 @@ test('labels from the AI are marked and can be corrected', async ({ page, folder
   await aiPanel(panel).getByRole('button', { name: aiCopy.stop }).click();
   await expect(aiPanel(panel)).toContainText(aiCopy.off);
   await expect(table).toContainText('봄 학기 수업');
+});
+
+test('a label that arrives while the form is open is not taken for a change', async ({ page, folder, ollama }) => {
+  await putDocument(folder, '가.docx', '가나상사와 2041-03-05에 맺음');
+  const panel = await openFolderTab(page);
+  const document = section(panel, sectionCopy.documents).getByRole('listitem');
+  await document.getByRole('button', { name: labelCopy.fixOf('가.docx') }).click(TIDIED);
+  const form = document.getByRole('form');
+  await expect(form.getByLabel(labelCopy.date)).toHaveValue('');
+  await takeModel(panel, ollama.url, FULL_MODEL);
+  await expect(document).toContainText(`2041-03-05 ${labelCopy.byAi}`, TIDIED);
+
+  await expect(form.getByLabel(labelCopy.type)).toHaveValue('');
+  await expect(form.getByLabel(labelCopy.date)).toHaveValue('');
+  await form.getByLabel(labelCopy.type).selectOption({ label: '보고서' });
+  await form.getByRole('button', { name: labelCopy.save }).click();
+  await expect(form).toHaveCount(0);
+  await expect(document).toContainText('보고서');
+  await expect(document).toContainText(`2041-03-05 ${labelCopy.byAi}`);
+});
+
+function typeQuestion(number: number, suggested: string): FolderQuestion {
+  const name = `문서 ${String(number).padStart(2, '0')}.docx`;
+  return {
+    id: `type-${number}`,
+    kind: 'type',
+    subject: name,
+    title: '',
+    items: [name],
+    choices: [
+      { value: 'contract', label: '계약서' },
+      { value: 'report', label: '보고서' },
+    ],
+    suggested_name: '',
+    suggested,
+    suggested_by: suggested ? 'ai' : '',
+    about: name,
+  };
+}
+
+test('documents nobody can decide on do not keep the rest of a long list away', async ({ page, folder }) => {
+  await putDocument(folder, '가.docx', '지어낸 글');
+  const asked = Array.from({ length: 22 }, (_, n) => typeQuestion(n + 1, n < 20 ? '' : 'contract'));
+  await page.route('**/api/folder', async (route) => {
+    const view = (await (await page.request.get('/api/folder')).json()) as FolderView;
+    await route.fulfill({ json: { ...view, report: view.report && { ...view.report, questions: asked } } });
+  });
+  const panel = await openFolderTab(page);
+  const card = panel.getByRole('region', { name: labelCopy.title(22) });
+  await expect(card.getByRole('combobox')).toHaveCount(20, TIDIED);
+  await expect(card.getByRole('button', { name: labelCopy.use(0) })).toBeDisabled();
+  await card.getByRole('button', { name: labelCopy.more(2) }).click();
+  const first = card.getByLabel(labelCopy.typeOf('문서 21.docx'));
+  await expect(first).toBeFocused();
+  await expect(first).toHaveValue('contract');
+  await expect(card.getByRole('button', { name: labelCopy.more(2) })).toHaveCount(0);
+
+  const sent = page.waitForRequest('**/api/folder/answer*');
+  await card.getByRole('button', { name: labelCopy.use(2) }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ answers: { 'type-21': 'contract', 'type-22': 'contract' } });
 });
 
 test('an AI that went away is said, and the folder goes on without it', async ({ page, folder, ollama }) => {

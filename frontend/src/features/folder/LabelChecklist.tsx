@@ -1,11 +1,12 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Button } from '../../components/index.ts';
 import type { FolderQuestion } from './api.ts';
 import { labelCopy } from './copy.ts';
 import styles from './FolderTab.module.css';
 import { chosenLabels, labelRows, type LabelRow } from './view.ts';
 
-/** A long list is confirmed a part at a time, so nothing is confirmed unseen. */
+/** A long list shows a part at a time, and only what is shown is confirmed. */
 const ROWS_AT_ONCE = 20;
 
 export interface LabelChecklistProps {
@@ -19,18 +20,25 @@ export interface LabelChecklistProps {
 /** What the AI suggested for the documents, to be confirmed or corrected all at once. */
 export function LabelChecklist({ questions, isPending, onAnswer }: Readonly<LabelChecklistProps>) {
   const [edits, setEdits] = useState<Readonly<Record<string, string>>>({});
+  const [most, setMost] = useState(ROWS_AT_ONCE);
+  const list = useRef<HTMLUListElement>(null);
   const titleId = useId();
   const rows = labelRows(questions);
-  const shown = rows.slice(0, ROWS_AT_ONCE);
+  const shown = rows.slice(0, most);
   const { answers, count } = chosenLabels(shown, edits);
   const isSuggested = questions.some((question) => question.suggested_by === 'ai');
+  const showMore = () => {
+    flushSync(() => setMost(shown.length + ROWS_AT_ONCE));
+    // The button may be gone now, and the user goes on with the first new row.
+    list.current?.children[shown.length]?.querySelector<HTMLElement>('select, input')?.focus();
+  };
   return (
     <section aria-labelledby={titleId} className={styles.question}>
       <p id={titleId} className={styles.name}>
         {labelCopy.title(rows.length)}
       </p>
       <p className={styles.note}>{isSuggested ? labelCopy.hint : labelCopy.hintUnsure}</p>
-      <ul className={styles.labelRows}>
+      <ul ref={list} className={styles.labelRows}>
         {shown.map((row) => (
           <Row
             key={row.path}
@@ -40,13 +48,15 @@ export function LabelChecklist({ questions, isPending, onAnswer }: Readonly<Labe
           />
         ))}
       </ul>
-      {rows.length > shown.length ? (
-        <p className={styles.note}>{labelCopy.later(rows.length - shown.length)}</p>
-      ) : null}
       <div className={styles.buttons}>
         <Button isPending={isPending} isDisabled={count === 0} onPress={() => onAnswer(answers)}>
           {labelCopy.use(count)}
         </Button>
+        {rows.length > shown.length ? (
+          <Button variant="quiet" onPress={showMore}>
+            {labelCopy.more(rows.length - shown.length)}
+          </Button>
+        ) : null}
       </div>
     </section>
   );

@@ -29,6 +29,20 @@ export function ByAi() {
   );
 }
 
+/**
+ * What is written in a form, next to what its fields held when it was opened.
+ * The AI may put a label on meanwhile; that is not a change the user made.
+ */
+export function useWritten<T>(now: T) {
+  const [{ opened, written }, setForm] = useState({ opened: now, written: now });
+  return {
+    opened,
+    written,
+    write: (next: T) => setForm({ opened, written: next }),
+    open: () => setForm({ opened: now, written: now }),
+  };
+}
+
 export interface FixableItemProps {
   name: string;
   /** What is shown under the name. */

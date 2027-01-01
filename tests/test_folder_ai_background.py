@@ -298,6 +298,17 @@ def test_a_model_that_fits_the_memory_is_suggested(
     ]
 
 
+def test_an_older_ollama_tells_only_when_asked_about_a_model(fake: FakeServer) -> None:
+    """목록에 `capabilities`를 적지 않는 Ollama에서도 글을 숫자로 바꾸기만 하는 모델은 뺀다."""
+    for row in fake.answers["/api/tags"]["models"]:
+        row.pop("capabilities", None)
+    (server,) = ai_choice.offer().servers
+    assert [one.name for one in server.models] == ["gemma4:e2b", "gemma4:e4b", "small:latest"]
+    # 클라우드 모델은 이름만 보고 빼므로 더 묻지 않는다.
+    looked = [asked["model"] for path, asked in fake.asked if path == "/api/show"]
+    assert looked == ["gemma4:e2b", "gemma4:e4b", "small:latest", "embed:latest"]
+
+
 def test_the_smallest_is_suggested_when_all_are_too_big(
     fake: FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

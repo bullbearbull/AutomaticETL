@@ -114,7 +114,7 @@ def _offered(server: Server) -> OfferedServer:
         tuple(
             OfferedModel(model.name, model.size_bytes, is_full(model))
             for model in models
-            if model.can_answer and not model.is_cloud
+            if not model.is_cloud and server.can_answer(model)
         ),
         cloud_models=sum(model.is_cloud for model in models),
     )

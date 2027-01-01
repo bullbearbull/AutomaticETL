@@ -1,7 +1,7 @@
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { correctDocument, type FolderChoice, type FolderDocument } from './api.ts';
 import { labelCopy } from './copy.ts';
-import { FixableItem, Tags } from './FixForm.tsx';
+import { FixableItem, Tags, useWritten } from './FixForm.tsx';
 import styles from './FolderTab.module.css';
 import type { FolderModel } from './useFolder.ts';
 import { documentFix, documentLabels, shownName } from './view.ts';
@@ -13,12 +13,11 @@ export function DocumentItem({
   folder,
 }: Readonly<{ file: FolderDocument; types: readonly FolderChoice[]; folder: FolderModel }>) {
   const { acting, run } = folder;
-  const now = documentLabels(file, types);
-  const [written, setWritten] = useState(now);
+  const { opened, written, write, open } = useWritten(documentLabels(file, types));
   const typeId = useId();
   const dateId = useId();
   const save = () => {
-    const fix = documentFix(file, now, written);
+    const fix = documentFix(file, opened, written);
     return fix ? run((place) => correctDocument(place, fix)) : Promise.resolve(true);
   };
   return (
@@ -27,7 +26,7 @@ export function DocumentItem({
       hint={labelCopy.documentHint}
       isPending={acting}
       onSave={save}
-      onOpen={() => setWritten(now)}
+      onOpen={open}
       fields={
         <div className={styles.fixFields}>
           <div className={styles.field}>
@@ -38,9 +37,9 @@ export function DocumentItem({
               id={typeId}
               className={styles.select}
               value={written.type}
-              onChange={(event) => setWritten({ ...written, type: event.target.value })}
+              onChange={(event) => write({ ...written, type: event.target.value })}
             >
-              {now.type ? null : <option value="">{labelCopy.noType}</option>}
+              {opened.type ? null : <option value="">{labelCopy.noType}</option>}
               {types.map((one) => (
                 <option key={one.value} value={one.value}>
                   {one.label}
@@ -57,7 +56,7 @@ export function DocumentItem({
               type="date"
               className={styles.select}
               value={written.date}
-              onChange={(event) => setWritten({ ...written, date: event.target.value })}
+              onChange={(event) => write({ ...written, date: event.target.value })}
             />
           </div>
         </div>

@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Input, Label, TextField } from 'react-aria-components';
 import { correctTable, type FolderTable, type FolderView } from './api.ts';
 import { labelCopy } from './copy.ts';
-import { ByAi, FixableItem, Tags } from './FixForm.tsx';
+import { ByAi, FixableItem, Tags, useWritten } from './FixForm.tsx';
 import styles from './FolderTab.module.css';
 import type { FolderModel } from './useFolder.ts';
 import { columnsLine, tableFixes, tableLabels, tableLines } from './view.ts';
@@ -47,10 +47,9 @@ function LabelledTable({
   children,
 }: Readonly<{ table: FolderTable; folder: FolderModel; children: ReactNode }>) {
   const { acting, run } = folder;
-  const now = tableLabels(table);
-  const [written, setWritten] = useState(now);
+  const { opened, written, write, open } = useWritten(tableLabels(table));
   const save = async () => {
-    const fixes = tableFixes(table, now, written);
+    const fixes = tableFixes(table, opened, written);
     if (fixes.length === 0) return true;
     return run(async (place) => {
       let view: FolderView | null = null;
@@ -58,9 +57,10 @@ function LabelledTable({
       return view as FolderView;
     });
   };
+  const columns = table.columns.filter((column) => column.name in opened.columns);
   const columnOf = (column: string) => written.columns[column] ?? { name: '', isHidden: false };
-  const write = (column: string, change: Partial<ReturnType<typeof columnOf>>) =>
-    setWritten({
+  const writeColumn = (column: string, change: Partial<ReturnType<typeof columnOf>>) =>
+    write({
       ...written,
       columns: { ...written.columns, [column]: { ...columnOf(column), ...change } },
     });
@@ -70,22 +70,22 @@ function LabelledTable({
       hint={labelCopy.tableHint}
       isPending={acting}
       onSave={save}
-      onOpen={() => setWritten(now)}
+      onOpen={open}
       fields={
         <>
           <TextField
             value={written.name}
-            onChange={(name) => setWritten({ ...written, name })}
+            onChange={(name) => write({ ...written, name })}
             className={styles.field}
           >
             <Label className={styles.label}>{labelCopy.tableName}</Label>
             <Input className={`${styles.input} ${styles.nameInput}`} autoComplete="off" spellCheck={false} />
           </TextField>
-          {table.columns.map((column) => (
+          {columns.map((column) => (
             <div key={column.name} className={styles.columnFix}>
               <TextField
                 value={columnOf(column.name).name}
-                onChange={(name) => write(column.name, { name })}
+                onChange={(name) => writeColumn(column.name, { name })}
                 className={styles.field}
               >
                 <Label className={styles.label}>{labelCopy.columnName(column.name)}</Label>
@@ -97,7 +97,7 @@ function LabelledTable({
                   <input
                     type="checkbox"
                     checked={columnOf(column.name).isHidden}
-                    onChange={(event) => write(column.name, { isHidden: event.target.checked })}
+                    onChange={(event) => writeColumn(column.name, { isHidden: event.target.checked })}
                   />
                   {labelCopy.hide(column.name)}
                 </label>

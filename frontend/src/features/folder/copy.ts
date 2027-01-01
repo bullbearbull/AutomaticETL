@@ -85,7 +85,7 @@ export const labelCopy = {
   title: (count: number) => `문서 ${count}개의 종류와 날짜를 확인해 주세요`,
   hint: '이 컴퓨터의 AI가 추천한 것을 골라 두었어요. 다르면 바꿔 주세요. 확인하기 전에는 쓰지 않아요.',
   hintUnsure: '이 컴퓨터의 AI가 정하지 못했어요. 골라 주세요. 고르지 않은 것은 그대로 남아요.',
-  later: (count: number) => `확인하면 남은 문서 ${count}개가 나와요.`,
+  more: (count: number) => `더 보기(남은 문서 ${count}개)`,
   use: (count: number) => (count > 0 ? `문서 ${count}개 확인하기` : '고른 것 확인하기'),
   type: '종류',
   date: '날짜',

@@ -69,10 +69,10 @@ def _call(url: str, payload: object = None, *, timeout: float = _LOOK_SECONDS) -
     return json.loads(raw)
 
 
-def _looked_up(url: str) -> dict[str, Any]:
+def _looked_up(url: str, payload: object = None) -> dict[str, Any]:
     """서버의 정보. 없거나 알아볼 수 없으면 비어 있다."""
     try:
-        found = _call(url)
+        found = _call(url, payload)
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
@@ -99,8 +99,8 @@ class Model:
     family: str = ""
     size_bytes: int = 0
     is_cloud: bool = False
-    # 글을 숫자로 바꾸기만 하는 모델이면 거짓이다.
-    can_answer: bool = True
+    # 물음에 답하는 모델인가. 서버의 목록에 적혀 있지 않으면 None이다.
+    can_answer: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +127,14 @@ class Server:
             if (name := str(row.get("id") or ""))
         ]
 
+    def can_answer(self, model: Model) -> bool:
+        """물음에 답하는 모델인가. 글을 숫자로 바꾸기만 하는 모델이면 거짓이다."""
+        can = model.can_answer
+        if can is None and self.kind == "ollama":
+            # 오래된 Ollama는 목록에는 적지 않고, 모델마다 물어야 알려 준다.
+            can = _can_answer(_looked_up(f"{self.url}/api/show", {"model": model.name}))
+        return can is not False
+
     def check_model(self, model: str) -> None:
         """이 컴퓨터에서 도는 모델인지 본다. 확인하지 못하면 쓰지 않는다."""
         if has_cloud_name(model):
@@ -136,7 +144,7 @@ class Server:
         described = self._ask(f"{self.url}/api/show", {"model": model}, _LOOK_SECONDS * 5)
         if runs_elsewhere(model, described):
             raise CloudModelError(model)
-        if not _can_answer(described):
+        if _can_answer(described) is False:
             raise LocalAiError(
                 f"`{model}`은 물음에 답하는 모델이 아닙니다. 다른 모델을 골라 주세요."
             )
@@ -218,10 +226,10 @@ def _size(row: Mapping[str, Any]) -> int:
     return size if isinstance(size, int) else 0
 
 
-def _can_answer(described: Mapping[str, Any]) -> bool:
-    """물음에 답하는 모델인가. 오래된 Ollama는 알려 주지 않아서 그렇다고 본다."""
+def _can_answer(described: Mapping[str, Any]) -> bool | None:
+    """Ollama가 알려 준 모델 정보로 물음에 답하는 모델인지 본다. 적혀 있지 않으면 None이다."""
     can = described.get("capabilities")
-    return not (isinstance(can, list) and can) or "completion" in can
+    return "completion" in can if isinstance(can, list) and can else None
 
 
 def _ollama_model(row: Mapping[str, Any]) -> Model:
