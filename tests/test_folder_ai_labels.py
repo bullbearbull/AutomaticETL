@@ -42,6 +42,10 @@ def _first_listed(_system: str, _question: str, shape: dict[str, Any]) -> object
     return {key: f"이름{number}" for number, key in enumerate(fields)}
 
 
+def _all_phones(_system: str, _question: str, shape: dict[str, Any]) -> object:
+    return dict.fromkeys(shape["properties"], "전화번호")
+
+
 def _label(
     desk: Desk, answering: Answering, *, model: str = "m", full: bool = True, mask: bool = True
 ) -> tuple[ScriptedAi, Any]:
@@ -160,11 +164,29 @@ def test_masking_stays_off_when_the_user_turned_it_off(desk: Desk) -> None:
     desk.put("class.csv", _PEOPLE)
     desk.tidy()
     _label(desk, _steady, mask=False)
+    table = desk.tidy().tables[0]
+    assert table.masked_columns == ()
+    assert "가나다1" in str(desk.rows('SELECT * FROM "class"'))
+    # 이름은 다시 묻지 않는다. 가리기를 켜면 앞서 붙인 이름으로 가린다.
+    desk.sync = desk.another()
+    assert desk.tidy().tables[0].masked_columns == ("tch",)
+    ai, _ = _label(desk, _steady)
+    assert ai.asked == []
+
+
+def test_columns_that_rules_know_are_left_to_the_rules(desk: Desk) -> None:
+    people = "no,phone\n" + "".join(f"{n},010-0000-000{n}\n" for n in range(1, 7))
+    desk.sync = desk.another(mask_personal=False)
+    desk.put("class.csv", people)
+    desk.tidy()
+    _label(desk, _all_phones, mask=False)
     with FolderState(desk.workspace.state_db) as state:
-        assert state.labels("mask") == {}
+        assert not any(subject.endswith("/phone") for subject in state.labels("mask"))
 
 
-def test_a_column_read_two_ways_is_asked_about(desk: Desk) -> None:
+@pytest.mark.parametrize("plain_first", [False, True])
+def test_a_column_read_two_ways_is_asked_about(desk: Desk, plain_first: bool) -> None:
+    desk.sync = desk.another(mask_personal=not plain_first)
     desk.put("class.csv", _PEOPLE)
     desk.tidy()
     turns = iter(["강사 이름", "과목"])
@@ -173,7 +195,12 @@ def test_a_column_read_two_ways_is_asked_about(desk: Desk) -> None:
         named = next(turns, "")
         return {key: named if key == "tch" else _NAMES[key] for key in shape["properties"]}
 
-    _label(desk, answering)
+    _label(desk, answering, mask=not plain_first)
+    if plain_first:
+        # 가리지 않고 넣는 동안에는 가릴지 묻지 않는다.
+        assert desk.report().questions == ()
+        desk.sync = desk.another()
+        desk.tidy()
     assert desk.ask("mask").items == ("class",)
     table = desk.report().tables[0]
     assert [one.name for one in table.columns] == ["no", "team"]

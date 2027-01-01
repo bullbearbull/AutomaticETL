@@ -47,6 +47,7 @@ from autoetl.folder.questions import (
 )
 from autoetl.folder.scan import FolderView, SeenFile, scan_folder
 from autoetl.folder.state import (
+    PLAIN,
     FileEntry,
     FileStatus,
     FolderState,
@@ -193,7 +194,7 @@ class _Pass:
         """지금 넣는 방법. 앞서 넣은 방법과 다르면 파일이 그대로여도 다시 넣는다."""
         if entry.kind != "table":
             return str(_METHOD_VERSION)
-        how = f"{_METHOD_VERSION}:{'mask' if self._mask else 'plain'}"
+        how = f"{_METHOD_VERSION}:{'mask' if self._mask else PLAIN}"
         headers = (
             {table.header_key for table in self._state.tables(entry.path)} if self._added else ()
         )
@@ -252,6 +253,7 @@ class _Pass:
         """답을 받은 뒤 DB를 고치다가 멈춘 일이 있으면 마저 한다. 못 하면 까닭을 알린다."""
         try:
             follow_answers(self._state, self._store)
+            self._hide_stored()
         except InputError as exc:
             self.result.notice = str(exc)
             return False
@@ -259,6 +261,19 @@ class _Pass:
             self.result.notice = _BUSY_DB if _is_locked(exc) else _CANNOT_WRITE
             return False
         return True
+
+    def _hide_stored(self) -> None:
+        """이름표로 가리기로 한 열을 이미 넣은 값부터 가린다.
+
+        폴더에 있는 파일은 이어서 다시 읽는다. 지우거나 읽지 못하게 된 파일의 표는 다시 읽어서는
+        가릴 수 없다.
+        """
+        joins = self._state.joins()
+        for table in self._state.tables():
+            wanted = self._added.get(table.header_key, {})
+            if stronger(by_key(table.masking), wanted):
+                joined = joins.get(table.header_key) if table.joined else None
+                self._state.save_masking([self._store.hide_stored(table, joined, wanted)])
 
     def _start_over_if_removed(self) -> None:
         """사용자가 DB나 색인을 지웠으면 폴더의 파일로 다시 만든다."""

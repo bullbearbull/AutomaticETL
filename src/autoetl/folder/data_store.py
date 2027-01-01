@@ -19,6 +19,7 @@ from autoetl.core.db_loader import (
     DEFAULT_MANAGEMENT_TABLES,
     load_tables,
     masking_key_id_for_database,
+    prepare_masking_key,
     render_management_tables_ddl,
 )
 from autoetl.core.errors import InputError
@@ -391,10 +392,48 @@ class DataStore:
         with self._writing() as conn:
             if not _exists(conn, joined.name):
                 return
-            for table in tables:
-                self._split(conn, table, joined)
-            conn.execute(f"DROP TABLE IF EXISTS main.{_q(joined.name)}")
-            self._forget_key_columns(conn, joined.name)
+            self._undo_join(conn, tables, joined)
+
+    def _undo_join(
+        self, conn: sqlite3.Connection, tables: Sequence[TableEntry], joined: JoinedTable
+    ) -> None:
+        for table in tables:
+            self._split(conn, table, joined)
+        conn.execute(f"DROP TABLE IF EXISTS main.{_q(joined.name)}")
+        self._forget_key_columns(conn, joined.name)
+
+    def hide_stored(
+        self, table: TableEntry, joined: JoinedTable | None, wanted: Mapping[str, str]
+    ) -> TableEntry:
+        """원본을 다시 읽지 않고, 넣어 둔 값에서 ``wanted``의 열(`column_key`)을 마저 가린다.
+
+        ``joined``는 이 파일의 행이 든 이은 표다.
+        """
+        if MaskingPolicy.HASH.value in wanted.values():
+            prepare_masking_key(self._path)
+        with self._writing() as conn:
+            # 가린 뒤 기록을 남기기 전에 꺼졌어도 가린 값을 또 가리지 않도록 DB의 기록을 본다.
+            table = table.having(masking=self._masking_of(conn, table))
+            if not stronger(by_key(table.masking), wanted) or not _exists(
+                conn, joined.name if joined else table.name
+            ):
+                return table
+            if joined:
+                return self._hide_member(conn, table, joined.having(masking=dict(wanted)))
+            # 대표 키가 된 열에는 가린 글자를 넣을 수 없다. 이었다가 되돌리면 대표 키가 빠진다.
+            passing = JoinedTable(table.header_key, f"{table.name}__hidden", "", {}, dict(wanted))
+            moved, passing = self._join(conn, table, passing)
+            self._undo_join(conn, [moved], passing)
+            return moved.having(joined="")
+
+    @staticmethod
+    def _masking_of(conn: sqlite3.Connection, table: TableEntry) -> dict[str, str]:
+        rows = conn.execute(
+            f'SELECT "source_column", "masking_policy" FROM "{_REGISTRY}" '
+            'WHERE "dataset_id" = ? AND "masking_policy" <> ?',
+            (table.dataset_id, MaskingPolicy.NONE.value),
+        )
+        return dict(rows.fetchall())
 
     @staticmethod
     def _source_column(conn: sqlite3.Connection, table: str) -> str:

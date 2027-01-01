@@ -212,13 +212,19 @@ def _label_questions(state: FolderState, files: Iterable[FileEntry]) -> list[Que
 
 
 def _mask_questions(state: FolderState) -> list[Question]:
-    """읽는 방법에 따라 개인정보로 보이기도 하고 아니기도 한 열."""
+    """읽는 방법에 따라 개인정보로 보이기도 하고 아니기도 한 열.
+
+    가리기를 끄고 넣은 표는 묻지 않는다. 가리기를 켜고 다시 넣으면 묻는다.
+    """
     asked = {key for key, label in state.labels("mask").items() if label.standing == "open"}
     if not asked:
         return []
     names = column_names(state)
     where: dict[str, tuple[str, str, list[str]]] = {}
+    plain = {entry.path for entry in state.files().values() if entry.is_plain}
     for table in state.tables():
+        if table.path in plain:
+            continue
         for column in table.columns:
             subject = column_subject(table.header_key, column)
             if subject in asked:

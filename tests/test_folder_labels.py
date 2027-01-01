@@ -69,6 +69,26 @@ def test_rules_label_documents_and_follow_changes(desk: Desk) -> None:
         assert state.labels("date")["나.docx"].standing == "none"
 
 
+def test_a_document_that_could_not_be_read_again_is_labeled_later(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_docx(desk.folder / "가.docx", "견적서 2031-03-05")
+    desk.tidy()
+    write_docx(desk.folder / "가.docx", "다시 쓴 계약서")
+    with monkeypatch.context() as patched:
+
+        def refuse(*_: object, **__: object) -> None:
+            raise InputError("읽을 수 없습니다.")
+
+        patched.setattr("autoetl.folder.sync.put_document", refuse)
+        assert [one.path for one in desk.tidy().not_loaded] == ["가.docx"]
+    # 색인에 남은 앞의 글로 바뀐 파일의 이름표를 정하지 않는다.
+    assert desk.sync.retry() == 1
+    desk.tidy()
+    found = _document(desk, "가.docx")
+    assert (found.type, found.date) == (NameTag("계약서", "rule"), None)
+
+
 def test_nothing_is_asked_about_documents_without_an_ai(desk: Desk) -> None:
     write_docx(desk.folder / "글.docx", "지어낸 글 2031-03-05")
     report = desk.tidy()
@@ -220,6 +240,64 @@ def test_an_added_column_is_hidden_in_every_file_of_a_joined_table(desk: Desk) -
     desk.sync.correct_table("ppl", column="part_nm", hide=False)
     desk.tidy()
     assert _values(desk, "ppl", "part_nm")[0] == "가나다11"
+
+
+@pytest.mark.parametrize("joined", [False, True])
+def test_a_kept_table_is_hidden_without_its_file(desk: Desk, joined: bool) -> None:
+    # 폴더에서 지우고 남겨 둔 파일은 다시 읽을 수 없으므로 넣어 둔 값을 가린다.
+    for part in (1, 2) if joined else (1,):
+        desk.put(f"ppl_{part}.csv", _PEOPLE.replace("가나다", f"가나다{part}"))
+    desk.tidy()
+    name = "ppl" if joined else "ppl_1"
+    if joined:
+        desk.sync.answer(desk.ask("join").id, "together", name=name)
+        desk.tidy()
+    for file in list(desk.folder.iterdir()):
+        file.unlink()
+    desk.tidy()
+    desk.sync.answer("gone", "keep")
+    before = len(_values(desk, name, "part_nm"))
+
+    desk.sync.correct_table(name, column="part_nm", hide=True)
+    desk.tidy()
+    hidden = _values(desk, name, "part_nm")
+    assert len(hidden) == before
+    assert all(value.startswith("h_") for value in hidden)
+    assert "가나다".encode() not in desk.workspace.data_db.read_bytes()
+    assert _values(desk, name, "team")[0] == "부서1"
+    table = _table(desk, name)
+    assert (table.masked_columns, table.columns[0].hidden_by) == (("part_nm",), "user")
+    # 기록을 남기기 전에 꺼졌어도 가린 값을 또 가리지 않는다.
+    with FolderState(desk.workspace.state_db) as state:
+        state.save_masking(one.having(masking={}) for one in state.tables())
+    desk.tidy()
+    assert _values(desk, name, "part_nm") == hidden
+    assert _table(desk, name).masked_columns == ("part_nm",)
+    with pytest.raises(InputError, match="없어진 파일"):
+        desk.sync.correct_table(name, column="part_nm", hide=False)
+
+
+def test_a_key_column_of_a_kept_table_can_be_hidden(desk: Desk) -> None:
+    desk.put("ppl.csv", _PEOPLE)
+    desk.put("상담.csv", "번호,이메일\n" + "".join(f"{n},u{n}@a.example\n" for n in range(9)))
+    desk.tidy()
+    assert "PRIMARY KEY" in str(desk.rows("SELECT sql FROM sqlite_master WHERE name = 'ppl'"))
+    (desk.folder / "ppl.csv").unlink()
+    desk.tidy()
+    desk.sync.correct_table("ppl", column="no", hide=True)
+    desk.tidy()
+    assert all(value.startswith("h_") for value in _values(desk, "ppl", "no"))
+    assert desk.user_tables() == {"ppl", "상담"}
+    assert len(desk.rows('SELECT * FROM "_etl_masking_keys"')) == 1
+
+
+def test_a_table_that_cannot_be_read_again_is_hidden_too(desk: Desk) -> None:
+    desk.put("ppl.csv", _PEOPLE)
+    desk.tidy()
+    desk.sync.correct_table("ppl", column="part_nm", hide=True)
+    (desk.folder / "ppl.csv").write_bytes(b"\xff\xfe\x00")
+    assert [one.path for one in desk.tidy().not_loaded] == ["ppl.csv"]
+    assert all(value.startswith("h_") for value in _values(desk, "ppl", "part_nm"))
 
 
 def test_what_rules_hide_stays_hidden(desk: Desk) -> None:

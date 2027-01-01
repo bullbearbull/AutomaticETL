@@ -1858,6 +1858,25 @@ def _register_masking_key(
     _require_matching_masking_key(database_id, key_id)
 
 
+def prepare_masking_key(db_path: str | Path) -> None:
+    """이미 만든 SQLite DB의 값을 나중에 가리기 전에 부른다. 첫 키면 DB에 적는다."""
+    database_id = masking_key_id_for_database(db_path)
+    if database_id is not None:
+        local = read_masking_key()
+        _require_matching_masking_key(database_id, local.key_id if local else None)
+        return
+    key, _created = get_or_create_masking_key()
+    adapter = _DbAdapter(db_path, "sqlite")
+    try:
+        adapter.begin()
+        now = datetime.now(timezone.utc).isoformat()
+        _register_masking_key(adapter, key.key_id, "", now)
+        adapter.commit()
+    finally:
+        adapter.rollback()
+        adapter.close()
+
+
 def _dialect_col_type(
     col: TargetColumn,
     mapping: ColumnMapping,
@@ -4952,6 +4971,7 @@ __all__ = [
     "inspect_db_catalog",
     "load_tables",
     "mask_value",
+    "prepare_masking_key",
     "render_management_tables_ddl",
     "rollback_batch",
 ]

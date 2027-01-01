@@ -82,6 +82,9 @@ LabelMaker = Literal["rule", "ai", "user"]
 LabelStanding = Literal["used", "offered", "open", "none", "waiting"]
 
 
+#: 가리기를 끄고 넣은 파일의 ``made_with``는 이 말로 끝난다.
+PLAIN = "plain"
+
 _OF_DOCUMENT = "kind IN ('type', 'date') AND subject = ?"
 
 
@@ -127,6 +130,11 @@ class FileEntry:
     made_with: str = ""
     gone: bool = False
     kept: bool = False
+
+    @property
+    def is_plain(self) -> bool:
+        """개인정보 가리기를 끄고 넣은 파일인가."""
+        return self.made_with.endswith(f":{PLAIN}")
 
     def having(self, **changes: Any) -> FileEntry:
         """몇 칸만 바꾼 새 기록."""

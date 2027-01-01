@@ -367,7 +367,9 @@ class Labeler:
             first, second = (_usable_name(one.get(title), sample.values) for one in answers)
             subject = column_subject(table.header_key, title)
             made.append(self._named("column", subject, _agreed_name(first, second)))
-            if self._mask and column_key(title) not in asked.hidden:
+            # 가리기를 끄고 넣은 표에는 가린 열이 없다. 규칙이 알아볼 열은 켤 때 규칙이 가린다.
+            by_rule = not self._mask and _is_personal(title, sample)
+            if not by_rule and column_key(title) not in asked.hidden:
                 made += self._label_mask(subject, (first, second), sample)
         return made
 
@@ -376,7 +378,10 @@ class Labeler:
         return Label(kind, subject, name, standing="used" if name else "none", model=self._model)
 
     def _label_mask(self, subject: str, names: Iterable[str], sample: Sample) -> list[Label]:
-        """읽기 쉽게 바꾼 이름을 규칙으로 다시 본다. AI는 가릴 열을 더하기만 한다."""
+        """읽기 쉽게 바꾼 이름을 규칙으로 다시 본다. AI는 가릴 열을 더하기만 한다.
+
+        가리기를 꺼 두었어도 적어 둔다. 이름은 다시 묻지 않으므로, 나중에 켜면 이것으로 가린다.
+        """
         with FolderState(self._workspace.state_db) as state:
             if state.label("mask", subject) is not None:
                 return []

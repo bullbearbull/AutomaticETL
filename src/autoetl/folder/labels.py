@@ -22,6 +22,7 @@ from autoetl.folder.doc_rules import (
     type_key,
 )
 from autoetl.folder.documents import DocumentEnds, read_ends
+from autoetl.folder.masking import by_key
 from autoetl.folder.state import (
     FileEntry,
     FolderState,
@@ -113,7 +114,9 @@ def label_by_rules(state: FolderState, documents_db: Path) -> None:
     due = [
         entry
         for entry in state.files().values()
+        # 바뀐 내용을 읽지 못한 문서는 색인에 앞의 내용이 있다. 읽은 뒤에 정한다.
         if entry.doc_id
+        and entry.status == "done"
         and not all(_is_current(labels.get(entry.path), entry) for labels in (types, dates))
     ]
     if not due:
@@ -238,7 +241,7 @@ def set_column_name(state: FolderState, name: str, column: str, said: str) -> No
 
 
 def set_masking(state: FolderState, header: str, column: str, *, hide: bool) -> None:
-    """규칙이 가리지 않은 열을 가릴지 정한다. 다음에 살필 때 그 표의 파일을 다시 읽는다."""
+    """규칙이 가리지 않은 열을 가릴지 정한다. 다음에 살필 때 그 표에 쓴다."""
     if not hide:
         _stop_hiding(state, header, column_key(column))
     value = HIDE if hide else SHOW
@@ -247,17 +250,19 @@ def set_masking(state: FolderState, header: str, column: str, *, hide: bool) -> 
 
 def _stop_hiding(state: FolderState, header: str, key: str) -> None:
     """이은 표의 기록에서 더 가린 열을 뺀다. 남겨 두면 다시 읽은 파일도 그대로 가린다."""
-    before = added_masking(state).get(header, {})
-    joined = state.joins().get(header)
-    if key not in before or joined is None:
+    if key not in added_masking(state).get(header, {}):
         return
-    members = [table for table in state.tables() if table.header_key == header and table.joined]
+    tables = [table for table in state.tables() if table.header_key == header]
     gone = {entry.path for entry in state.files().values() if entry.gone}
-    if any(member.path in gone for member in members):
+    if any(table.path in gone and key in by_key(table.masking) for table in tables):
         raise InputError(
-            "폴더에서 없어진 파일이 이은 표에 들어 있어, 가린 값을 되돌릴 수 없습니다. "
+            "폴더에서 없어진 파일은 다시 읽을 수 없어, 가린 값을 되돌릴 수 없습니다. "
             "없어진 파일을 먼저 DB에서 빼 주세요."
         )
+    joined = state.joins().get(header)
+    if joined is None:
+        return
+    members = [table for table in tables if table.joined]
     state.save_join(joined.having(masking=_without(joined.masking, key)))
     state.save_masking(member.having(masking=_without(member.masking, key)) for member in members)
 
