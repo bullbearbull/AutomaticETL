@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Container
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import NamedTuple
@@ -47,9 +47,12 @@ _NIL = f"{XSI}{NAME_SEPARATOR}nil"
 _PERIOD = re.compile(
     r"(\d{4}-\d{2}-\d{2})"
     r"(?:T(\d{2}:\d{2}:\d{2}(?:\.\d+)?))?"
-    r"(?:Z|[+-]\d{2}:\d{2})?",
+    r"(Z|[+-]\d{2}:\d{2})?",
     re.ASCII,
 )
+#: 통화 단위의 이름 공간. 여기와 XBRL 규격의 단위는 이름만 적는다.
+_ISO4217 = "http://www.xbrl.org/2003/iso4217"  # NOSONAR(S5332)
+_LOCAL_MEASURES = frozenset({XBRLI, _ISO4217})
 _MIDNIGHT = re.compile(r"00:00:00(?:\.0+)?")
 #: 직접 적은 나눔의 값에서 요소를 나타내는 표시.
 _TAG = re.compile(r"(<[^<>]*>)")
@@ -77,15 +80,29 @@ class Context:
 class Unit:
     """값의 단위. 나눗셈이면 분모가 있다."""
 
-    numerator: list[str] = field(default_factory=list)
-    denominator: list[str] = field(default_factory=list)
+    #: 규격 단위는 이름만, 회사가 만든 단위는 이름 공간까지 담는다.
+    numerator: list[str | QName] = field(default_factory=list)
+    denominator: list[str | QName] = field(default_factory=list)
 
-    def label(self) -> str:
-        """`KRW`, `USD/shares`처럼 적는다. 같은 단위가 늘 같은 글자가 되게 차례를 맞춘다."""
-        text = "*".join(sorted(self.numerator))
+    def label(self, name_of: Callable[[QName], str] | None = None) -> str:
+        """`KRW`, `USD/shares`처럼 적는다. 같은 단위가 늘 같은 글자가 되게 차례를 맞춘다.
+
+        `name_of`는 회사가 만든 단위의 적는 법을 정한다. 없으면 적힌 접두어를 쓴다.
+        """
+        name_of = name_of or _as_written
+        text = "*".join(sorted(_measure_text(measure, name_of) for measure in self.numerator))
         if self.denominator:
-            text += "/" + "*".join(sorted(self.denominator))
+            below = sorted(_measure_text(measure, name_of) for measure in self.denominator)
+            text += "/" + "*".join(below)
         return text
+
+
+def _as_written(name: QName) -> str:
+    return f"{name.prefix}:{name.local}" if name.prefix else name.local
+
+
+def _measure_text(measure: str | QName, name_of: Callable[[QName], str]) -> str:
+    return measure if isinstance(measure, str) else name_of(measure)
 
 
 @dataclass(slots=True)
@@ -146,7 +163,24 @@ class InstanceHandler(Handler):
         self._text: list[str] | None = None
 
     def result(self) -> Instance:
+        # 접두어가 뒤에서야 선언된 이름 공간은 먼저 읽은 값에도 같은 접두어를 붙인다.
+        for fact in self._facts:
+            fact.name = self._with_prefix(fact.name)
+        for context in self._contexts.values():
+            context.dimensions = [
+                Dimension(
+                    self._with_prefix(dimension.axis),
+                    self._with_prefix(dimension.member)
+                    if isinstance(dimension.member, QName)
+                    else dimension.member,
+                )
+                for dimension in context.dimensions
+            ]
         return Instance(self._contexts, self._units, self._facts, self.namespaces.declared)
+
+    def _with_prefix(self, name: QName) -> QName:
+        prefix = self._prefixes.get(name.namespace, "")
+        return name._replace(prefix=prefix) if prefix and not name.prefix else name
 
     # 처리기 -----------------------------------------------------------------
 
@@ -255,8 +289,16 @@ class InstanceHandler(Handler):
         """날짜를 읽는다. 끝나는 날이 0시로 적혀 있으면 그 전날까지라는 뜻이다."""
         match = _PERIOD.fullmatch(text)
         parsed = parse_date(match.group(1)) if match is not None else None
-        if match is None or parsed is None:
+        if match is None or parsed is None or not _valid_time(match.group(2), match.group(3)):
             raise FilingError(f"{self._name}에 읽을 수 없는 기간이 있습니다.")
+        if match.group(2) is not None and match.group(2).startswith("24:"):
+            # 하루의 끝인 24시는 다음 날 0시다.
+            if end:
+                return parsed
+            try:
+                return parsed + timedelta(days=1)
+            except OverflowError as exc:
+                raise FilingError(f"{self._name}에 읽을 수 없는 기간이 있습니다.") from exc
         if end and match.group(2) and _MIDNIGHT.fullmatch(match.group(2)) and parsed > date.min:
             return parsed - timedelta(days=1)
         return parsed
@@ -271,7 +313,13 @@ class InstanceHandler(Handler):
 
     def _end_in_unit(self, unit: Unit, name: str) -> None:
         if name == _MEASURE:
-            measure = self.namespaces.resolve(self._take_text()).local
+            qname = self.namespaces.resolve(self._take_text())
+            # 규격 단위가 아니면 이름 공간을 남겨 같은 이름의 다른 단위와 섞이지 않게 한다.
+            measure: str | QName = qname
+            if qname.namespace in _LOCAL_MEASURES:
+                measure = qname.local
+            elif not qname.namespace:
+                measure = _as_written(qname)
             (unit.denominator if self._in_denominator else unit.numerator).append(measure)
         elif name == _DENOMINATOR:
             self._in_denominator = False
@@ -289,7 +337,8 @@ class InstanceHandler(Handler):
     def _qname(self, name: str) -> QName:
         namespace, _, _ = name.rpartition(NAME_SEPARATOR)
         prefix = self._prefixes.get(namespace)
-        if prefix is None:
+        if not prefix:
+            # 접두어가 아직 선언되지 않았으면 뒤에서 선언될 때 다시 찾는다.
             prefix = self._prefixes[namespace] = self.namespaces.prefix_of(namespace)
         return QName(namespace, prefix, _local(name))
 
@@ -302,3 +351,20 @@ class InstanceHandler(Handler):
 def _local(name: str) -> str:
     """expat이 준 이름에서 이름 공간을 뗀다."""
     return name.rpartition(NAME_SEPARATOR)[2]
+
+
+def _valid_time(time: str | None, zone: str | None) -> bool:
+    """시각과 시간대가 있을 수 있는 값인지 본다. 24시는 하루의 끝만 되고, 윤초는 둔다."""
+    if zone is not None and zone != "Z":
+        zone_hour, zone_minute = int(zone[1:3]), int(zone[4:6])
+        if zone_minute > 59 or zone_hour > 14 or (zone_hour == 14 and zone_minute):
+            return False
+    if time is None:
+        return True
+    hour, minute = int(time[0:2]), int(time[3:5])
+    second, _, fraction = time[6:].partition(".")
+    if minute > 59 or int(second) > 60:
+        return False
+    if hour == 24:
+        return minute == 0 and int(second) == 0 and not fraction.strip("0")
+    return hour < 24

@@ -126,8 +126,19 @@ def _is_unique(ctx: AnalysisContext, view: str, quoted: list[str]) -> bool:
     return not bool(row[0]) if row is not None else False
 
 
+def _observed(column: str, float_quoted: frozenset[str]) -> str:
+    """값이 관측된 행인지 보는 식. NaN은 알 수 없는 값이라 결측으로 본다."""
+    if column in float_quoted:
+        return f"{column} IS NOT NULL AND NOT isnan({column})"
+    return f"{column} IS NOT NULL"
+
+
 def _fd_measures(
-    ctx: AnalysisContext, view: str, lhs_quoted: list[str], rhs_quoted: list[str]
+    ctx: AnalysisContext,
+    view: str,
+    lhs_quoted: list[str],
+    rhs_quoted: list[str],
+    float_quoted: frozenset[str] = frozenset(),
 ) -> dict[str, tuple[int, int, int, int]]:
     """모든 우변의 (위반 lhs 그룹 수, 우변 관측 lhs 그룹 수, 위반 행 수,
     우변 관측 행 수)를 한 쿼리로 잰다.
@@ -138,9 +149,11 @@ def _fd_measures(
     """
     aliases = [f"r{i}" for i in range(len(rhs_quoted))]
     lhs_group = ", ".join(lhs_quoted)
-    lhs_not_null = " AND ".join(f"{column} IS NOT NULL" for column in lhs_quoted)
+    lhs_not_null = " AND ".join(_observed(column, float_quoted) for column in lhs_quoted)
     aggregates = ", ".join(
-        f"COUNT({column}) AS {alias}_rows, COUNT(DISTINCT {column}) AS {alias}_cnt"
+        f"COUNT(CASE WHEN {_observed(column, float_quoted)} THEN 1 END) AS {alias}_rows, "
+        f"COUNT(DISTINCT CASE WHEN {_observed(column, float_quoted)} THEN {column} END) "
+        f"AS {alias}_cnt"
         for column, alias in zip(rhs_quoted, aliases, strict=True)
     )
     selects = ", ".join(
@@ -419,6 +432,10 @@ def run(
         column.name: quote_identifier(ctx.column_id_of(column.index)) for column in ingest.columns
     }
     names = [column.name for column in ingest.columns]
+    # 실수 컬럼의 NaN은 결측으로 본다 — 키·좌변이 될 수 없고 우변 관측도 아니다.
+    float_quoted = frozenset(
+        quoted[name] for name in names if type_by[name].physical_type is PhysicalType.FLOAT
+    )
     position = {name: index for index, name in enumerate(names)}
     notes: list[str] = []
 
@@ -431,8 +448,10 @@ def run(
     non_null: dict[str, int] = {}
     cardinality: dict[str, int] = {}
     for name in names:
+        observed = _observed(quoted[name], float_quoted)
         stat_row = ctx.connection.execute(
-            f"SELECT COUNT({quoted[name]}), COUNT(DISTINCT {quoted[name]}) FROM {view}"
+            f"SELECT COUNT(CASE WHEN {observed} THEN 1 END), "
+            f"COUNT(DISTINCT CASE WHEN {observed} THEN {quoted[name]} END) FROM {view}"
         ).fetchone()
         non_null[name] = int(stat_row[0] or 0) if stat_row is not None else 0
         cardinality[name] = int(stat_row[1] or 0) if stat_row is not None else 0
@@ -542,15 +561,17 @@ def run(
         if lhs_verified >= lhs_budget:
             lhs_budget_hit = 1
             break
-        lhs_verified += 1
         targets = [
             rhs
             for rhs in rhs_pool
             if rhs != name and cardinality[rhs] <= cardinality[name] + allowed_violation_rows
         ]
         if not targets:
-            continue
-        measures = _fd_measures(ctx, view, [quoted[name]], [quoted[rhs] for rhs in targets])
+            continue  # 잴 우변이 없으면 쿼리도 예산 소모도 없다
+        lhs_verified += 1
+        measures = _fd_measures(
+            ctx, view, [quoted[name]], [quoted[rhs] for rhs in targets], float_quoted
+        )
         _adopt((name,), measures, targets)
 
     # 동치 클래스(서로 정확히 결정하는 단일 컬럼)와 대표(리드 #174 b).
@@ -628,14 +649,17 @@ def run(
                     for rhs in representative_rhs
                     if rhs not in lhs_set
                     and cardinality[rhs] <= lhs_cardinality + allowed_violation_rows
-                    and (lhs[0], rhs) not in exact_single
-                    and (lhs[-1], rhs) not in exact_single
+                    and not any((member, rhs) in exact_single for member in lhs)
                 ]
                 if not targets:
                     continue
                 lhs_verified += 1
                 measures = _fd_measures(
-                    ctx, view, [quoted[name] for name in lhs], [quoted[rhs] for rhs in targets]
+                    ctx,
+                    view,
+                    [quoted[name] for name in lhs],
+                    [quoted[rhs] for rhs in targets],
+                    float_quoted,
                 )
                 _adopt(lhs, measures, targets)
             if lhs_budget_hit is not None:

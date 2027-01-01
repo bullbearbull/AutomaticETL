@@ -116,7 +116,8 @@ _INSERT_ROWS = 20_000
 _EMAIL = re.compile(r"[\w.+-]{1,64}@(?:[\w-]{1,63}\.){1,8}[A-Za-z]{2,24}", re.ASCII)
 #: 재무 숫자를 전화번호로 잘못 보지 않게, 지역 번호가 빈칸으로만 떨어진 것은 보지 않는다.
 _PHONE = re.compile(
-    r"(?<![\w.,-])(?:\+\d{1,3}[-. ])?(?:\(\d{2,4}\) ?|\d{1,4}[-.])\d{3,4}[-.]\d{4}(?![\w-])",
+    r"(?<![\w.,-])(?:1[568]\d{2}-\d{4}"
+    r"|(?:\+\d{1,3}[-. ])?(?:\(\d{2,4}\) ?|\d{1,4}[-.])\d{3,4}[-.]\d{4})(?![\w-])",
     re.ASCII,
 )
 
@@ -167,7 +168,7 @@ class FilingTables:
         return {FilingKey(source, filing_id) for source, filing_id in rows}
 
     def prepare(self, *, audit: bool) -> None:
-        """표와 뷰가 없으면 만든다. 이미 있는 표에 이력 열이 있는지는 그 표를 따른다."""
+        """표가 없으면 만들고 뷰는 지금 정의로 바꾼다. 이력 열은 이미 있는 표를 따른다."""
         for table, columns in TABLES.items():
             if not self._check_columns(table):
                 wanted = (*columns, *_AUDIT_COLUMNS) if audit else columns
@@ -281,21 +282,45 @@ class FilingTables:
         return f'CREATE TABLE "{table}" (\n    ' + ",\n    ".join(lines) + "\n)"
 
     def _create_view(self) -> None:
-        guard = "IF NOT EXISTS "
-        if self._adapter.engine == "postgres":
-            # PostgreSQL에는 뷰의 IF NOT EXISTS가 없다. 잠금을 잡고 있어 그사이에 생기지 않는다.
-            if self._adapter.table_exists(LATEST_VIEW):
-                return
+        # 앞서 만든 뷰가 옛 정의로 남아 있으면 고친 규칙이 닿지 않으므로 바꾼다.
+        if not self._may_replace_view():
+            return
+        if self._adapter.engine == "sqlite":
+            self._adapter.execute(f'DROP VIEW IF EXISTS "{LATEST_VIEW}"')
             guard = ""
-        self._adapter.execute(f'CREATE VIEW {guard}"{LATEST_VIEW}" AS\n{latest_filings_sql()}')
+        else:
+            guard = "OR REPLACE "
+        self._adapter.execute(f'CREATE {guard}VIEW "{LATEST_VIEW}" AS\n{latest_filings_sql()}')
+
+    def _may_replace_view(self) -> bool:
+        """그 이름이 비었거나 내 뷰일 때만 바꾼다. 표나 남의 뷰를 바꾸려 하면 오류가 난다."""
+        if not self._adapter.table_exists(LATEST_VIEW):
+            return True
+        if self._adapter.engine == "sqlite":
+            # SQLite의 table_exists는 표만 보므로 같은 이름의 표가 있다는 뜻이다.
+            return False
+        p = self._adapter.placeholder
+        if self._adapter.engine == "duckdb":
+            query = (
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = 'main' "
+                f"AND table_name = {p} AND table_type = 'VIEW'"
+            )
+        else:
+            query = (
+                "SELECT 1 FROM pg_views WHERE schemaname = current_schema() "
+                f"AND viewname = {p} AND pg_has_role(viewowner, 'USAGE')"
+            )
+        return self._adapter.fetchone(query, (LATEST_VIEW,)) is not None
 
     def _insert(self, table: str, rows: Sequence[tuple[Any, ...]], stamp: AuditStamp) -> None:
         if not rows:
             return
         columns = self._insert_columns[table]
         if len(columns) > len(TABLES[table]):
-            audit = stamp.values(table)
-            rows = [(*row, *audit) for row in rows]
+            # 기존 표에 이력 열이 일부만 있으면 있는 열의 값만 붙인다.
+            audit = dict(zip(AUDIT_COLUMNS, stamp.values(table), strict=True))
+            extra = tuple(audit[column.name] for column in columns[len(TABLES[table]) :])
+            rows = [(*row, *extra) for row in rows]
         names = ", ".join(_qi(column.name) for column in columns)
         if self._adapter.engine == "sqlite":
             rows = [
@@ -342,8 +367,9 @@ class FilingTables:
 def latest_filings_sql() -> str:
     """같은 회사, 보고서, 기간의 공시 가운데 재무 숫자가 든 가장 최근 것을 고르는 문장.
 
-    회사, 보고서, 기간 가운데 하나라도 모르면 다른 공시와 견주지 않고 그대로 둔다. 숫자는
-    단위가 있는 값으로 알아본다. 숫자 칸에 담지 못해 글자 칸에 넣은 숫자도 있기 때문이다.
+    회사, 보고서, 기간 가운데 하나라도 모르면 다른 공시와 견주지 않고 그대로 둔다. 낸 날을
+    모르는 정정공시는 원본을 고친 것으로 보고 날짜 있는 공시보다 앞에 둔다. 숫자는 단위가
+    있는 값으로 알아본다. 숫자 칸에 담지 못해 글자 칸에 넣은 숫자도 있기 때문이다.
     """
     columns = ", ".join(_qi(column.name) for column in FILING_COLUMNS)
     return (
@@ -353,7 +379,8 @@ def latest_filings_sql() -> str:
         '        PARTITION BY f."source", f."company_id", f."report", f."period_end",\n'
         '            CASE WHEN f."company_id" IS NULL OR f."report" IS NULL\n'
         '                OR f."period_end" IS NULL THEN f."filing_id" END\n'
-        '        ORDER BY CASE WHEN f."filed_at" IS NULL THEN 1 ELSE 0 END, f."filed_at" DESC,\n'
+        '        ORDER BY CASE WHEN f."amended" AND f."filed_at" IS NULL THEN 0\n'
+        '            WHEN f."filed_at" IS NOT NULL THEN 1 ELSE 2 END, f."filed_at" DESC,\n'
         '            CASE WHEN f."amended" THEN 0 ELSE 1 END, f."filing_id" DESC\n'
         '    ) AS "newest"\n'
         f'    FROM "{FILINGS_TABLE}" AS f\n'

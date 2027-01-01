@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 
@@ -18,6 +19,7 @@ from autoetl.contracts import (
     PrimaryKeyRecommendation,
     TableProfileBundle,
 )
+from autoetl.core.stages.s02_profile import APPROX_NOTE, PADDED_MARKER_NOTE
 
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SEPARATOR_RE = re.compile(r"[\W_]+")
@@ -256,13 +258,45 @@ def _is_usable(
     for col in ck.columns:
         if col not in col_positions:
             return False
-        cls = cls_by_col.get(col)
-        prof = prof_by_col.get(col)
-        if (cls is not None and cls.missing_count > 0) or (
-            prof is not None and prof.missing_count > 0
-        ):
+        if _has_gaps(cls_by_col.get(col), prof_by_col.get(col)):
             return False
-    return True
+    return not _too_few_values(ck.columns, prof_by_col)
+
+
+def _has_gaps(cls: ColumnClassification | None, prof: ColumnProfile | None) -> bool:
+    """결측이 있는 칼럼인지 본다."""
+    if cls is not None and cls.missing_count > 0:
+        return True
+    # 빈칸이 붙은 `-`·`N/A`는 결측 수에 안 잡혀도 결측 표기다.
+    return prof is not None and (prof.missing_count > 0 or PADDED_MARKER_NOTE in prof.notes)
+
+
+def _too_few_values(columns: Sequence[str], prof_by_col: Mapping[str, ColumnProfile]) -> bool:
+    """고유값 수의 곱이 행 수에 못 미쳐 유일할 수 없는지 본다."""
+    # 프로파일의 고유값 수 곱이 행 수에 못 미치면 유일할 수 없다.
+    # 메모리가 모자라 어림한 고유값 수는 실제보다 작을 수 있어 쓰지 않는다.
+    if not columns or any(
+        col not in prof_by_col or APPROX_NOTE in prof_by_col[col].notes for col in columns
+    ):
+        return False
+    profiles = [prof_by_col[col] for col in columns]
+    return math.prod(prof.unique_count for prof in profiles) < profiles[0].count
+
+
+def _foreign_key_use(
+    table_name: str, foreign_keys: Sequence[CrossTableForeignKey]
+) -> tuple[dict[frozenset[str], int], set[str]]:
+    """키 조합마다 타 테이블 FK가 참조하는 수와, 이 테이블이 내보내는 FK 칼럼을 모은다."""
+    # 복합 키는 칼럼 순서가 달라도 같은 키이므로 집합으로 센다.
+    ref_counts: dict[frozenset[str], int] = {}
+    outgoing_fk_cols: set[str] = set()
+    for fk in foreign_keys:
+        if fk.parent_table == table_name:
+            key_set = frozenset(fk.parent_columns)
+            ref_counts[key_set] = ref_counts.get(key_set, 0) + 1
+        if fk.child_table == table_name and fk.child_slot_name is None:
+            outgoing_fk_cols.update(fk.child_columns)
+    return ref_counts, outgoing_fk_cols
 
 
 def select_primary_key(
@@ -277,15 +311,7 @@ def select_primary_key(
     col_positions = {c.name: c.index for c in bundle.ingest.columns}
 
     # 이 테이블의 각 키 조합을 참조하는 타 테이블 FK 개수 및 이 테이블의 발신 FK 컬럼 집계
-    # 복합 키는 칼럼 순서가 달라도 같은 키이므로 집합으로 센다.
-    ref_counts: dict[frozenset[str], int] = {}
-    outgoing_fk_cols: set[str] = set()
-    for fk in foreign_keys:
-        if fk.parent_table == table_name:
-            key_set = frozenset(fk.parent_columns)
-            ref_counts[key_set] = ref_counts.get(key_set, 0) + 1
-        if fk.child_table == table_name and fk.child_slot_name is None:
-            outgoing_fk_cols.update(fk.child_columns)
+    ref_counts, outgoing_fk_cols = _foreign_key_use(table_name, foreign_keys)
 
     valid_candidates = [
         ck
@@ -309,6 +335,12 @@ def select_primary_key(
             ],
         )
 
+    # 연결 테이블의 복합 FK 키가 있으면, 이름 신호도 피참조도 없는 단일
+    # 칼럼의 유일성은 작은 테이블의 우연일 수 있어 감점한다.
+    has_mapping_key = any(
+        len(ck.columns) == 2 and all(c in outgoing_fk_cols for c in ck.columns)
+        for ck in valid_candidates
+    )
     scored: list[tuple[float, tuple[int, int], CandidateKey, list[str], int]] = []
     for ck in valid_candidates:
         ref_cnt = ref_counts.get(frozenset(ck.columns), 0)
@@ -321,6 +353,16 @@ def select_primary_key(
             col_positions,
             outgoing_fk_cols,
         )
+        if has_mapping_key and len(ck.columns) == 1 and ref_cnt == 0:
+            col = ck.columns[0]
+            has_name_signal = (
+                _KEY_NAME_RE.search(_split_camel(col)) is not None
+                or _SEQ_DISCRIMINATOR_RE.search(_split_camel(col)) is not None
+                or _to_snake(col) == f"{singularize(table_name)}_id"
+            )
+            if not has_name_signal:
+                sc = round(max(0.0, sc - 12.0), 2)
+                reasons = [*reasons, "복합 FK 키가 있어 우연한 유일성으로 보고 감점"]
         pos_sum = sum(col_positions.get(c, 999) for c in ck.columns)
         # 동률 시: 컬럼 수 적을수록, 선두에 가까운 컬럼 조합일수록 우선
         tie_key = (-len(ck.columns), -pos_sum)

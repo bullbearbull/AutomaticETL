@@ -147,6 +147,42 @@ def estimate_docx_body_font_size(pages: list[RawDocxPage]) -> float | None:
     return round(sizes[len(sizes) // 2], 1)
 
 
+def _visible_rect(
+    rect: tuple[float, float, float, float], page_w: float, page_h: float
+) -> tuple[float, float, float, float]:
+    """상자를 페이지 안쪽으로 자른 보이는 부분만 돌려준다."""
+    return (
+        clamp(min(rect[0], rect[2]), 0.0, max(0.0, page_w)),
+        clamp(min(rect[1], rect[3]), 0.0, max(0.0, page_h)),
+        clamp(max(rect[0], rect[2]), 0.0, max(0.0, page_w)),
+        clamp(max(rect[1], rect[3]), 0.0, max(0.0, page_h)),
+    )
+
+
+def _union_area(rects: list[tuple[float, float, float, float]]) -> float:
+    """겹친 상자를 두 번 세지 않는 합집합 면적을 구한다."""
+    valid = [r for r in rects if r[2] > r[0] and r[3] > r[1]]
+    if not valid:
+        return 0.0
+    xs = sorted({x for r in valid for x in (r[0], r[2])})
+    total = 0.0
+    for i in range(len(xs) - 1):
+        x_left, x_right = xs[i], xs[i + 1]
+        intervals = sorted((r[1], r[3]) for r in valid if r[0] <= x_left and r[2] >= x_right)
+        if not intervals:
+            continue
+        cur_start, cur_end = intervals[0]
+        covered_y = 0.0
+        for start, end in intervals[1:]:
+            if start <= cur_end:
+                cur_end = max(cur_end, end)
+            else:
+                covered_y += cur_end - cur_start
+                cur_start, cur_end = start, end
+        total += (x_right - x_left) * (covered_y + cur_end - cur_start)
+    return total
+
+
 def find_repeating_docx_logos(pages: list[RawDocxPage]) -> set[str]:
     """3페이지 이상 문서에서 60% 이상 페이지에 반복 등장하는 소형 로고 미디어 경로를 찾는다."""
     if len(pages) < 3:
@@ -157,9 +193,10 @@ def find_repeating_docx_logos(pages: list[RawDocxPage]) -> set[str]:
         seen: set[str] = set()
         for it in page.items:
             if isinstance(it, RawPptxImage):
-                w = max(0.0, it.rect_pt[2] - it.rect_pt[0])
-                h = max(0.0, it.rect_pt[3] - it.rect_pt[1])
-                if (w * h) / page_area < 0.08:
+                visible = _visible_rect(it.rect_pt, page.width_pt, page.height_pt)
+                w = visible[2] - visible[0]
+                h = visible[3] - visible[1]
+                if w > 0.0 and h > 0.0 and (w * h) / page_area < 0.08:
                     seen.add(it.media_part)
         for mp in seen:
             counts[mp] += 1
@@ -167,18 +204,37 @@ def find_repeating_docx_logos(pages: list[RawDocxPage]) -> set[str]:
     return {mp for mp, cnt in counts.items() if cnt >= threshold}
 
 
-def _compute_column_gutters(page: RawDocxPage) -> list[float]:
+def _column_layout(page: RawDocxPage) -> tuple[list[float], float]:
+    """제한된 여백 안에서 단 경계와 실제로 쓰는 단 간격을 구한다."""
     if page.column_count < 2:
-        return []
-    usable_w = max(120.0, page.width_pt - page.margin_left_pt - page.margin_right_pt)
+        return [], 0.0
+    pw = max(100.0, page.width_pt)
+    # 본문 배치에서 쓰는 여백 제한과 같아야 경계가 본문 영역 밖으로 나가지 않는다.
+    m_left = clamp(page.margin_left_pt, 18.0, pw * 0.25)
+    m_right = clamp(page.margin_right_pt, 18.0, pw * 0.25)
     n_cols = min(6, page.column_count)
-    total_space = page.column_space_pt * (n_cols - 1)
-    col_w = max(40.0, (usable_w - total_space) / n_cols)
-    gutters: list[float] = []
-    for i in range(1, n_cols):
-        gx = page.margin_left_pt + i * col_w + (i - 0.5) * page.column_space_pt
-        gutters.append(round(gx, 1))
-    return gutters
+
+    # 문서에 적힌 여백과 간격으로 낸 경계가 본문 영역 안에 들면 적힌 그대로 쓴다.
+    stated_w = pw - page.margin_left_pt - page.margin_right_pt
+    space = page.column_space_pt
+    if space >= 0.0 and stated_w > space * (n_cols - 1):
+        gutters = _gutters(page.margin_left_pt, stated_w, n_cols, space)
+        if m_left < gutters[0] and gutters[-1] < pw - m_right:
+            return gutters, space
+
+    usable_w = max(40.0, pw - m_left - m_right)
+    # 간격이 본문 너비를 다 먹으면 단이 사라지므로 전체 간격을 절반까지로 제한한다.
+    space = clamp(space, 0.0, usable_w / (2.0 * (n_cols - 1)))
+    return _gutters(m_left, usable_w, n_cols, space), space
+
+
+def _gutters(left: float, width: float, n_cols: int, space: float) -> list[float]:
+    col_w = (width - space * (n_cols - 1)) / n_cols
+    return [round(left + i * col_w + (i - 0.5) * space, 1) for i in range(1, n_cols)]
+
+
+def _compute_column_gutters(page: RawDocxPage) -> list[float]:
+    return _column_layout(page)[0]
 
 
 def _estimate_raw_item_h(it: RawDocxBodyItem, col_w: float) -> float:
@@ -219,18 +275,18 @@ def analyze_docx_page(
     usable_w = max(80.0, pw - m_left - m_right)
     usable_h = max(120.0, ph - m_top - m_bot)
 
-    gutters_x = _compute_column_gutters(page)
+    gutters_x, column_space = _column_layout(page)
     n_cols = len(gutters_x) + 1
     col_bounds: list[tuple[float, float]] = []
     if n_cols == 1:
         col_bounds.append((m_left, pw - m_right))
     else:
         boundaries = [m_left, *gutters_x, pw - m_right]
-        half_sp = page.column_space_pt / 2.0
+        half_sp = column_space / 2.0
         for c_i in range(n_cols):
             cx0 = boundaries[c_i] + (0.0 if c_i == 0 else half_sp)
             cx1 = boundaries[c_i + 1] - (0.0 if c_i == n_cols - 1 else half_sp)
-            col_bounds.append((cx0, max(cx0 + 30.0, cx1)))
+            col_bounds.append((cx0, max(cx0 + 1.0, cx1)))
 
     # 1. 텍스트·글꼴 통계 집계
     text_parts: list[str] = []
@@ -259,8 +315,10 @@ def analyze_docx_page(
     raw_images = [it for it in page.items if isinstance(it, RawPptxImage)]
     meaningful_raw_imgs: list[RawPptxImage] = []
     for img in raw_images:
-        iw = max(0.0, img.rect_pt[2] - img.rect_pt[0])
-        ih = max(0.0, img.rect_pt[3] - img.rect_pt[1])
+        # 페이지 밖에 나간 부분은 보이지 않으므로 점유율에 세지 않는다.
+        visible = _visible_rect(img.rect_pt, pw, ph)
+        iw = visible[2] - visible[0]
+        ih = visible[3] - visible[1]
         cov = (iw * ih) / page_area
         if iw < 18.0 or ih < 18.0 or cov < 0.002:
             continue
@@ -268,10 +326,8 @@ def analyze_docx_page(
             continue
         meaningful_raw_imgs.append(img)
 
-    raw_img_area = sum(
-        max(0.0, im.rect_pt[2] - im.rect_pt[0]) * max(0.0, im.rect_pt[3] - im.rect_pt[1])
-        for im in meaningful_raw_imgs
-    )
+    # 겹친 이미지는 겹친 부분을 한 번만 센다.
+    raw_img_area = _union_area([_visible_rect(im.rect_pt, pw, ph) for im in meaningful_raw_imgs])
     img_coverage = clamp(raw_img_area / page_area, 0.0, 1.0)
     usable_area = max(1.0, usable_w * usable_h)
     img_usable_coverage = clamp(raw_img_area / usable_area, 0.0, 1.0)
@@ -329,10 +385,12 @@ def analyze_docx_page(
         )
 
     if is_full_page_scan:
-        dom_img = max(
-            meaningful_raw_imgs,
-            key=lambda im: (im.rect_pt[2] - im.rect_pt[0]) * (im.rect_pt[3] - im.rect_pt[1]),
-        )
+
+        def _visible_area(im: RawPptxImage) -> float:
+            visible = _visible_rect(im.rect_pt, pw, ph)
+            return (visible[2] - visible[0]) * (visible[3] - visible[1])
+
+        dom_img = max(meaningful_raw_imgs, key=_visible_area)
         region_id = f"p{p_num:03d}_v01"
         clean_alt = _sanitize_alt_text(dom_img.alt_text)
         hints = list(dict.fromkeys([*([clean_alt] if clean_alt else []), *dom_img.svg_text_hints]))
@@ -708,9 +766,10 @@ def analyze_docx_page(
             if isinstance(it, RawPptxImage):
                 if it not in meaningful_raw_imgs:
                     continue
-                iw = max(24.0, it.rect_pt[2] - it.rect_pt[0])
-                ih = max(24.0, it.rect_pt[3] - it.rect_pt[1])
-                cov = (iw * ih) / page_area
+                visible = _visible_rect(it.rect_pt, pw, ph)
+                iw = max(24.0, visible[2] - visible[0])
+                ih = max(24.0, visible[3] - visible[1])
+                cov = ((visible[2] - visible[0]) * (visible[3] - visible[1])) / page_area
                 c_idx, rect = _alloc_rect(iw, ih)
                 bbox = make_bbox(rect[0], rect[1], rect[2], rect[3], pw, ph)
                 region_id = f"p{p_num:03d}_v{len(visuals) + 1:02d}"

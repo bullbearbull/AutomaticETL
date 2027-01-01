@@ -42,6 +42,7 @@ PATTERN_TOP_K = 5
 
 APPROX_NOTE = "고유값 수는 메모리 한도 초과로 근사값(approx_count_distinct)이다"
 SAMPLE_NOTE = "길이·형태 통계는 표본 기반이다(결측 수·고유값 수는 전수)"
+PADDED_MARKER_NOTE = "앞뒤에 빈칸이 붙은 결측 표기가 섞여 있다"
 
 PATTERN_FETCH_ROWS = 10_000
 """형태 마스크 집계에서 한 번에 가져오는 (값, 개수) 묶음 크기."""
@@ -127,6 +128,17 @@ def _missing_predicate(column_id: str, markers: Collection[str]) -> tuple[str, l
     return " OR ".join(f"({clause})" for clause in clauses), parameters
 
 
+def _padded_predicate(column_id: str, markers: Collection[str]) -> tuple[str, list[str]]:
+    """앞뒤에 빈칸이 붙어 결측 수에 안 잡힌 결측 표기를 찾는 SQL 조각. 대소문자는 안 가린다."""
+    quoted = quote_identifier(column_id)
+    stripped = f"regexp_replace({quoted}, '^[\\s\\p{{Z}}]+|[\\s\\p{{Z}}]+$', '', 'g')"
+    parameters = sorted({marker.lower() for marker in markers})
+    if not parameters:
+        return "FALSE", []
+    listed = ", ".join("?" * len(parameters))
+    return f"{quoted} <> {stripped} AND lower({stripped}) IN ({listed})", parameters
+
+
 def _unique_count(
     executor: _Executor, table: str, column_id: str, predicate: str, parameters: list[str]
 ) -> tuple[int, bool]:
@@ -198,6 +210,16 @@ def _top_patterns(
     return [PatternMask(mask=mask, count=count, rate=count / total) for mask, count in ordered]
 
 
+def _notes(*, approximated: bool, sampled: bool, padded: bool) -> list[str]:
+    """프로파일에 붙이는 표시."""
+    marks = (
+        (approximated, APPROX_NOTE),
+        (sampled, SAMPLE_NOTE),
+        (padded, PADDED_MARKER_NOTE),
+    )
+    return [note for on, note in marks if on]
+
+
 def run(
     ctx: AnalysisContext,
     ingest: IngestManifest,
@@ -217,8 +239,11 @@ def run(
         column_id = ctx.column_id_of(column.index)
         predicate, base_parameters = _missing_predicate(column_id, missing_markers)
 
+        padded, padded_parameters = _padded_predicate(column_id, missing_markers)
         row = ctx.connection.execute(
-            f"SELECT COUNT(*) FROM {RAW_TABLE} WHERE {predicate}", base_parameters
+            f"SELECT COUNT(*) FILTER (WHERE {predicate}), COUNT(*) FILTER (WHERE {padded}) "
+            f"FROM {RAW_TABLE}",
+            [*base_parameters, *padded_parameters],
         ).fetchone()
         missing_count = _as_int(row[0]) if row is not None else 0
         count = total_rows - missing_count
@@ -228,11 +253,8 @@ def run(
         # 근사값은 실제 값 수보다 크게 나올 수 있다.
         unique_count = min(unique_count, count)
 
-        notes: list[str] = []
-        if approximated:
-            notes.append(APPROX_NOTE)
-        if sampled:
-            notes.append(SAMPLE_NOTE)
+        padded_count = _as_int(row[1]) if row is not None else 0
+        notes = _notes(approximated=approximated, sampled=sampled, padded=padded_count > 0)
 
         profiles.append(
             ColumnProfile(
