@@ -29,29 +29,39 @@ async function body(request: IncomingMessage): Promise<unknown> {
   return text ? JSON.parse(text) : {};
 }
 
+const MODELS = [
+  { name: FULL_MODEL, size: 3_300_000_000, details: { family: 'gemma4' } },
+  { name: SMALL_MODEL, size: 600_000_000, details: { family: 'small' } },
+  { name: 'far:cloud', size: 1, details: { family: 'gemma4' } },
+];
+
+/** What Ollama says at this path, or nothing where it has no such path. */
+function reply(path: string, sent: unknown): object | undefined {
+  switch (path) {
+    case '/api/version':
+      return { version: '1.0' };
+    case '/api/tags':
+      return { models: MODELS };
+    case '/api/show':
+      return { capabilities: ['completion'] };
+    case '/api/chat':
+      return { message: { content: JSON.stringify(answer(sent as Chat)) } };
+    default:
+      return undefined;
+  }
+}
+
 export interface FakeOllama {
   url: string;
   close: () => Promise<void>;
 }
 
 export async function startOllama(): Promise<FakeOllama> {
-  const models = [
-    { name: FULL_MODEL, size: 3_300_000_000, details: { family: 'gemma4' } },
-    { name: SMALL_MODEL, size: 600_000_000, details: { family: 'small' } },
-    { name: 'far:cloud', size: 1, details: { family: 'gemma4' } },
-  ];
   const server = createServer((request, response) => {
     void (async () => {
-      const sent = await body(request);
-      const answers: Readonly<Record<string, (() => unknown) | undefined>> = {
-        '/api/version': () => ({ version: '1.0' }),
-        '/api/tags': () => ({ models }),
-        '/api/show': () => ({ capabilities: ['completion'] }),
-        '/api/chat': () => ({ message: { content: JSON.stringify(answer(sent as Chat)) } }),
-      };
-      const found = answers[request.url ?? ''];
+      const found = reply(request.url ?? '', await body(request));
       response.writeHead(found ? 200 : 404, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify(found ? found() : {}));
+      response.end(JSON.stringify(found ?? {}));
     })();
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
