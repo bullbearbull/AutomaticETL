@@ -133,7 +133,11 @@ def _apply_layout_detection_to_slide(
         page_width_pt=item.raw.width_pt,
         page_height_pt=item.raw.height_pt,
     )
-    boxes = layout_detector.detect(det_input)
+    try:
+        boxes = layout_detector.detect(det_input)
+    except Exception:
+        # 탐지기가 실패한 슬라이드는 결정론 분석 결과를 그대로 둔다.
+        return item
     if not boxes:
         return item
 
@@ -339,7 +343,7 @@ def _extract_crop_for_pptx_visual(
         return region.model_copy(update={"crop_status": CropStatus.RENDERER_UNAVAILABLE}), None
 
     crop_path_str: str | None = None
-    status = CropStatus.EMBEDDED_EXTRACTED if via_embedded else CropStatus.SAVED
+    status = CropStatus.EMBEDDED_EXTRACTED if via_embedded else CropStatus.SKIPPED
     if options.extract_crops and options.crop_dir is not None:
         try:
             saved = save_encoded_image(encoded, options.crop_dir, region.region_id)
@@ -349,8 +353,6 @@ def _extract_crop_for_pptx_visual(
         else:
             crop_path_str = saved.as_posix()
             status = CropStatus.SAVED
-    elif not options.extract_crops and not via_embedded:
-        status = CropStatus.SKIPPED
 
     updated = region.model_copy(
         update={
@@ -488,11 +490,8 @@ def _selected_slide_numbers(pages: tuple[int, ...] | None, total_slides: int) ->
         return None
     if not pages or any(isinstance(p, bool) or not isinstance(p, int) for p in pages):
         raise ParserInputError("선택한 슬라이드 번호가 올바르지 않다.")
-    invalid = [p for p in pages if p < 1 or p > total_slides]
-    if invalid:
-        raise ParserInputError(
-            f"선택한 슬라이드 번호가 문서 범위(1~{total_slides})를 벗어났다: {invalid}"
-        )
+    if any(p < 1 or p > total_slides for p in pages):
+        raise ParserInputError(f"선택한 슬라이드 번호가 문서 범위(1~{total_slides})를 벗어났다.")
     return set(pages)
 
 

@@ -101,7 +101,8 @@ def open_filing(path: Path) -> OpenedFiling:
     if not instances:
         raise FilingError(_missing_instance_message(path.name, contents.members))
     info = _filing_info(key, sidecar, contents)
-    builder = _FactBuilder(path.name, key.source, names, _main_entity(instances))
+    builder = _FactBuilder(path.name, key.source, names, _main_entity(instances, key.source))
+    builder.reserve_standard_prefixes(instances)
     for instance in instances:
         builder.add(instance)
     return OpenedFiling(info, builder.facts(), builder.counts)
@@ -129,10 +130,18 @@ def _read_members(archive: FilingArchive, names: Names) -> list[Instance]:
     return instances
 
 
-def _main_entity(instances: list[Instance]) -> str:
+def _entity_id(entity: str, source: FilingSource) -> str:
+    """회사 번호의 앞자리 0을 채워 같은 회사를 같은 번호로 본다."""
+    width = 10 if source == "sec" else 8
+    if re.fullmatch(r"\d+", entity, re.ASCII) and len(entity) <= width:
+        return entity.zfill(width)
+    return entity
+
+
+def _main_entity(instances: list[Instance], source: FilingSource) -> str:
     """값이 가장 많은 회사의 번호. 적혀 있지 않으면 빈 글자."""
     counts = Counter(
-        context.entity
+        _entity_id(context.entity, source)
         for instance in instances
         for fact in instance.facts
         if (context := instance.contexts.get(fact.context)) is not None and context.entity
@@ -186,7 +195,7 @@ def _filing_info(key: FilingKey, sidecar: Sidecar | None, contents: _Contents) -
 def _sec_info(key: FilingKey, contents: _Contents) -> FilingInfo:
     """손으로 둔 미국 공시의 정보를 표지 값에서 읽는다."""
     cover = _sec_cover(contents.instances)
-    entity = _main_entity(contents.instances)
+    entity = _main_entity(contents.instances, key.source)
     form = cover.get("DocumentType")
     amended: bool | None = None
     if form is not None:
@@ -236,7 +245,7 @@ def _dart_info(key: FilingKey, contents: _Contents) -> FilingInfo:
     `amended`는 채우지 않는다. 문서 정보의 `Amendment`가 `false`인 정정공시가 있다.
     """
     cover = _dart_cover(contents.instances)
-    entity = _main_entity(contents.instances)
+    entity = _main_entity(contents.instances, key.source)
     company_id = entity if re.fullmatch(r"\d{8}", entity, re.ASCII) else None
     report = _DART_REPORT.search("".join(cover.get("DocumentTitle", "").split()))
     period = parse_date(cover.get("DocumentPeriodEndDate", ""))
@@ -267,7 +276,7 @@ def _dart_cover(instances: list[Instance]) -> dict[str, str]:
         if fact.name.local not in wanted or not is_dart_document_info(fact.name):
             continue
         if _is_this_report(context):
-            cover = english if (fact.lang or "").lower().startswith("en") else korean
+            cover = english if (fact.lang or "").strip().lower().startswith("en") else korean
             cover.setdefault(fact.name.local, " ".join(fact.text.split()))
     return english | korean
 
@@ -318,7 +327,25 @@ class _FactBuilder:
         self._entity = entity
         #: 회사가 만든 이름 공간에 붙인 접두어. 공시 안에서 하나씩만 쓴다.
         self._company_prefixes: dict[str, str] = {}
+        #: 표준 계정이 이미 쓰는 접두어. 회사 계정에 다시 붙이지 않는다.
+        self._reserved_prefixes: set[str] = set()
         self._facts: dict[FactKey, list[FilingFact]] = {}
+
+    def reserve_standard_prefixes(self, instances: list[Instance]) -> None:
+        """표준 계정과 나눔이 쓰는 접두어를 먼저 모아 둔다."""
+        for instance in instances:
+            names = [fact.name for fact in instance.facts]
+            for context in instance.contexts.values():
+                for dimension in context.dimensions:
+                    names.append(dimension.axis)
+                    if isinstance(dimension.member, QName):
+                        names.append(dimension.member)
+            for name in names:
+                if account_origin(name, self._names.company_namespaces) == "standard":
+                    taxonomy = taxonomy_of(name.namespace)
+                    self._reserved_prefixes.add(
+                        taxonomy[0] if taxonomy is not None else name.prefix
+                    )
 
     def add(self, instance: Instance) -> None:
         places = {
@@ -358,9 +385,10 @@ class _FactBuilder:
             else:
                 consolidation = found
         parts = [self._dimension_text(dimension) for dimension in rest]
-        if context.entity and context.entity != self._entity:
+        entity = _entity_id(context.entity, self._source)
+        if entity and entity != self._entity:
             # 한 파일에 다른 회사의 값이 함께 있다. 이 공시 회사의 값과 섞이지 않게 적어 둔다.
-            parts.append(f"{_ENTITY_AXIS}={escape_member(context.entity)}")
+            parts.append(f"{_ENTITY_AXIS}={escape_member(entity)}")
         return context, consolidation, "|".join(sorted(parts)) or None
 
     def _dimension_text(self, dimension: Dimension) -> str:
@@ -381,8 +409,9 @@ class _FactBuilder:
             return item_id(name)
         prefix = self._company_prefixes.get(name.namespace)
         if prefix is None:
-            taken = set(self._company_prefixes.values())
-            candidates = chain([name.prefix], (f"{name.prefix}-{index}" for index in count(2)))
+            taken = set(self._company_prefixes.values()) | self._reserved_prefixes
+            base = name.prefix or "company"
+            candidates = chain([base], (f"{base}-{index}" for index in count(2)))
             prefix = next(candidate for candidate in candidates if candidate not in taken)
             self._company_prefixes[name.namespace] = prefix
         return item_id(name._replace(prefix=prefix))
@@ -415,7 +444,7 @@ class _FactBuilder:
             unit=units[raw.unit] if raw.unit is not None else None,
             value_number=number,
             value_text=raw.text if number is None else None,
-            lang=raw.lang if raw.unit is None else None,
+            lang=(raw.lang.strip() or None) if raw.unit is None and raw.lang else None,
             decimals=raw.decimals,
         )
         self._merge(fact)
@@ -429,7 +458,7 @@ class _FactBuilder:
             fact.consolidation,
             fact.dimensions,
             fact.unit,
-            fact.lang,
+            fact.lang.casefold() if fact.lang else None,
         )
         group = self._facts.setdefault(key, [])
         for index, known in enumerate(group):

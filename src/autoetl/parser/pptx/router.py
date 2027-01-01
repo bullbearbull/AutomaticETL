@@ -670,14 +670,17 @@ def analyze_slide(
 
     # 3. 삽입 이미지 분류(반복 로고·아이콘·배경 벽지 필터링 + 픽토그램 군집 압축 + 스캔 판정)
     meaningful_imgs: list[tuple[RawPptxImage, tuple[float, float, float, float]]] = []
+    skipped_imgs: list[tuple[RawPptxImage, tuple[float, float, float, float]]] = []
     for img in slide.images:
         rect = _clip_rect(img.rect_pt, sw, sh)
         iw = rect[2] - rect[0]
         ih = rect[3] - rect[1]
         cov = (iw * ih) / slide_area
         if iw < 24.0 or ih < 24.0 or cov < 0.004:
+            skipped_imgs.append((img, rect))
             continue
         if img.media_part in repeating_logos and cov < 0.08:
+            skipped_imgs.append((img, rect))
             continue
         if cov >= 0.85:
             # 전체 배경 벽지 여부는 그림 상자 위에 얹힌 내용만 보고 판단한다.
@@ -696,8 +699,24 @@ def analyze_slide(
                 _rect_center_inside(rect, _clip_rect(sa.rect_pt, sw, sh)) for sa in slide.smartarts
             )
             if overlay_chars >= 25 or (overlay_title and overlay_chars >= 6) or overlay_objects:
+                skipped_imgs.append((img, rect))
                 continue
         meaningful_imgs.append((img, rect))
+
+    if (
+        not meaningful_imgs
+        and usable_chars < 3
+        and not tables
+        and not visuals
+        and not slide.smartarts
+        and not slide.connectors
+    ):
+        # 다른 내용이 없으면 작거나 좁은 그림도 그 슬라이드의 유일한 내용이다.
+        meaningful_imgs = [
+            (img, rect)
+            for img, rect in skipped_imgs
+            if rect[2] - rect[0] >= 4.0 and rect[3] - rect[1] >= 4.0
+        ]
 
     img_coverage = clamp(_union_area([r for _, r in meaningful_imgs]) / slide_area, 0.0, 1.0)
     is_full_slide_scan = (

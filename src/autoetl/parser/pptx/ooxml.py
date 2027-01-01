@@ -50,6 +50,9 @@ NS_VML = "urn:schemas-microsoft-com:vml"
 NS_OFFICE = "urn:schemas-microsoft-com:office:office"
 NS_SSML = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
+REL_TYPE_OFFICE_DOCUMENT = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+)
 REL_TYPE_SLIDE_LAYOUT = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
 )
@@ -221,7 +224,18 @@ class PlaceholderLookup:
             eff_type = ph_type or (style.ph_type if style is not None else None) or "obj"
             if eff_type in ("title", "ctrTitle"):
                 font = self.title_default_font
-            elif eff_type in ("body", "subTitle", "obj"):
+            elif eff_type in (
+                "body",
+                "subTitle",
+                "obj",
+                "pic",
+                "tbl",
+                "chart",
+                "dgm",
+                "media",
+                "clipArt",
+                "orgChart",
+            ):
                 font = self.body_default_font
         return rect, font
 
@@ -341,6 +355,13 @@ def _collect_placeholders_from_xml(
     sp_tree = c_sld.find(qn(NS_P, "spTree")) if c_sld is not None else None
     if sp_tree is None:
         return
+
+    def _inherited(ph_type: str | None) -> PlaceholderStyle | None:
+        # 가운데 제목·콘텐츠·그림 등은 마스터의 제목·본문 placeholder에서 물려받는다.
+        if not overwrite:
+            return None
+        return lookup.by_type.get(_master_placeholder_type(ph_type))
+
     for elem in iter_children_resolving_mc(sp_tree):
         if local_name(elem.tag) != "sp":
             continue
@@ -381,8 +402,8 @@ def _collect_placeholders_from_xml(
             key = (ph_type, ph_idx)
             existing = lookup.by_type_and_idx.get(key)
             if existing is None and overwrite:
-                # 레이아웃에 자기 위치·글꼴이 없는 placeholder는 마스터의 같은 type에서 물려받는다.
-                existing = lookup.by_type.get(ph_type)
+                # 레이아웃에 자기 위치·글꼴이 없는 placeholder는 마스터의 대응 종류에서 물려받는다.
+                existing = _inherited(ph_type)
             lookup.by_type_and_idx[key] = _merge(existing, style)
         if ph_idx:
             existing = lookup.by_idx.get(ph_idx)
@@ -393,8 +414,8 @@ def _collect_placeholders_from_xml(
             ):
                 # 마스터의 날짜·쪽번호 placeholder와 idx만 같을 뿐 다른 종류면 물려받지 않는다.
                 existing = None
-            if existing is None and overwrite and ph_type:
-                existing = lookup.by_type.get(ph_type)
+            if existing is None and overwrite:
+                existing = _inherited(ph_type)
             lookup.by_idx[ph_idx] = _merge(existing, style)
             if not ph_type:
                 # type 없는 placeholder도 같은 idx의 같은 계열 type별 항목만 덮어쓴다.
@@ -406,7 +427,8 @@ def _collect_placeholders_from_xml(
                 ]:
                     lookup.by_type_and_idx[key] = _merge(lookup.by_type_and_idx[key], style)
         if ph_type:
-            lookup.by_type[ph_type] = _merge(lookup.by_type.get(ph_type), style)
+            existing = lookup.by_type.get(ph_type) or _inherited(ph_type)
+            lookup.by_type[ph_type] = _merge(existing, style)
 
 
 def probe_image_dimensions(data: bytes, extension: str = "") -> tuple[int | None, int | None]:
@@ -519,6 +541,7 @@ class PptxPackage:
         self._names = set(self._zf.namelist())
         self._rels_cache: dict[str, dict[str, Relationship]] = {}
         self._layout_cache: dict[str, PlaceholderLookup] = {}
+        self._presentation_part_cache: str | None = None
 
     @staticmethod
     def _compute_sha256(path: Path) -> str:
@@ -641,15 +664,31 @@ class PptxPackage:
         self._layout_cache[layout_part] = lookup
         return lookup
 
+    def _presentation_part(self) -> str:
+        """패키지 관계가 가리키는 프레젠테이션 파트 경로를 돌려준다."""
+        if self._presentation_part_cache is not None:
+            return self._presentation_part_cache
+        # 프레젠테이션 파트 이름은 고정돼 있지 않으므로 패키지 관계를 먼저 본다.
+        for rel in self.read_rels("").values():
+            if (
+                not rel.is_external
+                and rel.rel_type == REL_TYPE_OFFICE_DOCUMENT
+                and self.has_part(rel.target)
+            ):
+                self._presentation_part_cache = rel.target
+                return rel.target
+        self._presentation_part_cache = "ppt/presentation.xml"
+        return self._presentation_part_cache
+
     def read_presentation_structure(
         self,
     ) -> tuple[DocumentMetadata, float, float, list[SlideRef], list[SectionRef]]:
         """프레젠테이션 메타데이터, 슬라이드 크기(pt), 정렬된 슬라이드 목록·섹션을 읽는다."""
-        pres_part = "ppt/presentation.xml"
+        pres_part = self._presentation_part()
         pres_root = self.read_xml(pres_part)
         if pres_root is None:
             raise ParserInputError(
-                f"PPTX 내부에 `ppt/presentation.xml`이 없거나 손상됐다: {self._source_path.name}"
+                f"PPTX 내부에 프레젠테이션 파트가 없거나 손상됐다: {self._source_path.name}"
             )
 
         # 슬라이드 크기
@@ -732,7 +771,7 @@ class PptxPackage:
     def read_comment_authors(self) -> dict[str, CommentAuthor]:
         """구형(`commentAuthors.xml`) 및 현대(`authors.xml`) 주석 작성자 목록을 읽는다."""
         authors: dict[str, CommentAuthor] = {}
-        pres_rels = self.read_rels("ppt/presentation.xml")
+        pres_rels = self.read_rels(self._presentation_part())
         candidate_parts: list[str] = []
         for rel in pres_rels.values():
             if not rel.is_external and rel.rel_type in (

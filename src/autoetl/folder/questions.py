@@ -120,6 +120,9 @@ def _join_questions(state: FolderState) -> list[Question]:
             continue
         # 번호와 날짜만 다른 이름이면 이어지는 파일이다.
         is_series = len({without_numbers(base_name(shown(table.path))) for table in tables}) == 1
+        # 묶음마다 다른 이름을 권하게, 앞에서 권한 이름도 쓴 것으로 본다.
+        suggested = joined_name(tables, taken)
+        taken.add(suggested)
         found.append(
             Question(
                 id=question_id("join", key),
@@ -128,7 +131,7 @@ def _join_questions(state: FolderState) -> list[Question]:
                 title=f"열이 같은 표 {len(tables)}개를 한 표로 이을까요?",
                 items=tuple(shown(table.label) for table in tables),
                 choices=_choices(_JOIN_CHOICES),
-                suggested_name=joined_name(tables, taken),
+                suggested_name=suggested,
                 suggested="together" if is_series else "",
                 suggested_by="rule" if is_series else "",
             )
@@ -148,7 +151,7 @@ def _form_questions(state: FolderState, files: Iterable[FileEntry]) -> list[Ques
             choices=_choices(_FORM_CHOICES),
         )
         for entry in files
-        if entry.forms and entry.path not in answered
+        if entry.forms and not entry.gone and entry.path not in answered
     ]
 
 

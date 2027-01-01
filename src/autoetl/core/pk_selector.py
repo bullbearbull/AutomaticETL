@@ -18,6 +18,7 @@ from autoetl.contracts import (
     PrimaryKeyRecommendation,
     TableProfileBundle,
 )
+from autoetl.core.stages.s02_profile import APPROX_NOTE
 
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SEPARATOR_RE = re.compile(r"[\W_]+")
@@ -262,6 +263,25 @@ def _is_usable(
             prof is not None and prof.missing_count > 0
         ):
             return False
+        # 공백이 붙은 `-`·`N/A`는 결측 수에 안 잡혀도 결측 표기다.
+        # 형태 마스크는 공백과 구두점을 그대로 남기므로 여기서 알아본다.
+        if prof is not None and any(
+            "".join(pattern.mask.split()) in {"-", "A/A", "a/a"}
+            and any(ch.isspace() for ch in pattern.mask)
+            for pattern in prof.top_patterns
+        ):
+            return False
+    # 프로파일의 고유값 수 곱이 행 수에 못 미치면 유일할 수 없다.
+    # 메모리가 모자라 어림한 고유값 수는 실제보다 작을 수 있어 쓰지 않는다.
+    if ck.columns and all(
+        col in prof_by_col and APPROX_NOTE not in prof_by_col[col].notes for col in ck.columns
+    ):
+        profiles = [prof_by_col[col] for col in ck.columns]
+        combinations = 1
+        for prof in profiles:
+            combinations *= prof.unique_count
+        if combinations < profiles[0].count:
+            return False
     return True
 
 
@@ -309,6 +329,12 @@ def select_primary_key(
             ],
         )
 
+    # 연결 테이블의 복합 FK 키가 있으면, 이름 신호도 피참조도 없는 단일
+    # 칼럼의 유일성은 작은 테이블의 우연일 수 있어 감점한다.
+    has_mapping_key = any(
+        len(ck.columns) == 2 and all(c in outgoing_fk_cols for c in ck.columns)
+        for ck in valid_candidates
+    )
     scored: list[tuple[float, tuple[int, int], CandidateKey, list[str], int]] = []
     for ck in valid_candidates:
         ref_cnt = ref_counts.get(frozenset(ck.columns), 0)
@@ -321,6 +347,16 @@ def select_primary_key(
             col_positions,
             outgoing_fk_cols,
         )
+        if has_mapping_key and len(ck.columns) == 1 and ref_cnt == 0:
+            col = ck.columns[0]
+            has_name_signal = (
+                _KEY_NAME_RE.search(_split_camel(col)) is not None
+                or _SEQ_DISCRIMINATOR_RE.search(_split_camel(col)) is not None
+                or _to_snake(col) == f"{singularize(table_name)}_id"
+            )
+            if not has_name_signal:
+                sc = round(max(0.0, sc - 12.0), 2)
+                reasons = [*reasons, "복합 FK 키가 있어 우연한 유일성으로 보고 감점"]
         pos_sum = sum(col_positions.get(c, 999) for c in ck.columns)
         # 동률 시: 컬럼 수 적을수록, 선두에 가까운 컬럼 조합일수록 우선
         tie_key = (-len(ck.columns), -pos_sum)

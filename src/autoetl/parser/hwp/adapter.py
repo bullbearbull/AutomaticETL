@@ -181,7 +181,15 @@ def _flatten_block_text(block: Block, *, include_comments: bool = False) -> str:
             caption = _flatten_blocks_text(
                 block.caption_block.blocks, include_comments=include_comments
             )
-        return _join_distinct_text(str(block.text), caption)
+        body = str(block.text).strip()
+        if not body:
+            # 요약 글이 비면 셀 글을 행·열 순서로 펼친다.
+            body = " ".join(
+                txt
+                for cell in sorted(block.cells, key=lambda c: (c.row, c.col, c.grid_index))
+                if (txt := _flatten_blocks_text(cell.blocks, include_comments=include_comments))
+            )
+        return _join_distinct_text(body, caption)
     if isinstance(block, nodes.PictureBlock):
         caption = ""
         if block.caption is not None:
@@ -1159,7 +1167,8 @@ class RhwpDocumentAdapter:
                 raise ParserInputError(
                     f"선택한 페이지 번호가 문서 범위(1~{total_pages})를 벗어났다: {invalid}"
                 )
-            selected_pages = list(options.pages)
+            # 고른 순서를 뒤집거나 겹쳐 적어도 문서는 쪽 순서대로 한 번씩만 낸다.
+            selected_pages = sorted(set(options.pages))
         else:
             selected_pages = list(range(1, total_pages + 1))
 
@@ -1176,6 +1185,7 @@ class RhwpDocumentAdapter:
 
         # 각주(본문과 동일한 단일 페이지 체계 사용) / 미주 텍스트 미리 수집
         footnotes_by_page: dict[int, list[str]] = defaultdict(list)
+        footnote_pics_by_page: dict[int, list[PictureBlock]] = defaultdict(list)
         for fn in ir.furniture.footnotes:
             fn_page = _resolve_prov_page(
                 fn.marker_prov, container_meta, use_ir_page_ranges=use_ir_page_ranges
@@ -1183,12 +1193,19 @@ class RhwpDocumentAdapter:
             fn_text = _flatten_blocks_text(fn.blocks, include_comments=options.include_comments)
             if fn_text:
                 footnotes_by_page[fn_page].append(f"[각주 {fn.number}] {fn_text}")
+            footnote_pics_by_page[fn_page].extend(_collect_nested_pictures(fn.blocks))
 
         endnote_texts: list[str] = []
+        endnote_pics: list[PictureBlock] = []
+        endnote_count = 0
         for en in ir.furniture.endnotes:
             en_text = _flatten_blocks_text(en.blocks, include_comments=options.include_comments)
+            en_pics = _collect_nested_pictures(en.blocks)
             if en_text:
                 endnote_texts.append(f"[미주 {en.number}] {en_text}")
+            if en_text or en_pics:
+                endnote_count += 1
+            endnote_pics.extend(en_pics)
 
         headers_by_section: dict[int, list[str]] = defaultdict(list)
         footers_by_section: dict[int, list[str]] = defaultdict(list)
@@ -1207,10 +1224,10 @@ class RhwpDocumentAdapter:
         all_visuals: list[VisualRegion] = []
         outline_entries: list[OutlineEntry] = []
         warnings: list[str] = list(container_meta.warnings)
-        if endnote_texts and total_pages not in selected_pages:
+        if endnote_count and total_pages not in selected_pages:
             warnings.append(
                 f"선택한 페이지 범위({selected_pages})에 마지막 페이지({total_pages}p)가 "
-                f"포함되지 않아 미주 {len(endnote_texts)}건은 출력에서 생략되었다."
+                f"포함되지 않아 미주 {endnote_count}건은 출력에서 생략되었다."
             )
 
         tbl_seq = 0
@@ -1250,7 +1267,12 @@ class RhwpDocumentAdapter:
             visual_raw_images: dict[str, tuple[bytes, str, int | None, int | None]] = {}
             real_page_bbox_ids: set[str] = set()
 
-            slot_total = max(1, len(raw_blocks) + len(footnotes_by_page.get(page_num, [])))
+            note_pics = list(footnote_pics_by_page.get(page_num, []))
+            if page_num == total_pages:
+                note_pics.extend(endnote_pics)
+            slot_total = max(
+                1, len(raw_blocks) + len(footnotes_by_page.get(page_num, [])) + len(note_pics)
+            )
             order_idx = 0
             page_vis_seq = 0
             usable_chars = 0
@@ -1531,6 +1553,29 @@ class RhwpDocumentAdapter:
                             text=en_txt,
                         )
                     )
+
+            # 각주·미주 안 그림도 본문 그림처럼 시각 영역으로 낸다.
+            for note_pic in note_pics:
+                order_idx += 1
+                page_vis_seq += 1
+                reg_id = f"vis_{page_num}_{page_vis_seq}"
+                vis_reg, doc_blk, reg_route, raw_entry = _build_picture_artifacts(
+                    doc,
+                    note_pic,
+                    reg_id=reg_id,
+                    page_num=page_num,
+                    reading_order=order_idx,
+                    slot_idx=order_idx - 1,
+                    slot_total=slot_total,
+                    page_w_pt=page_w_pt,
+                    page_h_pt=page_h_pt,
+                    include_comments=options.include_comments,
+                )
+                page_visuals.append(vis_reg)
+                page_doc_blocks.append(doc_blk)
+                page_region_routes.append(reg_route)
+                if raw_entry is not None:
+                    visual_raw_images[reg_id] = raw_entry
 
             large_embedded = [
                 (rid, info)
