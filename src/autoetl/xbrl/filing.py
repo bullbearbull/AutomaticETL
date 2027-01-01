@@ -316,6 +316,17 @@ def _main_taxonomy(instances: list[Instance]) -> str | None:
 # 값 ---------------------------------------------------------------------------
 
 
+def _used_names(instance: Instance) -> list[QName]:
+    """값과 나눔에 쓰인 이름."""
+    names = [fact.name for fact in instance.facts]
+    for context in instance.contexts.values():
+        for dimension in context.dimensions:
+            names.append(dimension.axis)
+            if isinstance(dimension.member, QName):
+                names.append(dimension.member)
+    return names
+
+
 class _FactBuilder:
     """값 파일에 적힌 값을 표의 줄로 바꾸고, 겹친 값을 정리한다."""
 
@@ -336,13 +347,7 @@ class _FactBuilder:
     def reserve_standard_prefixes(self, instances: list[Instance]) -> None:
         """표준 계정과 나눔이 쓰는 접두어를 먼저 모아 둔다."""
         for instance in instances:
-            names = [fact.name for fact in instance.facts]
-            for context in instance.contexts.values():
-                for dimension in context.dimensions:
-                    names.append(dimension.axis)
-                    if isinstance(dimension.member, QName):
-                        names.append(dimension.member)
-            for name in names:
+            for name in _used_names(instance):
                 if account_origin(name, self._names.company_namespaces) == "standard":
                     taxonomy = taxonomy_of(name.namespace)
                     self._reserved_prefixes.add(
@@ -425,10 +430,12 @@ class _FactBuilder:
         prefix = self._unit_prefixes.get(name.namespace)
         if prefix is None:
             taken = set(self._unit_prefixes.values())
-            candidates = chain([name.prefix], (f"{name.prefix}-{index}" for index in count(2)))
+            # 접두어 없이(기본 이름 공간) 먼저 적힌 단위는 이름만 적는다.
+            stem = name.prefix or "unit"
+            candidates = chain([name.prefix], (f"{stem}-{index}" for index in count(2)))
             prefix = next(candidate for candidate in candidates if candidate not in taken)
             self._unit_prefixes[name.namespace] = prefix
-        return f"{prefix}:{name.local}"
+        return f"{prefix}:{name.local}" if prefix else name.local
 
     def _add_fact(
         self,

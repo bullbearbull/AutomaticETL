@@ -210,6 +210,16 @@ def _top_patterns(
     return [PatternMask(mask=mask, count=count, rate=count / total) for mask, count in ordered]
 
 
+def _notes(*, approximated: bool, sampled: bool, padded: bool) -> list[str]:
+    """프로파일에 붙이는 표시."""
+    marks = (
+        (approximated, APPROX_NOTE),
+        (sampled, SAMPLE_NOTE),
+        (padded, PADDED_MARKER_NOTE),
+    )
+    return [note for on, note in marks if on]
+
+
 def run(
     ctx: AnalysisContext,
     ingest: IngestManifest,
@@ -243,13 +253,8 @@ def run(
         # 근사값은 실제 값 수보다 크게 나올 수 있다.
         unique_count = min(unique_count, count)
 
-        notes: list[str] = []
-        if approximated:
-            notes.append(APPROX_NOTE)
-        if sampled:
-            notes.append(SAMPLE_NOTE)
-        if row is not None and _as_int(row[1]):
-            notes.append(PADDED_MARKER_NOTE)
+        padded_count = _as_int(row[1]) if row is not None else 0
+        notes = _notes(approximated=approximated, sampled=sampled, padded=padded_count > 0)
 
         profiles.append(
             ColumnProfile(

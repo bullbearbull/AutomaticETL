@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from autoetl.xbrl import open_filing
 from tests import _xbrl_helpers as x
 
@@ -94,3 +96,29 @@ def test_own_units_of_one_namespace_are_merged_across_prefixes(tmp_path: Path) -
         tmp_path, ("acme", "http://example.com/one"), ("own", "http://example.com/one")
     )
     assert [fact.unit for fact in open_filing(path).facts] == ["acme:USD"]
+
+
+@pytest.mark.parametrize("default_first", [True, False])
+def test_own_unit_written_with_a_default_namespace_is_the_same_unit(
+    tmp_path: Path, default_first: bool
+) -> None:
+    """접두어 없이 기본 이름 공간으로 적은 단위도 접두어를 붙인 것과 같은 단위다."""
+    namespace = "http://example.com/one"
+    plain = x.unit("own", "widget").replace(
+        "<xbrli:measure>", f'<xbrli:measure xmlns="{namespace}">'
+    )
+    assert namespace in plain
+    prefixed = x.unit("own", "own:widget")
+    units = (plain, prefixed) if default_first else (prefixed, plain)
+    files: dict[str, str | bytes] = {}
+    for name, unit in zip(("a_htm.xml", "b_htm.xml"), units, strict=True):
+        body = (
+            x.context("now", "2099-12-31")
+            + unit
+            + '<us-gaap:Assets contextRef="now" unitRef="own">100</us-gaap:Assets>'
+        )
+        files[name] = x.instance(body, {"us-gaap": x.US_GAAP, "own": namespace})
+    path = x.write_zip(tmp_path / f"{x.SEC_ID}.zip", files)
+    assert [fact.unit for fact in open_filing(path).facts] == [
+        "widget" if default_first else "own:widget"
+    ]

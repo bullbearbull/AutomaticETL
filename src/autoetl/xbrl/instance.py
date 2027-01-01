@@ -98,7 +98,7 @@ class Unit:
 
 
 def _as_written(name: QName) -> str:
-    return f"{name.prefix}:{name.local}"
+    return f"{name.prefix}:{name.local}" if name.prefix else name.local
 
 
 def _measure_text(measure: str | QName, name_of: Callable[[QName], str]) -> str:
@@ -316,10 +316,10 @@ class InstanceHandler(Handler):
             qname = self.namespaces.resolve(self._take_text())
             # 규격 단위가 아니면 이름 공간을 남겨 같은 이름의 다른 단위와 섞이지 않게 한다.
             measure: str | QName = qname
-            if qname.namespace in _LOCAL_MEASURES or not qname.prefix:
+            if qname.namespace in _LOCAL_MEASURES:
                 measure = qname.local
             elif not qname.namespace:
-                measure = f"{qname.prefix}:{qname.local}"
+                measure = _as_written(qname)
             (unit.denominator if self._in_denominator else unit.numerator).append(measure)
         elif name == _DENOMINATOR:
             self._in_denominator = False
