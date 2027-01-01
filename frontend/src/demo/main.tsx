@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import '../styles/tokens.css';
 import '../styles/base.css';
 import { App } from '../app/App.tsx';
+import { tabIds } from '../copy/common.ts';
 import { KeepsFilesContext } from '../lib/keepsFiles.ts';
 import { createDemoFetch } from './bridge.ts';
 import { WHEEL_MANIFEST_PATH } from './config.ts';
@@ -45,13 +46,16 @@ async function startEngine(client: EngineClient) {
   }
 }
 
+// A page in the browser has no folder on this computer to look after.
+const demoTabs = tabIds.filter((id) => id !== 'folder');
+
 const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(
     <StrictMode>
       <DemoBanner engine={engine} ocr={ocrStatus} />
       <KeepsFilesContext value={false}>
-        <App />
+        <App tabs={demoTabs} />
       </KeepsFilesContext>
     </StrictMode>,
   );

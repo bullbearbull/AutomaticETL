@@ -86,13 +86,14 @@ export default defineConfig({
     license: { fileName: 'THIRD_PARTY_LICENSES.md' },
     rolldownOptions: {
       output: {
-        // Tab files import shared code from index.js by its real export
-        // name (not a minified letter), so one tab starting to use another
-        // shared export does not rename the imports in the other tabs.
+        // Tab files import shared code by its real export name (not a
+        // minified letter), so one tab starting to use another shared
+        // export does not rename the imports in the other tabs.
         minifyInternalExports: false,
-        // Fixed names, no hashes: index.js/index.css hold the shared code,
-        // and each tab's lazy entry (features/<tab>/<Name>Tab.tsx) becomes
-        // assets/<Name>Tab.js and assets/<Name>Tab.css.
+        // Fixed names, no hashes: index and components (.js and .css) hold
+        // the shared code, and each tab's lazy entry
+        // (features/<tab>/<Name>Tab.tsx) becomes assets/<Name>Tab.js and
+        // assets/<Name>Tab.css.
         entryFileNames: 'assets/[name].js',
         chunkFileNames: 'assets/[name].js',
         assetFileNames: 'assets/[name][extname]',

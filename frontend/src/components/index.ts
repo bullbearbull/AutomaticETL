@@ -1,7 +1,13 @@
 /**
  * Shared components. Tabs import from here:
  * `import { Button, Workspace } from '../../components/index.ts';`
+ *
+ * The base styles come first: the build may put the components in a file of
+ * their own, and the components' rules must still follow the base rules.
  */
+import '../styles/tokens.css';
+import '../styles/base.css';
+
 export { AppTabs, type AppTabItem, type AppTabsProps } from './AppTabs/AppTabs.tsx';
 export { activityBadge, activityStatus, type AppTabStatus } from './AppTabs/appTabStatus.ts';
 export { Button, type ButtonProps } from './Button/Button.tsx';

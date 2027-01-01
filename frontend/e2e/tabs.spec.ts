@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { appCopy, appTabStatusCopy, buttonCopy, tabIds, tabLabels, type TabId } from '../src/copy/common.ts';
 import { startCopy as databaseStartCopy } from '../src/features/database/copy.ts';
 import { startCopy } from '../src/features/extract/copy.ts';
+import { folderCopy } from '../src/features/folder/copy.ts';
 import { startCopy as searchStartCopy } from '../src/features/search/copy.ts';
 import { settingsCopy } from '../src/features/settings/copy.ts';
 import { openApp } from './support/app.ts';
@@ -26,6 +27,9 @@ async function expectSelected(page: Page, selected: TabId) {
   const startTitle = page.getByRole('heading', { name: startCopy.title });
   if (selected === 'extract') {
     await expect(panel.getByRole('heading', { name: startCopy.title })).toBeVisible();
+  } else if (selected === 'folder') {
+    await expect(startTitle).toBeHidden();
+    await expect(panel.getByRole('heading', { name: folderCopy.title, exact: true })).toBeVisible();
   } else if (selected === 'database') {
     await expect(startTitle).toBeHidden();
     await expect(panel.getByRole('heading', { name: databaseStartCopy.title })).toBeVisible();
@@ -38,7 +42,7 @@ async function expectSelected(page: Page, selected: TabId) {
   }
 }
 
-test('the four tabs move with arrow keys, Home and End', async ({ page }) => {
+test('the tabs move with arrow keys, Home and End', async ({ page }) => {
   await openApp(page);
   const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
   await expect(tabList.getByRole('tab')).toHaveText(tabIds.map((id) => tabLabels[id]));
@@ -55,22 +59,22 @@ test('the four tabs move with arrow keys, Home and End', async ({ page }) => {
   await page.keyboard.press('ArrowLeft');
   await expectSelected(page, 'search');
   await page.keyboard.press('Home');
-  await expectSelected(page, 'extract');
+  await expectSelected(page, 'folder');
 });
 
 test('old per-tab addresses open that tab', async ({ page }) => {
-  for (const id of ['database', 'search', 'settings'] as const) {
+  for (const id of tabIds) {
     await page.goto(`/next/${id}`);
     await expect(page).toHaveURL(new RegExp(`/next/#${id}$`));
     const tabList = page.getByRole('tablist', { name: appCopy.tabListLabel });
     await expect(tabList.getByRole('tab', { name: tabLabels[id] })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('tabpanel', { name: tabLabels[id], exact: true })).toBeVisible();
   }
-  // An unknown fragment falls back to the extract tab. Leave the page first:
+  // An unknown fragment falls back to the first tab. Leave the page first:
   // a fragment-only change is not a new page load.
   await page.goto('about:blank');
   await page.goto('/next/#nowhere');
-  await expect(page.getByRole('heading', { level: 2, name: startCopy.title })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: folderCopy.title })).toBeVisible();
 });
 
 test.describe('a browser set to a locale the bundle does not carry', () => {
