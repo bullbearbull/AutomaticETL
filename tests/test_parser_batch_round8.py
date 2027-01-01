@@ -41,8 +41,12 @@ def test_discovery_extension_spellings_match_single_parse(tmp_path: Path) -> Non
     _write_mini_docx(in_dir / "회의록.docx.", "점 문서")
     _write_mini_docx(in_dir / "일반.docx", "일반 문서")
 
+    # Windows는 이름 끝의 공백·점을 떼고 만들므로 실제로 만들어진 이름과 견준다.
+    written = sorted(p.name for p in in_dir.iterdir())
+    assert len(written) == 3
+
     found = [p.name for p in discover_batch_files(in_dir)]
-    assert sorted(found) == sorted(["보고서.docx ", "회의록.docx.", "일반.docx"])
+    assert sorted(found) == written
     # 빈 목록은 "아무것도 고르지 않음"이지 전체 허용이 아니다.
     assert discover_batch_files(in_dir, include_extensions=()) == []
     # 공백·전각으로 쓴 확장자 지정도 같은 뜻으로 읽는다.
@@ -62,12 +66,15 @@ def test_bundle_dirs_do_not_collide_by_case_or_unicode_form(tmp_path: Path) -> N
     _write_mini_docx(in_dir / nfc_name, "NFC 문서")
     _write_mini_docx(in_dir / nfd_name, "NFD 문서")
 
+    # macOS와 Windows는 이런 이름을 한 파일로 덮어쓰므로 실제로 만들어진 수와 견준다.
+    written = len(list(in_dir.iterdir()))
+
     manifest = parse_batch(in_dir, out_dir)
-    assert manifest.succeeded == 4
+    assert manifest.succeeded == written
     keys = [
         unicodedata.normalize("NFC", item.out_subdir or "").casefold() for item in manifest.items
     ]
-    assert len(set(keys)) == 4
+    assert len(set(keys)) == written
     for item in manifest.items:
         assert (out_dir / (item.out_subdir or "") / "parsed.json").is_file()
 
