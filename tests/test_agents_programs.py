@@ -60,7 +60,8 @@ def test_connecting_and_disconnecting(home: Path, program: Program) -> None:
     status = connect(program, documents=False)
     assert (status.standing, status.reads_documents) == ("on", False)
     entry = _registered(home, program)["automatics"]
-    assert [entry["command"], *entry["args"]] == launch_command(program.key)
+    registered = [entry["command"], *entry["args"]]
+    assert registered == launch_command(program.key)
     assert entry["args"][-3:] == ["mcp", "--agent", program.key]
     assert entry["env"] == {"AUTOETL_FOLDERS_DIR": str(home / "stores")}
 

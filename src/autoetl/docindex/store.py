@@ -780,7 +780,7 @@ def _infer_duckdb_col_type(values: Sequence[str]) -> tuple[str, list[Any]]:
     return "VARCHAR", [value.strip() or None for value in values]
 
 
-def _cells_of(row: sqlite3.Row) -> tuple[list[str], list[list[str]]]:
+def _cells_of(row: _NamedRow) -> tuple[list[str], list[list[str]]]:
     return json.loads(str(row["headers_json"])), json.loads(str(row["rows_json"]))
 
 
@@ -815,7 +815,7 @@ def cells_as_table(
         _infer_duckdb_col_type([row[i] if i < len(row) else "" for row in rows])
         for i in range(count)
     ]
-    conn = duckdb.connect(":memory:")
+    conn = duckdb.connect()
     try:
         conn.execute("SET enable_external_access = false")
         columns = ", ".join(
@@ -1578,8 +1578,8 @@ class DocumentIndex:
         """추출 표의 제목 칸과 나머지 칸에 적힌 글."""
         return _cells_of(self._table_row(table_uid))
 
-    def _table_row(self, table_uid: str) -> sqlite3.Row:
-        row: sqlite3.Row | None = self._conn.execute(
+    def _table_row(self, table_uid: str) -> _NamedRow:
+        row: _NamedRow | None = self._conn.execute(
             """
             SELECT t.*, d.source_path
             FROM doc_tables t

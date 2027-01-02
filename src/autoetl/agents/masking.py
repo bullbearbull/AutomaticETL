@@ -61,7 +61,7 @@ def _is_valid_resident(digits: str) -> bool:
 def _is_business_number(digits: str) -> bool:
     """법인등록번호나 상품의 바코드(EAN-13)인가. 둘은 끝자리를 정하는 방법이 같다."""
     numbers = [int(digit) for digit in digits]
-    weights = (1, 2) if digits[:3] != "880" else (1, 3)
+    weights = (1, 3) if digits.startswith("880") else (1, 2)
     total = sum(n * weights[place % 2] for place, n in enumerate(numbers[:-1]))
     return (10 - total % 10) % 10 == numbers[-1]
 

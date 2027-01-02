@@ -19,6 +19,7 @@ MODERN_VERSION = "2026-07-28"
 #: 처음에 `initialize`로 인사하는 규격. 앞의 것이 새것이다.
 LEGACY_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
+_DISCOVER = "server/discover"
 _META = "_meta"
 _PREFIX = "io.modelcontextprotocol/"
 _ASKED_VERSION = f"{_PREFIX}protocolVersion"
@@ -166,7 +167,7 @@ class McpServer:
                 self._start_call(asked, params, is_modern=is_modern)
                 return
             result = self._result_of(method, params)
-            if is_modern and method in {"server/discover", "tools/list"}:
+            if is_modern and method in {_DISCOVER, "tools/list"}:
                 result.update(_SAME_ANSWER)
         except _Refused as refused:
             self._refuse(asked, refused)
@@ -179,7 +180,7 @@ class McpServer:
         meta = meta if isinstance(meta, dict) else {}
         asked = meta.get(_ASKED_VERSION)
         if asked is None:
-            if method == "initialize" or (self._greeted and method != "server/discover"):
+            if method == "initialize" or (self._greeted and method != _DISCOVER):
                 return False
             raise _Refused(_INVALID_PARAMS, f"Invalid params: missing _meta {_ASKED_VERSION}")
         if asked != MODERN_VERSION:
@@ -199,7 +200,7 @@ class McpServer:
             return self._greet(params)
         if method == "ping":
             return {}
-        if method == "server/discover":
+        if method == _DISCOVER:
             return {
                 "supportedVersions": [MODERN_VERSION],
                 "capabilities": {"tools": {}},

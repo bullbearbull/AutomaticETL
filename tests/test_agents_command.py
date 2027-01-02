@@ -57,7 +57,8 @@ class _Agent:
         self.ask("initialize", protocolVersion="2025-06-18", capabilities={})
 
     def ask(self, method: str, **params: Any) -> Any:
-        assert self._process.stdin is not None and self._process.stdout is not None
+        assert self._process.stdin is not None
+        assert self._process.stdout is not None
         self._number += 1
         asked = {"jsonrpc": "2.0", "id": self._number, "method": method, "params": params}
         self._process.stdin.write(json.dumps(asked).encode() + b"\n")
