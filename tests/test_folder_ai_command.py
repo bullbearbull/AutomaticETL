@@ -38,6 +38,7 @@ def fake() -> Iterator[FakeServer]:
         "small__latest": {"details": {"family": "other"}},
         "far__cloud": {"size": 1},
         "copy": {"remote_host": "x"},
+        "embed": {"capabilities": ["embedding"]},
     }
     with serving(ollama(_answering, **models)) as server:
         yield server
@@ -85,6 +86,7 @@ def test_choosing_an_ai(fake: FakeServer, capsys: pytest.CaptureFixture[str]) ->
         "gemma4:e2b: 문서와 표의 이름표, 3.3GB",
         "small:latest: 문서의 종류와 날짜 추천만",
         "far:cloud: 인터넷의 서버에서 도는 모델이라 쓸 수 없음",
+        "embed: 물음에 답하는 모델이 아니라 쓸 수 없음",
         "ollama pull",
     ):
         assert text in out

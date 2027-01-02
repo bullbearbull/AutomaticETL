@@ -39,6 +39,8 @@ class FolderSettings:
     mask_personal: bool = True
     # 없으면 AI를 쓰지 않는다.
     ai: AiChoice | None = None
+    # AI를 쓸지 정한 적이 있는가. 정했으면 화면이 다시 권하지 않는다.
+    ai_decided: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,7 +132,10 @@ def read_settings() -> FolderSettings:
         return FolderSettings(default_folder())
     # 모르는 값이면 가리는 쪽으로 읽는다.
     return FolderSettings(
-        Path(folder), mask_personal=mask is not False, ai=_read_choice(raw.get("ai"))
+        Path(folder),
+        mask_personal=mask is not False,
+        ai=_read_choice(raw.get("ai")),
+        ai_decided="ai" in raw,
     )
 
 
@@ -146,8 +151,8 @@ def _write_settings(target: Path, settings: FolderSettings) -> None:
         "folder": str(settings.folder),
         "mask_personal": settings.mask_personal,
     }
-    if settings.ai is not None:
-        document["ai"] = asdict(settings.ai)
+    if settings.ai_decided:
+        document["ai"] = None if settings.ai is None else asdict(settings.ai)
     staging = target.with_name(f".{_SETTINGS_FILE}.new")
     staging.write_text(json.dumps(document, ensure_ascii=False) + "\n", encoding="utf-8")
     staging.replace(target)
@@ -183,7 +188,7 @@ def change_settings(
 
 def choose_ai(choice: AiChoice | None) -> FolderSettings:
     """쓸 AI를 바꾸거나(``None``이면) 끈다. 붙여 둔 이름표는 그대로 둔다."""
-    return _change(lambda now: replace(now, ai=choice))
+    return _change(lambda now: replace(now, ai=choice, ai_decided=True))
 
 
 def open_folder(folder: Path | None = None) -> tuple[Workspace, FolderSettings]:

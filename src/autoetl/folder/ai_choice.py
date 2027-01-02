@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,13 +26,44 @@ class Advice:
     from_gib: int
     # Ollama에서 내려받을 때 쓰는 이름.
     ollama_name: str
+    # 이 메모리에서 쓸 만한 모델의 크기.
+    most_bytes: int
 
 
 _ADVICE = (
-    Advice("Gemma 4 E4B", 16, "gemma4:e4b-it-qat"),
-    Advice("Gemma 4 E2B", 8, "gemma4:e2b-it-qat"),
-    Advice("Qwen3.5 0.8B", 0, "qwen3.5:0.8b"),
+    Advice("Gemma 4 E4B", 16, "gemma4:e4b-it-qat", 7_000_000_000),
+    Advice("Gemma 4 E2B", 8, "gemma4:e2b-it-qat", 5_000_000_000),
+    Advice("Qwen3.5 0.8B", 0, "qwen3.5:0.8b", 2_000_000_000),
 )
+
+
+@dataclass(frozen=True)
+class OfferedModel:
+    """골라 쓸 수 있는 모델 하나. ``is_full``이 거짓이면 문서의 종류와 날짜만 권한다."""
+
+    name: str
+    size_bytes: int
+    is_full: bool
+
+
+@dataclass(frozen=True)
+class OfferedServer:
+    """켜져 있는 서버 하나와 거기서 골라 쓸 수 있는 모델."""
+
+    title: str
+    url: str
+    models: tuple[OfferedModel, ...]
+    # 인터넷의 서버에서 도는 모델이라 빼고 보여 주는 것의 수.
+    cloud_models: int
+
+
+@dataclass(frozen=True)
+class Offer:
+    """화면에서 고를 수 있는 AI."""
+
+    servers: tuple[OfferedServer, ...]
+    suggested: AiChoice | None
+    advice: Advice
 
 
 def _windows_memory() -> int:
@@ -72,6 +104,44 @@ def advised(total_bytes: int) -> Advice:
 def is_full(model: Model) -> bool:
     """표와 열의 이름까지 맡길 모델인가."""
     return model.family == _FULL_FAMILY
+
+
+def _offered(server: Server) -> OfferedServer:
+    models = server.models()
+    return OfferedServer(
+        server.title,
+        server.url,
+        tuple(
+            OfferedModel(model.name, model.size_bytes, is_full(model))
+            for model in models
+            if not model.is_cloud and server.can_answer(model)
+        ),
+        cloud_models=sum(model.is_cloud for model in models),
+    )
+
+
+def _best(servers: Iterable[OfferedServer], most_bytes: int) -> AiChoice | None:
+    """메모리에 맞으면서 이름까지 맡길 수 있는 것, 그 가운데 큰 것. 다 크면 가장 작은 것."""
+    found = [(server.url, model) for server in servers for model in server.models]
+    if not found:
+        return None
+    fitting = [one for one in found if one[1].size_bytes <= most_bytes]
+    url, model = (
+        max(fitting, key=lambda one: (one[1].is_full, one[1].size_bytes))
+        if fitting
+        else min(found, key=lambda one: one[1].size_bytes)
+    )
+    return AiChoice(url, model.name)
+
+
+def offer(url: str = "") -> Offer:
+    """켜져 있는 AI와, 이 컴퓨터의 메모리에 맞는 것. ``url``은 늘 쓰는 주소 말고 더 볼 주소다."""
+    if url:
+        # 적어 준 주소에서 찾지 못하면 까닭을 알린다.
+        connect(url)
+    servers = tuple(map(_offered, running_servers(url)))
+    advice = advised(memory_bytes())
+    return Offer(servers, _best(servers, advice.most_bytes), advice)
 
 
 def _find(server: Server, name: str) -> Model:
@@ -121,9 +191,13 @@ def labeler_for(workspace: Workspace, settings: FolderSettings) -> Labeler:
 
 __all__ = [
     "Advice",
+    "Offer",
+    "OfferedModel",
+    "OfferedServer",
     "advised",
     "choice_for",
     "is_full",
     "labeler_for",
     "memory_bytes",
+    "offer",
 ]

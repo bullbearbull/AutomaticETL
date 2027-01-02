@@ -21,10 +21,17 @@ async function waitForTransitions(page: Page): Promise<void> {
   });
 }
 
+/**
+ * While a button waits, React Aria reads it out through a hidden element that
+ * points at the button. The element stays for a few seconds, also when the
+ * button is gone by then, and axe would miss its name.
+ */
+const SPOKEN = '[data-live-announcer] [role="img"]';
+
 /** Runs axe on the whole page and expects no violations, listing any it finds by rule and element. */
 export async function expectNoAxeViolations(page: Page): Promise<void> {
   await waitForTransitions(page);
-  const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
+  const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).exclude(SPOKEN).analyze();
   const found = results.violations.map((violation) => ({
     rule: violation.id,
     impact: violation.impact,

@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  answerLabels,
   answerQuestion,
+  askAiAgain,
   chooseFolder,
+  correctDocument,
+  correctTable,
+  dropAi,
   fetchFolder,
+  offerAi,
   openFolder,
   rebuildFolder,
   retryFiles,
+  startAi,
 } from '../../src/features/folder/api.ts';
 import { folderCopy } from '../../src/features/folder/copy.ts';
 import { AppError } from '../../src/lib/errors.ts';
@@ -52,6 +59,30 @@ test('every request goes to its own address and returns the folder', async () =>
     { url: '/api/folder/open', method: 'POST', body: {} },
     { url: '/api/folder/rebuild', method: 'POST', body: { folder: '/예시' } },
   ]);
+});
+
+test('requests about labels and the AI go to their own addresses', async () => {
+  const { fetchImpl, sent } = server(200, { folder: '/예시' });
+  const options = { fetchImpl };
+  await answerLabels('/예시', { 'type-1': 'report' }, options);
+  await correctDocument('/예시', { path: '가.pdf', date: 'none' }, options);
+  await correctTable('/예시', { table: '매출', column: 'nm', hide: false }, options);
+  await offerAi(undefined, options);
+  await startAi({ url: 'http://127.0.0.1:1', model: 'small' }, options);
+  await dropAi(options);
+  await askAiAgain(options);
+  assert.deepEqual(
+    sent.map(({ url, method, body }) => [url.replace('/api/folder/', ''), method, body]),
+    [
+      ['answer-labels', 'POST', { folder: '/예시', answers: { 'type-1': 'report' } }],
+      ['correct-document', 'POST', { folder: '/예시', path: '가.pdf', date: 'none' }],
+      ['correct-table', 'POST', { folder: '/예시', table: '매출', column: 'nm', hide: false }],
+      ['offer-ai', 'POST', { url: '' }],
+      ['use-ai', 'POST', { url: 'http://127.0.0.1:1', model: 'small' }],
+      ['drop-ai', 'POST', {}],
+      ['ask-ai-again', 'POST', {}],
+    ],
+  );
 });
 
 test('a refusal shows the reason the server gave', async () => {

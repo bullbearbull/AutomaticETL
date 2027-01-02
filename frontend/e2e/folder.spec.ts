@@ -1,9 +1,7 @@
 /** "내 자료": files put into the folder are tidied by themselves while the server runs. */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { APIRequestContext, Locator, Page } from '@playwright/test';
-import { errorCopy, tabLabels } from '../src/copy/common.ts';
+import { errorCopy } from '../src/copy/common.ts';
 import {
   choiceLabels,
   folderCopy,
@@ -13,46 +11,15 @@ import {
   questionCopy,
   sectionCopy,
 } from '../src/features/folder/copy.ts';
-import { tabPanel } from './support/app.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { makeDocx } from './support/docx.ts';
-import { expect, test as base } from './support/fixtures.ts';
-import { APP_PATH, ORIGIN } from './support/server.ts';
-
-/** A file is read once it stopped changing, so its result takes a few seconds. */
-const TIDIED = { timeout: 30_000 };
-
-async function choose(request: APIRequestContext, folder: string): Promise<void> {
-  const response = await request.post('/api/folder/choose', { headers: { Origin: ORIGIN }, data: { folder } });
-  expect(response.ok(), await response.text()).toBe(true);
-}
-
-/** Each test has a folder of its own, so nothing an earlier test put in shows up. */
-const test = base.extend<{ folder: string }>({
-  folder: async ({ request }, use) => {
-    const before = (await (await request.get('/api/folder')).json()) as { folder: string };
-    const folder = await mkdtemp(join(tmpdir(), 'autoetl-e2e-files-'));
-    await choose(request, folder);
-    await use(folder);
-    await choose(request, before.folder);
-    await rm(folder, { recursive: true, force: true });
-  },
-});
+import { expect } from './support/fixtures.ts';
+import { choose, openFolderTab, section, test, TIDIED } from './support/folder.ts';
+import { ORIGIN } from './support/server.ts';
 
 function sales(month: number, days: number): string {
   const rows = Array.from({ length: days }, (_, day) => `2041-0${month}-0${day + 1},상품${day % 2},${1000 + day}`);
   return `날짜,상품,금액\n${rows.join('\n')}\n`;
-}
-
-async function openFolderTab(page: Page): Promise<Locator> {
-  await page.goto(`${APP_PATH}folder`);
-  const panel = tabPanel(page, tabLabels.folder);
-  await expect(panel.getByRole('button', { name: folderCopy.open })).toBeVisible();
-  return panel;
-}
-
-function section(panel: Locator, title: string): Locator {
-  return panel.getByRole('region', { name: new RegExp(`^${title}`) });
 }
 
 test('an empty folder says what to do, and files put into it show up by themselves', async ({ page, folder }) => {
@@ -227,7 +194,7 @@ test('when the program stops answering, the tab says so and goes on afterwards',
   await expect(alert).toHaveCount(0);
 });
 
-base.describe('at 320px wide', () => {
+test.describe('at 320px wide', () => {
   test.use({ viewport: { width: 320, height: 640 } });
 
   test('long names wrap instead of scrolling the page sideways', async ({ page, folder }) => {

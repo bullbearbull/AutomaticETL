@@ -551,6 +551,11 @@ class FolderSync:
         self._settle_seconds = settle_seconds
         self._first_seen: dict[str, tuple[int, int, float]] = {}
 
+    @property
+    def masks_personal(self) -> bool:
+        """개인정보로 보이는 열을 가려 넣는가."""
+        return self._mask
+
     def _settled(self, view: FolderView) -> set[str]:
         """크기와 고친 시각이 잠시 그대로인 파일."""
         now = time.monotonic()
@@ -641,13 +646,28 @@ class FolderSync:
             except sqlite3.Error as exc:
                 raise InputError(_CANNOT_WRITE) from exc
 
+    def answer_labels(self, answers: Mapping[str, str]) -> int:
+        """문서의 종류와 날짜를 묻는 것 여럿에 한 번에 답하고, 몇 개에 답했는지 돌려준다.
+
+        그사이 이미 답한 것은 건너뛴다.
+        """
+        with self._changing() as state:
+            asked = [
+                one
+                for one in open_questions(state)
+                if one.id in answers and one.kind in {"type", "date"}
+            ]
+            for question in asked:
+                self._answer_label(state, question.kind, question.subject, answers[question.id])
+        return len(asked)
+
     def accept(self) -> int:
         """AI가 권한 문서의 종류와 날짜를 모두 그대로 쓴다. 몇 개인지 돌려준다."""
-        with self._changing() as state:
-            offered = [one for one in open_questions(state) if one.suggested_by == "ai"]
-            for question in offered:
-                self._answer_label(state, question.kind, question.subject, question.suggested)
-        return len(offered)
+        with FolderState(self.workspace.state_db) as state:
+            offered = {
+                one.id: one.suggested for one in open_questions(state) if one.suggested_by == "ai"
+            }
+        return self.answer_labels(offered)
 
     def correct_document(self, path: str, *, kind: str = "", date: str = "") -> None:
         """문서의 종류나 날짜를 사용자가 정한 것으로 바꾼다. 준 것만 바꾼다."""

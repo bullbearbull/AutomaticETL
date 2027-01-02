@@ -175,6 +175,9 @@ def _show_ai() -> None:
             if model.is_cloud:
                 print(f"  {model.name}: 인터넷의 서버에서 도는 모델이라 쓸 수 없음")
                 continue
+            if not server.can_answer(model):
+                print(f"  {model.name}: 물음에 답하는 모델이 아니라 쓸 수 없음")
+                continue
             jobs = "문서와 표의 이름표" if is_full(model) else "문서의 종류와 날짜 추천만"
             print(f"  {model.name}: {jobs}{_size(model.size_bytes)}")
     if not servers:

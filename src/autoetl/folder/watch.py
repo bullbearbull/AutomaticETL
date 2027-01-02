@@ -1,14 +1,14 @@
 """화면이 켜져 있는 동안 자료 폴더를 저절로 살피는 일.
 
 한 번 살피고 잠시 쉬기를 되풀이한다. 화면에서 답하거나 폴더를 바꾸면 읽던 파일 하나만 마치고
-비켜 준 뒤 곧바로 다시 살핀다.
+비켜 준 뒤 곧바로 다시 살핀다. 이 컴퓨터의 AI에게 묻는 일은 따로 돌아 살피기를 붙잡지 않는다.
 """
 
 from __future__ import annotations
 
 import sqlite3
 import threading
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -16,15 +16,19 @@ from typing import Any, Literal
 
 from autoetl.core.errors import InputError
 from autoetl.error_reporting import report_current_exception
+from autoetl.folder.ai_background import BackgroundLabeler
+from autoetl.folder.ai_choice import Offer, choice_for, offer
 from autoetl.folder.desktop import show_folder
 from autoetl.folder.places import (
-    FolderSettings,
+    Workspace,
     change_settings,
     check_folder,
+    choose_ai,
     default_folder,
     open_folder,
     read_settings,
 )
+from autoetl.folder.questions import TYPE_CHOICES
 from autoetl.folder.report import folder_report
 from autoetl.folder.sync import FolderSync, SyncResult
 
@@ -71,10 +75,11 @@ class FolderWatcher:
         self._asked = 0
         self._asked_lock = threading.Lock()
         self._sync: FolderSync | None = None
-        self._settings: FolderSettings | None = None
+        self._opened_for: tuple[Path, bool] | None = None
         self._result: SyncResult | None = None
         self._reading: Reading | None = None
         self._trouble = ""
+        self._ai = BackgroundLabeler(self._place)
 
     # 살피기
 
@@ -82,6 +87,7 @@ class FolderWatcher:
         """뒤에서 살피기 시작한다."""
         self._thread = threading.Thread(target=self._run, name="autoetl-folder", daemon=True)
         self._thread.start()
+        self._ai.start()
 
     def close(self) -> None:
         """살피기를 멈춘다. 읽던 파일이 오래 걸리면 기다리지 않는다(DB는 앞 내용 그대로다)."""
@@ -89,6 +95,7 @@ class FolderWatcher:
         self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout=_CLOSE_WAIT_SECONDS)
+        self._ai.close()
 
     def _run(self) -> None:
         while not self._closing.is_set():
@@ -105,8 +112,11 @@ class FolderWatcher:
     def look_once(self) -> None:
         """폴더를 한 번 살핀다. 무엇이 잘못되어도 다음에 다시 살필 수 있게 한다."""
         try:
-            self._result = self._opened().run_once(self._interrupted, self._note_reading)
+            result = self._opened().run_once(self._interrupted, self._note_reading)
+            self._result = result
             self._trouble = ""
+            if result.changed:
+                self._ai.wake()
         except InputError as exc:
             self._trouble = str(exc)
         except Exception as exc:
@@ -123,12 +133,19 @@ class FolderWatcher:
 
     def _opened(self) -> FolderSync:
         """지금 고른 폴더를 정리하는 프로그램. 명령으로 폴더를 바꿔도 따라간다."""
-        if self._sync is None or read_settings() != self._settings:
+        now = read_settings()
+        place = (now.folder, now.mask_personal)
+        if self._sync is None or place != self._opened_for:
             workspace, settings = open_folder()
             self._sync = FolderSync(workspace, mask_personal=settings.mask_personal)
-            self._settings = settings
+            self._opened_for = (settings.folder, settings.mask_personal)
             self._result = None
+            self._ai.wake()
         return self._sync
+
+    def _place(self) -> tuple[Workspace, bool] | None:
+        sync = self._sync
+        return None if sync is None else (sync.workspace, sync.masks_personal)
 
     # 화면에서 시키는 일
 
@@ -165,6 +182,23 @@ class FolderWatcher:
         with self._my_turn_in(folder) as sync:
             sync.answer(asked, choice, name=name, items=items)
 
+    def answer_labels(self, folder: str, answers: Mapping[str, str]) -> None:
+        """문서의 종류와 날짜를 묻는 것 여럿에 한 번에 답한다."""
+        with self._my_turn_in(folder) as sync:
+            sync.answer_labels(answers)
+
+    def correct_document(self, folder: str, path: str, *, kind: str = "", date: str = "") -> None:
+        """문서의 종류나 날짜를 고친다."""
+        with self._my_turn_in(folder) as sync:
+            sync.correct_document(path, kind=kind, date=date)
+
+    def correct_table(
+        self, folder: str, table: str, *, column: str = "", name: str = "", hide: bool | None = None
+    ) -> None:
+        """표나 열의 이름표를 고치거나, 규칙이 가리지 않은 열을 가릴지 정한다."""
+        with self._my_turn_in(folder) as sync:
+            sync.correct_table(table, column=column, name=name, hide=hide)
+
     def retry(self, folder: str, paths: Collection[str] = ()) -> None:
         """넣지 못한 파일을 다시 읽게 한다. 고르지 않으면 모두다."""
         with self._my_turn_in(folder) as sync:
@@ -188,6 +222,27 @@ class FolderWatcher:
                 folder = check_folder(folder)
             change_settings(folder=folder)
             self._opened()
+
+    # AI를 고르는 일은 자료를 고치지 않으므로 읽던 파일을 기다리지 않는다.
+
+    @staticmethod
+    def offer_ai(url: str = "") -> Offer:
+        """이 컴퓨터에 켜져 있는 AI를 찾는다."""
+        return offer(url)
+
+    def use_ai(self, url: str, model: str) -> None:
+        """고른 AI로 이름표를 붙이기 시작한다."""
+        choose_ai(choice_for(model, url))
+        self._ai.start_over()
+
+    def drop_ai(self) -> None:
+        """AI를 쓰지 않는다. 붙여 둔 이름표는 그대로 둔다."""
+        choose_ai(None)
+        self._ai.start_over()
+
+    def ask_again(self) -> None:
+        """답을 못 받은 것을 바로 다시 묻는다."""
+        self._ai.start_over()
 
     def show(self) -> None:
         """자료 폴더를 파일 관리자에서 연다."""
@@ -217,6 +272,8 @@ class FolderWatcher:
             "reading": asdict(reading) if reading else None,
             "notice": self._trouble or (result.notice if result else ""),
             "changing": result.waiting if result else [],
+            "ai": self._ai.view(),
+            "document_types": [asdict(choice) for choice in TYPE_CHOICES],
             "report": None,
         }
         if sync is not None:
