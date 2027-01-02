@@ -255,6 +255,21 @@ def test_a_stopped_download_is_kept_and_can_be_removed(fake: FakeOwnAi) -> None:
     assert mine.exists()
 
 
+def test_files_that_move_while_being_counted_are_skipped(
+    fake: FakeOwnAi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = fake.folder / "programs" / "llama-b1.new"
+    folder.mkdir(parents=True)
+    (folder / "프로그램").write_bytes(b"1234")
+    assert own.spare_bytes() == 4
+
+    # 받는 일이 다 꺼낸 폴더를 제자리로 옮기는 순간.
+    listed = own._spare(None)
+    folder.replace(folder.with_suffix(""))
+    monkeypatch.setattr(own, "_spare", lambda _in_use: listed)
+    assert own.spare_bytes() == 0
+
+
 def test_what_is_in_use_is_not_removed(fake: FakeOwnAi) -> None:
     for model in (fake.full, fake.small):
         own.get(model, _go_on)

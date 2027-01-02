@@ -224,19 +224,34 @@ def _unpack(archive: Path, target: Path) -> None:
 # 지우기
 
 
+def _program_files() -> Iterator[Path]:
+    """실행 파일과 함께 꺼낸 것, 받다 만 묶음. 살피는 사이에 옮겨진 폴더는 건너뛴다."""
+    for found in (ai_dir() / "programs").glob(_PROGRAM_NAMES):
+        yield found
+        with contextlib.suppress(OSError):
+            yield from list(found.iterdir())
+
+
 def _spare(in_use: OwnModel | None) -> list[Path]:
     """받아 둔 것 가운데 쓰지 않는 파일. 이 프로그램이 받은 것이 아니면 세지도 지우지도 않는다."""
     models = [_model_file(model) for model in catalog.OWN_MODELS if model != in_use]
     found = [*models, *map(part_of, models)]
     if in_use is None:
-        programs = ai_dir() / "programs"
-        found += [*programs.glob(f"{_PROGRAM_NAMES}/*"), *programs.glob(_PROGRAM_NAMES)]
+        found += _program_files()
     return [one for one in found if one.is_file()]
+
+
+def _size_of(file: Path) -> int:
+    try:
+        return file.lstat().st_size
+    except FileNotFoundError:
+        # 받는 일이 막 제자리로 옮겼다.
+        return 0
 
 
 def spare_bytes(in_use: OwnModel | None = None) -> int:
     """쓰지 않는 파일의 크기. 받다 만 것도 센다. ``in_use``는 지금 쓰는 모델이다."""
-    return sum(one.lstat().st_size for one in _spare(in_use))
+    return sum(map(_size_of, _spare(in_use)))
 
 
 def remove(in_use: OwnModel | None = None) -> None:
