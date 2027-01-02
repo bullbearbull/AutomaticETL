@@ -67,9 +67,9 @@ def _program_dir(source: Download) -> Path:
     return ai_dir() / "programs" / source.file.removesuffix(".zip").removesuffix(".tar.gz")
 
 
-def _wanted_file() -> Path:
-    """받기로 한 모델을 적어 두는 파일. 다 받으면 지운다."""
-    return ai_dir() / "wanted"
+def _wanted_file(model: OwnModel) -> Path:
+    """받기로 했다는 표시. 모델마다 따로 두어, 하나를 다 받아도 그사이 고른 다른 것은 남는다."""
+    return ai_dir() / f"{model.key}.wanted"
 
 
 def _program_file() -> Path | None:
@@ -86,10 +86,7 @@ def is_here(model: OwnModel) -> bool:
 
 def is_wanted(model: OwnModel) -> bool:
     """받기로 했는데 아직 다 받지 못했는가."""
-    try:
-        return _wanted_file().read_text(encoding="utf-8") == model.key
-    except (OSError, ValueError):
-        return False
+    return _wanted_file(model).is_file()
 
 
 def want(model: OwnModel) -> None:
@@ -98,12 +95,12 @@ def want(model: OwnModel) -> None:
         raise LocalAiError(_NOT_FOR_HERE)
     if not is_here(model):
         _private_dir(ai_dir())
-        _wanted_file().write_text(model.key, encoding="utf-8")
+        _wanted_file(model).touch()
 
 
-def unwant() -> None:
-    """받기를 그만둔다. 받은 데까지는 남는다."""
-    _wanted_file().unlink(missing_ok=True)
+def _unwant(model: OwnModel) -> None:
+    """받기로 했다는 표시를 지운다. 받은 데까지는 남는다."""
+    _wanted_file(model).unlink(missing_ok=True)
 
 
 def _private_dir(path: Path) -> Path:
@@ -171,7 +168,7 @@ def get(model: OwnModel, telling: Callable[[int, int], bool]) -> bool:
     except OSError as exc:
         raise LocalAiError(f"내려받은 것을 저장하지 못했습니다({type(exc).__name__}).") from exc
     if is_done:
-        unwant()
+        _unwant(model)
     return is_done
 
 
@@ -246,13 +243,15 @@ def remove(in_use: OwnModel | None = None) -> None:
     """쓰지 않는 파일을 지운다. 쓰는 모델이 없으면 실행 파일까지 모두 지운다."""
     with _changing_files(_REMOVE_WAIT_SECONDS):
         try:
+            for model in catalog.OWN_MODELS:
+                if model != in_use:
+                    _unwant(model)
             for file in list(_spare(in_use)):
                 file.unlink(missing_ok=True)
         except OSError as exc:
             raise LocalAiError(_IN_USE) from exc
         if in_use is not None:
             return
-        unwant()
         for folder in (ai_dir() / "programs").glob("llama-b*"):
             shutil.rmtree(folder, ignore_errors=True)
 
@@ -359,6 +358,5 @@ __all__ = [
     "running",
     "spare_bytes",
     "total_bytes",
-    "unwant",
     "want",
 ]

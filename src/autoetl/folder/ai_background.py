@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from typing import Any, Literal
 
 from autoetl.core.errors import InputError
@@ -97,6 +98,8 @@ class BackgroundLabeler:
         """AI를 바꾸었거나 다시 묻게 했다. 앞서 묻지 못한 까닭은 잊는다."""
         self._trouble = ""
         self._failures = 0
+        # 받던 것이 있으면 앞서 고른 AI의 것이다.
+        self._getting = None
         self.wake()
 
     def _run(self) -> None:
@@ -131,19 +134,20 @@ class BackgroundLabeler:
         self._failures = self._failures + 1 if self._trouble else 0
 
     def _get_wanted(self) -> None:
-        """받기로 한 AI를 받는다. 그사이 다른 것을 고르면 멈춘다."""
-        ai = read_settings().ai
-        if ai is None or not ai.is_own:
-            return
-        model = own_model(ai.model)
-
-        def tell(done: int, total: int) -> bool:
-            self._getting = Getting(done, total)
-            return not self._closing.is_set() and read_settings().ai == ai
-
-        if own.is_wanted(model):
-            own.get(model, tell)
+        """받기로 한 AI를 받는다. 그사이 다른 것을 고르면 멈추고 그것을 받는다."""
+        while not self._closing.is_set():
+            ai = read_settings().ai
+            if ai is None or not ai.is_own or not own.is_wanted(own_model(ai.model)):
+                return
+            own.get(own_model(ai.model), partial(self._tell_getting, ai))
             self._getting = None
+
+    def _tell_getting(self, ai: AiChoice, done: int, total: int) -> bool:
+        """얼마나 받았는지 적는다. 더 받지 않아도 되면 거짓을 돌려준다."""
+        if self._closing.is_set() or read_settings().ai != ai:
+            return False
+        self._getting = Getting(done, total)
+        return True
 
     def _work(self) -> str:
         """물을 것을 묻고, 묻지 못한 까닭을 돌려준다."""

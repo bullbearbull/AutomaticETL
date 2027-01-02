@@ -219,6 +219,20 @@ def test_a_wanted_ai_is_fetched_with_its_program(fake: FakeOwnAi) -> None:
     assert len(fake.files.asked) == asked
 
 
+def test_another_ai_chosen_while_one_arrives_is_still_wanted(fake: FakeOwnAi) -> None:
+    own.want(fake.full)
+
+    def tell(done: int, total: int) -> bool:
+        if done == total:
+            own.want(fake.small)
+        return True
+
+    assert own.get(fake.full, tell)
+    assert own.is_wanted(fake.small) and not own.is_wanted(fake.full)
+    own.remove(fake.small)
+    assert own.is_wanted(fake.small)
+
+
 def test_a_stopped_download_is_kept_and_can_be_removed(fake: FakeOwnAi) -> None:
     fake.files.most = 1000
     own.want(fake.full)
@@ -265,7 +279,6 @@ def test_one_program_at_a_time_changes_the_files(
     own.get(fake.full, _go_on)
     with monkeypatch.context() as patched:
         patched.setattr(Path, "unlink", refused)
-        patched.setattr(own, "unwant", lambda: None)
         with pytest.raises(LocalAiError, match="지우지 못했습니다"):
             own.remove()
     with monkeypatch.context() as patched:

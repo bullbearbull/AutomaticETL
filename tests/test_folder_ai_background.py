@@ -25,7 +25,7 @@ from autoetl.folder.places import (
     workspace_for,
 )
 from autoetl.folder.watch import FolderWatcher
-from autoetl.localai import LocalAiError, catalog, own, servers
+from autoetl.localai import LocalAiError, catalog, fetch, own, servers
 from autoetl.ui import create_ui_server
 from autoetl.ui.server import LocalParserUiServer
 from tests._fake_ai import FakeServer, ollama, serving
@@ -512,6 +512,32 @@ def test_a_download_stops_when_it_is_not_wanted_any_more(
     watcher._ai.work_once()
     assert not own.is_here(own_ai.full)
     assert _ai(watcher)["state"] == "off"
+
+
+def test_another_ai_chosen_while_one_is_checked_is_downloaded_too(
+    watcher: FolderWatcher, own_ai: FakeOwnAi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watcher.look_once()
+    watcher.get_ai(own_ai.full.title)
+    check = fetch._sha256
+    seen: list[dict[str, Any]] = []
+
+    def checked(path: Path) -> str:
+        if path.name.startswith(own_ai.full.download.file) and not seen:
+            watcher.get_ai(own_ai.small.title)
+            seen.append(_ai(watcher))
+        return check(path)
+
+    monkeypatch.setattr(fetch, "_sha256", checked)
+    watcher._ai.work_once()
+    # 앞서 고른 것의 크기를 새로 고른 것처럼 보이지 않는다.
+    assert seen[0]["model"] == own_ai.small.title
+    assert seen[0]["getting"] == {
+        "done_bytes": own_ai.program.size_bytes,
+        "total_bytes": own.total_bytes(own_ai.small),
+    }
+    assert own.is_here(own_ai.full) and own.is_here(own_ai.small)
+    assert _ai(watcher)["state"] == "ready"
 
 
 def test_files_that_were_removed_are_not_downloaded_by_themselves(
