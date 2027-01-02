@@ -73,8 +73,9 @@ class Reading:
 class FolderWatcher:
     """고른 자료 폴더를 살피고, 화면의 답을 받아 정리한다."""
 
-    def __init__(self, *, every_seconds: float = _EVERY_SECONDS) -> None:
+    def __init__(self, *, every_seconds: float = _EVERY_SECONDS, uses_ai: bool = True) -> None:
         self._every = every_seconds
+        self._uses_ai = uses_ai
         self._thread: threading.Thread | None = None
         self._closing = threading.Event()
         self._wake = threading.Event()
@@ -95,15 +96,20 @@ class FolderWatcher:
         """뒤에서 살피기 시작한다."""
         self._thread = threading.Thread(target=self._run, name="autoetl-folder", daemon=True)
         self._thread.start()
-        self._ai.start()
+        if self._uses_ai:
+            self._ai.start()
 
-    def close(self) -> None:
-        """살피기를 멈춘다. 읽던 파일이 오래 걸리면 기다리지 않는다(DB는 앞 내용 그대로다)."""
+    def close(self, *, wait_seconds: float = _CLOSE_WAIT_SECONDS) -> bool:
+        """살피기를 멈추고, 멈췄는지 돌려준다.
+
+        읽던 파일이 오래 걸리면 기다리지 않는다(DB는 앞 내용 그대로다).
+        """
         self._closing.set()
         self._wake.set()
         if self._thread is not None:
-            self._thread.join(timeout=_CLOSE_WAIT_SECONDS)
+            self._thread.join(timeout=wait_seconds)
         self._ai.close()
+        return self._thread is None or not self._thread.is_alive()
 
     def _run(self) -> None:
         while not self._closing.is_set():
@@ -280,6 +286,18 @@ class FolderWatcher:
         if result.folder_missing:
             return "missing"
         return "busy" if result.busy else "ready"
+
+    def progress(self) -> str:
+        """아직 다 정리하지 못했으면 알릴 말. 에이전트에게 글로 보여 준다."""
+        result, reading = self._result, self._reading
+        state = self._state(result)
+        if state == "reading" and reading is not None:
+            return f"파일을 읽는 중입니다({reading.total}개 중 {reading.number}번째)."
+        if state == "missing":
+            return "자료 폴더를 찾을 수 없어 앞서 넣은 것만 있습니다."
+        if state == "starting":
+            return "자료 폴더를 살피기 시작했습니다."
+        return self._trouble or (result.notice if result else "")
 
     def view(self) -> dict[str, Any]:
         """자료 폴더의 지금 모습. 화면이 몇 초마다 물어본다."""

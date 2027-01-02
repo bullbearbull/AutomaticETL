@@ -25,6 +25,7 @@ on:
       - "tools/build_npm.py"
       - "tools/check_installed.py"
       - "tools/check_npm.mjs"
+      - "tools/npm_registry.mjs"
       - "tools/release_info.py"
       - "uv.lock"
   push:

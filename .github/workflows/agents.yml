@@ -1,0 +1,89 @@
+name: 에이전트 연결
+
+# 연결하는 방법을 고쳤을 때만, 운영체제마다 진짜 에이전트 셋을 설치해 연결하고 도구를 불러 본다.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/agents.yml"
+      - "npm/automatics/**"
+      - "src/autoetl/agents/**"
+      - "tools/agents/**"
+      - "tools/check_agents.mjs"
+      - "tools/npm_registry.mjs"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: npm 묶음 만들기
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - name: wheel과 운영체제별 묶음 만들기
+        run: |
+          uv build --wheel --no-cache --require-hashes \
+            --build-constraints .github/release/build-requirements.txt --out-dir dist
+          python3 tools/build_npm.py dist/*.whl npm-dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-dist
+          path: npm-dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  connect:
+    name: 연결해 보기 ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: npm-dist
+          path: npm-dist
+      - name: Claude Code와 Codex 설치
+        working-directory: tools/agents
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/@anthropic-ai/claude-code/install.cjs
+          node -p "path.resolve('node_modules/.bin')" >> "${GITHUB_PATH}"
+      - name: Hermes 설치
+        run: |
+          uv tool install --no-build --python 3.12 "hermes-agent[anthropic,mcp]==0.19.0"
+          uv tool dir --bin >> "${GITHUB_PATH}"
+      - name: 연결하고 도구 부르기
+        run: node tools/check_agents.mjs npm-dist

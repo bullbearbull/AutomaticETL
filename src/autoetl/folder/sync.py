@@ -164,6 +164,16 @@ def follow_answers(state: FolderState, store: DataStore) -> None:
             state.mark_joined(entries, joined.name)
 
 
+def _is_made_by_newer(made_with: str) -> bool:
+    """더 새 버전이 넣은 파일인가.
+
+    오래 켜 둔 에이전트가 옛 버전을 쓰고 있을 수 있다. 서로 제 방법으로 다시 넣기를 되풀이하지
+    않게 옛 버전이 물러선다.
+    """
+    version = made_with.partition(":")[0]
+    return version.isdecimal() and int(version) > _METHOD_VERSION
+
+
 class _Pass:
     """잠금을 얻은 뒤 폴더를 한 번 살피는 일."""
 
@@ -287,8 +297,10 @@ class _Pass:
     def _needs_reading(self, entry: FileEntry, seen: SeenFile) -> bool:
         if (entry.size, entry.mtime_ns) != (seen.size, seen.mtime_ns):
             return True
+        if entry.status in {"reading", "retry"}:
+            return True
         now = self._made_with(entry.having(kind=seen.kind))
-        if entry.made_with != now or entry.status in {"reading", "retry"}:
+        if entry.made_with != now and not _is_made_by_newer(entry.made_with):
             return True
         if entry.status != "duplicate":
             return False

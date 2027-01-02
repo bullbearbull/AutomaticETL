@@ -682,7 +682,7 @@ def _extract_sections_from_parsed(doc: ParsedDocument, doc_id: str) -> list[_Dra
     return sections
 
 
-def _validate_readonly_sql(sql: str) -> str:
+def validate_readonly_sql(sql: str) -> str:
     """표 조회 SQL이 단일 읽기 전용 SELECT/WITH 문인지 `sqlglot` AST로 검증한다."""
     cleaned = sql.strip().rstrip(";").strip()
     if not cleaned:
@@ -780,11 +780,69 @@ def _infer_duckdb_col_type(values: Sequence[str]) -> tuple[str, list[Any]]:
     return "VARCHAR", [value.strip() or None for value in values]
 
 
+def _cells_of(row: sqlite3.Row) -> tuple[list[str], list[list[str]]]:
+    return json.loads(str(row["headers_json"])), json.loads(str(row["rows_json"]))
+
+
+def _column_titles(headers: Sequence[str], count: int) -> list[str]:
+    """제목이 비었거나 겹치는 열도 SQL에서 하나씩 가리킬 수 있게 이름을 붙인다."""
+    titles: list[str] = []
+    used: set[str] = set()
+    next_suffix: dict[str, int] = {}
+    for i in range(count):
+        name = (headers[i].strip() if i < len(headers) else "") or f"col_{i + 1}"
+        folded = name.translate(_DUCKDB_IDENTIFIER_FOLD)
+        if folded in used:
+            suffix = next_suffix.get(folded, 2)
+            while f"{folded}_{suffix}" in used:
+                suffix += 1
+            next_suffix[folded] = suffix + 1
+            name = f"{name}_{suffix}"
+            folded = f"{folded}_{suffix}"
+        used.add(folded)
+        titles.append(name)
+    return titles
+
+
+@contextlib.contextmanager
+def cells_as_table(
+    headers: Sequence[str], rows: Sequence[Sequence[str]]
+) -> Iterator[duckdb.DuckDBPyConnection]:
+    """추출 표의 칸을 격리 DuckDB의 표 `tbl`로 만든다. 수가 적힌 열은 수로 넣어 셈할 수 있다."""
+    count = max(len(headers), max(map(len, rows), default=0))
+    titles = _column_titles(headers, count)
+    typed = [
+        _infer_duckdb_col_type([row[i] if i < len(row) else "" for row in rows])
+        for i in range(count)
+    ]
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute("SET enable_external_access = false")
+        columns = ", ".join(
+            f"{quote_identifier(title)} {kind}"
+            for title, (kind, _) in zip(titles, typed, strict=True)
+        )
+        conn.execute(f"CREATE TABLE tbl ({columns})")
+        if rows:
+            marks = ", ".join("?" for _ in range(count))
+            values = [tuple(cells[r] for _, cells in typed) for r in range(len(rows))]
+            conn.executemany(f"INSERT INTO tbl VALUES ({marks})", values)
+        yield conn
+    finally:
+        conn.close()
+
+
 class DocumentIndex:
     """VectorDB 없는 SQLite FTS5 + 목차 트리 + 원문 전체 + DuckDB 표 SQL 문서 인덱스."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, read_only: bool = False) -> None:
+        """색인을 연다. ``read_only``면 이미 있는 파일을 읽기만 하고 아무것도 만들지 않는다."""
         self._db_path = Path(db_path)
+        if read_only:
+            address = f"{self._db_path.resolve().as_uri()}?mode=ro"
+            self._conn = sqlite3.connect(address, uri=True)
+            self._conn.row_factory = sqlite3.Row
+            return
         if str(db_path) != ":memory:":
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(db_path))
@@ -1479,23 +1537,10 @@ class DocumentIndex:
         max_rows: int = 200,
     ) -> TableQueryResult:
         """지정한 추출 표를 격리 DuckDB 테이블(`tbl`)에 적재해 읽기 전용 SQL을 실행한다."""
-        row = self._conn.execute(
-            """
-            SELECT t.*, d.source_path
-            FROM doc_tables t
-            JOIN documents d ON d.doc_id = t.doc_id
-            WHERE t.table_uid = ?
-            """,
-            (table_uid,),
-        ).fetchone()
-        if row is None:
-            raise ParserInputError(f"추출 표를 찾을 수 없다: '{table_uid}'")
-
-        validated_sql = _validate_readonly_sql(sql)
-        headers: list[str] = json.loads(str(row["headers_json"]))
-        data_rows: list[list[str]] = json.loads(str(row["rows_json"]))
-        n_cols = max(len(headers), max((len(r) for r in data_rows), default=0))
-        if n_cols == 0:
+        row = self._table_row(table_uid)
+        validated_sql = validate_readonly_sql(sql)
+        headers, data_rows = _cells_of(row)
+        if not headers and not any(data_rows):
             return TableQueryResult(
                 table_uid=table_uid,
                 source_path=str(row["source_path"]),
@@ -1508,71 +1553,44 @@ class DocumentIndex:
                 sql_executed=validated_sql,
             )
 
-        # 중복/빈 헤더를 안전하게 유일화
-        unique_headers: list[str] = []
-        used_headers: set[str] = set()
-        next_suffix: dict[str, int] = {}
-        for i in range(n_cols):
-            name = (headers[i].strip() if i < len(headers) else "") or f"col_{i + 1}"
-            folded = name.translate(_DUCKDB_IDENTIFIER_FOLD)
-            if folded in used_headers:
-                suffix = next_suffix.get(folded, 2)
-                while f"{folded}_{suffix}" in used_headers:
-                    suffix += 1
-                next_suffix[folded] = suffix + 1
-                name = f"{name}_{suffix}"
-                folded = f"{folded}_{suffix}"
-            used_headers.add(folded)
-            unique_headers.append(name)
-
-        # 열별 수치 자동 판정으로 SUM/AVG/비교 SQL 바로 동작 지원
-        col_types: list[str] = []
-        typed_cols: list[list[Any]] = []
-        for col_idx in range(n_cols):
-            raw_col = [r[col_idx] if col_idx < len(r) else "" for r in data_rows]
-            c_type, c_vals = _infer_duckdb_col_type(raw_col)
-            col_types.append(c_type)
-            typed_cols.append(c_vals)
-
-        dcon = duckdb.connect(":memory:")
         try:
-            dcon.execute("SET enable_external_access = false")
-            col_defs = ", ".join(
-                f"{quote_identifier(h)} {t}" for h, t in zip(unique_headers, col_types, strict=True)
-            )
-            dcon.execute(f"CREATE TABLE tbl ({col_defs})")
-            if data_rows:
-                placeholders = ", ".join("?" for _ in range(n_cols))
-                transposed = [
-                    tuple(typed_cols[c][r] for c in range(n_cols)) for r in range(len(data_rows))
-                ]
-                dcon.executemany(f"INSERT INTO tbl VALUES ({placeholders})", transposed)
-
-            cursor = dcon.execute(validated_sql)
-            desc = cursor.description or []
-            out_cols = [str(col_desc[0]) for col_desc in desc]
-            fetched = cursor.fetchall()
-            total_matched = len(fetched)
-            cap = max(1, min(1000, int(max_rows)))
-            truncated = total_matched > cap
-            out_rows = [
-                ["" if cell is None else str(cell) for cell in rec] for rec in fetched[:cap]
-            ]
-            return TableQueryResult(
-                table_uid=table_uid,
-                source_path=str(row["source_path"]),
-                table_id=str(row["table_id"]),
-                page=int(row["page"]),
-                columns=out_cols,
-                rows=out_rows,
-                total_matched=total_matched,
-                truncated=truncated,
-                sql_executed=validated_sql,
-            )
+            with cells_as_table(headers, data_rows) as dcon:
+                cursor = dcon.execute(validated_sql)
+                desc = cursor.description or []
+                fetched = cursor.fetchall()
         except duckdb.Error as exc:
             raise ParserInputError(f"DuckDB 표 SQL 실행 오류: {exc}") from exc
-        finally:
-            dcon.close()
+        total_matched = len(fetched)
+        cap = max(1, min(1000, int(max_rows)))
+        return TableQueryResult(
+            table_uid=table_uid,
+            source_path=str(row["source_path"]),
+            table_id=str(row["table_id"]),
+            page=int(row["page"]),
+            columns=[str(col_desc[0]) for col_desc in desc],
+            rows=[["" if cell is None else str(cell) for cell in rec] for rec in fetched[:cap]],
+            total_matched=total_matched,
+            truncated=total_matched > cap,
+            sql_executed=validated_sql,
+        )
+
+    def table_cells(self, table_uid: str) -> tuple[list[str], list[list[str]]]:
+        """추출 표의 제목 칸과 나머지 칸에 적힌 글."""
+        return _cells_of(self._table_row(table_uid))
+
+    def _table_row(self, table_uid: str) -> sqlite3.Row:
+        row: sqlite3.Row | None = self._conn.execute(
+            """
+            SELECT t.*, d.source_path
+            FROM doc_tables t
+            JOIN documents d ON d.doc_id = t.doc_id
+            WHERE t.table_uid = ?
+            """,
+            (table_uid,),
+        ).fetchone()
+        if row is None:
+            raise ParserInputError(f"추출 표를 찾을 수 없다: '{table_uid}'")
+        return row
 
     def search_tables(
         self,

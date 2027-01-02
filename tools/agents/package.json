@@ -1,0 +1,9 @@
+{
+  "name": "agents-to-check",
+  "description": "tools/check_agents.mjs가 연결해 볼 에이전트. 배포하지 않는다.",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "@openai/codex": "0.180.0"
+  }
+}

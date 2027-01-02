@@ -41,6 +41,7 @@ Deterministic code extracts digital text and native tables from PDF, Microsoft O
 | **Build a DB from Excel/CSV**<br>`analyze` · `load` | Several CSV · TSV · XLSX files | Column roles and table links (PK/FK), PostgreSQL DDL, ERD, load plan, loading into SQLite · DuckDB · PostgreSQL |
 | **Search documents**<br>`index` · `query` | Several documents or a folder | Full original sections with evidence, SQL over tables inside documents |
 | **Tidy one folder**<br>`ui` · `folder` | One folder with tables and documents mixed together | Tables in a SQLite DB, documents in a search index. While the screen is running, new and changed files go in by themselves |
+| **Connect an agent**<br>`agent` · `mcp` | The folder tidied above | Agents such as Claude Code, Codex, and Hermes ask the tables in SQL and, if you allow it, search and read the documents. Read-only, with personal data masked |
 
 All four run without an AI model. Scan and chart reading (OCR/VLM) and search re-ranking (CPU reranker) are optional and turned on only when needed.
 
@@ -104,6 +105,7 @@ autoetl folder sync                                 # tables to a DB, documents 
 
 - **It runs only on your computer.** The screen opens on this computer only (`127.0.0.1`) and needs an access token that is made anew each time it starts. Requests sent from other websites are refused.
 - **By default, it does not send your files anywhere.** Sending images to an external AI is off, and turns on only when you give an address and an explicit option.
+- **Agents see only what you let them.** When you connect an agent such as Claude Code, what it reads may be sent to the company behind its AI. Nothing is connected until you ask, and documents need a separate yes.
 - **It can mask personal data as it saves.** It points out columns that look like personal data and asks before saving whether to mask them. Columns that link tables become codes made with a secret key kept on this computer (HMAC-SHA-256), so the links survive without the original values.
 
 Saved DB files and the file history kept on this computer are not encrypted. If you work with unmasked data, also turn on disk encryption (FileVault, BitLocker). Only the columns it finds are masked, so please check them before you save.
@@ -481,6 +483,29 @@ autoetl folder fix cust_mst --column CUST_NM --name "고객 이름" --mask
 - The AI can be wrong. Dates are picked only from those written in the document, but may not be the date of the document itself.
 
 The DB and index are kept in `autoetl/folders` inside your user configuration folder, not in the folder you tidy. `status` shows where they are, and `AUTOETL_FOLDERS_DIR` changes the place. Links between tables (FKs) are not detected yet; load the files together with `autoetl load` if you need them.
+
+</details>
+
+<details>
+<summary><b>8. Connect an agent</b></summary>
+
+Connect Claude Code, Codex, or Hermes, and the agent can answer questions such as "which product sold the most last month?" from the tables in your folder. Agents only read. They cannot change your files or the DB.
+
+```bash
+autoetl agent                             # show the agents on this computer and which are connected
+autoetl agent connect codex               # connect (claude-code, codex, hermes); works from the next conversation
+autoetl agent connect codex --documents   # connect and also let it read documents
+autoetl agent documents codex off         # stop it from reading documents (allow again: on)
+autoetl agent disconnect codex            # disconnect
+```
+
+With the npm edition, use `npx automatics` instead of `autoetl`. Connecting goes through the agent's own command (such as `claude mcp add`); its settings file is never edited directly. For any other agent that speaks MCP, register `npx -y automatics mcp --agent NAME` (PyPI edition: `autoetl mcp --agent NAME`) as a server.
+
+- **What an agent reads may be sent to the company behind its AI.** Keep only files you may send in the folder, or connect an agent that uses a model on this computer.
+- **If you tell an agent to open the original folder, it reads the originals unmasked.** Masking applies only to what it reads through this connection.
+- **Personal columns in tables are shown masked.** Columns stored unmasked (`--no-mask-pii`) are masked for agents too. Only the columns that were found are masked; add a missed one with `autoetl folder fix TABLE --column COLUMN --mask`.
+- **Only agents you allow read documents.** It is off by default and set for each agent. Even then, phone numbers, Korean resident registration numbers, and emails are masked, but other personal data in the text, such as names, may remain. Excel files are shown only as loaded tables, not as documents.
+- **The screen can stay closed.** While an agent is running, it looks at the folder and loads new files. If the screen or another agent is already doing that, it only reads.
 
 </details>
 
