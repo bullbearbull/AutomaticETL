@@ -191,6 +191,16 @@ def _files(desk: AgentDesk) -> list[FileEntry]:
         return list(state.files().values())
 
 
+def test_wide_tables_in_documents_are_told_in_short(reader: AgentDesk) -> None:
+    headers = [f"{'긴제목' * 60}{n}" for n in range(60)]
+    write_docx(reader.folder / "넓은 표.docx", "넓은 표", table=[headers, ["값"] * 60])
+    reader.tidy()
+    found = reader.call("search_documents", query="긴제목")
+    assert size_of(found) <= PAGE_BYTES
+    (table,) = [one for one in found["tables"] if one["document"] == "넓은 표.docx"]
+    assert table["column_count"] == 60 > len(table["columns"]) > 5
+
+
 # 문서 속의 표
 
 

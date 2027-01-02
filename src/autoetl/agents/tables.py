@@ -1,8 +1,8 @@
 """자료 폴더에서 만든 표를 에이전트에게 읽기 전용으로 보여 준다.
 
 표마다 임시 뷰를 만들고 에이전트의 SQL은 그 뷰만 읽게 한다. 뷰에는 관리용 열이 없고,
-가리지 않고 저장한 개인정보 열은 가린 값으로 나온다. 쓰기, 다른 파일 붙이기(`ATTACH`),
-확장 불러오기는 SQLite가 SQL을 읽는 단계에서 거절한다.
+가리지 않고 저장한 개인정보 열과 글 속의 개인정보는 가린 값으로 나온다. 쓰기, 다른 파일
+붙이기(`ATTACH`), 확장 불러오기는 SQLite가 SQL을 읽는 단계에서 거절한다.
 """
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ from itertools import islice
 from math import isfinite
 from typing import Any
 
-from autoetl.agents.limits import TimeLimit, longest_cell, one_page, short_text
+from autoetl.agents.cells import PersonalCells, cleaned, quoted
+from autoetl.agents.limits import PAGE_BYTES, TimeLimit, fitting_row, one_page, short_text, size_of
 from autoetl.agents.masking import hide_personal
 from autoetl.agents.protocol import ToolError
 from autoetl.contracts import MaskingPolicy, SensitiveType
@@ -46,6 +47,7 @@ _LONGEST_VALUE = 1_000_000
 _EXAMPLE_ROWS = 50
 _EXAMPLES = 3
 _EXAMPLE_CHARS = 40
+_LONGEST_TITLE = 200
 _NAMED_TABLES = 30
 
 _READ_ONLY = (
@@ -62,6 +64,9 @@ _MASKED_NOTE = (
 
 # 가리지 않고 저장한 키 열을 이 프로그램이 도는 동안만 쓰는 코드로 바꾼다.
 _CODE_KEY = secrets.token_bytes(32)
+_PERSONAL_CELLS = PersonalCells()
+# 표의 이름이 SQL에 적혀 있는지 볼 때 빼고 보는 글자.
+_QUOTES = str.maketrans("", "", "\"'")
 
 
 @dataclass(frozen=True)
@@ -95,10 +100,6 @@ class Column:
         return {"mask": "mask", "hash": "code"}.get(how, "")
 
 
-def _q(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
 def _hide(value: Any, policy: str, kind: str) -> Any:
     if value is None or value == "":
         return value
@@ -129,7 +130,7 @@ def _registered(
     rows = conn.execute(
         'SELECT "target_table", "target_column", "source_column", "data_role", "is_primary_key", '
         '"is_unique", "foreign_key_ref", "pii_level", "pii_types", "masking_policy" '
-        f'FROM {_q(_REGISTRY)} ORDER BY "column_order"'
+        f'FROM {quoted(_REGISTRY)} ORDER BY "column_order"'
     )
     for table, name, title, role, primary, unique, refers_to, level, types, policy in rows:
         is_stored_hidden = policy != MaskingPolicy.NONE.value
@@ -164,7 +165,7 @@ def _read_columns(
     found: dict[str, list[Column]] = {}
     for table in names:
         known = registered.get(table, {})
-        rows = conn.execute(f"PRAGMA main.table_info({_q(table)})").fetchall()
+        rows = conn.execute(f"PRAGMA main.table_info({quoted(table)})").fetchall()
         found[table] = [
             replace(known.get(name, Column(name, "", "")), kind=kind or "TEXT")
             for _, name, kind, *_ in rows
@@ -173,7 +174,21 @@ def _read_columns(
     return found
 
 
-def _make_views(conn: sqlite3.Connection, tables: dict[str, list[Column]], secret: str) -> None:
+def _read_as(column: Column, to_clean: set[str]) -> str:
+    """뷰에서 열 하나를 읽는 SQL."""
+    name = quoted(column.name)
+    if policy := column.hides_as:
+        kind = column.personal_type.value if column.personal_type else ""
+        return f"{_HIDE}({name}, '{policy.value}', '{kind}') AS {name}"
+    return f"{cleaned(column.name)} AS {name}" if column.name in to_clean else name
+
+
+def _make_views(
+    conn: sqlite3.Connection,
+    tables: dict[str, list[Column]],
+    to_clean: dict[str, set[str]],
+    secret: str,
+) -> None:
     """표마다 안쪽 뷰와, 표와 이름이 같은 바깥 뷰를 만든다.
 
     원본 표는 안쪽 뷰를 거칠 때만 읽게 한다. SQLite는 `WITH` 절의 이름도 뷰의 이름처럼 알려
@@ -181,16 +196,10 @@ def _make_views(conn: sqlite3.Connection, tables: dict[str, list[Column]], secre
     """
     conn.create_function(_HIDE, 3, _hide, deterministic=True)
     for number, (table, columns) in enumerate(tables.items()):
-        picked = ", ".join(
-            f"{_HIDE}({_q(column.name)}, '{policy.value}', "
-            f"'{column.personal_type.value if column.personal_type else ''}') AS {_q(column.name)}"
-            if (policy := column.hides_as)
-            else _q(column.name)
-            for column in columns
-        )
-        inner = _q(f"{secret}{number}")
-        conn.execute(f"CREATE TEMP VIEW {inner} AS SELECT {picked} FROM main.{_q(table)}")
-        conn.execute(f"CREATE TEMP VIEW {_q(table)} AS SELECT * FROM temp.{inner}")
+        picked = ", ".join(_read_as(column, to_clean.get(table, set())) for column in columns)
+        inner = quoted(f"{secret}{number}")
+        conn.execute(f"CREATE TEMP VIEW {inner} AS SELECT {picked} FROM main.{quoted(table)}")
+        conn.execute(f"CREATE TEMP VIEW {quoted(table)} AS SELECT * FROM temp.{inner}")
 
 
 class _Guard:
@@ -242,13 +251,32 @@ def _shown_value(value: Any, longest: int = _EXAMPLE_CHARS) -> Any:
 
 def _title(title: str) -> str:
     """원본의 열 제목. 첫 줄이 제목이 아니라 자료인 파일도 있어 개인정보를 가린다."""
-    return hide_personal(shown(title))
+    return short_text(hide_personal(shown(title)), _LONGEST_TITLE)
 
 
 def _examples(rows: Sequence[Sequence[Any]], place: int) -> list[Any]:
     """열에 어떤 값이 들었는지 보여 줄 서로 다른 값 몇 개."""
     values = (row[place] for row in rows if row[place] not in (None, ""))
     return list(islice(dict.fromkeys(map(_shown_value, values)), _EXAMPLES))
+
+
+def _is_named(table: str, sql: str) -> bool:
+    return table.translate(_QUOTES).casefold() in sql.translate(_QUOTES).casefold()
+
+
+def _guard(
+    conn: sqlite3.Connection, tables: dict[str, list[Column]], to_clean: dict[str, set[str]]
+) -> _Guard:
+    """이제부터 ``tables``의 뷰만 읽게 한다."""
+    secret = f"read_{secrets.token_hex(16)}_"
+    _make_views(conn, tables, to_clean, secret)
+    conn.execute("PRAGMA query_only = ON")
+    if sys.version_info >= (3, 11):
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _LONGEST_VALUE)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+    guard = _Guard(secret)
+    conn.set_authorizer(guard)
+    return guard
 
 
 class Tables:
@@ -258,8 +286,8 @@ class Tables:
         self._workspace = workspace
 
     @contextmanager
-    def _open(self) -> Iterator[tuple[sqlite3.Connection, _Guard, dict[str, list[Column]]]]:
-        """읽기 전용으로 열고, SQL이 뷰만 읽게 한 연결."""
+    def _open(self) -> Iterator[tuple[sqlite3.Connection, dict[str, list[Column]]]]:
+        """읽기 전용으로 연 연결과 업무 표의 열. 닫을 때까지 DB는 한 모습으로 보인다."""
         if not self._workspace.data_db.exists():
             raise ToolError(_NO_TABLES)
         with FolderState(self._workspace.state_db) as state:
@@ -267,20 +295,22 @@ class Tables:
         address = f"{self._workspace.data_db.as_uri()}?mode=ro"
         try:
             with closing(sqlite3.connect(address, uri=True, timeout=_BUSY_SECONDS)) as conn:
-                tables = _read_columns(conn, to_hide)
-                secret = f"read_{secrets.token_hex(16)}_"
-                _make_views(conn, tables, secret)
-                conn.execute("PRAGMA query_only = ON")
-                if sys.version_info >= (3, 11):
-                    conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _LONGEST_VALUE)
-                    conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
-                guard = _Guard(secret)
-                conn.set_authorizer(guard)
-                yield conn, guard, tables
+                conn.execute("BEGIN")
+                yield conn, _read_columns(conn, to_hide)
         except sqlite3.OperationalError as exc:
             if "locked" in str(exc) or "busy" in str(exc):
                 raise ToolError(_BUSY) from None
             raise
+
+    def _to_clean(
+        self, conn: sqlite3.Connection, tables: dict[str, list[Column]]
+    ) -> dict[str, set[str]]:
+        """표마다 글 속에 개인정보가 든 열."""
+        bare = {
+            table: [column.name for column in columns if not column.hides_as]
+            for table, columns in tables.items()
+        }
+        return _PERSONAL_CELLS.find(conn, self._workspace.data_db, bare)
 
     def describe(self, report: TableReport, offset: int) -> dict[str, Any]:
         """표의 열마다 이름, 원본 제목, 형식, 가렸는지와 값 몇 개."""
@@ -291,11 +321,15 @@ class Tables:
                 for table in state.tables()
                 if (table.joined or table.name) == report.name
             }
-        with self._open() as (conn, _, tables):
+        with self._open() as (conn, tables):
             columns = tables.get(report.name)
             if columns is None:
                 raise ToolError(_BUSY)
-            rows = conn.execute(f"SELECT * FROM {_q(report.name)} LIMIT {_EXAMPLE_ROWS}").fetchall()
+            # 칸을 그대로 보여 주므로 글 속의 개인정보는 보여 줄 때 가려도 된다.
+            _guard(conn, {report.name: columns}, {})
+            rows = conn.execute(
+                f"SELECT * FROM {quoted(report.name)} LIMIT {_EXAMPLE_ROWS}"
+            ).fetchall()
         described: list[dict[str, Any]] = []
         for place, column in enumerate(columns[offset:], start=offset):
             labels = (names.find(header, column.title) for header in headers)
@@ -326,9 +360,12 @@ class Tables:
     ) -> dict[str, Any]:
         """SELECT 하나를 돌려 ``offset``번째 행부터 보여 준다."""
         clock = TimeLimit(cancelled)
-        with self._open() as (conn, guard, tables):
+        with self._open() as (conn, tables):
+            # 이름이 적히지 않은 표는 뷰를 만들지 않는다. 원본 표는 어차피 읽지 못한다.
+            named = {table: columns for table, columns in tables.items() if _is_named(table, sql)}
             try:
                 with clock.stopping(conn.interrupt):
+                    guard = _guard(conn, named, self._to_clean(conn, named))
                     # 돌리지 않고 풀어만 보아 SELECT인지 본다.
                     conn.execute(f"EXPLAIN {sql}").close()
                     if not guard.saw_select:
@@ -345,9 +382,9 @@ def paged_rows(
     columns: Sequence[str], rows: Sequence[Sequence[Any]], *, offset: int, limit: int
 ) -> dict[str, Any]:
     """조회한 행을 한 번에 넘길 수 있는 만큼만 담는다. ``rows``는 한 행 더 읽어 온 것이다."""
-    longest = longest_cell(len(columns))
-    cells = ([_shown_value(value, longest) for value in row] for row in rows[:limit])
-    page, has_more = one_page(cells)
+    room = PAGE_BYTES - size_of(columns)
+    cells = (fitting_row(row, _shown_value, room) for row in rows[:limit])
+    page, has_more = one_page(cells, room)
     result: dict[str, Any] = {"columns": list(columns), "rows": page}
     if has_more or len(rows) > limit:
         result["next_offset"] = offset + len(page)

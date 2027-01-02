@@ -16,7 +16,14 @@ from typing import Any
 
 import duckdb
 
-from autoetl.agents.limits import TimeLimit, one_page, piece_of, short_text
+from autoetl.agents.limits import (
+    PAGE_BYTES,
+    TimeLimit,
+    one_page,
+    piece_of,
+    short_text,
+    size_of,
+)
 from autoetl.agents.masking import hide_personal
 from autoetl.agents.protocol import ToolError
 from autoetl.agents.tables import paged_rows
@@ -27,13 +34,12 @@ from autoetl.folder.report import FolderReport
 from autoetl.folder.state import FolderState, shown
 from autoetl.parser.adapters import ParserInputError
 
-# 엑셀이 많아도 그 뒤의 문서가 남도록 넉넉히 찾는다.
-_CANDIDATES = 50
-_RELATED_TABLES = 5
 _SQL_MEMORY = "1GB"
 _SNIPPET_CHARS = 1_200
 _BEFORE_MATCH_CHARS = 200
 _LONGEST_TITLE = 200
+# 문서 속 표를 알릴 때 열 제목에 쓰는 양.
+_HEADERS_BYTES = PAGE_BYTES // 3
 _BUSY = "지금 문서를 넣고 있어 읽지 못했습니다. 잠시 뒤 다시 불러 주세요."
 _NO_DOCUMENT = "그런 문서가 없습니다: {}. get_outline으로 doc_id를 봐 주세요."
 _NO_SECTION = "그런 부분이 없습니다: {}. get_outline으로 section_id를 봐 주세요."
@@ -103,9 +109,9 @@ class Documents:
         """질문과 가까운 부분을 찾아 그 글의 일부를 보여 준다."""
         if not self._paths:
             return {"results": []}
-        only = self._known(doc_id) if doc_id else None
+        among = [self._known(doc_id)] if doc_id else list(self._paths)
         with self._open() as index:
-            pack = index.search(query, top_k=_CANDIDATES, candidate_k=_CANDIDATES, doc_id=only)
+            pack = index.search(query, top_k=limit, among=among)
         hits = [
             {
                 "section_id": hit.section_id,
@@ -114,16 +120,11 @@ class Documents:
                 "pages": _pages(hit.page_start, hit.page_end),
                 **_snippet(hit),
             }
-            for hit in islice((hit for hit in pack.hits if hit.doc_id in self._paths), limit)
+            for hit in pack.hits
         ]
-        found, _ = one_page(hits)
-        result: dict[str, Any] = {"results": found}
-        if tables := [self._table(table) for table in self._allowed(pack.table_hits)]:
-            result["tables"] = tables[:_RELATED_TABLES]
-        return result
-
-    def _allowed(self, tables: Iterable[IndexedTableInfo]) -> list[IndexedTableInfo]:
-        return [table for table in tables if table.doc_id in self._paths]
+        tables, _ = one_page(map(self._table, pack.table_hits), _HEADERS_BYTES)
+        found, _ = one_page(hits, PAGE_BYTES - size_of(tables))
+        return {"results": found, "tables": tables} if tables else {"results": found}
 
     # 목차와 글
 
@@ -194,12 +195,14 @@ class Documents:
     # 문서 속의 표
 
     def _table(self, table: IndexedTableInfo) -> dict[str, Any]:
+        columns, has_more = one_page(map(_title, table.headers), _HEADERS_BYTES)
         found = {
             "table_id": table.table_uid,
             "document": self._name(table.doc_id),
             "page": table.page,
             "caption": _title(table.caption or ""),
-            "columns": [_title(header) for header in table.headers],
+            "columns": columns,
+            "column_count": len(table.headers) if has_more else 0,
         }
         return {key: value for key, value in found.items() if value}
 
@@ -209,7 +212,7 @@ class Documents:
             return {"tables": []}
         only = self._known(doc_id) if doc_id else None
         with self._open() as index:
-            found = self._allowed(index.list_tables(only))
+            found = [table for table in index.list_tables(only) if table.doc_id in self._paths]
         return _paged("tables", map(self._table, found[offset:]), offset)
 
     def query(

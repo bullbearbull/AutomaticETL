@@ -18,11 +18,13 @@ from autoetl.agents.protocol import LEGACY_VERSIONS
 from autoetl.core.errors import InputError
 from autoetl.edition import is_npm_edition
 from autoetl.folder.places import stores_dir
+from autoetl.security.masking_key import masking_key_path
 
 #: npm의 패키지를 처음 내려받을 때까지 기다린다.
 START_SECONDS = 90.0
 _STOP_SECONDS = 5.0
 _STORES_ENV = "AUTOETL_FOLDERS_DIR"
+_KEY_ENV = "AUTOETL_MASKING_KEY_FILE"
 _NO_NPX = "npx를 찾지 못했습니다. Node.js를 설치한 뒤 다시 해 주세요."
 _DOES_NOT_START = "에이전트가 쓸 명령이 켜지지 않아 연결하지 않았습니다: {}"
 
@@ -55,9 +57,11 @@ def launch_env() -> dict[str, str]:
     """에이전트에 함께 적어 둘 환경변수.
 
     에이전트는 제 환경변수를 거의 넘겨주지 않으므로, 설정 폴더를 옮겨 쓰는 사람의 것은 적어 둔다.
+    비밀 키는 자리만 적는다. 키를 찾지 못하면 에이전트만 켜져 있을 때 새 파일을 넣지 못한다.
     """
-    is_moved = any(os.environ.get(name) for name in (_STORES_ENV, "XDG_CONFIG_HOME"))
-    return {_STORES_ENV: str(stores_dir())} if is_moved else {}
+    if not any(os.environ.get(name) for name in (_STORES_ENV, _KEY_ENV, "XDG_CONFIG_HOME")):
+        return {}
+    return {_STORES_ENV: str(stores_dir()), _KEY_ENV: os.path.abspath(masking_key_path())}
 
 
 def _hello() -> bytes:

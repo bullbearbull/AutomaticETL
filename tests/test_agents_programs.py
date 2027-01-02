@@ -18,6 +18,8 @@ from autoetl.agents.launch import check_starts, launch_command, launch_env
 from autoetl.agents.permissions import let_read_documents, may_read_documents
 from autoetl.agents.programs import PROGRAMS, Program, connect, disconnect, program_of, status_of
 from autoetl.core.errors import InputError
+from autoetl.folder.places import stores_dir
+from autoetl.security.masking_key import masking_key_path
 from tests import _fake_agents
 
 _ALL = tuple(program.command for program in PROGRAMS)
@@ -31,6 +33,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FAKE_AGENTS_HOME", str(tmp_path))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("AUTOETL_FOLDERS_DIR", str(tmp_path / "stores"))
+    monkeypatch.setenv("AUTOETL_MASKING_KEY_FILE", str(tmp_path / "key.json"))
     monkeypatch.setattr(programs, "_usual_places", list)
     monkeypatch.setattr(programs, "check_starts", lambda _command, _env: None)
     return tmp_path
@@ -63,7 +66,10 @@ def test_connecting_and_disconnecting(home: Path, program: Program) -> None:
     registered = [entry["command"], *entry["args"]]
     assert registered == launch_command(program.key)
     assert entry["args"][-3:] == ["mcp", "--agent", program.key]
-    assert entry["env"] == {"AUTOETL_FOLDERS_DIR": str(home / "stores")}
+    assert entry["env"] == {
+        "AUTOETL_FOLDERS_DIR": str(home / "stores"),
+        "AUTOETL_MASKING_KEY_FILE": str(home / "key.json"),
+    }
 
     status = disconnect(program)
     assert (status.standing, status.reads_documents) == ("off", False)
@@ -169,13 +175,19 @@ def test_each_edition_registers_its_own_command(monkeypatch: pytest.MonkeyPatch)
     assert ("-P" in command) == (sys.version_info >= (3, 11))
 
 
-def test_the_settings_folder_is_written_down_only_when_moved(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert set(launch_env()) == {"AUTOETL_FOLDERS_DIR"}
-    monkeypatch.delenv("AUTOETL_FOLDERS_DIR")
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+def test_moved_places_are_written_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    names = ("AUTOETL_FOLDERS_DIR", "AUTOETL_MASKING_KEY_FILE", "XDG_CONFIG_HOME")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
     assert launch_env() == {}
+    for name in names:
+        # 하나만 옮겼어도 둘 다 적어, 에이전트가 켠 서버가 같은 DB와 같은 비밀 키를 쓰게 한다.
+        with monkeypatch.context() as patched:
+            patched.setenv(name, str(tmp_path / "moved"))
+            assert launch_env() == {
+                "AUTOETL_FOLDERS_DIR": str(stores_dir()),
+                "AUTOETL_MASKING_KEY_FILE": str(masking_key_path()),
+            }
 
 
 def test_the_command_is_started_once_before_connecting(home: Path) -> None:

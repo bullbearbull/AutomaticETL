@@ -839,6 +839,31 @@ def test_docindex_like_fallback_matches_punctuation_literally(
     assert [hit.title for hit in result.hits] == ([] if restrict_doc else ["실적"])
 
 
+@pytest.mark.parametrize("query", ["계약 금액", "금%"])
+def test_docindex_looks_only_in_the_chosen_documents_before_limiting(
+    tmp_path: Path, query: str
+) -> None:
+    sources = []
+    for number in range(4):
+        # 앞의 셋이 훨씬 잘 맞아, 먼저 하나만 고르면 마지막 문서는 남지 않는다.
+        strong = number < 3
+        source = tmp_path / f"{number}.docx"
+        title = "계약 금액" if strong else "부록"
+        _write_custom_docx(
+            source, title, "계약 금액 금% " * (9 if strong else 1) + f"안내문 {number}"
+        )
+        sources.append(source)
+    db_path = tmp_path / "index.sqlite"
+    assert build_document_index(sources, db_path).documents_indexed == 4
+
+    with DocumentIndex(db_path) as idx:
+        last = [one.doc_id for one in idx.list_documents() if one.source_path == "3.docx"]
+        found = idx.search(query, top_k=1, candidate_k=1, among=last)
+        assert [hit.doc_id for hit in found.hits] == last
+        assert idx.search(query, among=[]).hits == []
+        assert idx.search_tables("계약", among=[]) == []
+
+
 def test_docindex_replace_replaces_same_source_path_atomically_and_preserves_on_parse_error(
     tmp_path: Path,
 ) -> None:

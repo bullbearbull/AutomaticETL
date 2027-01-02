@@ -21,7 +21,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -832,6 +832,18 @@ def cells_as_table(
         conn.close()
 
 
+def _only_documents(
+    table: str, doc_id: str | None, among: Collection[str] | None
+) -> tuple[str, tuple[str, ...]]:
+    """고른 문서에서만 찾게 하는 SQL 조건과 그 값. 고르지 않았으면 비어 있다."""
+    if doc_id is not None:
+        return f"AND {table}.doc_id = ?", (doc_id,)
+    if among is not None:
+        chosen = json.dumps(list(among))
+        return f"AND {table}.doc_id IN (SELECT value FROM json_each(?))", (chosen,)
+    return "", ()
+
+
 class DocumentIndex:
     """VectorDB 없는 SQLite FTS5 + 목차 트리 + 원문 전체 + DuckDB 표 SQL 문서 인덱스."""
 
@@ -1598,42 +1610,29 @@ class DocumentIndex:
         *,
         top_k: int = 5,
         doc_id: str | None = None,
+        among: Collection[str] | None = None,
         synonyms: Mapping[str, Sequence[str]] | None = None,
     ) -> list[IndexedTableInfo]:
-        """질의와 관련된 추출 표 후보를 FTS5 BM25로 탐색한다."""
+        """질의와 관련된 추출 표 후보를 FTS5 BM25로 탐색한다. ``among``은 찾을 문서들이다."""
         top_k = max(0, top_k)
         terms = _expand_query_terms(query, synonyms)
         match_expr = build_fts5_match_expr(terms)
         if not match_expr:
             return []
-        if doc_id is not None:
-            rows = self._conn.execute(
-                """
-                SELECT t.*, d.source_path,
-                       bm25(tables_fts, 0.0, 3.0, 2.5, 1.0) AS rank_score
-                FROM tables_fts
-                JOIN doc_tables t ON t.table_uid = tables_fts.table_uid
-                JOIN documents d ON d.doc_id = t.doc_id
-                WHERE tables_fts MATCH ? AND t.doc_id = ?
-                ORDER BY rank_score
-                LIMIT ?
-                """,
-                (match_expr, doc_id, top_k),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                """
-                SELECT t.*, d.source_path,
-                       bm25(tables_fts, 0.0, 3.0, 2.5, 1.0) AS rank_score
-                FROM tables_fts
-                JOIN doc_tables t ON t.table_uid = tables_fts.table_uid
-                JOIN documents d ON d.doc_id = t.doc_id
-                WHERE tables_fts MATCH ?
-                ORDER BY rank_score
-                LIMIT ?
-                """,
-                (match_expr, top_k),
-            ).fetchall()
+        chosen, chosen_ids = _only_documents("t", doc_id, among)
+        rows = self._conn.execute(
+            f"""
+            SELECT t.*, d.source_path,
+                   bm25(tables_fts, 0.0, 3.0, 2.5, 1.0) AS rank_score
+            FROM tables_fts
+            JOIN doc_tables t ON t.table_uid = tables_fts.table_uid
+            JOIN documents d ON d.doc_id = t.doc_id
+            WHERE tables_fts MATCH ? {chosen}
+            ORDER BY rank_score
+            LIMIT ?
+            """,
+            (match_expr, *chosen_ids, top_k),
+        ).fetchall()
         return [self._row_to_table_info(r) for r in rows]
 
     def search(
@@ -1643,10 +1642,14 @@ class DocumentIndex:
         top_k: int = 5,
         candidate_k: int = 20,
         doc_id: str | None = None,
+        among: Collection[str] | None = None,
         reranker: CrossEncoderReranker | None = None,
         synonyms: Mapping[str, Sequence[str]] | None = None,
     ) -> EvidencePack:
-        """2단계 원문 리트리벌(0MB FTS5 BM25+목차 → 선택 초경량 CPU ONNX 리랭커 → EvidencePack)."""
+        """2단계 원문 리트리벌(0MB FTS5 BM25+목차 → 선택 초경량 CPU ONNX 리랭커 → EvidencePack).
+
+        ``doc_id``는 문서 하나, ``among``은 문서 여럿에서만 찾게 한다.
+        """
         t0 = time.perf_counter()
         top_k = max(0, top_k)
         candidate_k = max(0, candidate_k)
@@ -1654,36 +1657,22 @@ class DocumentIndex:
         match_expr = build_fts5_match_expr(query_terms)
         fetch_k = max(top_k, candidate_k)
 
+        chosen, chosen_ids = _only_documents("s", doc_id, among)
         rows: list[sqlite3.Row] = []
         if match_expr:
-            if doc_id is not None:
-                rows = self._conn.execute(
-                    """
-                    SELECT s.*, d.source_path,
-                           bm25(sections_fts, 0.0, 4.0, 2.5, 1.0) AS rank_score
-                    FROM sections_fts
-                    JOIN sections s ON s.section_id = sections_fts.section_id
-                    JOIN documents d ON d.doc_id = s.doc_id
-                    WHERE sections_fts MATCH ? AND s.doc_id = ?
-                    ORDER BY rank_score
-                    LIMIT ?
-                    """,
-                    (match_expr, doc_id, fetch_k),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    """
-                    SELECT s.*, d.source_path,
-                           bm25(sections_fts, 0.0, 4.0, 2.5, 1.0) AS rank_score
-                    FROM sections_fts
-                    JOIN sections s ON s.section_id = sections_fts.section_id
-                    JOIN documents d ON d.doc_id = s.doc_id
-                    WHERE sections_fts MATCH ?
-                    ORDER BY rank_score
-                    LIMIT ?
-                    """,
-                    (match_expr, fetch_k),
-                ).fetchall()
+            rows = self._conn.execute(
+                f"""
+                SELECT s.*, d.source_path,
+                       bm25(sections_fts, 0.0, 4.0, 2.5, 1.0) AS rank_score
+                FROM sections_fts
+                JOIN sections s ON s.section_id = sections_fts.section_id
+                JOIN documents d ON d.doc_id = s.doc_id
+                WHERE sections_fts MATCH ? {chosen}
+                ORDER BY rank_score
+                LIMIT ?
+                """,
+                (match_expr, *chosen_ids, fetch_k),
+            ).fetchall()
 
         # FTS5 결과가 비어 있으면 짧은 문자열/기호 질의를 위한 부분 일치 폴백
         stripped_query = query.strip()
@@ -1693,29 +1682,16 @@ class DocumentIndex:
                 stripped_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             )
             like_pat = f"%{escaped_query}%"
-            if doc_id is not None:
-                like_rows = self._conn.execute(
-                    r"""
-                    SELECT s.*, d.source_path, -0.5 AS rank_score
-                    FROM sections s
-                    JOIN documents d ON d.doc_id = s.doc_id
-                    WHERE s.doc_id = ?
-                      AND (s.title LIKE ? ESCAPE '\' OR s.full_text LIKE ? ESCAPE '\')
-                    LIMIT ?
-                    """,
-                    (doc_id, like_pat, like_pat, fetch_k),
-                ).fetchall()
-            else:
-                like_rows = self._conn.execute(
-                    r"""
-                    SELECT s.*, d.source_path, -0.5 AS rank_score
-                    FROM sections s
-                    JOIN documents d ON d.doc_id = s.doc_id
-                    WHERE s.title LIKE ? ESCAPE '\' OR s.full_text LIKE ? ESCAPE '\'
-                    LIMIT ?
-                    """,
-                    (like_pat, like_pat, fetch_k),
-                ).fetchall()
+            like_rows = self._conn.execute(
+                rf"""
+                SELECT s.*, d.source_path, -0.5 AS rank_score
+                FROM sections s
+                JOIN documents d ON d.doc_id = s.doc_id
+                WHERE (s.title LIKE ? ESCAPE '\' OR s.full_text LIKE ? ESCAPE '\') {chosen}
+                LIMIT ?
+                """,
+                (like_pat, like_pat, *chosen_ids, fetch_k),
+            ).fetchall()
             # %·_·\는 FTS 토큰에서 사라지므로 글자 일치가 있으면 그것을 우선한다.
             if not rows or like_rows:
                 rows = like_rows
@@ -1793,7 +1769,7 @@ class DocumentIndex:
 
         candidates.sort(key=lambda h: (h.final_score, h.bm25_score), reverse=True)
         table_hits = self.search_tables(
-            query, top_k=min(5, top_k), doc_id=doc_id, synonyms=synonyms
+            query, top_k=min(5, top_k), doc_id=doc_id, among=among, synonyms=synonyms
         )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 

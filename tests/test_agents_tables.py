@@ -5,12 +5,13 @@ from __future__ import annotations
 import sqlite3
 import sys
 import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from autoetl.agents import limits, tools
+from autoetl.agents import cells, limits, tools
 from autoetl.agents.limits import PAGE_BYTES, size_of
 from autoetl.agents.protocol import ToolError
 from tests._agent_helpers import AgentDesk, make_desk
@@ -226,6 +227,59 @@ def test_unmasked_keys_become_codes_that_can_still_be_counted(desk: AgentDesk) -
     assert "010" not in code[:3]
 
 
+@pytest.mark.parametrize(
+    ("picked", "seen"),
+    [
+        ("substr(메모, 13, 4)", "****"),
+        ("replace(메모, '-', '/')", "다시 걸 번호 010/****/9012"),
+        ("메모 || '5'", "다시 걸 번호 010-****-90125"),
+        ("hex(substr(메모, 13, 4))", "2A2A2A2A"),
+        ("instr(메모, '5678')", 0),
+        ("메모 LIKE '%5678%'", 0),
+    ],
+)
+def test_sql_cannot_take_a_number_in_a_note_apart(
+    members: AgentDesk, picked: str, seen: object
+) -> None:
+    sql = f"SELECT {picked} FROM 회원 WHERE 메모 LIKE '다시 걸 번호%'"
+    assert members.call("query_tables", sql=sql)["rows"] == [[seen]]
+
+
+def test_a_number_loaded_later_is_hidden_too(desk: AgentDesk) -> None:
+    sql = "SELECT substr(메모, 1, 8) FROM 매장 ORDER BY 1"
+    rows = [f"{n},메모{n}" for n in range(1, 9)]
+    desk.put("매장.csv", "\n".join(["순번,메모", *rows]))
+    desk.tidy()
+    assert desk.call("query_tables", sql=sql)["rows"][0] == ["메모1"]
+    desk.put("매장.csv", "\n".join(["순번,메모", *rows, "9,010-5678-9012"]))
+    desk.tidy()
+    assert desk.call("query_tables", sql=sql)["rows"][0] == ["010-****"]
+
+
+def test_hidden_notes_still_compare_as_text(desk: AgentDesk) -> None:
+    rows = [f"A{n},{n}" for n in range(1, 9)]
+    desk.put("코드.csv", "\n".join(["코드,순번", *rows, "0101,9", "010-5678-9012,10"]))
+    desk.tidy()
+    sql = "SELECT 순번 FROM 코드 WHERE 코드 IN ('0101', '010-****-9012') ORDER BY 1"
+    assert desk.call("query_tables", sql=sql)["rows"] == [[9], [10]]
+
+
+def test_looking_through_a_big_table_goes_on_from_where_it_stopped(
+    members: AgentDesk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def slowly(value: object) -> object:
+        time.sleep(0.5)
+        return value
+
+    sql = "SELECT count(*) FROM 회원 WHERE 메모 LIKE '다시%'"
+    with monkeypatch.context() as patched:
+        patched.setattr(cells, "_clean", slowly)
+        patched.setattr(limits.TimeLimit.__init__, "__defaults__", (0.1,))
+        with pytest.raises(ToolError, match="한 번 더 불러"):
+            members.call("query_tables", sql=sql)
+    assert members.call("query_tables", sql=sql)["rows"] == [[1]]
+
+
 # 나누어 읽기
 
 
@@ -251,6 +305,18 @@ def test_one_huge_cell_is_shortened(desk: AgentDesk) -> None:
     found = desk.call("query_tables", sql="SELECT 글 FROM 표 ORDER BY 번호")
     assert found["rows"][0][0].endswith("…(모두 50,000자)")
     assert found["rows"][1] == ["나"]
+
+
+def test_a_wide_row_is_shortened_or_refused(desk: AgentDesk) -> None:
+    desk.put("표.csv", f"번호,글\n1,{'가' * 1_000}\n2,나\n")
+    desk.tidy()
+    wide = "SELECT {} FROM 표 ORDER BY 번호"
+    found = desk.call("query_tables", sql=wide.format(", ".join(["글"] * 300)))
+    assert size_of(found) <= PAGE_BYTES + 100
+    assert found["rows"][0][0].endswith("…(모두 1,000자)")
+    assert found["rows"][1] == ["나"] * 300
+    with pytest.raises(ToolError, match="열이 900개라"):
+        desk.call("query_tables", sql=wide.format(", ".join(["글"] * 900)))
 
 
 @pytest.mark.parametrize(

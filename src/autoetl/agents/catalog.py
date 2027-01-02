@@ -82,7 +82,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "표에서 찾기",
         "표들에 SQLite 문법의 SELECT 하나를 돌린다. 여러 표를 JOIN할 수 있다. 합계, 평균, 개수는 "
         "행을 받아 셈하지 말고 SQL로 구한다. 한글 이름은 큰따옴표로 묶는다. 이어 읽을 것이면 "
-        "ORDER BY로 순서를 정한다.",
+        "ORDER BY로 순서를 정한다. 글 속의 전화번호, 주민등록번호, 이메일은 가려져 있어 "
+        "그 값으로는 찾을 수 없다.",
         {"sql": _text("SELECT 문 하나", None), "offset": _OFFSET, "limit": _LIMIT},
     ),
     _tool(

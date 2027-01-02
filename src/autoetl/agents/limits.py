@@ -5,16 +5,17 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any, TypeVar
 
+from autoetl.agents.protocol import ToolError
+
 #: 한 번에 넘기는 글의 양. 한글이면 약 7천 자다. 세 에이전트가 모두 자르지 않고 읽는 크기다.
 PAGE_BYTES = 21_000
-# 표의 한 칸에서 보여 줄 글자 수. 열이 많으면 줄인다.
-_LONGEST_CELL = 1_000
-_SHORTEST_CELL = 40
-_BYTES_PER_CHAR = 3
+# 표의 한 칸에서 보여 줄 글자 수. 한 행이 한 번에 넘길 양을 넘으면 줄인다.
+_CELL_CHARS = (1_000, 300, 100, 40, 10)
+_TOO_WIDE = "열이 {}개라 한 행도 한 번에 넘길 수 없습니다. 필요한 열만 골라 SELECT에 적어 주세요."
 # JSON으로 적을 때 가장 긴 글자(눈에 보이지 않는 제어 문자).
 _MOST_BYTES_PER_CHAR = 6
 SQL_SECONDS = 15.0
@@ -60,10 +61,13 @@ def piece_of(text: str, offset: int, room: int = PAGE_BYTES) -> tuple[str, int |
     return piece, offset + len(piece)
 
 
-def longest_cell(columns: int) -> int:
-    """열이 ``columns``개인 행 하나가 한 번에 넘길 양을 넘지 않는 칸의 글자 수."""
-    fair = PAGE_BYTES // _BYTES_PER_CHAR // max(1, columns)
-    return max(_SHORTEST_CELL, min(_LONGEST_CELL, fair))
+def fitting_row(row: Sequence[Any], show: Callable[[Any, int], Any], room: int) -> list[Any]:
+    """표의 한 행. 한 번에 넘길 수 있는 ``room``에 들도록 긴 칸을 줄인다."""
+    for longest in _CELL_CHARS:
+        cells = [show(value, longest) for value in row]
+        if size_of(cells) < room:
+            return cells
+    raise ToolError(_TOO_WIDE.format(len(row)))
 
 
 def short_text(text: str, longest: int) -> str:
@@ -112,7 +116,7 @@ __all__ = [
     "PAGE_BYTES",
     "SQL_SECONDS",
     "TimeLimit",
-    "longest_cell",
+    "fitting_row",
     "one_page",
     "piece_of",
     "short_text",
