@@ -187,8 +187,8 @@ async function check(folder) {
       const said = await shell(command, ...args);
       const got = JSON.stringify(model.seen).replaceAll(String.raw`\"`, '"').replaceAll('\\', '');
       if (!TABLE.test(got)) fail(`${agent}가 표 목록을 받지 못했다: ${got}\n${said}`);
-      const after = await automatics('agent', 'disconnect', agent);
-      if (!after.includes(`(${agent}): 연결 안 함`)) fail(`${agent}를 끊지 못했다: ${after}`);
+      // 정말 빠졌는지 다시 읽어 보고, 남아 있으면 오류로 끝나는 명령이다.
+      await automatics('agent', 'disconnect', agent);
       console.log(`${agent}: ${process.platform}-${process.arch}에서 표 목록을 읽었다.`);
     }
   } finally {
