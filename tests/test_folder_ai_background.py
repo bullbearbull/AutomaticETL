@@ -432,7 +432,8 @@ def test_an_ai_is_downloaded_and_then_labels(
     watcher: FolderWatcher, folder: Path, own_ai: FakeOwnAi
 ) -> None:
     offered = {one.name: one for one in watcher.offer_ai().downloads}
-    assert offered[own_ai.full.title].is_full and not offered[own_ai.small.title].is_full
+    assert offered[own_ai.full.title].is_full
+    assert not offered[own_ai.small.title].is_full
     size = offered[own_ai.full.title].left_bytes
     assert size == own.total_bytes(own_ai.full)
     watcher.get_ai(own_ai.full.title)
@@ -536,7 +537,8 @@ def test_another_ai_chosen_while_one_is_checked_is_downloaded_too(
         "done_bytes": own_ai.program.size_bytes,
         "total_bytes": own.total_bytes(own_ai.small),
     }
-    assert own.is_here(own_ai.full) and own.is_here(own_ai.small)
+    assert own.is_here(own_ai.full)
+    assert own.is_here(own_ai.small)
     assert _ai(watcher)["state"] == "ready"
 
 

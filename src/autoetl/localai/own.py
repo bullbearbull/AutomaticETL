@@ -29,6 +29,8 @@ from autoetl.localai.servers import LocalAiError, Server
 from autoetl.user_dirs import data_dir
 
 _PROGRAM_NAME = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+# 실행 파일을 푼 폴더와 받은 묶음의 이름.
+_PROGRAM_NAMES = "llama-b*"
 _CONTEXT_TOKENS = 4096
 # 느린 디스크에서 5GB를 처음 읽을 때까지 기다린다.
 _START_SECONDS = 180.0
@@ -212,7 +214,7 @@ def _unpack(archive: Path, target: Path) -> None:
         _unpack_tar(archive, fresh)
     (fresh / _PROGRAM_NAME).chmod(0o700)
     # 앞선 판의 실행 파일은 지운다.
-    for old in target.parent.glob("llama-b*"):
+    for old in target.parent.glob(_PROGRAM_NAMES):
         if old.is_dir() and old != fresh:
             shutil.rmtree(old, ignore_errors=True)
     fresh.replace(target)
@@ -221,17 +223,14 @@ def _unpack(archive: Path, target: Path) -> None:
 # 지우기
 
 
-def _spare(in_use: OwnModel | None) -> Iterator[Path]:
+def _spare(in_use: OwnModel | None) -> list[Path]:
     """받아 둔 것 가운데 쓰지 않는 파일. 이 프로그램이 받은 것이 아니면 세지도 지우지도 않는다."""
-    for model in catalog.OWN_MODELS:
-        file = _model_file(model)
-        if model != in_use:
-            yield from (one for one in (file, part_of(file)) if one.is_file())
-    if in_use is not None:
-        return
-    programs = ai_dir() / "programs"
-    yield from (one for one in programs.glob("llama-b*/*") if one.is_file())
-    yield from (one for one in programs.glob("llama-b*") if one.is_file())
+    models = [_model_file(model) for model in catalog.OWN_MODELS if model != in_use]
+    found = [*models, *map(part_of, models)]
+    if in_use is None:
+        programs = ai_dir() / "programs"
+        found += [*programs.glob(f"{_PROGRAM_NAMES}/*"), *programs.glob(_PROGRAM_NAMES)]
+    return [one for one in found if one.is_file()]
 
 
 def spare_bytes(in_use: OwnModel | None = None) -> int:
@@ -246,13 +245,13 @@ def remove(in_use: OwnModel | None = None) -> None:
             for model in catalog.OWN_MODELS:
                 if model != in_use:
                     _unwant(model)
-            for file in list(_spare(in_use)):
+            for file in _spare(in_use):
                 file.unlink(missing_ok=True)
         except OSError as exc:
             raise LocalAiError(_IN_USE) from exc
         if in_use is not None:
             return
-        for folder in (ai_dir() / "programs").glob("llama-b*"):
+        for folder in (ai_dir() / "programs").glob(_PROGRAM_NAMES):
             shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -313,6 +312,14 @@ def _wait_until_ready(
         time.sleep(_LOOK_EVERY_SECONDS)
 
 
+def _tell(process: subprocess.Popen[bytes], command: list[str]) -> None:
+    """무엇을 켤지 알린다. 벌써 꺼졌으면 켜지기를 기다리는 쪽이 그 까닭을 말한다."""
+    if process.stdin is not None:
+        with contextlib.suppress(OSError):
+            process.stdin.write(keeper.order(command))
+            process.stdin.flush()
+
+
 def _stop(process: subprocess.Popen[bytes]) -> None:
     """표준 입력을 닫으면 지키던 쪽이 모델을 끄고 끝난다."""
     if process.stdin is not None:
@@ -333,7 +340,7 @@ def running(model: OwnModel, stopping: Callable[[], bool] = _never) -> Iterator[
         raise LocalAiError(_NOT_HERE)
     port, key = _free_port(), secrets.token_urlsafe(32)
     process = subprocess.Popen(
-        [sys.executable, "-I", str(Path(keeper.__file__)), *_command(found, model, port)],
+        [sys.executable, "-I", str(Path(keeper.__file__))],
         env=_environment(key),
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
@@ -341,6 +348,7 @@ def running(model: OwnModel, stopping: Callable[[], bool] = _never) -> Iterator[
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
+        _tell(process, _command(found, model, port))
         server = Server("own", f"http://127.0.0.1:{port}", key)
         _wait_until_ready(process, server, stopping)
         yield server

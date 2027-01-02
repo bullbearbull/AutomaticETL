@@ -55,7 +55,7 @@ def test_a_file_is_fetched_once(files: FileServer, tmp_path: Path) -> None:
 
     assert fetch.fetch(source, target, tell)
     assert target.read_bytes() == _CONTENT
-    assert told[0] == 0 and told[-1] == len(_CONTENT)
+    assert (told[0], told[-1]) == (0, len(_CONTENT))
     assert fetch.fetched_bytes(target) == len(_CONTENT)
     assert fetch.fetch(source, target, tell)
     assert files.asked == ["/a.gguf bytes=0-"]
@@ -188,7 +188,8 @@ def test_a_wanted_ai_is_fetched_with_its_program(fake: FakeOwnAi) -> None:
     assert own.spare_bytes() == 0
     assert not own.is_wanted(model)
     own.want(model)
-    assert own.is_wanted(model) and not own.is_wanted(fake.small)
+    assert own.is_wanted(model)
+    assert not own.is_wanted(fake.small)
     old = fake.folder / "programs" / "llama-b1-bin-here"
     old.mkdir(parents=True)
     (old / "llama-server").write_bytes(b"old")
@@ -202,7 +203,8 @@ def test_a_wanted_ai_is_fetched_with_its_program(fake: FakeOwnAi) -> None:
     assert own.get(model, tell)
     assert told[-1] == (total, total)
     assert [done for done, _ in told] == sorted(done for done, _ in told)
-    assert own.is_here(model) and not own.is_wanted(model)
+    assert own.is_here(model)
+    assert not own.is_wanted(model)
     assert own.bytes_left(model) == 0
     assert own.bytes_left(fake.small) == fake.small.download.size_bytes
     programs = list((fake.folder / "programs").iterdir())
@@ -228,7 +230,8 @@ def test_another_ai_chosen_while_one_arrives_is_still_wanted(fake: FakeOwnAi) ->
         return True
 
     assert own.get(fake.full, tell)
-    assert own.is_wanted(fake.small) and not own.is_wanted(fake.full)
+    assert own.is_wanted(fake.small)
+    assert not own.is_wanted(fake.full)
     own.remove(fake.small)
     assert own.is_wanted(fake.small)
 
@@ -257,7 +260,8 @@ def test_what_is_in_use_is_not_removed(fake: FakeOwnAi) -> None:
         own.get(model, _go_on)
     assert own.spare_bytes(fake.small) == fake.full.download.size_bytes
     own.remove(fake.small)
-    assert own.is_here(fake.small) and not own.is_here(fake.full)
+    assert own.is_here(fake.small)
+    assert not own.is_here(fake.full)
     assert own.spare_bytes(fake.small) == 0
 
 
@@ -352,8 +356,9 @@ def test_an_ai_that_never_gets_ready_is_not_waited_for(
 def test_the_ai_ends_with_the_program_that_started_it() -> None:
     sleeping = [sys.executable, "-c", "import time; time.sleep(60)"]
     kept = subprocess.Popen(
-        [sys.executable, "-I", str(Path(keeper.__file__)), *sleeping], stdin=subprocess.PIPE
+        [sys.executable, "-I", str(Path(keeper.__file__))], stdin=subprocess.PIPE
     )
+    own._tell(kept, sleeping)
     time.sleep(0.3)
     assert kept.poll() is None
     assert kept.stdin is not None
