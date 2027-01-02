@@ -27,6 +27,16 @@ All runtime dependencies are verified to carry permissive licenses via `uv run p
 | `rhwp-python` | MIT | Rust-backed HWP / HWPX parsing and native PNG rendering (`rhwp`) |
 | `sqlglot` | MIT | SQL validation, AST inspection, and PostgreSQL DDL verification |
 
+## Downloaded on Request (Not Bundled)
+
+`autoetl folder ai --get` and the matching button in the web screen download these files from where their authors publish them. They are not part of AutoETL's packages:
+
+| Software | License | Purpose |
+| --- | --- | --- |
+| `llama.cpp` (<https://github.com/ggml-org/llama.cpp>) | MIT | `llama-server`, which runs the model; its license text is kept next to the program |
+| Gemma 4 E2B and E4B (<https://huggingface.co/google>) | Apache-2.0 | Labels for documents, tables and columns |
+| Qwen3.5 0.8B (<https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF>) | Apache-2.0 | Suggestions for document types and dates |
+
 ## Web UI
 
 The web screen served by `autoetl ui` bundles the npm packages listed below. Their full license texts ship with the build at `src/autoetl/ui/static/THIRD_PARTY_LICENSES.md`, which the build generates. All of them are verified to carry permissive licenses via `uv run python tools/npm_license_check.py`:

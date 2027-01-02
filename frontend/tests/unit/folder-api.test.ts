@@ -9,9 +9,11 @@ import {
   correctTable,
   dropAi,
   fetchFolder,
+  getAi,
   offerAi,
   openFolder,
   rebuildFolder,
+  removeAiFiles,
   retryFiles,
   startAi,
 } from '../../src/features/folder/api.ts';
@@ -69,6 +71,8 @@ test('requests about labels and the AI go to their own addresses', async () => {
   await correctTable('/예시', { table: '매출', column: 'nm', hide: false }, options);
   await offerAi(undefined, options);
   await startAi({ url: 'http://127.0.0.1:1', model: 'small' }, options);
+  await getAi('small', options);
+  await removeAiFiles(options);
   await dropAi(options);
   await askAiAgain(options);
   assert.deepEqual(
@@ -79,6 +83,8 @@ test('requests about labels and the AI go to their own addresses', async () => {
       ['correct-table', 'POST', { folder: '/예시', table: '매출', column: 'nm', hide: false }],
       ['offer-ai', 'POST', { url: '' }],
       ['use-ai', 'POST', { url: 'http://127.0.0.1:1', model: 'small' }],
+      ['get-ai', 'POST', { model: 'small' }],
+      ['remove-ai-files', 'POST', {}],
       ['drop-ai', 'POST', {}],
       ['ask-ai-again', 'POST', {}],
     ],

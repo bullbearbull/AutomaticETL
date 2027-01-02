@@ -458,11 +458,15 @@ autoetl folder fix <document|table> ...   # correct a document's type or date, o
 
 What cannot be decided automatically is asked, and the answer is remembered: whether to join tables that have the same columns (`together` or `apart`; joined rows keep their file name in the `원본_파일` column, and later files with the same columns follow the answer), what to do with Excel files that look like forms or reports (`table`, `document`, or `leave`), and whether to drop files that are gone from the folder (`remove` or `keep`).
 
-**Labels and a local AI.** Documents get a type (contract, quote, invoice or receipt, minutes, report, resume, official letter, policy, manual, letter) and a date. What is plainly written, such as the title or a labelled date, is set by rules without any AI. For the rest, and for hard-to-read table and column names such as `CUST_NM`, you can ask a model in [Ollama](https://ollama.com) or llama-server running on this computer. No AI is used until you choose one, and everything else works without it. Names are written in Korean.
+**Labels and a local AI.** Documents get a type (contract, quote, invoice or receipt, minutes, report, resume, official letter, policy, manual, letter) and a date. What is plainly written, such as the title or a labelled date, is set by rules without any AI. For the rest, and for hard-to-read table and column names such as `CUST_NM`, you can ask an AI on this computer: a model in a running [Ollama](https://ollama.com) or llama-server, or one downloaded right here. No AI is used until you choose one, and everything else works without it. Names are written in Korean.
+
+The **내 자료** (My files) tab asks whether to use an AI it finds running. If there is none, open **AI 고르기** (Choose an AI) to download one. Labels are then put on in the background while the screen is open. Suggestions are listed for you to confirm together, and any label can be corrected in place. The commands are:
 
 ```bash
 autoetl folder ai                         # show running AI servers and the model that fits this computer's memory
-autoetl folder ai --use gemma4:e2b-it-qat # choose a model (turn off: --off, other port: --url)
+autoetl folder ai --get e2b               # download and use (e4b, e2b, 0.8b; default: what fits the memory)
+autoetl folder ai --use gemma4:e2b-it-qat # use a model of a running server (other port: --url)
+autoetl folder ai --off                   # stop using an AI (also remove the downloaded files: --remove)
 autoetl folder label                      # ask the AI about what rules could not decide
 autoetl folder accept                     # use every type and date the AI suggested
 autoetl folder fix contracts/acme.docx --type contract --date 2031-03-05
@@ -471,6 +475,7 @@ autoetl folder fix cust_mst --column CUST_NM --name "고객 이름" --mask
 
 - **Gemma 4 (E2B from 8 GB of memory, E4B from 16 GB)** labels document types and dates, tables, and columns. Everything is asked twice, used only when both answers agree, and marked `AI가 붙임` (added by AI). When the two answers about a document's type differ, you are asked.
 - **Other models, such as Qwen3.5 0.8B,** only suggest document types and dates. They are used after you confirm them on the screen or with `accept` or `answer`.
+- **Downloaded AI**: models come from Hugging Face (E4B 5.2 GB, E2B 3.3 GB, Qwen3.5 0.8B 0.6 GB) and the program from the GitHub releases of [llama.cpp](https://github.com/ggml-org/llama.cpp) (16–28 MB). Nothing is downloaded until you press the button or use `--get`, and files are used only when they match the pinned hashes. An interrupted download goes on next time. The model runs only while there is something to ask. This works on Windows, macOS (Apple Silicon), and Linux (glibc 2.34 or later); on an Intel Mac, install Ollama instead. Files are kept in `autoetl/ai` inside your user data folder, and `AUTOETL_AI_DIR` changes the place.
 - **Labels are for display only.** Table and column names in the DB stay as they are. Your own corrections always come first, and also apply to documents of the same series and to columns with the same title.
 - **The AI can only add masked columns.** If the readable name it gives matches a personal-data rule, that column is masked too. It cannot unmask what the rules masked. Because the model sees unmasked text and values, only models running at this computer's own address (`127.0.0.1`) are asked, and Ollama cloud models are refused.
 - The AI can be wrong. Dates are picked only from those written in the document, but may not be the date of the document itself.

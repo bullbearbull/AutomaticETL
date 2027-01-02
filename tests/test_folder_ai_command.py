@@ -16,8 +16,9 @@ from autoetl import cli
 from autoetl.folder import ai_choice, command, sync
 from autoetl.folder.lock import writer_lock
 from autoetl.folder.places import AiChoice, read_settings, workspace_for
-from autoetl.localai import servers
+from autoetl.localai import catalog, servers
 from tests._fake_ai import FakeServer, llama_server, ollama, serving
+from tests._fake_own_ai import fake_own_ai
 from tests._folder_helpers import write_docx
 
 _GIB = 1024**3
@@ -47,8 +48,9 @@ def fake() -> Iterator[FakeServer]:
 @pytest.fixture
 def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeServer) -> Path:
     monkeypatch.setenv("AUTOETL_FOLDERS_DIR", str(tmp_path / "stores"))
+    monkeypatch.setenv("AUTOETL_AI_DIR", str(tmp_path / "ai"))
     monkeypatch.setattr(servers, "OLLAMA_URL", fake.url)
-    monkeypatch.setattr(servers, "LLAMA_SERVER_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(servers, "LLAMA_SERVER_URLS", ("http://127.0.0.1:9",))
     real = sync.FolderSync
 
     def quick(workspace: object, *, mask_personal: bool) -> object:
@@ -247,3 +249,38 @@ def test_a_damaged_choice_is_read_as_none(folder: Path, tmp_path: Path) -> None:
         settings.write_text(json.dumps({**saved, "ai": broken}), encoding="utf-8")
         assert read_settings().ai is None
         assert read_settings().folder == folder.resolve()
+
+
+def test_an_ai_can_be_downloaded_used_and_removed(
+    folder: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(ai_choice, "memory_bytes", lambda: 8 * _GIB)
+    monkeypatch.setattr(command, "memory_bytes", lambda: 8 * _GIB)
+    with fake_own_ai(tmp_path / "ai", monkeypatch):
+        assert _run("ai") == 0
+        said = capsys.readouterr().out
+        assert "Gemma 4 E2B (메모리에 맞음): 문서와 표의 이름표, 0.0GB" in said
+        assert _run("ai", "--get", "없는 모델") == 1
+        assert "내려받을 수 있는 모델이 아닙니다" in capsys.readouterr().err
+        assert _run("ai", "--get") == 0
+        said, told = capsys.readouterr()
+        assert "쓰는 AI: Gemma 4 E2B (내려받은 AI)" in said
+        assert "Gemma 4 E2B 받는 중 100%" in told
+        assert _run("ai") == 0
+        said = capsys.readouterr().out
+        assert "쓰는 AI: Gemma 4 E2B (내려받은 AI)" in said
+        assert "이름표, 받아 둠" in said
+        assert _run("label") == 0
+        assert "글.docx: [계약서(AI가 붙임)" in capsys.readouterr().out
+        assert _run("ai", "--remove") == 0
+        assert "지웠습니다" in capsys.readouterr().out
+        assert read_settings().ai is None
+        assert not list((tmp_path / "ai" / "models").iterdir())
+        monkeypatch.setattr(catalog, "program", lambda: None)
+        assert _run("ai") == 0
+        assert "내려받아 쓸 수 있는 AI" not in capsys.readouterr().out
+        assert _run("ai", "--get") == 1
+    assert folder.exists()

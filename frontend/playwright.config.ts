@@ -96,6 +96,8 @@ export default defineConfig({
       AUTOETL_HISTORY_DIR: HISTORY_DIR,
       AUTOETL_MASKING_KEY_FILE: MASKING_KEY_FILE,
       AUTOETL_FOLDERS_DIR: FOLDERS_DIR,
+      // Nothing is downloaded in the tests; an AI the user downloaded is left alone.
+      AUTOETL_AI_DIR: join(FOLDERS_DIR, 'ai'),
     },
   },
 });

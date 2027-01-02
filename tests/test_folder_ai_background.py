@@ -25,10 +25,11 @@ from autoetl.folder.places import (
     workspace_for,
 )
 from autoetl.folder.watch import FolderWatcher
-from autoetl.localai import LocalAiError, servers
+from autoetl.localai import LocalAiError, catalog, fetch, own, servers
 from autoetl.ui import create_ui_server
 from autoetl.ui.server import LocalParserUiServer
 from tests._fake_ai import FakeServer, ollama, serving
+from tests._fake_own_ai import FakeOwnAi, fake_own_ai
 from tests._folder_helpers import write_docx
 
 _WAIT_SECONDS = 60
@@ -70,14 +71,21 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeServer) ->
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("AUTOETL_FOLDERS_DIR", str(tmp_path / "stores"))
+    monkeypatch.setenv("AUTOETL_AI_DIR", str(tmp_path / "ai"))
     monkeypatch.setattr(servers, "OLLAMA_URL", fake.url)
-    monkeypatch.setattr(servers, "LLAMA_SERVER_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(servers, "LLAMA_SERVER_URLS", ("http://127.0.0.1:9",))
     monkeypatch.setattr(watch, "FolderSync", partial(sync.FolderSync, settle_seconds=0.0))
     folder = default_folder()
     folder.mkdir(parents=True)
     write_docx(folder / "가.docx", "가나상사와 2031-03-05에 맺음")
     write_docx(folder / "나.docx", "지어낸 글")
     return folder
+
+
+@pytest.fixture
+def own_ai(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeOwnAi]:
+    with fake_own_ai(tmp_path / "ai", monkeypatch) as made:
+        yield made
 
 
 @pytest.fixture
@@ -122,6 +130,8 @@ def test_labels_are_put_on_in_the_background(
         "model": "",
         "decided": False,
         "asking": None,
+        "getting": None,
+        "spare_bytes": 0,
         "notice": "",
     }
     assert not fake.asked
@@ -385,6 +395,17 @@ def test_the_screen_chooses_an_ai_and_corrects_labels(
     assert read_settings().ai_decided
 
 
+def test_an_ai_can_be_downloaded_and_removed_from_the_screen(
+    ui: LocalParserUiServer, own_ai: FakeOwnAi
+) -> None:
+    offered = _ask(ui, "offer-ai", {})[1]["downloads"]
+    assert [one["name"] for one in offered] == [own_ai.full.title, own_ai.small.title]
+    status, view = _ask(ui, "get-ai", {"model": own_ai.small.title})
+    assert (status, view["ai"]["state"]) == (200, "getting")
+    assert _ask(ui, "drop-ai", {})[0] == 200
+    assert _ask(ui, "remove-ai-files", {})[1]["ai"]["spare_bytes"] == 0
+
+
 def test_a_request_about_the_ai_that_cannot_be_done_says_why(ui: LocalParserUiServer) -> None:
     _until(lambda: _ask(ui, "")[1]["state"] == "ready")
     place = {"folder": _ask(ui, "")[1]["folder"]}
@@ -402,3 +423,147 @@ def test_a_request_about_the_ai_that_cannot_be_done_says_why(ui: LocalParserUiSe
         status, answer = _ask(ui, action, body)
         assert (status, why in answer["error"]) == (422, True), answer
     assert not read_settings().ai_decided
+
+
+# 내려받아 쓰는 AI
+
+
+def test_an_ai_is_downloaded_and_then_labels(
+    watcher: FolderWatcher, folder: Path, own_ai: FakeOwnAi
+) -> None:
+    offered = {one.name: one for one in watcher.offer_ai().downloads}
+    assert offered[own_ai.full.title].is_full
+    assert not offered[own_ai.small.title].is_full
+    size = offered[own_ai.full.title].left_bytes
+    assert size == own.total_bytes(own_ai.full)
+    watcher.get_ai(own_ai.full.title)
+    assert _ai(watcher) == {
+        "state": "getting",
+        "model": own_ai.full.title,
+        "decided": True,
+        "asking": None,
+        "getting": {"done_bytes": 0, "total_bytes": size},
+        "spare_bytes": 0,
+        "notice": "",
+    }
+    watcher.start()
+    _until(lambda: _labeled(watcher, "나.docx"))
+    _until(lambda: _ai(watcher)["state"] == "ready")
+    assert _documents(watcher)["나.docx"]["type"] == {"value": "계약서", "made_by": "ai"}
+    assert _ai(watcher)["spare_bytes"] == 0
+    left = {one.name: one.left_bytes for one in watcher.offer_ai().downloads}
+    assert left[own_ai.full.title] == 0
+
+    # 새 파일이 들어오면 다시 켜서 묻는다. 다시 받지는 않는다.
+    asked = len(own_ai.files.asked)
+    write_docx(folder / "다.docx", "또 지어낸 글")
+    _until(lambda: _labeled(watcher, "다.docx"))
+    assert len(own_ai.files.asked) == asked
+
+    watcher.drop_ai()
+    assert _ai(watcher)["spare_bytes"] > 0
+    watcher.remove_ai_files()
+    assert _ai(watcher)["spare_bytes"] == 0
+
+
+def _labeled(watcher: FolderWatcher, path: str) -> bool:
+    return bool(_documents(watcher).get(path, {}).get("type"))
+
+
+def test_a_download_that_fails_goes_on_later(watcher: FolderWatcher, own_ai: FakeOwnAi) -> None:
+    ai = watcher._ai
+    own_ai.files.most = 0
+    watcher.get_ai("0.8b")
+    ai.work_once()
+    assert _ai(watcher)["state"] == "stopped"
+    assert "이어서" in _ai(watcher)["notice"]
+    assert ai._rest_seconds() == 30.0
+    own_ai.files.most = None
+    seen: list[dict[str, Any]] = []
+    get = own.get
+
+    def watched(model: Any, telling: Any) -> bool:
+        def tell(done: int, total: int) -> bool:
+            going_on: bool = telling(done, total)
+            seen.append(_ai(watcher))
+            return going_on
+
+        return get(model, tell)
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(own, "get", watched)
+        ai.work_once()
+    # 앞서 실패한 까닭보다 지금 얼마나 받았는지를 보인다.
+    assert {one["state"] for one in seen} == {"getting"}
+    assert seen[-1]["getting"]["done_bytes"] == seen[-1]["getting"]["total_bytes"]
+    assert _ai(watcher)["state"] == "ready"
+
+
+def test_a_download_stops_when_it_is_not_wanted_any_more(
+    watcher: FolderWatcher, own_ai: FakeOwnAi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watcher.get_ai(own_ai.full.title)
+    get = own.get
+
+    def dropped(model: Any, telling: Any) -> bool:
+        watcher.drop_ai()
+        return get(model, telling)
+
+    monkeypatch.setattr(own, "get", dropped)
+    watcher._ai.work_once()
+    assert not own.is_here(own_ai.full)
+    assert _ai(watcher)["state"] == "off"
+
+
+def test_another_ai_chosen_while_one_is_checked_is_downloaded_too(
+    watcher: FolderWatcher, own_ai: FakeOwnAi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watcher.look_once()
+    watcher.get_ai(own_ai.full.title)
+    check = fetch._sha256
+    seen: list[dict[str, Any]] = []
+
+    def checked(path: Path) -> str:
+        if path.name.startswith(own_ai.full.download.file) and not seen:
+            watcher.get_ai(own_ai.small.title)
+            seen.append(_ai(watcher))
+        return check(path)
+
+    monkeypatch.setattr(fetch, "_sha256", checked)
+    watcher._ai.work_once()
+    # 앞서 고른 것의 크기를 새로 고른 것처럼 보이지 않는다.
+    assert seen[0]["model"] == own_ai.small.title
+    assert seen[0]["getting"] == {
+        "done_bytes": own_ai.program.size_bytes,
+        "total_bytes": own.total_bytes(own_ai.small),
+    }
+    assert own.is_here(own_ai.full)
+    assert own.is_here(own_ai.small)
+    assert _ai(watcher)["state"] == "ready"
+
+
+def test_files_that_were_removed_are_not_downloaded_by_themselves(
+    watcher: FolderWatcher, own_ai: FakeOwnAi
+) -> None:
+    watcher.get_ai("e2b")
+    watcher._ai.work_once()
+    own.remove()
+    asked = len(own_ai.files.asked)
+    watcher.look_once()
+    watcher._ai.work_once()
+    assert "파일이 없습니다" in _ai(watcher)["notice"]
+    assert len(own_ai.files.asked) == asked
+
+
+def test_only_known_models_are_downloaded(
+    watcher: FolderWatcher, own_ai: FakeOwnAi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(LocalAiError, match=own_ai.full.title):
+        watcher.get_ai("http://example.com/a.gguf")
+    assert not read_settings().ai_decided
+    # 앞선 판에서 고른 모델이 목록에서 빠졌어도 화면은 나온다.
+    choose_ai(AiChoice("own", "없어진 모델"))
+    watcher._ai.work_once()
+    assert _ai(watcher)["state"] == "stopped"
+    monkeypatch.setattr(catalog, "program", lambda: None)
+    assert watcher.offer_ai().downloads == ()

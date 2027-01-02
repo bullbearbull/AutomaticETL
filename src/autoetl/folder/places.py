@@ -21,14 +21,23 @@ from autoetl.user_dirs import config_dir
 
 _SETTINGS_FILE = "settings.json"
 _SETTINGS_WAIT_SECONDS = 5.0
+OWN_AI = "own"
 
 
 @dataclass(frozen=True)
 class AiChoice:
-    """사용자가 쓰기로 한 이 컴퓨터의 AI. 서버의 주소와 모델 이름이다."""
+    """사용자가 쓰기로 한 이 컴퓨터의 AI. 서버의 주소와 모델 이름이다.
+
+    이 프로그램이 내려받아 직접 켜는 모델이면 주소 자리에 ``OWN_AI``를 적는다.
+    """
 
     url: str
     model: str
+
+    @property
+    def is_own(self) -> bool:
+        """내려받아 직접 켜는 모델인가."""
+        return self.url == OWN_AI
 
 
 @dataclass(frozen=True)
@@ -207,6 +216,7 @@ def open_folder(folder: Path | None = None) -> tuple[Workspace, FolderSettings]:
 
 
 __all__ = [
+    "OWN_AI",
     "AiChoice",
     "FolderSettings",
     "Workspace",

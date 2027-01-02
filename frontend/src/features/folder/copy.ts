@@ -138,6 +138,21 @@ export const aiCopy = {
   change: '다른 모델 쓰기',
   stop: '그만 쓰기',
   retry: '다시 하기',
+  // 내려받아 쓰는 AI
+  download: '이 컴퓨터의 AI 받기',
+  downloadLead: '내려받아서 이 프로그램이 직접 켜요. 물어볼 것이 있을 때만 켜고, 다 물으면 꺼요.',
+  downloadModel: '받을 모델',
+  get: (size: string) => `이 컴퓨터의 AI 받기 (${size})`,
+  useDownloaded: '받아 둔 AI 쓰기',
+  sizeToGet: (size: string) => `${size} 받기`,
+  isHere: '받아 둠',
+  fits: '추천',
+  getting: (done: string, total: string, percent: number) => `AI를 받는 중이에요 · ${total} 중 ${done} (${percent}%)`,
+  gettingLabel: 'AI를 받은 정도',
+  gettingHint: '창을 닫아도 프로그램이 켜져 있으면 계속 받아요. 프로그램을 끄면 다음에 이어서 받아요.',
+  stopGetting: '그만 받기',
+  spare: (size: string) => `내려받아 두고 쓰지 않는 AI 파일이 ${size} 있어요.`,
+  remove: '쓰지 않는 파일 지우기',
 } as const;
 
 /** Button text by the answer's value; an answer added later keeps the server's label. */

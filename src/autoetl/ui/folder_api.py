@@ -85,7 +85,9 @@ FOLDER_ACTIONS: Mapping[str, Callable[[FolderWatcher, _Request], dict[str, Any] 
     "correct-table": _correct_table,
     "offer-ai": lambda watcher, req: asdict(watcher.offer_ai(_text(req, "url", ""))),
     "use-ai": lambda watcher, req: watcher.use_ai(_text(req, "url"), _text(req, "model")),
+    "get-ai": lambda watcher, req: watcher.get_ai(_text(req, "model")),
     "drop-ai": lambda watcher, _req: watcher.drop_ai(),
+    "remove-ai-files": lambda watcher, _req: watcher.remove_ai_files(),
     "ask-ai-again": lambda watcher, _req: watcher.ask_again(),
 }
 

@@ -10,8 +10,19 @@ from dataclasses import asdict
 
 from autoetl.core.errors import InputError
 from autoetl.error_reporting import report_current_exception
-from autoetl.folder.ai_choice import advised, choice_for, is_full, labeler_for, memory_bytes
+from autoetl.folder.ai_choice import (
+    Advice,
+    advised,
+    choice_for,
+    downloads,
+    is_full,
+    labeler_for,
+    memory_bytes,
+    own_choice,
+    own_model,
+)
 from autoetl.folder.places import (
+    AiChoice,
     FolderSettings,
     Workspace,
     change_settings,
@@ -31,7 +42,7 @@ from autoetl.folder.report import (
 )
 from autoetl.folder.state import shown
 from autoetl.folder.sync import FolderSync, SyncResult
-from autoetl.localai import running_servers
+from autoetl.localai import own, running_servers
 
 _MAKERS = {"rule": "", "ai": "AI가 붙임", "user": "직접 정함"}
 _LABEL_QUESTIONS = ("type", "date")
@@ -164,11 +175,33 @@ def _size(size_bytes: int) -> str:
     return f", {size_bytes / 1e9:.1f}GB" if size_bytes else ""
 
 
+def _jobs(is_full: bool) -> str:
+    return "문서와 표의 이름표" if is_full else "문서의 종류와 날짜 추천만"
+
+
+def _chosen(choice: AiChoice | None) -> str:
+    if choice is None:
+        return "없음"
+    return f"{choice.model} ({'내려받은 AI' if choice.is_own else choice.url})"
+
+
+def _show_downloads(advice: Advice) -> None:
+    offered = downloads(advice)
+    if not offered:
+        return
+    print("\n내려받아 쓸 수 있는 AI")
+    for model in offered:
+        mark = " (메모리에 맞음)" if model.is_suggested else ""
+        here = _size(model.left_bytes) or ", 받아 둠"
+        print(f"  {model.name}{mark}: {_jobs(model.is_full)}{here}")
+    print("  받아서 쓰기: autoetl folder ai --get")
+
+
 def _show_ai() -> None:
-    """켜져 있는 서버와 모델을 보여 준다."""
+    """켜져 있는 서버와 모델, 내려받을 수 있는 모델을 보여 준다."""
     chosen = read_settings().ai
-    print(f"쓰는 AI: {chosen.model} ({chosen.url})" if chosen else "쓰는 AI: 없음")
-    servers = running_servers(chosen.url if chosen else "")
+    print(f"쓰는 AI: {_chosen(chosen)}")
+    servers = running_servers("" if chosen is None or chosen.is_own else chosen.url)
     for server in servers:
         print(f"\n{server.title} ({server.url})")
         for model in server.models():
@@ -178,24 +211,54 @@ def _show_ai() -> None:
             if not server.can_answer(model):
                 print(f"  {model.name}: 물음에 답하는 모델이 아니라 쓸 수 없음")
                 continue
-            jobs = "문서와 표의 이름표" if is_full(model) else "문서의 종류와 날짜 추천만"
-            print(f"  {model.name}: {jobs}{_size(model.size_bytes)}")
+            print(f"  {model.name}: {_jobs(is_full(model))}{_size(model.size_bytes)}")
     if not servers:
         print("\n켜져 있는 Ollama나 llama-server가 없습니다.")
     advice = advised(memory_bytes())
+    _show_downloads(advice)
     print(f"\n이 컴퓨터의 메모리에 맞는 모델: {advice.title}")
     print(f"  Ollama에 내려받기: ollama pull {advice.ollama_name}")
     print(f"  쓰기: autoetl folder ai --use {advice.ollama_name}")
 
 
+def _get_ai(name: str) -> AiChoice:
+    """이 컴퓨터의 AI를 내려받는다. 멈춰도 받은 데까지는 남는다."""
+    model = own_model(name or advised(memory_bytes()).title)
+    own.want(model)
+    told = -1
+
+    def tell(done: int, total: int) -> bool:
+        nonlocal told
+        percent = done * 100 // total
+        if percent != told:
+            told = percent
+            print(
+                f"\r{model.title} 받는 중 {percent}% ({done / 1e9:.1f}/{total / 1e9:.1f}GB)",
+                end="",
+                file=sys.stderr,
+                flush=True,
+            )
+        return True
+
+    try:
+        own.get(model, tell)
+    finally:
+        if told >= 0:
+            print(file=sys.stderr)
+    return own_choice(model)
+
+
 def _set_ai(args: argparse.Namespace) -> None:
-    if args.off:
+    if args.off or args.remove:
         choose_ai(None)
+        if args.remove:
+            own.remove()
+            print("내려받아 둔 AI를 지웠습니다.")
         print("AI를 쓰지 않습니다. 붙여 둔 이름표는 그대로 있습니다.")
-    elif args.use:
-        choice = choice_for(args.use, args.url)
+    elif args.use or args.get is not None:
+        choice = choice_for(args.use, args.url) if args.use else _get_ai(args.get)
         choose_ai(choice)
-        print(f"쓰는 AI: {choice.model} ({choice.url})")
+        print(f"쓰는 AI: {_chosen(choice)}")
         print("이름표 붙이기: autoetl folder label")
     else:
         _show_ai()
@@ -219,12 +282,12 @@ def _fix(sync: FolderSync, args: argparse.Namespace) -> None:
 
 def _label(workspace: Workspace, settings: FolderSettings) -> None:
     """AI에게 묻는 동안 무엇을 묻는지 알린다. 멈춰도 그때까지 붙인 것은 남는다."""
-    labeler = labeler_for(workspace, settings)
 
     def tell(about: str, number: int, total: int) -> None:
         print(f"AI에게 묻는 중 {number}/{total}: {about}", file=sys.stderr)
 
-    result = labeler.run(telling=tell)
+    with labeler_for(workspace, settings) as labeler:
+        result = labeler.run(telling=tell)
     if result.busy:
         raise InputError("다른 창이나 프로그램이 이미 AI에게 묻고 있습니다.")
     if result.trouble:

@@ -94,11 +94,15 @@ export interface FolderReport {
 
 /** The AI on this computer that puts labels on in the background. */
 export interface FolderAi {
-  state: 'off' | 'ready' | 'asking' | 'stopped';
+  state: 'off' | 'getting' | 'ready' | 'asking' | 'stopped';
   model: string;
   /** False until the user has said once whether to use an AI. */
   decided: boolean;
   asking: { about: string; number: number; total: number } | null;
+  /** How much of the AI is on this computer already. */
+  getting: { done_bytes: number; total_bytes: number } | null;
+  /** Size of the downloaded files that are not in use. */
+  spare_bytes: number;
   /** Why it stopped. */
   notice: string;
 }
@@ -124,11 +128,23 @@ export interface AiChoice {
   model: string;
 }
 
+/** A model this program can download and run by itself. */
+export interface OfferedDownload {
+  name: string;
+  /** What is still to be downloaded; 0 when everything is here. */
+  left_bytes: number;
+  is_full: boolean;
+  /** Fits the memory of this computer. */
+  is_suggested: boolean;
+}
+
 /** The AI servers running on this computer and which model fits its memory. */
 export interface AiOffer {
   servers: readonly OfferedServer[];
   suggested: AiChoice | null;
   advice: { title: string; ollama_name: string };
+  /** Empty on a computer no downloaded AI can run on. */
+  downloads: readonly OfferedDownload[];
 }
 
 export interface FolderView {
@@ -249,6 +265,16 @@ export function offerAi(url = '', options: RequestOptions = {}): Promise<AiOffer
 
 export function startAi(choice: AiChoice, options: RequestOptions = {}): Promise<FolderView> {
   return act('use-ai', choice, options);
+}
+
+/** Downloads a model and uses it from then on; one that is here already is used at once. */
+export function getAi(model: string, options: RequestOptions = {}): Promise<FolderView> {
+  return act('get-ai', { model }, options);
+}
+
+/** Removes the downloaded files that are not in use. */
+export function removeAiFiles(options: RequestOptions = {}): Promise<FolderView> {
+  return act('remove-ai-files', {}, options);
 }
 
 /** Stops using an AI, or says that none is wanted. Labels stay as they are. */
