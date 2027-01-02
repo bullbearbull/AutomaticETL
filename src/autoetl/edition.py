@@ -17,6 +17,11 @@ def is_npm_edition() -> bool:
     return os.environ.get(EDITION_ENV) == "npm"
 
 
+def own_command() -> str:
+    """안내 글에 적을, 이 프로그램을 켜는 명령."""
+    return "npx automatics" if is_npm_edition() else "autoetl"
+
+
 def optional_package_hint(packages: str) -> str:
     """선택 의존성 `packages`(pip에 적는 그대로)를 쓰는 방법 한 줄."""
     if is_npm_edition():

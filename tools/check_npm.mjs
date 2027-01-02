@@ -7,98 +7,16 @@
 // 컴퓨터에 맞는 묶음을 고르는 것까지 확인된다. 올린 뒤의 확인에 쓰는 `npm-dist/locked`로도
 // 설치해 본다. Node의 기본 모듈만 쓴다.
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { gunzipSync } from 'node:zlib';
 
-const WINDOWS = process.platform === 'win32';
+import { WINDOWS, fail, npmEnv, openRegistry, run } from './npm_registry.mjs';
+
 const WAIT_MS = 120_000;
 const SAMPLES = path.join(import.meta.dirname, '../frontend/public/samples');
 const sample = (name) => path.join(SAMPLES, name);
-
-function fail(message) {
-  throw new Error(message);
-}
-
-/** .tgz 안의 package/package.json. tar의 머리글 512바이트에 이름과 8진수 크기가 있다. */
-function readManifest(tgz) {
-  const tar = gunzipSync(tgz);
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    const name = tar.toString('utf8', offset, offset + 100).split('\0', 1)[0];
-    const size = Number.parseInt(tar.toString('ascii', offset + 124, offset + 136), 8) || 0;
-    if (name === 'package/package.json') {
-      return JSON.parse(tar.toString('utf8', offset + 512, offset + 512 + size));
-    }
-    offset += 512 + Math.ceil(size / 512) * 512;
-  }
-  return fail('package.json이 없다');
-}
-
-/** `folder`의 .tgz를 보여 주는 읽기 전용 npm 저장소를 연다. */
-async function openRegistry(folder) {
-  const packages = new Map();
-  const files = new Map();
-  for (const file of readdirSync(folder).filter((name) => name.endsWith('.tgz'))) {
-    const tgz = readFileSync(path.join(folder, file));
-    const manifest = readManifest(tgz);
-    const integrity = `sha512-${createHash('sha512').update(tgz).digest('base64')}`;
-    const base = path.posix.basename(manifest.name);
-    const tarball = `/${manifest.name}/-/${base}-${manifest.version}.tgz`;
-    files.set(tarball, tgz);
-    packages.set(`/${manifest.name}`, { manifest, tarball, integrity });
-  }
-  const server = createServer((request, response) => {
-    const url = decodeURIComponent(request.url);
-    const found = packages.get(url);
-    if (files.has(url)) {
-      response.end(files.get(url));
-    } else if (found) {
-      const { manifest, integrity } = found;
-      const tarball = `http://127.0.0.1:${server.address().port}${found.tarball}`;
-      response.setHeader('content-type', 'application/json');
-      response.end(
-        JSON.stringify({
-          name: manifest.name,
-          'dist-tags': { latest: manifest.version },
-          versions: { [manifest.version]: { ...manifest, dist: { tarball, integrity } } },
-        }),
-      );
-    } else {
-      response.statusCode = 404;
-      response.end('{}');
-    }
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const launcher = packages.get('/automatics') ?? fail('automatics 묶음이 없다');
-  return {
-    version: launcher.manifest.version,
-    names: [...packages.keys()].map((name) => name.slice(1)),
-    wanted: Object.keys(launcher.manifest.optionalDependencies),
-    url: `http://127.0.0.1:${server.address().port}`,
-    close: () => server.close(),
-  };
-}
-
-/** 이 스크립트의 시험용 저장소도 답해야 하므로 끝나기를 비동기로 기다린다. */
-function run(command, args, options = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (text) => (stdout += text));
-    child.stderr.setEncoding('utf8').on('data', (text) => (stderr += text));
-    child.on('error', reject);
-    child.on('close', (code) => {
-      if (code === 0) resolve(stdout);
-      else reject(new Error(`${path.basename(command)} ${args.join(' ')}: ${code}\n${stderr}`));
-    });
-  });
-}
 
 /** 인자 없이 켜면 화면이 열리는지, 토큰이 없으면 막는지, Ctrl+C로 꺼지는지 본다. */
 async function checkScreen(launcher, env) {
@@ -145,19 +63,11 @@ async function check(folder) {
     const missing = registry.wanted.filter((name) => !registry.names.includes(name));
     if (missing.length > 0) fail(`묶음이 없다: ${missing.join(', ')}`);
     const env = {
-      ...process.env,
-      npm_config_registry: registry.url,
-      npm_config_cache: path.join(work, 'cache'),
-      npm_config_prefix: path.join(work, 'global'),
-      npm_config_update_notifier: 'false',
-      npm_config_audit: 'false',
-      npm_config_fund: 'false',
+      ...npmEnv(registry, work),
       AUTOETL_HISTORY_DIR: path.join(work, 'history'),
       AUTOETL_MASKING_KEY_FILE: path.join(work, 'masking_key.json'),
       // 브라우저를 여는 대신 아무 일도 하지 않는다.
       BROWSER: 'true',
-      NO_PROXY: '127.0.0.1',
-      no_proxy: '127.0.0.1',
     };
     const npm = (args) => run('npm', args, { env, cwd: work, shell: WINDOWS });
 

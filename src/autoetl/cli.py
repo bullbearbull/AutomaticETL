@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from autoetl import __version__
+from autoetl.agents.arguments import add_agent_commands
 from autoetl.contracts import Purpose
 from autoetl.core.pipeline import InputError
 from autoetl.error_reporting import init_error_reporting, report_current_exception
@@ -1440,6 +1441,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     add_folder_command(subparsers)
+    add_agent_commands(subparsers)
 
     key_cmd = subparsers.add_parser("key", help="로컬 ETL 마스킹 키 상태 조회 및 백업·이전")
     key_subparsers = key_cmd.add_subparsers(dest="key_command", required=True)
@@ -1466,6 +1468,14 @@ def main(argv: list[str] | None = None) -> int:
         from autoetl.folder.command import run_folder_command
 
         return run_folder_command(args)
+    if args.command == "mcp":
+        from autoetl.agents.command import run_mcp_command
+
+        return run_mcp_command(args)
+    if args.command == "agent":
+        from autoetl.agents.connect_command import run_agent_command
+
+        return run_agent_command(args)
     if args.command == "key":
         return _run_key(args)
     if args.command == "parse":

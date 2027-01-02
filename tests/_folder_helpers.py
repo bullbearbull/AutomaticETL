@@ -92,12 +92,17 @@ FORM = [
 ]
 
 
-def write_docx(path: Path, text: str) -> Path:
+def write_docx(path: Path, text: str, table: Sequence[Sequence[str]] = ()) -> Path:
+    def cell(value: str) -> str:
+        return f"<w:tc><w:p><w:r><w:t>{value}</w:t></w:r></w:p></w:tc>"
+
+    rows = "".join(f"<w:tr>{''.join(map(cell, row))}</w:tr>" for row in table)
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr(
             "word/document.xml",
             '<?xml version="1.0" encoding="UTF-8"?>'
             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-            f"<w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>",
+            f"<w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+            f"{f'<w:tbl>{rows}</w:tbl>' if rows else ''}</w:body></w:document>",
         )
     return path

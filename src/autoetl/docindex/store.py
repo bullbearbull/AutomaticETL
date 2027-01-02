@@ -21,7 +21,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -682,7 +682,7 @@ def _extract_sections_from_parsed(doc: ParsedDocument, doc_id: str) -> list[_Dra
     return sections
 
 
-def _validate_readonly_sql(sql: str) -> str:
+def validate_readonly_sql(sql: str) -> str:
     """표 조회 SQL이 단일 읽기 전용 SELECT/WITH 문인지 `sqlglot` AST로 검증한다."""
     cleaned = sql.strip().rstrip(";").strip()
     if not cleaned:
@@ -780,11 +780,81 @@ def _infer_duckdb_col_type(values: Sequence[str]) -> tuple[str, list[Any]]:
     return "VARCHAR", [value.strip() or None for value in values]
 
 
+def _cells_of(row: _NamedRow) -> tuple[list[str], list[list[str]]]:
+    return json.loads(str(row["headers_json"])), json.loads(str(row["rows_json"]))
+
+
+def _column_titles(headers: Sequence[str], count: int) -> list[str]:
+    """제목이 비었거나 겹치는 열도 SQL에서 하나씩 가리킬 수 있게 이름을 붙인다."""
+    titles: list[str] = []
+    used: set[str] = set()
+    next_suffix: dict[str, int] = {}
+    for i in range(count):
+        name = (headers[i].strip() if i < len(headers) else "") or f"col_{i + 1}"
+        folded = name.translate(_DUCKDB_IDENTIFIER_FOLD)
+        if folded in used:
+            suffix = next_suffix.get(folded, 2)
+            while f"{folded}_{suffix}" in used:
+                suffix += 1
+            next_suffix[folded] = suffix + 1
+            name = f"{name}_{suffix}"
+            folded = f"{folded}_{suffix}"
+        used.add(folded)
+        titles.append(name)
+    return titles
+
+
+@contextlib.contextmanager
+def cells_as_table(
+    headers: Sequence[str], rows: Sequence[Sequence[str]]
+) -> Iterator[duckdb.DuckDBPyConnection]:
+    """추출 표의 칸을 격리 DuckDB의 표 `tbl`로 만든다. 수가 적힌 열은 수로 넣어 셈할 수 있다."""
+    count = max(len(headers), max(map(len, rows), default=0))
+    titles = _column_titles(headers, count)
+    typed = [
+        _infer_duckdb_col_type([row[i] if i < len(row) else "" for row in rows])
+        for i in range(count)
+    ]
+    conn = duckdb.connect()
+    try:
+        conn.execute("SET enable_external_access = false")
+        columns = ", ".join(
+            f"{quote_identifier(title)} {kind}"
+            for title, (kind, _) in zip(titles, typed, strict=True)
+        )
+        conn.execute(f"CREATE TABLE tbl ({columns})")
+        if rows:
+            marks = ", ".join("?" for _ in range(count))
+            values = [tuple(cells[r] for _, cells in typed) for r in range(len(rows))]
+            conn.executemany(f"INSERT INTO tbl VALUES ({marks})", values)
+        yield conn
+    finally:
+        conn.close()
+
+
+def _only_documents(
+    table: str, doc_id: str | None, among: Collection[str] | None
+) -> tuple[str, tuple[str, ...]]:
+    """고른 문서에서만 찾게 하는 SQL 조건과 그 값. 고르지 않았으면 비어 있다."""
+    if doc_id is not None:
+        return f"AND {table}.doc_id = ?", (doc_id,)
+    if among is not None:
+        chosen = json.dumps(list(among))
+        return f"AND {table}.doc_id IN (SELECT value FROM json_each(?))", (chosen,)
+    return "", ()
+
+
 class DocumentIndex:
     """VectorDB 없는 SQLite FTS5 + 목차 트리 + 원문 전체 + DuckDB 표 SQL 문서 인덱스."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, read_only: bool = False) -> None:
+        """색인을 연다. ``read_only``면 이미 있는 파일을 읽기만 하고 아무것도 만들지 않는다."""
         self._db_path = Path(db_path)
+        if read_only:
+            address = f"{self._db_path.resolve().as_uri()}?mode=ro"
+            self._conn = sqlite3.connect(address, uri=True)
+            self._conn.row_factory = sqlite3.Row
+            return
         if str(db_path) != ":memory:":
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(db_path))
@@ -1479,23 +1549,10 @@ class DocumentIndex:
         max_rows: int = 200,
     ) -> TableQueryResult:
         """지정한 추출 표를 격리 DuckDB 테이블(`tbl`)에 적재해 읽기 전용 SQL을 실행한다."""
-        row = self._conn.execute(
-            """
-            SELECT t.*, d.source_path
-            FROM doc_tables t
-            JOIN documents d ON d.doc_id = t.doc_id
-            WHERE t.table_uid = ?
-            """,
-            (table_uid,),
-        ).fetchone()
-        if row is None:
-            raise ParserInputError(f"추출 표를 찾을 수 없다: '{table_uid}'")
-
-        validated_sql = _validate_readonly_sql(sql)
-        headers: list[str] = json.loads(str(row["headers_json"]))
-        data_rows: list[list[str]] = json.loads(str(row["rows_json"]))
-        n_cols = max(len(headers), max((len(r) for r in data_rows), default=0))
-        if n_cols == 0:
+        row = self._table_row(table_uid)
+        validated_sql = validate_readonly_sql(sql)
+        headers, data_rows = _cells_of(row)
+        if not headers and not any(data_rows):
             return TableQueryResult(
                 table_uid=table_uid,
                 source_path=str(row["source_path"]),
@@ -1508,71 +1565,44 @@ class DocumentIndex:
                 sql_executed=validated_sql,
             )
 
-        # 중복/빈 헤더를 안전하게 유일화
-        unique_headers: list[str] = []
-        used_headers: set[str] = set()
-        next_suffix: dict[str, int] = {}
-        for i in range(n_cols):
-            name = (headers[i].strip() if i < len(headers) else "") or f"col_{i + 1}"
-            folded = name.translate(_DUCKDB_IDENTIFIER_FOLD)
-            if folded in used_headers:
-                suffix = next_suffix.get(folded, 2)
-                while f"{folded}_{suffix}" in used_headers:
-                    suffix += 1
-                next_suffix[folded] = suffix + 1
-                name = f"{name}_{suffix}"
-                folded = f"{folded}_{suffix}"
-            used_headers.add(folded)
-            unique_headers.append(name)
-
-        # 열별 수치 자동 판정으로 SUM/AVG/비교 SQL 바로 동작 지원
-        col_types: list[str] = []
-        typed_cols: list[list[Any]] = []
-        for col_idx in range(n_cols):
-            raw_col = [r[col_idx] if col_idx < len(r) else "" for r in data_rows]
-            c_type, c_vals = _infer_duckdb_col_type(raw_col)
-            col_types.append(c_type)
-            typed_cols.append(c_vals)
-
-        dcon = duckdb.connect(":memory:")
         try:
-            dcon.execute("SET enable_external_access = false")
-            col_defs = ", ".join(
-                f"{quote_identifier(h)} {t}" for h, t in zip(unique_headers, col_types, strict=True)
-            )
-            dcon.execute(f"CREATE TABLE tbl ({col_defs})")
-            if data_rows:
-                placeholders = ", ".join("?" for _ in range(n_cols))
-                transposed = [
-                    tuple(typed_cols[c][r] for c in range(n_cols)) for r in range(len(data_rows))
-                ]
-                dcon.executemany(f"INSERT INTO tbl VALUES ({placeholders})", transposed)
-
-            cursor = dcon.execute(validated_sql)
-            desc = cursor.description or []
-            out_cols = [str(col_desc[0]) for col_desc in desc]
-            fetched = cursor.fetchall()
-            total_matched = len(fetched)
-            cap = max(1, min(1000, int(max_rows)))
-            truncated = total_matched > cap
-            out_rows = [
-                ["" if cell is None else str(cell) for cell in rec] for rec in fetched[:cap]
-            ]
-            return TableQueryResult(
-                table_uid=table_uid,
-                source_path=str(row["source_path"]),
-                table_id=str(row["table_id"]),
-                page=int(row["page"]),
-                columns=out_cols,
-                rows=out_rows,
-                total_matched=total_matched,
-                truncated=truncated,
-                sql_executed=validated_sql,
-            )
+            with cells_as_table(headers, data_rows) as dcon:
+                cursor = dcon.execute(validated_sql)
+                desc = cursor.description or []
+                fetched = cursor.fetchall()
         except duckdb.Error as exc:
             raise ParserInputError(f"DuckDB 표 SQL 실행 오류: {exc}") from exc
-        finally:
-            dcon.close()
+        total_matched = len(fetched)
+        cap = max(1, min(1000, int(max_rows)))
+        return TableQueryResult(
+            table_uid=table_uid,
+            source_path=str(row["source_path"]),
+            table_id=str(row["table_id"]),
+            page=int(row["page"]),
+            columns=[str(col_desc[0]) for col_desc in desc],
+            rows=[["" if cell is None else str(cell) for cell in rec] for rec in fetched[:cap]],
+            total_matched=total_matched,
+            truncated=total_matched > cap,
+            sql_executed=validated_sql,
+        )
+
+    def table_cells(self, table_uid: str) -> tuple[list[str], list[list[str]]]:
+        """추출 표의 제목 칸과 나머지 칸에 적힌 글."""
+        return _cells_of(self._table_row(table_uid))
+
+    def _table_row(self, table_uid: str) -> _NamedRow:
+        row: _NamedRow | None = self._conn.execute(
+            """
+            SELECT t.*, d.source_path
+            FROM doc_tables t
+            JOIN documents d ON d.doc_id = t.doc_id
+            WHERE t.table_uid = ?
+            """,
+            (table_uid,),
+        ).fetchone()
+        if row is None:
+            raise ParserInputError(f"추출 표를 찾을 수 없다: '{table_uid}'")
+        return row
 
     def search_tables(
         self,
@@ -1580,42 +1610,29 @@ class DocumentIndex:
         *,
         top_k: int = 5,
         doc_id: str | None = None,
+        among: Collection[str] | None = None,
         synonyms: Mapping[str, Sequence[str]] | None = None,
     ) -> list[IndexedTableInfo]:
-        """질의와 관련된 추출 표 후보를 FTS5 BM25로 탐색한다."""
+        """질의와 관련된 추출 표 후보를 FTS5 BM25로 탐색한다. ``among``은 찾을 문서들이다."""
         top_k = max(0, top_k)
         terms = _expand_query_terms(query, synonyms)
         match_expr = build_fts5_match_expr(terms)
         if not match_expr:
             return []
-        if doc_id is not None:
-            rows = self._conn.execute(
-                """
-                SELECT t.*, d.source_path,
-                       bm25(tables_fts, 0.0, 3.0, 2.5, 1.0) AS rank_score
-                FROM tables_fts
-                JOIN doc_tables t ON t.table_uid = tables_fts.table_uid
-                JOIN documents d ON d.doc_id = t.doc_id
-                WHERE tables_fts MATCH ? AND t.doc_id = ?
-                ORDER BY rank_score
-                LIMIT ?
-                """,
-                (match_expr, doc_id, top_k),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                """
-                SELECT t.*, d.source_path,
-                       bm25(tables_fts, 0.0, 3.0, 2.5, 1.0) AS rank_score
-                FROM tables_fts
-                JOIN doc_tables t ON t.table_uid = tables_fts.table_uid
-                JOIN documents d ON d.doc_id = t.doc_id
-                WHERE tables_fts MATCH ?
-                ORDER BY rank_score
-                LIMIT ?
-                """,
-                (match_expr, top_k),
-            ).fetchall()
+        chosen, chosen_ids = _only_documents("t", doc_id, among)
+        rows = self._conn.execute(
+            f"""
+            SELECT t.*, d.source_path,
+                   bm25(tables_fts, 0.0, 3.0, 2.5, 1.0) AS rank_score
+            FROM tables_fts
+            JOIN doc_tables t ON t.table_uid = tables_fts.table_uid
+            JOIN documents d ON d.doc_id = t.doc_id
+            WHERE tables_fts MATCH ? {chosen}
+            ORDER BY rank_score
+            LIMIT ?
+            """,
+            (match_expr, *chosen_ids, top_k),
+        ).fetchall()
         return [self._row_to_table_info(r) for r in rows]
 
     def search(
@@ -1625,10 +1642,14 @@ class DocumentIndex:
         top_k: int = 5,
         candidate_k: int = 20,
         doc_id: str | None = None,
+        among: Collection[str] | None = None,
         reranker: CrossEncoderReranker | None = None,
         synonyms: Mapping[str, Sequence[str]] | None = None,
     ) -> EvidencePack:
-        """2단계 원문 리트리벌(0MB FTS5 BM25+목차 → 선택 초경량 CPU ONNX 리랭커 → EvidencePack)."""
+        """2단계 원문 리트리벌(0MB FTS5 BM25+목차 → 선택 초경량 CPU ONNX 리랭커 → EvidencePack).
+
+        ``doc_id``는 문서 하나, ``among``은 문서 여럿에서만 찾게 한다.
+        """
         t0 = time.perf_counter()
         top_k = max(0, top_k)
         candidate_k = max(0, candidate_k)
@@ -1636,36 +1657,22 @@ class DocumentIndex:
         match_expr = build_fts5_match_expr(query_terms)
         fetch_k = max(top_k, candidate_k)
 
+        chosen, chosen_ids = _only_documents("s", doc_id, among)
         rows: list[sqlite3.Row] = []
         if match_expr:
-            if doc_id is not None:
-                rows = self._conn.execute(
-                    """
-                    SELECT s.*, d.source_path,
-                           bm25(sections_fts, 0.0, 4.0, 2.5, 1.0) AS rank_score
-                    FROM sections_fts
-                    JOIN sections s ON s.section_id = sections_fts.section_id
-                    JOIN documents d ON d.doc_id = s.doc_id
-                    WHERE sections_fts MATCH ? AND s.doc_id = ?
-                    ORDER BY rank_score
-                    LIMIT ?
-                    """,
-                    (match_expr, doc_id, fetch_k),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    """
-                    SELECT s.*, d.source_path,
-                           bm25(sections_fts, 0.0, 4.0, 2.5, 1.0) AS rank_score
-                    FROM sections_fts
-                    JOIN sections s ON s.section_id = sections_fts.section_id
-                    JOIN documents d ON d.doc_id = s.doc_id
-                    WHERE sections_fts MATCH ?
-                    ORDER BY rank_score
-                    LIMIT ?
-                    """,
-                    (match_expr, fetch_k),
-                ).fetchall()
+            rows = self._conn.execute(
+                f"""
+                SELECT s.*, d.source_path,
+                       bm25(sections_fts, 0.0, 4.0, 2.5, 1.0) AS rank_score
+                FROM sections_fts
+                JOIN sections s ON s.section_id = sections_fts.section_id
+                JOIN documents d ON d.doc_id = s.doc_id
+                WHERE sections_fts MATCH ? {chosen}
+                ORDER BY rank_score
+                LIMIT ?
+                """,
+                (match_expr, *chosen_ids, fetch_k),
+            ).fetchall()
 
         # FTS5 결과가 비어 있으면 짧은 문자열/기호 질의를 위한 부분 일치 폴백
         stripped_query = query.strip()
@@ -1675,29 +1682,16 @@ class DocumentIndex:
                 stripped_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             )
             like_pat = f"%{escaped_query}%"
-            if doc_id is not None:
-                like_rows = self._conn.execute(
-                    r"""
-                    SELECT s.*, d.source_path, -0.5 AS rank_score
-                    FROM sections s
-                    JOIN documents d ON d.doc_id = s.doc_id
-                    WHERE s.doc_id = ?
-                      AND (s.title LIKE ? ESCAPE '\' OR s.full_text LIKE ? ESCAPE '\')
-                    LIMIT ?
-                    """,
-                    (doc_id, like_pat, like_pat, fetch_k),
-                ).fetchall()
-            else:
-                like_rows = self._conn.execute(
-                    r"""
-                    SELECT s.*, d.source_path, -0.5 AS rank_score
-                    FROM sections s
-                    JOIN documents d ON d.doc_id = s.doc_id
-                    WHERE s.title LIKE ? ESCAPE '\' OR s.full_text LIKE ? ESCAPE '\'
-                    LIMIT ?
-                    """,
-                    (like_pat, like_pat, fetch_k),
-                ).fetchall()
+            like_rows = self._conn.execute(
+                rf"""
+                SELECT s.*, d.source_path, -0.5 AS rank_score
+                FROM sections s
+                JOIN documents d ON d.doc_id = s.doc_id
+                WHERE (s.title LIKE ? ESCAPE '\' OR s.full_text LIKE ? ESCAPE '\') {chosen}
+                LIMIT ?
+                """,
+                (like_pat, like_pat, *chosen_ids, fetch_k),
+            ).fetchall()
             # %·_·\는 FTS 토큰에서 사라지므로 글자 일치가 있으면 그것을 우선한다.
             if not rows or like_rows:
                 rows = like_rows
@@ -1775,7 +1769,7 @@ class DocumentIndex:
 
         candidates.sort(key=lambda h: (h.final_score, h.bm25_score), reverse=True)
         table_hits = self.search_tables(
-            query, top_k=min(5, top_k), doc_id=doc_id, synonyms=synonyms
+            query, top_k=min(5, top_k), doc_id=doc_id, among=among, synonyms=synonyms
         )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
