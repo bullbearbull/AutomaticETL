@@ -315,8 +315,9 @@ def test_a_wide_row_is_shortened_or_refused(desk: AgentDesk) -> None:
     assert size_of(found) <= PAGE_BYTES + 100
     assert found["rows"][0][0].endswith("…(모두 1,000자)")
     assert found["rows"][1] == ["나"] * 300
+    too_wide = wide.format(", ".join(["글"] * 900))
     with pytest.raises(ToolError, match="열이 900개라"):
-        desk.call("query_tables", sql=wide.format(", ".join(["글"] * 900)))
+        desk.call("query_tables", sql=too_wide)
 
 
 @pytest.mark.parametrize(
