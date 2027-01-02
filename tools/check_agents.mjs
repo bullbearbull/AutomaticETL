@@ -155,6 +155,9 @@ function makeHome(work, registry, model) {
     ANTHROPIC_API_KEY: 'none',
     ENABLE_TOOL_SEARCH: 'false',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    // 한 번만 묻는 `claude -p`는 늦게 켜지는 서버를 기다리지 않아, 느린 컴퓨터에서도 기다리게 한다.
+    MCP_CONNECTION_NONBLOCKING: '0',
+    MCP_CONNECT_TIMEOUT_MS: '60000',
     NO_PROXY: '127.0.0.1',
     no_proxy: '127.0.0.1',
   };
