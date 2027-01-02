@@ -174,6 +174,48 @@ def test_text_continues_in_other_places_and_files(tmp_path: Path) -> None:
     assert _one(filing, "acme_Note").value_text == "One two and three"
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("acme.xsd", "./acme.xsd"),
+        ("acme.xsd", "../filing/acme.xsd"),
+        ("http://www.example.com/a/acme.xsd", "http://www.example.com/a/b/../acme.xsd"),
+        ("http://[acme.xsd", "http://[acme.xsd"),
+    ],
+)
+def test_the_same_schema_may_be_written_in_two_ways(
+    tmp_path: Path, first: str, second: str
+) -> None:
+    path = x.write_zip(
+        tmp_path / f"{x.SEC_ID}.zip",
+        {
+            "filing/a.htm": x.inline(_text('continuedAt="c"', "One "), schema_name=first),
+            "filing/b.htm": x.inline(
+                '<ix:continuation id="c">two</ix:continuation>', RESOURCES, schema_name=second
+            ),
+        },
+    )
+    assert _one(open_filing(path), "acme_Note").value_text == "One two"
+
+
+def test_documents_may_repeat_a_context_with_other_prefixes(tmp_path: Path) -> None:
+    members = [
+        x.member("srt:ProductOrServiceAxis", "acme:WidgetMember"),
+        x.member("us-gaap:StatementBusinessSegmentsAxis", "acme:EastMember"),
+    ]
+    first = x.inline(ASSETS, x.context("now", "2099-12-31", members="".join(members)))
+    second = x.inline(
+        ASSETS.replace("Assets", "Debt"),
+        x.context("now", "2099-12-31", members="".join(reversed(members)))
+        + x.unit("usd", "iso4217:USD"),
+    )
+    for name in ("us-gaap", "srt", "acme"):
+        second = second.replace(f"{name}:", f"{name}-b:").replace(f":{name}=", f":{name}-b=")
+    filing = _open(tmp_path, first, second)
+    assert len({fact.dimensions for fact in filing.facts}) == 1
+    assert [fact.account_id.rpartition("_")[2] for fact in filing.facts] == ["Assets", "Debt"]
+
+
 def test_excluded_parts_are_left_out_but_their_values_are_read(tmp_path: Path) -> None:
     body = _text(
         'escape="true"',

@@ -117,7 +117,7 @@ def _read_documents(archive: FilingArchive) -> list[Instance]:
     for member, filename in _filing_members(archive):
         if filename.lower().endswith(_DOCUMENT_SUFFIXES):
             label = f"{archive.name}의 {filename}"
-            document = read_document(archive.chunks(member), name=label)
+            document = read_document(archive.chunks(member), name=label, location=member.filename)
             if document is not None:
                 documents.append(document)
     return combine_documents(documents, name=archive.name)

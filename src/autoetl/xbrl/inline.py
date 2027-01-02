@@ -14,7 +14,9 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
+from posixpath import normpath
 from typing import TypeVar
+from urllib.parse import urljoin, urlsplit
 
 from autoetl.xbrl.archive import MAX_TOTAL_BYTES
 from autoetl.xbrl.inline_formats import read_value
@@ -107,7 +109,7 @@ class _InlineFact:
 class InlineDocument:
     """본문 파일 하나에서 읽은 것."""
 
-    #: 본문이 따르는 스키마의 주소. 같은 공시의 본문끼리는 같다.
+    #: 본문이 따르는 스키마의 전체 주소. 같은 공시의 본문끼리는 같다.
     schemas: frozenset[str]
     resources: Instance
     facts: list[_InlineFact]
@@ -150,10 +152,10 @@ class _InlineHandler(Handler):
         self._exclusions: list[int] = []
         self._held = 0
 
-    def result(self) -> InlineDocument:
-        return InlineDocument(
-            frozenset(self._schemas), self._resources.result(), self._facts, self._continuations
-        )
+    def result(self, location: str) -> InlineDocument:
+        """`location`은 ZIP 안에서 이 파일이 있는 자리다."""
+        schemas = frozenset(_full_address(href, location) for href in self._schemas if href)
+        return InlineDocument(schemas, self._resources.result(), self._facts, self._continuations)
 
     # 처리기 -----------------------------------------------------------------
 
@@ -302,8 +304,10 @@ class _InlineHandler(Handler):
         return f"{prefix}:{local}" if prefix else local
 
 
-def read_document(chunks: Iterable[bytes], *, name: str) -> InlineDocument | None:
+def read_document(chunks: Iterable[bytes], *, name: str, location: str) -> InlineDocument | None:
     """본문 파일 하나를 읽는다. 값이 표시된 본문이 아니면 None.
+
+    `location`은 ZIP 안에서 파일이 있는 자리다. 본문에 적힌 스키마의 주소를 푸는 데만 쓴다.
 
     공시에 붙은 다른 HTML은 올바른 XML이 아닌 것이 많다. 값의 표시를 만나기 전에 읽지 못하게
     되면 값이 없는 파일로 본다.
@@ -317,7 +321,16 @@ def read_document(chunks: Iterable[bytes], *, name: str) -> InlineDocument | Non
     except MalformedXmlError:
         if handler.is_inline:
             raise
-    return handler.result() if handler.is_inline else None
+    return handler.result(location) if handler.is_inline else None
+
+
+def _full_address(href: str, location: str) -> str:
+    """`a.xsd`와 `./a.xsd`를 같게 본다. 주소를 열지는 않는다."""
+    try:
+        address = urlsplit(urljoin(f"file:///{location}", href))
+    except ValueError:
+        return href
+    return address._replace(path=normpath(address.path)).geturl()
 
 
 def combine_documents(documents: Iterable[InlineDocument], *, name: str) -> list[Instance]:
@@ -360,8 +373,23 @@ def _combine_set(documents: list[InlineDocument], name: str) -> Instance:
 def _merge(into: dict[str, _T], more: dict[str, _T], name: str) -> None:
     """아이디가 같으면 내용도 같아야 한다. 다르면 어느 것인지 알 수 없다."""
     for identifier, item in more.items():
-        if into.setdefault(identifier, item) != item:
+        known = into.setdefault(identifier, item)
+        if known is not item and _meaning(known) != _meaning(item):
             raise FilingError(f"{name}의 본문들에 아이디가 같고 내용이 다른 것이 있습니다.")
+
+
+def _meaning(item: object) -> object:
+    """견줄 내용. 이름의 접두어와 나눔의 차례는 본문마다 달라도 같은 뜻이라 뺀다."""
+    if isinstance(item, QName):
+        return item.namespace, item.local
+    if isinstance(item, Context):
+        dimensions = {(_meaning(one.axis), _meaning(one.member)) for one in item.dimensions}
+        return item.entity, item.period_start, item.period_end, dimensions
+    if isinstance(item, Unit):
+        return [_meaning(one) for one in item.numerator], [
+            _meaning(one) for one in item.denominator
+        ]
+    return item
 
 
 def _finish(fact: _InlineFact, continuations: dict[str, _Passage], name: str) -> RawFact:
