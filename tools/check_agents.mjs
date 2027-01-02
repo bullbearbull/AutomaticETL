@@ -134,6 +134,8 @@ function makeHome(work, registry, model) {
       `  base_url: ${model.url}`,
       '  api_mode: anthropic_messages',
       '  api_key: none',
+      // Hermes는 늦게 켜지는 서버를 1.5초만 기다린다.
+      'mcp_discovery_timeout: 60',
     ],
   };
   for (const [file, lines] of Object.entries(files)) {
@@ -170,9 +172,15 @@ function makeHome(work, registry, model) {
   return { home, env };
 }
 
+// 한 번만 묻는 `codex exec`도 꼭 있어야 한다고 적은 서버만 켜질 때까지 기다린다.
+const CODEX_WAITS = ['required=true', 'startup_timeout_sec=60'].flatMap((option) => [
+  '-c',
+  `mcp_servers.automatics.${option}`,
+]);
+
 const ASK = {
   'claude-code': ['claude', '-p', QUESTION, '--allowedTools', 'mcp__automatics'],
-  codex: ['codex', 'exec', '--skip-git-repo-check', QUESTION],
+  codex: ['codex', 'exec', ...CODEX_WAITS, '--skip-git-repo-check', QUESTION],
   hermes: ['hermes', 'chat', '-Q', '--max-turns', '3', '-q', QUESTION],
 };
 

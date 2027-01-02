@@ -506,6 +506,7 @@ With the npm edition, use `npx automatics` instead of `autoetl`. Connecting goes
 - **Personal columns in tables are shown masked.** Columns stored unmasked (`--no-mask-pii`) are masked for agents too. Only the columns that were found are masked; add a missed one with `autoetl folder fix TABLE --column COLUMN --mask`.
 - **Only agents you allow read documents.** It is off by default and set for each agent. Even then, phone numbers, Korean resident registration numbers, and emails are masked, but other personal data in the text, such as names, may remain. Excel files are shown only as loaded tables, not as documents.
 - **The screen can stay closed.** While an agent is running, it looks at the folder and loads new files. If the screen or another agent is already doing that, it only reads.
+- **If the first question finds no tables, ask again in a moment.** An agent may answer before this connection has finished starting, which takes a few seconds on a slow computer.
 
 </details>
 
