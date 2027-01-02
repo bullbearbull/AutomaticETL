@@ -52,7 +52,15 @@ def add_folder_command(subparsers: argparse._SubParsersAction[argparse.ArgumentP
     ai = commands.add_parser("ai", help="이 컴퓨터의 AI 보기와 고르기")
     ai.add_argument("--use", metavar="MODEL", default="", help="쓸 모델(예: gemma4:e2b)")
     ai.add_argument("--url", default="", help="Ollama나 llama-server의 주소(이 컴퓨터만)")
+    ai.add_argument(
+        "--get",
+        metavar="MODEL",
+        nargs="?",
+        const="",
+        help="이 컴퓨터의 AI를 내려받아 쓰기: e4b, e2b, 0.8b(기본: 메모리에 맞는 것)",
+    )
     ai.add_argument("--off", action="store_true", help="AI를 쓰지 않기")
+    ai.add_argument("--remove", action="store_true", help="내려받아 둔 AI를 지우고 쓰지 않기")
     commands.add_parser(
         "label", parents=[shared], help="규칙으로 정하지 못한 종류와 이름을 이 컴퓨터의 AI에게 묻기"
     )

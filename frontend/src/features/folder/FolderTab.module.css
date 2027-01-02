@@ -159,6 +159,12 @@
   overflow-wrap: anywhere;
 }
 
+.progress {
+  width: 100%;
+  max-width: 20rem;
+  accent-color: var(--color-text);
+}
+
 .aiIcon {
   flex: none;
   margin-top: 0.2em;

@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from autoetl.core.errors import InputError
@@ -20,16 +20,22 @@ from autoetl.localai.cloud import has_cloud_name, runs_elsewhere
 from autoetl.security.levels import TrustZone, trust_zone
 
 OLLAMA_URL = "http://127.0.0.1:11434"
-LLAMA_SERVER_URL = "http://127.0.0.1:8080"
+# llama-server는 판에 따라 기본 포트가 다르다.
+LLAMA_SERVER_URLS = ("http://127.0.0.1:8080", "http://127.0.0.1:9931")
 
-ServerKind = Literal["ollama", "llama-server"]
+# `own`은 이 프로그램이 내려받아 직접 켠 llama-server다.
+ServerKind = Literal["ollama", "llama-server", "own"]
 
 _LOOK_SECONDS = 2.0
 _ASK_SECONDS = 300.0
 _MOST_BYTES = 4 * 1024 * 1024
 _CONTEXT_TOKENS = 4096
 _MOST_TOKENS = 700
-_SERVER_NAMES: Mapping[ServerKind, str] = {"ollama": "Ollama", "llama-server": "llama-server"}
+_SERVER_NAMES: Mapping[ServerKind, str] = {
+    "ollama": "Ollama",
+    "llama-server": "llama-server",
+    "own": "내려받은 AI",
+}
 
 
 class LocalAiError(InputError):
@@ -57,11 +63,14 @@ class _StayHere(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _StayHere)
 
 
-def _call(url: str, payload: object = None, *, timeout: float = _LOOK_SECONDS) -> Any:
+def _call(
+    url: str, payload: object = None, *, timeout: float = _LOOK_SECONDS, key: str = ""
+) -> Any:
     data = None if payload is None else json.dumps(payload).encode()
-    request = urllib.request.Request(
-        url, data=data, headers={"Accept": "application/json", "Content-Type": "application/json"}
-    )
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    request = urllib.request.Request(url, data=data, headers=headers)
     with _OPENER.open(request, timeout=timeout) as answer:
         raw = answer.read(_MOST_BYTES + 1)
     if len(raw) > _MOST_BYTES:
@@ -69,10 +78,10 @@ def _call(url: str, payload: object = None, *, timeout: float = _LOOK_SECONDS) -
     return json.loads(raw)
 
 
-def _looked_up(url: str, payload: object = None) -> dict[str, Any]:
+def _looked_up(url: str, payload: object = None, *, key: str = "") -> dict[str, Any]:
     """서버의 정보. 없거나 알아볼 수 없으면 비어 있다."""
     try:
-        found = _call(url, payload)
+        found = _call(url, payload, key=key)
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
@@ -105,15 +114,20 @@ class Model:
 
 @dataclass(frozen=True)
 class Server:
-    """켜져 있는 AI 서버 하나."""
+    """켜져 있는 AI 서버 하나. ``key``는 직접 켠 서버가 우리에게만 답하게 하는 열쇠다."""
 
     kind: ServerKind
     url: str
+    key: str = field(default="", repr=False)
 
     @property
     def title(self) -> str:
         """사람에게 보일 이름."""
         return _SERVER_NAMES[self.kind]
+
+    def is_ready(self) -> bool:
+        """llama-server가 모델을 다 읽고 물음을 받을 수 있는가."""
+        return "build_info" in _looked_up(f"{self.url}/props", key=self.key)
 
     def models(self) -> list[Model]:
         """서버에 있는 모델. 클라우드 모델도 그렇다고 표시해 함께 알려 준다."""
@@ -199,7 +213,7 @@ class Server:
 
     def _ask(self, url: str, payload: object, timeout: float) -> dict[str, Any]:
         try:
-            answer = _call(url, payload, timeout=timeout)
+            answer = _call(url, payload, timeout=timeout, key=self.key)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 raise LocalAiError(
@@ -209,6 +223,8 @@ class Server:
         except TimeoutError as exc:
             raise LocalAiError(f"{self.title}의 답이 너무 오래 걸려 멈췄습니다.") from exc
         except (OSError, ValueError) as exc:
+            if self.kind == "own":
+                raise LocalAiError(f"{self.title}가 답하다가 꺼졌습니다.") from exc
             raise LocalAiError(
                 f"{self.title}에 연결할 수 없습니다. 켜져 있는지 확인해 주세요."
             ) from exc
@@ -275,7 +291,7 @@ def connect(url: str) -> Server:
 def running_servers(also: str = "") -> list[Server]:
     """늘 쓰는 주소와 ``also``에 켜져 있는 서버."""
     found: list[Server] = []
-    for url in dict.fromkeys(filter(None, (also, OLLAMA_URL, LLAMA_SERVER_URL))):
+    for url in dict.fromkeys(filter(None, (also, OLLAMA_URL, *LLAMA_SERVER_URLS))):
         try:
             found.append(connect(url))
         except LocalAiError:
@@ -284,7 +300,7 @@ def running_servers(also: str = "") -> list[Server]:
 
 
 __all__ = [
-    "LLAMA_SERVER_URL",
+    "LLAMA_SERVER_URLS",
     "OLLAMA_URL",
     "CloudModelError",
     "LocalAiError",

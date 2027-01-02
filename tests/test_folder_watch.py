@@ -35,6 +35,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("AUTOETL_FOLDERS_DIR", str(tmp_path / "stores"))
+    monkeypatch.setenv("AUTOETL_AI_DIR", str(tmp_path / "ai"))
     monkeypatch.setattr(watch, "FolderSync", partial(sync.FolderSync, settle_seconds=0.0))
     return home
 

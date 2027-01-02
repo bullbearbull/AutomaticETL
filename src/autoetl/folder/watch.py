@@ -17,7 +17,14 @@ from typing import Any, Literal
 from autoetl.core.errors import InputError
 from autoetl.error_reporting import report_current_exception
 from autoetl.folder.ai_background import BackgroundLabeler
-from autoetl.folder.ai_choice import Offer, choice_for, offer
+from autoetl.folder.ai_choice import (
+    Offer,
+    choice_for,
+    offer,
+    own_choice,
+    own_model,
+    own_model_in_use,
+)
 from autoetl.folder.desktop import show_folder
 from autoetl.folder.places import (
     Workspace,
@@ -31,6 +38,7 @@ from autoetl.folder.places import (
 from autoetl.folder.questions import TYPE_CHOICES
 from autoetl.folder.report import folder_report
 from autoetl.folder.sync import FolderSync, SyncResult
+from autoetl.localai import own
 
 WatchState = Literal["starting", "ready", "reading", "busy", "missing", "stopped"]
 
@@ -235,10 +243,22 @@ class FolderWatcher:
         choose_ai(choice_for(model, url))
         self._ai.start_over()
 
+    def get_ai(self, name: str) -> None:
+        """이 컴퓨터의 AI를 내려받아 쓰기로 한다. 받아 둔 것이면 바로 쓴다."""
+        model = own_model(name)
+        own.want(model)
+        choose_ai(own_choice(model))
+        self._ai.start_over()
+
     def drop_ai(self) -> None:
-        """AI를 쓰지 않는다. 붙여 둔 이름표는 그대로 둔다."""
+        """AI를 쓰지 않는다. 붙여 둔 이름표와 내려받은 파일은 그대로 둔다."""
         choose_ai(None)
         self._ai.start_over()
+
+    @staticmethod
+    def remove_ai_files() -> None:
+        """내려받아 둔 AI 가운데 쓰지 않는 것을 지운다."""
+        own.remove(own_model_in_use(read_settings().ai))
 
     def ask_again(self) -> None:
         """답을 못 받은 것을 바로 다시 묻는다."""

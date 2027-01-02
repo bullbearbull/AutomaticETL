@@ -8,6 +8,7 @@ import type {
   FolderReport,
   FolderTable,
   FolderView,
+  OfferedDownload,
 } from '../../src/features/folder/api.ts';
 import { aiCopy, folderStatusCopy, questionCopy } from '../../src/features/folder/copy.ts';
 import {
@@ -16,6 +17,7 @@ import {
   columnsLine,
   documentFix,
   documentLabels,
+  downloadText,
   isEmpty,
   isLabelQuestion,
   labelRows,
@@ -45,7 +47,16 @@ function view(changes: Partial<FolderView> = {}): FolderView {
 }
 
 function ai(changes: Partial<FolderAi> = {}): FolderAi {
-  return { state: 'off', model: '', decided: false, asking: null, notice: '', ...changes };
+  return {
+    state: 'off',
+    model: '',
+    decided: false,
+    asking: null,
+    getting: null,
+    spare_bytes: 0,
+    notice: '',
+    ...changes,
+  };
 }
 
 function table(changes: Partial<FolderTable> = {}): FolderTable {
@@ -259,6 +270,11 @@ test('the AI line says what it is doing', () => {
     message: '"가.pdf"에 이름표를 붙이는 중이에요 · 12개 중 3번째',
     isBusy: true,
   });
+  const getting = ai({ state: 'getting', getting: { done_bytes: 1_249_000_000, total_bytes: 3_370_000_000 } });
+  assert.deepEqual(aiLine(getting), {
+    message: 'AI를 받는 중이에요 · 3.4GB 중 1.2GB (37%)',
+    isBusy: true,
+  });
   assert.deepEqual(aiLine(ai({ state: 'ready' })), { message: aiCopy.ready, isBusy: false });
   assert.deepEqual(aiLine(ai({ state: 'stopped' })), { message: aiCopy.stopped, isBusy: false });
 });
@@ -273,6 +289,7 @@ test('the models of all servers are in one list with their sizes', () => {
     ],
     suggested: { url: 'http://127.0.0.1:2', model: 'large' },
     advice: { title: '예시', ollama_name: '예시' },
+    downloads: [],
   };
   const found = offeredModels(offer);
   assert.deepEqual(
@@ -281,4 +298,11 @@ test('the models of all servers are in one list with their sizes', () => {
   );
   assert.equal(new Set(found.map((one) => one.key)).size, 3);
   assert.deepEqual(found.map((one) => modelText(one.model)), ['small', 'large (3.3GB)', 'large (3.3GB)']);
+});
+
+test('a model to download says how much is to come and whether it fits', () => {
+  const model: OfferedDownload = { name: 'A', left_bytes: 3_370_000_000, is_full: true, is_suggested: true };
+  assert.equal(downloadText(model), 'A (3.4GB 받기, 추천)');
+  assert.equal(downloadText({ ...model, is_suggested: false }), 'A (3.4GB 받기)');
+  assert.equal(downloadText({ ...model, left_bytes: 0, is_suggested: false }), 'A (받아 둠)');
 });

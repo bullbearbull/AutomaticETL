@@ -1,0 +1,36 @@
+name: 내려받는 AI
+
+# 내려받는 모델과 실행 파일을 바꾸거나 켜는 방법을 고쳤을 때만, 운영체제마다 실제로 받아 켜 본다.
+on:
+  pull_request:
+    paths:
+      - src/autoetl/localai/**
+      - tools/check_own_ai.py
+      - .github/workflows/own-ai.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: 받아서 켜 보기 ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - name: 의존성 설치
+        run: uv sync --frozen
+      - name: 받아서 묻기
+        run: uv run --frozen python tools/check_own_ai.py

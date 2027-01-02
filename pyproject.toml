@@ -79,6 +79,7 @@ files = [
     "tests",
     "tools/build_demo_wheels.py",
     "tools/check_installed.py",
+    "tools/check_own_ai.py",
     "tools/license_check.py",
     "tools/npm_license_check.py",
     "tools/release_info.py",

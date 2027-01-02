@@ -1,8 +1,8 @@
 /** "내 자료": the AI on this computer puts labels on, and the user confirms and corrects them. */
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { APIRequestContext, Locator } from '@playwright/test';
-import type { FolderQuestion, FolderView } from '../src/features/folder/api.ts';
+import type { APIRequestContext, Locator, Page, Route } from '@playwright/test';
+import type { AiOffer, FolderAi, FolderQuestion, FolderView } from '../src/features/folder/api.ts';
 import { aiCopy, folderCopy, labelCopy, sectionCopy } from '../src/features/folder/copy.ts';
 import { expectNoAxeViolations } from './support/axe.ts';
 import { linesDocxFile } from './support/docx.ts';
@@ -37,7 +37,7 @@ function aiPanel(panel: Locator): Locator {
 async function takeModel(panel: Locator, url: string, model: string): Promise<void> {
   const ai = aiPanel(panel);
   const open = ai.getByRole('button', { name: new RegExp(`${aiCopy.turnOn}|${aiCopy.change}`) });
-  // Until the user has said once whether to use an AI, the list is open already.
+  // The list is open already when an AI was found before the user has said whether to use one.
   const finder = ai.getByRole('button', { name: aiCopy.otherAddress });
   await expect(open.or(finder)).toBeVisible();
   if (await open.isVisible()) await open.click();
@@ -203,6 +203,69 @@ test('an address outside this computer is refused', async ({ page, folder, ollam
   await ai.getByLabel(aiCopy.address).fill('http://192.0.2.1:11434');
   await ai.getByRole('button', { name: aiCopy.find }).click();
   await expect(ai.getByRole('alert')).toContainText('이 컴퓨터에 켜진 AI만');
+});
+
+const DOWNLOADS: AiOffer = {
+  servers: [],
+  suggested: null,
+  advice: { title: '지어낸 모델', ollama_name: '' },
+  downloads: [
+    { name: '큰 모델', left_bytes: 5_200_000_000, is_full: true, is_suggested: false },
+    { name: '맞는 모델', left_bytes: 3_370_000_000, is_full: true, is_suggested: true },
+  ],
+};
+
+/**
+ * Nothing is downloaded in the tests. The folder is the real one; what the
+ * server says about the AI is replaced by `shown`, and each button changes it.
+ */
+async function pretendDownloads(page: Page): Promise<Partial<FolderAi>> {
+  const shown: Partial<FolderAi> = { state: 'off', model: '', decided: false };
+  const answer = async (route: Route) => {
+    const view = (await (await page.request.get('/api/folder')).json()) as FolderView;
+    await route.fulfill({ json: { ...view, ai: { ...view.ai, ...shown } } });
+  };
+  await page.route('**/api/folder', answer);
+  await page.route('**/api/folder/offer-ai', (route) => route.fulfill({ json: DOWNLOADS }));
+  await page.route('**/api/folder/get-ai', async (route) => {
+    const { model } = route.request().postDataJSON() as { model: string };
+    const getting = { done_bytes: 0, total_bytes: 3_370_000_000 };
+    Object.assign(shown, { state: 'getting', model, decided: true, getting });
+    await answer(route);
+  });
+  await page.route('**/api/folder/drop-ai', async (route) => {
+    Object.assign(shown, { state: 'off', model: '', getting: null, spare_bytes: 1_200_000_000 });
+    await answer(route);
+  });
+  await page.route('**/api/folder/remove-ai-files', async (route) => {
+    Object.assign(shown, { spare_bytes: 0 });
+    await answer(route);
+  });
+  return shown;
+}
+
+test('an AI is downloaded only when its button is pressed, and its files can be removed', async ({ page, folder }) => {
+  const shown = await pretendDownloads(page);
+  const panel = await openFolderTab(page);
+  await expect(panel.getByText(folder)).toBeVisible();
+  const ai = aiPanel(panel);
+  // With nothing running, the panel stays small until the user opens it.
+  await expect(ai).toContainText(aiCopy.lead);
+  await ai.getByRole('button', { name: aiCopy.turnOn }).click();
+  await expect(ai.getByLabel(aiCopy.downloadModel)).toHaveValue('맞는 모델');
+  await expectNoAxeViolations(page);
+  await ai.getByRole('button', { name: aiCopy.get('3.4GB') }).click();
+  await expect(ai).toContainText(aiCopy.getting('0.0GB', '3.4GB', 0));
+  shown.getting = { done_bytes: 1_200_000_000, total_bytes: 3_370_000_000 };
+  await expect(ai).toContainText(aiCopy.getting('1.2GB', '3.4GB', 35));
+  await expect(ai.getByRole('progressbar', { name: aiCopy.gettingLabel })).toBeVisible();
+  await expectNoAxeViolations(page);
+
+  await ai.getByRole('button', { name: aiCopy.stopGetting }).click();
+  await expect(ai).toContainText(aiCopy.spare('1.2GB'));
+  await ai.getByRole('button', { name: aiCopy.remove }).click();
+  await expect(ai.getByRole('button', { name: aiCopy.remove })).toHaveCount(0);
+  await expect(ai).toContainText(aiCopy.off);
 });
 
 test.describe('at 320px wide', () => {

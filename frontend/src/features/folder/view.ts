@@ -10,6 +10,7 @@ import type {
   FolderReport,
   FolderTable,
   FolderView,
+  OfferedDownload,
   OfferedModel,
   TableFix,
 } from './api.ts';
@@ -216,9 +217,19 @@ export function tableFixes(table: FolderTable, now: TableLabels, written: TableL
 
 // The AI on this computer
 
+/** A size in the units the makers of models use (1000-based), such as `3.3GB`. */
+export function sizeText(bytes: number): string {
+  return `${(bytes / 1e9).toFixed(1)}GB`;
+}
+
 /** What the AI is doing, in one line. */
 export function aiLine(ai: FolderAi): { message: string; isBusy: boolean } {
-  const { state, asking } = ai;
+  const { state, asking, getting } = ai;
+  if (state === 'getting' && getting) {
+    const { done_bytes: done, total_bytes: total } = getting;
+    const percent = Math.floor((done / total) * 100);
+    return { message: aiCopy.getting(sizeText(done), sizeText(total), percent), isBusy: true };
+  }
   if (state === 'asking' && asking) {
     return { message: aiCopy.asking(asking.about, asking.number, asking.total), isBusy: true };
   }
@@ -246,7 +257,13 @@ export function offeredModels(offer: AiOffer): OfferedChoice[] {
   );
 }
 
-/** A model with its size in the units its makers use (1000-based), such as `3.3GB`. */
+/** A model with its size. */
 export function modelText({ name, size_bytes: size }: OfferedModel): string {
-  return size > 0 ? aiCopy.sized(name, `${(size / 1e9).toFixed(1)}GB`) : name;
+  return size > 0 ? aiCopy.sized(name, sizeText(size)) : name;
+}
+
+/** A model to download, with what is still to come and whether it fits this computer. */
+export function downloadText({ name, left_bytes: left, is_suggested: isSuggested }: OfferedDownload): string {
+  const notes = [left > 0 ? aiCopy.sizeToGet(sizeText(left)) : aiCopy.isHere, isSuggested ? aiCopy.fits : ''];
+  return aiCopy.sized(name, notes.filter(Boolean).join(', '));
 }

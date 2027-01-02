@@ -155,7 +155,7 @@ def test_running_servers_are_found(monkeypatch: pytest.MonkeyPatch) -> None:
         serving({"/v1/models": {"data": []}}) as unknown,
     ):
         monkeypatch.setattr(servers, "OLLAMA_URL", first.url)
-        monkeypatch.setattr(servers, "LLAMA_SERVER_URL", unknown.url)
+        monkeypatch.setattr(servers, "LLAMA_SERVER_URLS", (unknown.url,))
         assert [one.kind for one in running_servers()] == ["ollama"]
         found = running_servers(also=second.url)
         assert [one.kind for one in found] == ["llama-server", "ollama"]

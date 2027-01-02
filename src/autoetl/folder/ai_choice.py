@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from autoetl.folder.ai_labels import Labeler
-from autoetl.folder.places import AiChoice, FolderSettings, Workspace
-from autoetl.localai import LocalAiError, Model, Server, connect, running_servers
+from autoetl.folder.places import OWN_AI, AiChoice, FolderSettings, Workspace
+from autoetl.localai import LocalAiError, Model, Server, catalog, connect, own, running_servers
+from autoetl.localai.catalog import OwnModel
 
 # 표와 열의 이름까지 맡겨도 되는 것을 재어 본 계열. 다른 모델에는 문서의 종류와 날짜만 묻고
 # 답은 권하기만 한다.
@@ -58,12 +60,26 @@ class OfferedServer:
 
 
 @dataclass(frozen=True)
+class OfferedDownload:
+    """내려받아 쓸 수 있는 모델 하나."""
+
+    name: str
+    # 쓰려면 더 받아야 하는 크기. 이미 받아 두었으면 0이다.
+    left_bytes: int
+    is_full: bool
+    # 이 컴퓨터의 메모리에 맞는 것인가.
+    is_suggested: bool
+
+
+@dataclass(frozen=True)
 class Offer:
     """화면에서 고를 수 있는 AI."""
 
     servers: tuple[OfferedServer, ...]
     suggested: AiChoice | None
     advice: Advice
+    # 이 컴퓨터에서 도는 실행 파일이 없으면 비어 있다.
+    downloads: tuple[OfferedDownload, ...]
 
 
 def _windows_memory() -> int:
@@ -134,6 +150,40 @@ def _best(servers: Iterable[OfferedServer], most_bytes: int) -> AiChoice | None:
     return AiChoice(url, model.name)
 
 
+def downloads(advice: Advice) -> tuple[OfferedDownload, ...]:
+    """내려받아 쓸 수 있는 모델."""
+    if catalog.program() is None:
+        return ()
+    return tuple(
+        OfferedDownload(
+            model.title,
+            own.bytes_left(model),
+            model.family == _FULL_FAMILY,
+            is_suggested=model.title == advice.title,
+        )
+        for model in catalog.OWN_MODELS
+    )
+
+
+def own_model(name: str) -> OwnModel:
+    """내려받아 쓰는 모델을 이름으로 찾는다."""
+    found = catalog.find_model(name)
+    if found is None:
+        names = ", ".join(model.title for model in catalog.OWN_MODELS)
+        raise LocalAiError(f"`{name}`은 내려받을 수 있는 모델이 아닙니다. 고를 수 있는 것: {names}")
+    return found
+
+
+def own_model_in_use(ai: AiChoice | None) -> OwnModel | None:
+    """고른 AI가 내려받아 쓰는 모델이면 그 모델."""
+    return catalog.find_model(ai.model) if ai is not None and ai.is_own else None
+
+
+def own_choice(model: OwnModel) -> AiChoice:
+    """내려받아 쓰는 모델을 골랐을 때 적어 둘 것."""
+    return AiChoice(OWN_AI, model.title)
+
+
 def offer(url: str = "") -> Offer:
     """켜져 있는 AI와, 이 컴퓨터의 메모리에 맞는 것. ``url``은 늘 쓰는 주소 말고 더 볼 주소다."""
     if url:
@@ -141,7 +191,7 @@ def offer(url: str = "") -> Offer:
         connect(url)
     servers = tuple(map(_offered, running_servers(url)))
     advice = advised(memory_bytes())
-    return Offer(servers, _best(servers, advice.most_bytes), advice)
+    return Offer(servers, _best(servers, advice.most_bytes), advice, downloads(advice))
 
 
 def _find(server: Server, name: str) -> Model:
@@ -174,13 +224,32 @@ def choice_for(model: str, url: str = "") -> AiChoice:
     raise trouble or LocalAiError(f"`{model}` 모델을 찾지 못했습니다.")
 
 
-def labeler_for(workspace: Workspace, settings: FolderSettings) -> Labeler:
-    """고른 AI로 이름표를 붙일 준비를 한다."""
-    if settings.ai is None:
+def _never() -> bool:
+    return False
+
+
+@contextmanager
+def labeler_for(
+    workspace: Workspace, settings: FolderSettings, stopping: Callable[[], bool] = _never
+) -> Iterator[Labeler]:
+    """고른 AI로 이름표를 붙일 준비를 한다. 내려받은 모델이면 그동안만 켜 둔다."""
+    ai = settings.ai
+    if ai is None:
         raise LocalAiError("쓸 AI를 고르지 않았습니다. `autoetl folder ai`로 골라 주세요.")
-    server = connect(settings.ai.url)
-    model = _find(server, settings.ai.model)
-    return Labeler(
+    if ai.is_own:
+        chosen = own_model(ai.model)
+        with own.running(chosen, stopping) as server:
+            yield Labeler(
+                workspace,
+                server,
+                chosen.title,
+                full=chosen.family == _FULL_FAMILY,
+                mask_personal=settings.mask_personal,
+            )
+        return
+    server = connect(ai.url)
+    model = _find(server, ai.model)
+    yield Labeler(
         workspace,
         server,
         model.name,
@@ -192,12 +261,17 @@ def labeler_for(workspace: Workspace, settings: FolderSettings) -> Labeler:
 __all__ = [
     "Advice",
     "Offer",
+    "OfferedDownload",
     "OfferedModel",
     "OfferedServer",
     "advised",
     "choice_for",
+    "downloads",
     "is_full",
     "labeler_for",
     "memory_bytes",
     "offer",
+    "own_choice",
+    "own_model",
+    "own_model_in_use",
 ]
