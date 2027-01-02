@@ -81,16 +81,15 @@ async function openModel() {
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const piece of request.setEncoding('utf8')) body += piece;
-    const reply = { '/v1/messages': messagesReply, '/v1/responses': responsesReply }[
-      request.url.split('?', 1)[0]
-    ];
-    if (request.method !== 'POST' || !reply) {
+    const place = request.url.split('?', 1)[0];
+    const isMessages = place === '/v1/messages';
+    if (request.method !== 'POST' || !(isMessages || place === '/v1/responses')) {
       response.setHeader('content-type', 'application/json');
       response.end('{"data": [], "models": []}');
       return;
     }
     const asked = JSON.parse(body);
-    const { results, message, events } = reply(asked);
+    const { results, message, events } = isMessages ? messagesReply(asked) : responsesReply(asked);
     seen.push(...results);
     if (!asked.stream) {
       response.setHeader('content-type', 'application/json');
@@ -161,7 +160,7 @@ function makeHome(work, registry, model) {
   };
   // 이 스크립트가 에이전트나 npm 안에서 돌 때 물려받은 것.
   for (const name of Object.keys(env)) {
-    if (/^(npm_|CLAUDE_CODE_(?!DISABLE)|CLAUDECODE|CODEX_|HERMES_)/i.test(name)) delete env[name];
+    if (/^(AUTOETL_|npm_|CLAUDE_CODE_(?!DISABLE)|CLAUDECODE|CODEX_|HERMES_)/i.test(name)) delete env[name];
   }
   return { home, env };
 }

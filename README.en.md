@@ -510,7 +510,7 @@ With the npm edition, use `npx automatics` instead of `autoetl`. Connecting goes
 </details>
 
 <details>
-<summary><b>8. Python API</b></summary>
+<summary><b>9. Python API</b></summary>
 
 ```python
 import autoetl
@@ -536,7 +536,7 @@ batch = autoetl.parse_batch("./docs", "./batch_out", workers=4, resume=True)
 </details>
 
 <details>
-<summary><b>9. Environment check</b></summary>
+<summary><b>10. Environment check</b></summary>
 
 ```bash
 autoetl doctor

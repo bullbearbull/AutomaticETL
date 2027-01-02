@@ -519,7 +519,7 @@ npm판은 `autoetl` 대신 `npx automatics`를 씁니다. 연결은 그 에이�
 </details>
 
 <details>
-<summary><b>8. Python에서 불러 쓰기</b></summary>
+<summary><b>9. Python에서 불러 쓰기</b></summary>
 
 ```python
 import autoetl
@@ -546,7 +546,7 @@ batch = autoetl.parse_batch("./docs", "./batch_out", workers=4, resume=True)
 </details>
 
 <details>
-<summary><b>9. 환경 점검</b></summary>
+<summary><b>10. 환경 점검</b></summary>
 
 ```bash
 autoetl doctor
