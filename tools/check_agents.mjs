@@ -162,6 +162,8 @@ function makeHome(work, registry, model) {
   for (const name of Object.keys(env)) {
     if (/^(AUTOETL_|npm_|CLAUDE_CODE_(?!DISABLE)|CLAUDECODE|CODEX_|HERMES_)/i.test(name)) delete env[name];
   }
+  // Codex는 윈도우에서 위의 환경변수가 아니라 로그인한 사용자의 홈 폴더를 쓴다.
+  env.CODEX_HOME = path.join(home, '.codex');
   return { home, env };
 }
 
