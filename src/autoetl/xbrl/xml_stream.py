@@ -22,6 +22,8 @@ XBRLI = "http://www.xbrl.org/2003/instance"  # NOSONAR(S5332)
 LINK = "http://www.xbrl.org/2003/linkbase"  # NOSONAR(S5332)
 XLINK = "http://www.w3.org/1999/xlink"
 XBRLDI = "http://xbrl.org/2006/xbrldi"  # NOSONAR(S5332)
+IX = "http://www.xbrl.org/2013/inlineXBRL"  # NOSONAR(S5332)
+XHTML = "http://www.w3.org/1999/xhtml"
 XSD = "http://www.w3.org/2001/XMLSchema"
 XSI = "http://www.w3.org/2001/XMLSchema-instance"
 XML = "http://www.w3.org/XML/1998/namespace"
@@ -81,15 +83,19 @@ class StopReading(Exception):
     """더 읽을 필요가 없어 그만 읽는다."""
 
 
+class MalformedXmlError(FilingError):
+    """XML이 깨졌거나 DTD가 들어 있다."""
+
+
 def read_xml(chunks: Iterable[bytes], handler: Handler, *, name: str) -> None:
     """XML을 흘려 읽어 처리기에 넘긴다. 처리기가 `StopReading`을 던지면 거기서 그친다.
 
     Raises:
-        FilingError: XML이 깨졌거나 DTD가 들어 있을 때.
+        MalformedXmlError: XML이 깨졌거나 DTD가 들어 있을 때.
     """
 
     def refuse_doctype(*_: object) -> None:
-        raise FilingError(f"{name}에 DTD가 들어 있어 열지 않습니다.")
+        raise MalformedXmlError(f"{name}에 DTD가 들어 있어 열지 않습니다.")
 
     parser = expat.ParserCreate(namespace_separator=NAME_SEPARATOR)
     parser.buffer_text = True
@@ -109,4 +115,4 @@ def read_xml(chunks: Iterable[bytes], handler: Handler, *, name: str) -> None:
         raise
     except (expat.ExpatError, LookupError, ValueError) as exc:
         # 모르는 인코딩은 LookupError나 ValueError로 온다.
-        raise FilingError(f"{name}은 올바른 XML이 아닙니다.") from exc
+        raise MalformedXmlError(f"{name}은 올바른 XML이 아닙니다.") from exc

@@ -173,6 +173,27 @@ def test_differing_values_are_kept_and_reported(db: AppendDb, inbox: Path) -> No
     assert path.name in result.warnings[0]
 
 
+def test_zip_as_downloaded_from_the_sec_is_read_from_its_document(
+    db: AppendDb, inbox: Path
+) -> None:
+    number = 'contextRef="now" unitRef="usd" decimals="-3" scale="3"'
+    body = (
+        f'<ix:nonFraction name="us-gaap:Assets" {number}>1.5</ix:nonFraction>'
+        f'<ix:nonFraction name="us-gaap:Debt" {number} format="ixt:unknown">2</ix:nonFraction>'
+    )
+    path = inbox / f"{x.SEC_ID}-xbrl.zip"
+    x.write_zip(path, {"acme-20991231.htm": x.inline(body, BASE), "ex21.htm": "<html><br>"})
+
+    result = load(db, inbox)
+
+    rows = db.rows('SELECT "filing_id", "account_id", "value_number" FROM "xbrl_facts"')
+    assert [(key, name, int(value)) for key, name, value in rows] == [
+        (x.SEC_ID, "us-gaap_Assets", 1500)
+    ]
+    assert len(result.warnings) == 1
+    assert "넣지 못한 값" in result.warnings[0]
+
+
 def test_number_too_long_for_duckdb_goes_to_the_text_column(db: AppendDb, inbox: Path) -> None:
     long_number = "0." + "1" * 15
     sec(inbox, 1, assets(long_number))
