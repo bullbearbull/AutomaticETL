@@ -70,8 +70,8 @@ _MAX_NESTING = 100
 _PIECE_COST = 8
 
 _TRUE = frozenset({"true", "1"})
-_PLAIN_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
-_SCALE = re.compile(r"[+-]?[0-9]{1,3}")
+_PLAIN_NUMBER = re.compile(r"\d+(?:\.\d*)?|\.\d+", re.ASCII)
+_SCALE = re.compile(r"[+-]?\d{1,3}", re.ASCII)
 #: 숫자 칸에 올 수 있는, 숫자가 아닌 값.
 _NOT_FINITE = frozenset({"INF", "-INF", "NaN"})
 
@@ -381,14 +381,12 @@ def _merge(into: dict[str, _T], more: dict[str, _T], name: str) -> None:
 def _meaning(item: object) -> object:
     """견줄 내용. 이름의 접두어와 나눔의 차례는 본문마다 달라도 같은 뜻이라 뺀다."""
     if isinstance(item, QName):
-        return item.namespace, item.local
+        return item._replace(prefix="")
     if isinstance(item, Context):
         dimensions = {(_meaning(one.axis), _meaning(one.member)) for one in item.dimensions}
-        return item.entity, item.period_start, item.period_end, dimensions
+        return [item.entity, item.period_start, item.period_end, dimensions]
     if isinstance(item, Unit):
-        return [_meaning(one) for one in item.numerator], [
-            _meaning(one) for one in item.denominator
-        ]
+        return [[_meaning(one) for one in side] for side in (item.numerator, item.denominator)]
     return item
 
 

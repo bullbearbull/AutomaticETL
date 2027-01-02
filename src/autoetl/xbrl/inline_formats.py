@@ -27,9 +27,9 @@ _APOSTROPHES = "'`\u00b4\u2019\u2032"
 #: 낱말을 잇는 여러 가지 붙임표.
 _HYPHENS = "\u058a\u05be\u2010\u2011\u2012\u2013\u2014\u2015\ufe58\ufe63\uff0d-"
 
-_WORD = re.compile(r"[0-9]+|[A-Za-z]+")
+_WORD = re.compile(r"\d+|[A-Za-z]+", re.ASCII)
 _ONLY_WORDS = re.compile(rf"[0-9A-Za-z\s,{_HYPHENS}]*")
-_SIGNED_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+_SIGNED_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", re.ASCII)
 
 _MONTHS = (
     "january",
