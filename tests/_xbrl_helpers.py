@@ -57,6 +57,34 @@ def instance(body: str, namespaces: dict[str, str], *, attributes: str = "") -> 
     )
 
 
+def inline(
+    body: str,
+    resources: str = "",
+    *,
+    schema_name: str = "acme-20991231.xsd",
+    attributes: str = "",
+) -> str:
+    """값이 섞인 본문(iXBRL) 하나. `resources`에는 기간과 단위를 적는다."""
+    declared = "".join(f' xmlns:{prefix}="{uri}"' for prefix, uri in SEC_NAMESPACES.items())
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<html xmlns="http://www.w3.org/1999/xhtml"'
+        ' xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"'
+        ' xmlns:ixt="http://www.xbrl.org/inlineXBRL/transformation/2020-02-12"'
+        ' xmlns:ixt-sec="http://www.sec.gov/inlineXBRL/transformation/2015-08-31"'
+        ' xmlns:xbrli="http://www.xbrl.org/2003/instance"'
+        ' xmlns:link="http://www.xbrl.org/2003/linkbase"'
+        ' xmlns:xlink="http://www.w3.org/1999/xlink"'
+        ' xmlns:xbrldi="http://xbrl.org/2006/xbrldi"'
+        ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+        f' xmlns:iso4217="http://www.xbrl.org/2003/iso4217"{declared}{attributes}>'
+        '<head><title>Report</title></head><body><div style="display:none"><ix:header>'
+        f'<ix:references><link:schemaRef xlink:type="simple" xlink:href="{schema_name}"/>'
+        f"</ix:references><ix:resources>{resources}</ix:resources></ix:header></div>"
+        f"{body}</body></html>"
+    )
+
+
 def context(
     identifier: str,
     period: str,

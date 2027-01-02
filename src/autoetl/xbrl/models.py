@@ -95,7 +95,7 @@ class FilingCounts:
     document_info: int = 0
     #: 숫자 칸인데 숫자로 읽을 수 없어 글자로 둔 값.
     number_as_text: int = 0
-    #: 값 안에 다른 항목이 들어 있어 읽지 못한 값.
+    #: 값 안에 다른 항목이 들어 있거나 모르는 방식으로 적혀 있어 읽지 못한 값.
     unreadable: int = 0
 
 

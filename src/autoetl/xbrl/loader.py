@@ -175,7 +175,7 @@ class _Notices:
         messages = (
             (self.conflicting, "한 공시 안에 서로 다른 값이 적힌 칸이 있어 모두 저장했습니다"),
             (self.number_as_text, "숫자 칸에 담을 수 없는 숫자를 글자 칸(value_text)에 넣었습니다"),
-            (self.unreadable, "값 안에 다른 항목이 들어 있어 읽지 못한 값이 있습니다"),
+            (self.unreadable, "적힌 방식을 알 수 없어 넣지 못한 값이 있습니다"),
         )
         return [
             f"{message}: {_listed(f'{name} {amount:,}개' for name, amount in found)}"

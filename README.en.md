@@ -235,7 +235,7 @@ The first line of a CSV file or an Excel table is read as the column titles. If 
 Original filing ZIPs from Korea's DART and the US SEC are opened without an internet connection and saved as tables. Give `autoetl load` a ZIP or a folder of ZIPs. If the folder also has CSV or Excel files, those are loaded too. For now this works only on the command line.
 
 - Each ZIP must be named by its receipt or accession number (`20260320000045.zip`, `0000320193-23-000106.zip`). ZIPs are not downloaded for you, so get them first. A ZIP that you download from DART by hand is named after the company and the report, so rename it to the receipt number: the 14 digits after `rcpNo=` in the address of that filing's page.
-- For recent filings, the ZIP that the SEC provides does not hold the extracted values. Download the file whose name ends in `_htm.xml` from the same filing folder and put it inside the ZIP. You can also unzip it, add the file, and compress the folder again.
+- From the SEC, download the file in the filing folder whose name ends in `-xbrl.zip` and use it as it is. For recent filings this ZIP has no file of extracted values, so the values marked in the document itself (HTML) are read.
 - Filings go into `xbrl_filings` and the values in them into `xbrl_facts`. When a report was filed more than once because of amendments, the `xbrl_latest_filings` view picks the one to look at.
 - A filing that is already saved is not opened again, and one that cannot be opened does not stop the rest.
 - Numbers are saved as written, without changing their sign or unit.

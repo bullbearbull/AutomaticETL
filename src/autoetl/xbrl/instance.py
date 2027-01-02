@@ -99,8 +99,9 @@ class RawFact:
     lang: str | None
     nil: bool
     text: str = ""
-    #: 값 안에 다른 요소가 들어 있다(분수 등). 글자를 이으면 다른 값이 되므로 읽지 않는다.
-    nested: bool = False
+    #: 읽을 수 없는 값이다. 값 안에 다른 요소가 들어 있거나(분수 등), 본문에 모르는 방식으로
+    #: 적혀 있다. 글자를 그대로 넣으면 다른 값이 되므로 넣지 않고 센다.
+    unreadable: bool = False
 
 
 @dataclass(slots=True)
@@ -162,7 +163,7 @@ class InstanceHandler(Handler):
         elif self._unit is not None:
             self._start_in_unit(name)
         elif self._fact is not None:
-            self._fact.nested = True
+            self._fact.unreadable = True
         elif name == _CONTEXT:
             self._context = Context()
             self._contexts[self._new_id(attributes, self._contexts)] = self._context

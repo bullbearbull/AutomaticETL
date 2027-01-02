@@ -10,6 +10,7 @@ from decimal import Decimal, localcontext
 from itertools import chain, count
 from pathlib import Path
 from typing import NamedTuple, cast
+from zipfile import ZipInfo
 
 from autoetl.xbrl.archive import (
     FilingArchive,
@@ -20,6 +21,7 @@ from autoetl.xbrl.archive import (
     read_sidecar,
     unnamed_message,
 )
+from autoetl.xbrl.inline import InlineDocument, combine_documents, read_document
 from autoetl.xbrl.instance import Context, Dimension, Instance, InstanceHandler, RawFact
 from autoetl.xbrl.linkbase import Names, NamesHandler
 from autoetl.xbrl.models import (
@@ -45,6 +47,7 @@ from autoetl.xbrl.xml_stream import QName, read_xml
 
 #: 이름만 보고 건너뛰는 파일. 계산, 정의, 표시 순서, 참고 문헌이라 값도 계정 이름도 없다.
 _SKIPPED_SUFFIXES = ("_cal.xml", "_def.xml", "_pre.xml", "_ref.xml")
+_DOCUMENT_SUFFIXES = (".htm", ".html", ".xhtml")
 _LANGUAGES: dict[FilingSource, tuple[str, ...]] = {"opendart": ("ko", "en"), "sec": ("en",)}
 #: `taxonomy` 칸에 적을 계정 체계. 재무제표의 계정이 들어 있는 것만 적는다.
 #: `ifrs`는 `ifrs-full`의 옛 이름이다.
@@ -91,7 +94,8 @@ def open_filing(path: Path) -> OpenedFiling:
     sidecar = read_sidecar(path, key)
     names = Names(_LANGUAGES[key.source])
     with open_archive(path, sidecar) as archive:
-        instances = _read_members(archive, names)
+        # 값 파일이 있으면 본문은 읽지 않는다. 본문의 값을 그대로 뽑아 둔 것이기 때문이다.
+        instances = _read_members(archive, names) or _read_documents(archive)
         contents = _Contents(
             instances,
             [member.filename for member in archive.members],
@@ -107,14 +111,31 @@ def open_filing(path: Path) -> OpenedFiling:
     return OpenedFiling(info, builder.facts(), builder.counts)
 
 
+def _read_documents(archive: FilingArchive) -> list[Instance]:
+    """값 파일이 없는 공시의 본문(HTML)에서 값을 뽑는다."""
+    documents: list[InlineDocument] = []
+    for member, filename in _filing_members(archive):
+        if filename.lower().endswith(_DOCUMENT_SUFFIXES):
+            label = f"{archive.name}의 {filename}"
+            document = read_document(archive.chunks(member), name=label, location=member.filename)
+            if document is not None:
+                documents.append(document)
+    return combine_documents(documents, name=archive.name)
+
+
+def _filing_members(archive: FilingArchive) -> Iterator[tuple[ZipInfo, str]]:
+    """공시에 든 파일과 폴더를 뺀 이름. 압축 프로그램이 끼워 넣은 숨은 파일은 뺀다."""
+    for member in archive.members:
+        filename = member.filename.rpartition("/")[2]
+        if not filename.startswith((".", "~$")) and "__MACOSX/" not in member.filename:
+            yield member, filename
+
+
 def _read_members(archive: FilingArchive, names: Names) -> list[Instance]:
     """ZIP에 든 값 파일을 모두 읽고, 계정 이름을 `names`에 모은다."""
     instances: list[Instance] = []
-    for member in archive.members:
-        filename = member.filename.rpartition("/")[2]
+    for member, filename in _filing_members(archive):
         lowered = filename.lower()
-        if filename.startswith((".", "~$")) or "__MACOSX/" in member.filename:
-            continue
         if lowered.endswith(_SKIPPED_SUFFIXES):
             continue
         label = f"{archive.name}의 {filename}"
@@ -141,10 +162,10 @@ def _main_entity(instances: list[Instance]) -> str:
 
 
 def _missing_instance_message(name: str, members: Iterable[str]) -> str:
-    if any(member.lower().endswith((".htm", ".html")) for member in members):
+    if any(member.lower().endswith(_DOCUMENT_SUFFIXES) for member in members):
         return (
-            f"{name}에는 값이 섞인 본문(HTML)만 있고 값을 뽑아 둔 파일이 없습니다. "
-            "SEC의 그 공시 폴더에서 이름이 _htm.xml로 끝나는 파일을 받아 이 ZIP 안에 넣어 주세요."
+            f"{name}의 본문(HTML)에서 XBRL 값을 찾지 못했고, 값을 뽑아 둔 파일도 없습니다. "
+            "SEC의 그 공시 폴더에 이름이 _htm.xml로 끝나는 파일이 있으면 이 ZIP 안에 넣어 주세요."
         )
     return f"{name}에 XBRL 값 파일이 없습니다."
 
@@ -328,7 +349,7 @@ class _FactBuilder:
         for raw in instance.facts:
             if is_document_info(raw.name, numeric=raw.unit is not None):
                 self.counts.document_info += 1
-            elif raw.nested:
+            elif raw.unreadable:
                 self.counts.unreadable += 1
             elif raw.nil or not raw.text:
                 self.counts.empty += 1
