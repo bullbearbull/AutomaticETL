@@ -329,6 +329,20 @@ def test_the_ai_runs_only_while_it_is_needed(
         server.ask("모델", system="일", question="물음", shape=_SHAPE)
 
 
+def test_only_one_model_is_loaded_at_a_time(
+    fake: FakeOwnAi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _got(fake)
+    with own.running(fake.full) as server:
+        with monkeypatch.context() as patched:
+            patched.setattr(subprocess, "Popen", lambda *_given, **_named: pytest.fail("켰음"))
+            with pytest.raises(LocalAiError, match="묻고 있습니다"), own.running(fake.full):
+                pass
+        assert server.is_ready()
+    with own.running(fake.full) as server:
+        assert server.is_ready()
+
+
 @pytest.mark.parametrize(
     ("orders", "why"), [("exit 3", "종료 코드 3"), (f"exit {keeper.NO_DLL}", "Visual C")]
 )

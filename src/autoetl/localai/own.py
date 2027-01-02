@@ -48,6 +48,7 @@ _NO_DLL = (
 )
 _TOO_SLOW = "내려받은 AI를 켜는 데 너무 오래 걸려 멈췄습니다."
 _GETTING = "다른 창이나 프로그램이 이 컴퓨터의 AI를 받고 있습니다."
+_ASKING = "다른 창이나 프로그램이 내려받은 AI에게 묻고 있습니다."
 _IN_USE = "내려받은 AI를 쓰고 있어 지우지 못했습니다. 잠시 뒤 다시 해 주세요."
 
 
@@ -333,11 +334,16 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
 
 
 @contextmanager
-def running(model: OwnModel, stopping: Callable[[], bool] = _never) -> Iterator[Server]:
-    """내려받은 모델을 켜 두는 동안의 서버. ``stopping``이 참이 되면 다 켜지기를 기다리지 않는다."""
-    found = _program_file()
-    if found is None or not is_here(model):
-        raise LocalAiError(_NOT_HERE)
+def _one_at_a_time() -> Iterator[None]:
+    """모델을 메모리에 둘씩 올리지 않는다. 다른 프로그램이 켜 두었으면 켜기 전에 그만둔다."""
+    with writer_lock(_private_dir(ai_dir()) / "running.lock") as mine:
+        if not mine:
+            raise LocalAiError(_ASKING)
+        yield
+
+
+@contextmanager
+def _started(program_file: Path, model: OwnModel, stopping: Callable[[], bool]) -> Iterator[Server]:
     port, key = _free_port(), secrets.token_urlsafe(32)
     process = subprocess.Popen(
         [sys.executable, "-I", str(Path(keeper.__file__))],
@@ -348,12 +354,22 @@ def running(model: OwnModel, stopping: Callable[[], bool] = _never) -> Iterator[
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
-        _tell(process, _command(found, model, port))
+        _tell(process, _command(program_file, model, port))
         server = Server("own", f"http://127.0.0.1:{port}", key)
         _wait_until_ready(process, server, stopping)
         yield server
     finally:
         _stop(process)
+
+
+@contextmanager
+def running(model: OwnModel, stopping: Callable[[], bool] = _never) -> Iterator[Server]:
+    """내려받은 모델을 켜 두는 동안의 서버. ``stopping``이 참이 되면 다 켜지기를 기다리지 않는다."""
+    found = _program_file()
+    if found is None or not is_here(model):
+        raise LocalAiError(_NOT_HERE)
+    with _one_at_a_time(), _started(found, model, stopping) as server:
+        yield server
 
 
 __all__ = [

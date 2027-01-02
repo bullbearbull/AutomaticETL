@@ -31,7 +31,7 @@ jobs:
         with:
           enable-cache: true
       - name: 의존성 설치
-        run: uv sync --frozen --no-build --no-install-project
+        run: uv sync --frozen --no-build --no-install-project --python 3.12
       - name: 받아서 묻기
         env:
           PYTHONPATH: src
