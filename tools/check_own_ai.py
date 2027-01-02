@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 import tempfile
@@ -28,10 +29,14 @@ _SHAPE = {
 
 def main() -> int:
     """받고, 켜고, 묻는다. 답이 나오면 0을 돌려준다."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # 윈도우의 화면이 한글을 모르면 글자 대신 번호로 적는다.
+        sys.stdout.reconfigure(errors="backslashreplace")
     model = min(OWN_MODELS, key=lambda one: one.download.size_bytes)
     # 사용자가 받아 둔 것은 쓰지도 지우지도 않는다.
     with tempfile.TemporaryDirectory() as folder:
-        os.environ["AUTOETL_AI_DIR"] = str(Path(folder) / "ai")
+        # 사용자 이름이 한글이거나 빈칸이 있는 컴퓨터에서도 켜져야 한다.
+        os.environ["AUTOETL_AI_DIR"] = str(Path(folder) / "가나 다" / "ai")
         started = time.monotonic()
         own.want(model)
         own.get(model, lambda _done, _total: True)
